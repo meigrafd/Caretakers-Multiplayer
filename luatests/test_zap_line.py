@@ -163,3 +163,15 @@ def test_nothing_in_the_hand_reads_no_rays(game):
     for i in range(5):
         game.run(f'clock = {11.3 + i / 30} zap.frame()')
     assert game.eval('rayLooks') == looks
+
+
+def test_header_without_a_puppet_is_kept_for_the_rays_after_it(game):
+    # Header read before the puppet check: one that came while the puppet was
+    # being made again was lost, and the ray lines after it drew nothing.
+    g = _setup(game)
+    game.run('saved = puppet puppet = nil')
+    game.run('recv("zap|H|/S.S|/M.M|0.5,0.5,0.25,0.25,0,1,1,1|100,200,300,1,0,0,50,10,-10,0,1,0")')
+    assert game.eval('made') == 0
+    game.run('puppet = saved')
+    game.run('recv("zap|-|110,200,300,1,0,0,50,10,-10,0,1,0")')
+    assert game.eval('made') == 1 and game.eval('count("SetWorldScale3D")') == 1

@@ -137,6 +137,25 @@ def kind_of(line):
     return line[2:end] if end > 0 else line[2:]
 
 
+def _who(line):
+    """The sender of a wire line. A guest's own line says 0, or R when sent
+    reliably: the same sender, so its reliable end and unreliable stream
+    share a key."""
+    return b"0" if line[1:2] == b"R" else line[1:2]
+
+
+def _seq(line):
+    """The sender's sequence number of a wire line (field 1), -1 if none."""
+    a = line.find(b"|", 2)
+    if a < 0:
+        return -1
+    b = line.find(b"|", a + 1)
+    try:
+        return int(line[a + 1:b if b > 0 else len(line)])
+    except ValueError:
+        return -1
+
+
 def unreliable(payload, forced=False):
     """Whether a game line (its kind first) goes without resending."""
     if forced or len(payload) > UNRELIABLE_MAX:
@@ -199,6 +218,7 @@ class Session:
         self.congested = set()      # addrs whose gate is closed
         self.lost_told = set()      # addrs whose linklost the game has heard
         self.held_seq = 0
+        self.held_unheld = {}       # addr -> {(sender, kind) -> UNHELD lines held}
         self.stats = collections.Counter()
         self._zipped = {}           # frame -> compressed, within one flush
 
@@ -235,6 +255,7 @@ class Session:
         self.outbox, self.out_size, self.out_now, self.last_flush, self.who_at = {}, {}, set(), {}, {}
         self.host_caps = set()
         self.held, self.congested, self.lost_told = {}, set(), set()
+        self.held_unheld = {}
 
     def is_member(self, addr):
         """An address of this session (its channel is never evicted for a stranger)."""
@@ -422,9 +443,7 @@ class Session:
             if line[:1] != b"!":
                 parts = line[2:].split(b"|", 4)
                 kind = parts[0]
-                # A guest's own line says 0, or R when sent reliably: the same
-                # sender, so its reliable end and unreliable stream share a key.
-                who = b"0" if line[1:2] == b"R" else line[1:2]
+                who = _who(line)
                 if kind in HOLD_DROP:
                     # Only an unreliable one comes again: a reliable charge
                     # batch carries a drop to 0 that power.lua sends once.
@@ -434,6 +453,11 @@ class Session:
                 elif kind in HOLD_KEYED:
                     if len(parts) >= 3:
                         key = (who, kind, parts[2])
+                        # npc.lua sends an NPC's class on one line every 2 s;
+                        # a receiver makes no copy without it, so the class
+                        # line is not replaced by the class-less ones.
+                        if kind == b"npc" and len(parts) > 3 and parts[3]:
+                            key = (who, kind, parts[2], b"class")
                 elif kind in HOLD_SUBKEYED:
                     # Lines of one sender that need each other: each part of a
                     # cflow snapshot (a receiver applies a snapshot only once it
@@ -447,8 +471,22 @@ class Session:
             if key is None:
                 self.held_seq += 1
                 key = self.held_seq
-            elif held.pop(key, None) is not None:
-                self.stats["replaced"] += 1
+            else:
+                old = held.get(key)
+                if old is not None and _seq(old[1]) > _seq(line):
+                    # Latest-wins by the sender's sequence, not by arrival
+                    # here: a flush holds its reliable lines before its
+                    # unreliable ones, so an older stream line can come after
+                    # the newer reliable end of the same thing. It loses.
+                    self.stats["replaced"] += 1
+                    continue
+                if old is not None:
+                    del held[key]
+                    self.stats["replaced"] += 1
+            if kind_of(line) in UNHELD:
+                n = self.held_unheld.setdefault(addr, {})
+                k = (_who(line), kind_of(line))
+                n[k] = n.get(k, 0) + 1
             # A replaced state line counts as new: the age that tells the
             # game (HOLD_LOST_AFTER) is the oldest line's, the first one.
             held[key] = (now, line)
@@ -467,6 +505,14 @@ class Session:
             lines.append(line)
             size += len(line) + 1
         taken = self._send(addr, lines, True)
+        n = self.held_unheld.get(addr)
+        if n:
+            for line in lines[:taken]:
+                k = (_who(line), kind_of(line))
+                if k in n:
+                    n[k] -= 1
+                    if n[k] <= 0:
+                        del n[k]
         if taken < len(lines):
             for (key, t), line in zip(reversed(items[taken:]), reversed(lines[taken:])):
                 held[key] = (t, line)
@@ -477,6 +523,7 @@ class Session:
 
     def _unhold(self, addr):
         self.held.pop(addr, None)
+        self.held_unheld.pop(addr, None)
         self.lost_told.discard(addr)
 
     def _due(self, key, now):
@@ -523,16 +570,22 @@ class Session:
                 # player that only gets state still has its congestion seen.
                 if not force and (addr in self.held or self._gate(addr, now)):
                     congested = addr in self.congested
+                    waiting = self.held_unheld.get(addr) or {}
                     keep, state = [], []
                     for l in lines:
                         if l[:1] == b"!":
                             keep.append(l)
                         elif kind_of(l) not in UNHELD:
                             state.append(l)
-                        elif not congested:
-                            keep.append(l)
-                        else:
+                        elif congested:
                             self.stats["dropped"] += 1
+                        elif (_who(l), kind_of(l)) in waiting:
+                            # An older line of the same kind (a reliable
+                            # charge batch with a drop to 0) still waits:
+                            # this one queues behind it, not ahead.
+                            state.append(l)
+                        else:
+                            keep.append(l)
                     if state:
                         self._hold(addr, state, now, False)
                     lines = keep
@@ -667,6 +720,7 @@ class Session:
         for key in [k for k in self.last_flush if k[0] == peer.addr]:
             del self.last_flush[key]
         self.held.pop(peer.addr, None)
+        self.held_unheld.pop(peer.addr, None)
         self.congested.discard(peer.addr)
         self.lost_told.discard(peer.addr)
         if hasattr(self.link, "forget") and why != "bye":

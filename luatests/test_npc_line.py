@@ -206,3 +206,15 @@ def test_stream_lane_sends_and_the_rotation_tick_does_not(game):
         game.run(f'clock = {100 + i * 0.05} shark.pos.X = shark.pos.X + 50 npc.sendStreams()')
     assert len(_lines(g, "npc")) == 10
     assert game.eval('npc.lines') == 10
+
+
+def test_no_npc_list_before_the_first_scan(game):
+    # The stream lane runs before the rotation's npc.tick: an empty list sent
+    # then made a settled guest hide every one of its own NPCs for good.
+    g = _host(game)
+    game.run('shark = makeShark(7) found = { shark }')
+    game.run('npc.sendStreams()')
+    assert _lines(g, "npcs") == []
+    game.run('npc.tick() npc.sendStreams()')
+    lists = _lines(g, "npcs")
+    assert len(lists) == 1 and lists[0][1] == "id7"

@@ -449,17 +449,11 @@ local function handleZap(msg)
     local st = stateOf(from)
     -- The rays lie in world space; the sender's puppet only owns the
     -- components (they go with it when the player leaves).
-    local puppet = puppetOf(from)
-    if not puppet then return end
-    local addr = puppet:GetAddress()
-    if st.drawnFor ~= addr then
-        destroyAll(st.drawn)
-        st.drawn, st.drawnFor, st.applied, st.vis = {}, addr, {}, {}
-    end
-    st.applied, st.vis = st.applied or {}, st.vis or {}
     -- See poll for the format. The header (mesh, material, per-ray scales)
     -- is kept per sender and set on a component only when it changed or the
-    -- component is new; a line between headers moves the rays only.
+    -- component is new; a line between headers moves the rays only. It is
+    -- read before the puppet is asked for: a header that came while the
+    -- puppet was being made again is still there for the ray lines after it.
     local mode, rayField = msg[3], ""
     if mode == "H" then
         st.mesh, st.material = msg[4], msg[5]
@@ -479,6 +473,14 @@ local function handleZap(msg)
     else
         return
     end
+    local puppet = puppetOf(from)
+    if not puppet then return end
+    local addr = puppet:GetAddress()
+    if st.drawnFor ~= addr then
+        destroyAll(st.drawn)
+        st.drawn, st.drawnFor, st.applied, st.vis = {}, addr, {}, {}
+    end
+    st.applied, st.vis = st.applied or {}, st.vis or {}
     local mesh, material = load(st.mesh), load(st.material)
     local i = 0
     for ray in rayField:gmatch("[^;]+") do

@@ -56,3 +56,29 @@ def test_rotation_tick_sends_nothing_lane_sends_every_tick(game):
         game.run(f'clock = clock + {0.048 if i % 2 else 0.055} gyro.pos.X = gyro.pos.X + 30 vehicles.sendOwned()')
     assert _veh(g) == 20
     assert game.eval('vehicles.lines') == 20
+
+
+def test_getting_out_of_a_parked_vehicle_sends_the_exit_reliably(game):
+    # Parked (at rest) the lane sent nothing more once the driver got out, so
+    # no drv=0 line ever went and the copies stayed taken until SEAT_TIMEOUT.
+    game.run(SETUP)
+    game.run('''
+        sure = {}
+        function fakeNet.sendSure(kind, ...) sure[#sure + 1] = table.concat({ kind, ... }, "|") end
+        pawnNow = gyro
+        vehicles.init(fakeNet, function() end, function() return { Pawn = pawnNow } end, function() return clock end, {})
+        vehicles.tick()
+        for i = 1, 80 do clock = clock + 0.05 vehicles.sendOwned() end   -- 4 s parked
+        n0 = #sure
+        pawnNow = nil
+        clock = clock + 0.05
+        vehicles.tick()
+        for i = 1, 10 do clock = clock + 0.05 vehicles.sendOwned() end
+    ''')
+    g = game.lua.globals()
+    assert g.n0 == 1                                  # the rest line, drv=1
+    assert game.eval('#sure') == 2
+    assert game.eval('sure[2]').split("|")[8] == "0"
+    n = game.eval('#sent')
+    game.run('for i = 1, 10 do clock = clock + 0.05 vehicles.sendOwned() end')
+    assert game.eval('#sent') == n and game.eval('#sure') == 2

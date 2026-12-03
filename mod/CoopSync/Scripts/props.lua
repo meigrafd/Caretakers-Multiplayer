@@ -305,7 +305,11 @@ function M.parkIfUnsure(kind, id, fn)
             if list[i].kind == kind then table.remove(list, i) end
         end
     end
-    list[#list + 1] = { kind = kind, fn = fn, need = IX.need or (IX.started + 1), untilT = now() + IX.PARK_SECONDS }
+    -- seq: the order they came. Events parked while one tick's messages are
+    -- pumped share untilT (os.clock), and a fabq/fabx pair ran newest first.
+    IX.seq = (IX.seq or 0) + 1
+    list[#list + 1] = { kind = kind, fn = fn, need = IX.need or (IX.started + 1), untilT = now() + IX.PARK_SECONDS,
+        seq = IX.seq }
     M.hurry()
     return true
 end
@@ -346,7 +350,7 @@ local function runParked()
     end
     if #due == 0 then return end
     -- In the order they came (each list was walked from its end).
-    table.sort(due, function(a, b) return a.untilT < b.untilT end)
+    table.sort(due, function(a, b) return a.seq < b.seq end)
     IX.replaying = true
     for _, e in ipairs(due) do
         local ok, err = pcall(e.fn)
@@ -2059,6 +2063,14 @@ function M.handle(msg)
         if not rem and not findById(id) then
             noteEarly(id, "rest", true)
             if M.parkIfUnsure("rest", id, function() M.handle(msg) end) then return true end
+        end
+        -- Its poses missed it (not indexed yet) and were only noted: found
+        -- now, the last one is applied first, or settle had no remote entry
+        -- and the copy stayed where it was before it was carried.
+        local e = early[id]
+        if not rem and e and e.pose and now() - e.t <= EARLY_SECONDS and findById(id) then
+            early[id], missing[id] = nil, nil
+            M.handle(e.pose)
         end
         watching[id] = nil
         M.settle(id)

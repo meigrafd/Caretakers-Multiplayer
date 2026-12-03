@@ -197,7 +197,10 @@ local function sendAll()
             end)
         end
     end
-    if now() - lastList >= LIST_SECONDS then
+    -- Not before the first scan in this world: the stream lane runs before
+    -- the world rotation's npc.tick, and an empty list made a settled guest
+    -- hide every one of its own NPCs for good.
+    if lastScan > -100 and now() - lastList >= LIST_SECONDS then
         lastList = now()
         local keys = {}
         for key in pairs(npcs) do keys[#keys + 1] = key end

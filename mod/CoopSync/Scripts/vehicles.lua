@@ -328,7 +328,11 @@ function M.sendOwned()
             local a = actorOf(key)
             if a then
                 local s = sent[key]
-                if key == driving or not s or s.still < REST_SECONDS then pcall(send, key, a) end
+                -- A driver change goes out too: a player who parked (at
+                -- rest) and got out sent no line at all, and the copies
+                -- stayed taken until SEAT_TIMEOUT.
+                if key == driving or not s or s.still < REST_SECONDS
+                    or s.drv ~= (key == driving and "1" or "0") then pcall(send, key, a) end
             end
         end
     end

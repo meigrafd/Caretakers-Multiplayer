@@ -1312,13 +1312,18 @@ end
 -- a player, read the first time within the tick's budget. nil: not yet.
 function NP.REG.info(e, types)
     local R = NP.REG
-    if not e.key then
+    -- The wire key changes when ids do (the host's id map on a guest, an
+    -- alias, markOwn: props.version), so it is read again then; kept for
+    -- good, a guest's machine kept the key it had before the id map and the
+    -- host never found it. Without budget left the old key serves a tick more.
+    local ver = props.version or 0
+    if not e.key or (e.ver ~= ver and R.lazyLeft > 0) then
         if R.lazyLeft <= 0 then return nil end
         R.lazyLeft = R.lazyLeft - 1
         local a = StaticFindObject(e.owner)
         if not (a and a:IsValid()) then return nil end
-        e.key = keyOf(a)
-        e.cls = a:GetClass():GetFName():ToString()
+        e.key, e.ver = keyOf(a), ver
+        e.cls = e.cls or a:GetClass():GetFName():ToString()
     end
     if types and not e.types then
         if R.lazyLeft <= 0 then return nil end

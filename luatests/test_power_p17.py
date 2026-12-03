@@ -332,3 +332,30 @@ def test_machine_states_are_read_around_the_own_player(game):
     assert "Pump_UAID_Pump" in lst[1]["key"]
     ms = _sent(g, "mstate")
     assert len(ms) == 1 and ms[0][1].endswith("|2")
+
+
+def test_module_key_is_read_again_when_the_ids_change(game):
+    # The registry kept a module's first key for good: a guest's machine read
+    # before the host's id map kept its bare local id, and the host never
+    # found it.
+    g = _setup(game)
+    game.run('''
+        ids = { version = 0, map = {} }
+        function ids.wire(s) return ids.map[s] or s end
+        power.init(fakeNet, function() end, function() return { Pawn = nil } end, function() return clock end, ids,
+            function() end, false, nil)
+        local a = obj("/Game/L.L:PersistentLevel.Crafter_3")
+        function a:GetComponentByClass() return { IsValid = function() return true end, PersistentUniqueId = 42 } end
+        function a:GetClass() return { GetFName = function() return { ToString = function() return "BP_Crafter_C" end } end } end
+        e = { owner = a.path, path = a.path .. ".VoyageModule" }
+        power.NP.REG.lazyLeft = 10
+    ''')
+    assert game.eval('power.NP.REG.info(e).key') == "i42"
+    game.run('ids.map["42"] = "h42" ids.version = 1')
+    game.run('power.NP.REG.lazyLeft = 0')
+    assert game.eval('power.NP.REG.info(e).key') == "i42"       # no budget: the old key a tick more
+    game.run('power.NP.REG.lazyLeft = 10')
+    assert game.eval('power.NP.REG.info(e).key') == "ih42"
+    assert game.eval('power.NP.REG.lazyLeft') == 9
+    assert game.eval('power.NP.REG.info(e).key') == "ih42"
+    assert game.eval('power.NP.REG.lazyLeft') == 9               # read once per change

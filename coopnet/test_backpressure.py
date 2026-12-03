@@ -374,6 +374,57 @@ def test_reliable_end_replaces_the_held_unreliable_line_of_the_same_thing():
     assert _lines(link.sent) == [b"*Rveh|2|V|b|0"]
 
 
+def test_older_unreliable_line_never_replaces_a_newer_held_reliable_one():
+    # A flush holds its reliable lines first when one of them was queued
+    # first: the older stream pose came after the sendSure final pose and
+    # replaced it, and the receiver dropped it as older than the rest.
+    g, link = _guest()
+    link.queued = 100 * 1024
+    for line in (b"door|9|x", b"prop|10|crate|1|2|3", b"@*R|prop|11|crate|4|5|6", b"rest|12|crate"):
+        g.from_lua(line)
+    g.flush()
+    link.queued = 0
+    g.flush()
+    assert _lines(link.sent) == [b"*0door|9|x", b"*Rprop|11|crate|4|5|6", b"*0rest|12|crate"]
+
+
+def test_unheld_line_waits_behind_an_older_held_one_of_its_kind():
+    # A reliable charge batch (a drop to 0) still draining: the next round's
+    # unreliable charge line went out ahead of it and the stale 0 came last.
+    g, link = _guest()
+    link.queued = 100 * 1024
+    g.from_lua(b"@*R|charge|1|k=0:0")
+    g.flush()
+    link.queued = 0
+    link.refuse = True                  # open, but the held batch not yet out
+    g.congested.clear()
+    g.from_lua(b"charge|2|k=0:5.0")
+    g.from_lua(b"pos|3|0.1|1|2|3|4")
+    g.flush()
+    assert _lines(link.sent, False) == [b"*0pos|3|0.1|1|2|3|4"]
+    link.refuse = False
+    g.flush()
+    assert _lines(link.sent) == [b"*Rcharge|1|k=0:0", b"*0charge|2|k=0:5.0"]
+    assert not g.held and not g.held_unheld
+    g.from_lua(b"charge|4|k=0:6.0")
+    g.flush()
+    assert _lines(link.sent, False)[-1:] == [b"*0charge|4|k=0:6.0"]
+
+
+def test_npc_class_line_is_not_replaced_by_class_less_ones():
+    # npc.lua sends the class on one line every 2 s; a receiver makes no copy
+    # without it.
+    g, link = _guest()
+    link.queued = 100 * 1024
+    g.from_lua(b"npc|1|K|/Game/Shark.Shark_C|1|2|3")
+    g.from_lua(b"npc|2|K||4|5|6")
+    g.from_lua(b"npc|3|K||7|8|9")
+    g.flush()
+    link.queued = 0
+    g.flush()
+    assert _lines(link.sent) == [b"*0npc|1|K|/Game/Shark.Shark_C|1|2|3", b"*0npc|3|K||7|8|9"]
+
+
 def test_long_queue_time_closes_the_gate():
     g, link = _guest()
     link.qt = 0.4

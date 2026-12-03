@@ -165,3 +165,54 @@ def test_rest_for_an_unindexed_crate_waits_for_the_pass(game):
         for i = 1, 3 do step() end
     ''')
     assert game.eval('settled') == 1                       # run once the pass found it
+
+
+def test_parked_events_of_one_tick_replay_in_the_order_they_came(game):
+    # Parked in one pump they share untilT (os.clock): sorted on it alone, a
+    # fabq then fabx for an unindexed fabricator ran newest first.
+    g = _setup(game)
+    game.run('''
+        step()
+        order = {}
+        for i = 1, 5 do
+            props.findById("-6")
+            props.parkIfUnsure(nil, "-6", function() order[#order + 1] = i end)
+        end
+        props.findById("-7")
+        props.parkIfUnsure(nil, "-7", function() order[#order + 1] = 6 end)
+        addThing(-6) addThing(-7)
+        props.noteBegin() clock = clock + 2
+        for i = 1, 3 do step() end
+    ''')
+    assert [g.order[i] for i in range(1, 7)] == [1, 2, 3, 4, 5, 6]
+
+
+def test_rest_after_poses_that_missed_places_the_last_pose_first(game):
+    # The carried poses of a crate not indexed yet only noted; the parked rest
+    # then settled with no remote entry and the copy stayed where it was.
+    g = _setup(game)
+    game.run('''
+        step()
+        moved = {}
+        package.loaded.boat.moveActor = function(a, loc, rot) moved[#moved + 1] = loc.X end
+        pc, owner = addThing(-8)
+        local root = { IsValid = function() return true end, GetAttachParent = function() return nil end,
+            SetSimulatePhysics = function() end, K2_GetComponentLocation = function() return { X = 0, Y = 0, Z = 0 } end }
+        function root:GetOwner() return owner end
+        owner.RootComponent = root
+        function owner:SetActorEnableCollision() end
+        comps[#comps] = nil                       -- streamed in after the pass
+        settled = 0
+        props.settle = function(id) settled = settled + 1 end
+        props.handle({ "prop", "1", "-8", "5", "0", "0", "0", "0", "0", "", "1.0", "1", from = 2 })
+        props.handle({ "prop", "2", "-8", "7", "0", "0", "0", "0", "0", "", "1.1", "1", from = 2 })
+        props.handle({ "rest", "3", "-8", from = 2 })
+        comps[#comps + 1] = pc
+    ''')
+    assert game.eval('settled') == 0 and game.eval('#moved') == 0
+    game.run('''
+        props.noteBegin() clock = clock + 2
+        for i = 1, 3 do step() end
+    ''')
+    assert game.eval('settled') == 1
+    assert game.eval('moved[#moved]') == 7
