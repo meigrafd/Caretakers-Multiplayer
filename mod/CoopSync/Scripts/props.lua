@@ -99,7 +99,13 @@ local function rawIdOf(pc) return pc.PersistentUniqueId end
 local function idOf(pc)
     local id = pc.PersistentUniqueId
     if not id or id == 0 then return nil end
-    local okP, path = pcall(function() return pc:GetOwner():GetFullName():match("%S+%s+(%S+)") end)
+    -- A component can have no owner (yet): that is no error, it goes by its id.
+    local okP, path = pcall(function()
+        local owner = pc:GetOwner()
+        if not (owner and owner:IsValid()) then return nil end
+        local full = owner:GetFullName()
+        return full and full:match("%S+%s+(%S+)")
+    end)
     if okP and path and path:find("_UAID_", 1, true) then return path end
     return tostring(id)
 end

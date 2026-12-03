@@ -4,3 +4,6 @@ dist/
 notes.md
 installer/ue4ss/
 mod/CoopSync/coopnet/
+
+# Written by package.py (version shown in the menu)
+mod/CoopSync/Scripts/release.lua

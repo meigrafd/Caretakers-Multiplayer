@@ -533,6 +533,9 @@ local LOOK = {
     "LeftMouseActivation", "PrimaryActionActivation",
 }
 
+-- ETextTransformPolicy::None (ToLower 1, ToUpper 2).
+local TRANSFORM_NONE = 0
+
 local function copyLook(from, to)
     for _, k in ipairs(LOOK) do
         local ok, err = pcall(function() to[k] = from[k] end)
@@ -607,6 +610,17 @@ local function render(menu, list)
         local btn = wbl:Create(menu, cls, localPC())
         if btn and btn:IsValid() then
             copyLook(menu.NewBtn, btn)
+            -- The title menu writes its buttons in capitals, the pause menu
+            -- does not; the mod's own pages follow the pause menu, so they
+            -- read the same in and out of the world (and long rows stay
+            -- narrower). The entry on the main page keeps the look of the
+            -- game's buttons around it.
+            if page ~= "main" then
+                pcall(function()
+                    btn.bOverrideMainFontTransformPolicy = true
+                    btn.MainFontTextTransformPolicy = TRANSFORM_NONE
+                end)
+            end
             applySlot(root:AddChild(btn), look)
             btn:SetText(FText(x.text), 0)
             btn:SetVisibility(VISIBLE)
