@@ -5,6 +5,7 @@ the peer as they are; `sendfile|<path>|<name>` sends a whole file, which the
 other side writes into the save folder and announces with `savefile|<path>`.
 """
 import argparse
+import collections
 import errno
 import os
 import socket
@@ -20,12 +21,32 @@ import transfer
 import update
 
 DEFAULT_SAVEDIR = os.path.join(os.environ.get("LOCALAPPDATA", ""), "Voyage", "Saved", "SaveGames", "Coop")
-RESEND_AFTER = 1.0
+# Both links deliver reliably, so a chunk is only sent again when its ack is
+# very late (a Steam session that broke and started over loses what it held;
+# that case is also caught by the state check in pump_files). At 1 s every
+# chunk refused by a full buffer came back in bursts.
+RESEND_AFTER = 10.0
 GUARD_EVERY = 2.0
-CHUNKS_PER_LOOP = 200
-IN_FLIGHT = 128         # file chunks on their way to one player at a time
+CHUNKS_PER_LOOP = 200   # upper bound per loop, whatever the gates allow
+# Per player: no new chunk while the link has more than FILE_QUEUED bytes not
+# yet sent, FILE_QUEUE_TIME s of queue, or IN_FLIGHT_BYTES unacknowledged.
+# The loop comes round every 2.5 ms, so a small queue keeps the link busy.
+# FILE_QUEUED stays well under the level where the session's gate opens again
+# (HOLD_SOFT / 2, plus a chunk and Steam's uncounted bytes), and the pump
+# stops for a player while the session holds lines for it: game lines first.
+FILE_QUEUED = 16 * 1024
+FILE_QUEUE_TIME = 0.05
+IN_FLIGHT_BYTES = 160_000
+# All transfers together, when two or more guests share the host's uplink
+# with the game (--filerate, KB/s); a single guest gets what its link takes.
+FILE_RATE = 150 * 1024
+FILE_BURST = 32 * 1024
 ROTATE_BYTES = 32 << 20
 ACCEPTED_FILE = (saves.CLIENT + ".sav").encode()
+# Steam session states that lost what the session held: ClosedByPeer and
+# ProblemDetectedLocally. None (0) and Connecting/FindingRoute (1, 2) lose
+# nothing; resending on them only doubled what was in flight.
+LOST_STATES = (4, 5)
 DISK_FULL = (112, 39)   # Windows: ERROR_DISK_FULL, ERROR_HANDLE_DISK_FULL
 
 
@@ -127,24 +148,55 @@ class UdpLink(rudp.DatagramLink):
 
 
 class Outgoing:
-    """One file being sent to one player; chunks are resent until acked."""
+    """One file being sent to one player; chunks are resent until acked.
 
-    def __init__(self, lines, name, addr, slot):
-        self.lines = list(lines)
+    Kept in O(1) per step: first sends go by a counter, resends wait in a
+    deque in the order they were sent, acks are a byte per chunk. Walking
+    every chunk each loop cost over a millisecond with several joiners."""
+
+    def __init__(self, src, name, addr, slot, now=None):
+        self.src = src                          # transfer.Chunks, shared by all targets
         self.name, self.addr, self.slot = name, addr, slot
-        self.tid, _, self.n = transfer.parse(self.lines[0])
-        self.sent_at = {}
+        self.tid, self.n = src.tid, src.n
+        self.next = 0                           # first chunk never sent
+        self.resend = collections.deque()       # (sent_at, i), oldest first
+        self.acked = bytearray(self.n)
+        self.left = self.n
+        self.started = time.monotonic() if now is None else now
+        self.refused = self.resent = self.requeued = 0
+        self.told_refused = False
+        self.link_down = False
 
-    def due(self, now):
-        for i, line in enumerate(self.lines):
-            if line is not None and now - self.sent_at.get(i, -RESEND_AFTER) >= RESEND_AFTER:
-                yield i, line
+    def peek(self, now):
+        """The chunk to send next, or None: a resend when its ack is late,
+        else the next new one."""
+        q = self.resend
+        while q and self.acked[q[0][1]]:
+            q.popleft()
+        if q and now - q[0][0] >= RESEND_AFTER:
+            return q[0][1]
+        return self.next if self.next < self.n else None
+
+    def sent(self, i, now):
+        if i == self.next:
+            self.next += 1
+        else:
+            self.resend.popleft()
+            self.resent += 1
+        self.resend.append((now, i))
+
+    def requeue(self):
+        """Every chunk in flight is due again at once (the link lost them)."""
+        self.resend = collections.deque((-RESEND_AFTER, i) for _, i in self.resend if not self.acked[i])
+        self.requeued += 1
 
     def ack(self, i):
-        self.lines[i] = None
+        if 0 <= i < self.n and not self.acked[i]:
+            self.acked[i] = 1
+            self.left -= 1
 
     def done(self):
-        return all(line is None for line in self.lines)
+        return self.left == 0
 
 
 class Bridge:
@@ -171,6 +223,10 @@ class Bridge:
         self.guarding = False
         self.last_guard = 0.0
         self.outgoing = []
+        self.file_rate = FILE_RATE
+        self.file_tokens = float(FILE_BURST)
+        self.file_tokens_at = time.monotonic()
+        self.file_rr = 0
         self.file_lua = []
         self.reported = {}
         self.sent = self.received = 0
@@ -457,9 +513,10 @@ class Bridge:
         except OSError as e:
             self.to_lua([f"fileerror|0|{str(e).replace('|', '/')}|{dest.decode()}".encode("utf-8")])
             return
+        now = time.monotonic()
         for addr, slot in targets:
             self.outgoing = [o for o in self.outgoing if o.addr != addr]
-            self.outgoing.append(Outgoing(lines, name, addr, slot))
+            self.outgoing.append(Outgoing(lines, name, addr, slot, now))
         print(f"coopnet: skickar {path} som {name} till {[s for _, s in targets]}", flush=True)
 
     def file_packet(self, addr, pkt):
@@ -499,30 +556,105 @@ class Bridge:
             except ValueError:
                 return
             for o in self.outgoing:
-                if o.tid == tid and o.addr == addr and 0 <= i < len(o.lines):
+                if o.tid == tid and o.addr == addr:
                     o.ack(i)
 
+    def link_lost(self, addr):
+        """The link's session with addr broke (Steam SessionFailed): what it
+        held for that player is gone, so the file's chunks in flight are
+        sent again once the link is back (pump_files, once, whether the state
+        or this callback saw it first), and the game hears linklost."""
+        for o in self.outgoing:
+            if o.addr == addr:
+                o.link_down = True
+        self.session.link_lost(addr)
+
+    def _file_waits(self, addr):
+        """No chunk to addr while the session has reliable lines for it that
+        are not sent yet: they were sent before the file (worldname, welcome)
+        and must arrive first, and while the gate is shut the game's lines
+        go before the file's."""
+        s = self.session
+        return addr in s.congested or bool(s.held.get(addr)) or bool(s.outbox.get((addr, True)))
+
     def pump_files(self, now, lua_lines):
-        budget = CHUNKS_PER_LOOP
         for o in list(self.outgoing):
             if o.done():
                 self.outgoing.remove(o)
                 lua_lines.append(f"filesent|0|{o.name}|{o.slot}".encode("utf-8"))
+                took = max(0.001, now - o.started)
+                print(f"coopnet: {o.name} till spelare {o.slot} klar på {took:.1f} s ({o.src.size / took / 1024:.0f} KB/s), "
+                      f"vägrade {o.refused}, omsända {o.resent}, omköade {o.requeued}, gäster {len(self.session.peers)}", flush=True)
                 continue
             if self.session.slot_of(o.addr) != o.slot:
                 self.outgoing.remove(o)
                 lua_lines.append(f"fileerror|0|player left|{o.slot}".encode("utf-8"))
+        if not self.outgoing:
+            return
+        # One shared budget when several guests are in: the host's uplink
+        # also carries every player's game traffic.
+        limited = len(self.session.peers) >= 2 and self.file_rate > 0
+        if limited:
+            self.file_tokens = min(FILE_BURST, self.file_tokens + max(0.0, now - self.file_tokens_at) * self.file_rate)
+        self.file_tokens_at = now
+        # Round robin: the player first in line changes every loop.
+        n = len(self.outgoing)
+        self.file_rr = (self.file_rr + 1) % n
+        order = self.outgoing[self.file_rr:] + self.outgoing[:self.file_rr]
+        budget = CHUNKS_PER_LOOP
+        status = getattr(self.game, "link_status", None)
+        active = []
+        for o in order:
+            st = status(o.addr) if status else None
+            if st is not None:
+                if st.state in LOST_STATES:
+                    o.link_down = True
+                elif o.link_down and st.connected:
+                    # The session broke and can send again (a new one, or
+                    # none yet and the next send starts it): whatever the old
+                    # one still held is lost.
+                    o.link_down = False
+                    o.requeue()
+            if self._file_waits(o.addr):
                 continue
-            # No more in flight than the link has room for: the rest would
-            # only queue up behind the game's own lines.
-            room = IN_FLIGHT - self.game.pending(o.addr)
-            for i, line in o.due(now):
-                if budget <= 0 or room <= 0:
-                    break
-                self.session.send_control(o.addr, line)
-                o.sent_at[i] = now
+            if st is not None:
+                if not st.connected or st.queue_time >= FILE_QUEUE_TIME:
+                    continue
+                room = min(FILE_QUEUED - st.queued, IN_FLIGHT_BYTES - st.pending)
+            else:
+                room = IN_FLIGHT_BYTES
+            if room > 0:
+                active.append([o, room])
+        while active and budget > 0:
+            for entry in list(active):
+                o, room = entry
+                i = o.peek(now)
+                if i is None:
+                    active.remove(entry)
+                    continue
+                line = b"!" + o.src.line(i)
+                if limited and self.file_tokens < len(line):
+                    return
+                # Straight to the link, not through the session's outbox: the
+                # link's answer has to reach this chunk. A chunk line is a
+                # frame of its own anyway (longer than session.MAX_FRAME).
+                res = self.game.send_to(o.addr, line, True)
+                if res is not None and res != rudp.OK:
+                    o.refused += 1
+                    if not o.told_refused:
+                        o.told_refused = True
+                        print(f"coopnet: fildel till spelare {o.slot} vägrades (resultat {res}), väntar", flush=True)
+                    active.remove(entry)
+                    continue
+                o.sent(i, now)
                 budget -= 1
-                room -= 1
+                if limited:
+                    self.file_tokens -= len(line)
+                entry[1] = room = room - len(line)
+                if room <= 0:
+                    active.remove(entry)
+                if budget <= 0:
+                    return
 
     def step(self):
         for line in self.read_lua():
@@ -544,6 +676,10 @@ class Bridge:
             for to_id, reply in packets:
                 self.link.send_q(to_id, reply)
             lua_lines.extend(line.encode("utf-8") for line in lines)
+        # The game's lines of this step go to the link before any file chunk:
+        # lobby.lua sends worldname just before sendfile, and the guest must
+        # have it first. The pump also waits while lines are held (_file_waits).
+        self.session.flush()
         self.pump_files(time.monotonic(), lua_lines)
         self.check_guard(time.monotonic(), lua_lines)
         down = self.mouse_down()
@@ -552,10 +688,14 @@ class Bridge:
             lua_lines.append(b"mouse|0|1" if down else b"mouse|0|0")
         if hasattr(self.link, "take_events"):
             lua_lines.extend(self.link.take_events())
+        if hasattr(self.link, "take_lost"):
+            for addr in self.link.take_lost():
+                self.link_lost(addr)
         if self.updater:
             lua_lines.extend(self.updater.take_events())
         lua_lines.extend(self.reporter.take_events())
-        self.session.flush()
+        if self.session.outbox:
+            self.session.flush()
         if self.lan:
             self.lan.players = (max(1, self.session.player_count()), self.session.max_players)
             self.lan.tick()
@@ -575,6 +715,9 @@ def main():
     ap.add_argument("--dll", help="steam_api64.dll (Steam)")
     ap.add_argument("--gamepid", type=int, help="exit when this process ends")
     ap.add_argument("--watchgame", action="store_true", help="exit when no game process is left")
+    env_rate = os.environ.get("COOPNET_FILERATE", "")
+    ap.add_argument("--filerate", type=int, default=int(env_rate) if env_rate.isdigit() else FILE_RATE // 1024,
+                    help="KB/s for save transfers when 2+ guests are in (0 = no limit; also COOPNET_FILERATE)")
     args = ap.parse_args()
     args.dir, args.savedir = os.path.abspath(args.dir), os.path.abspath(args.savedir)
     if args.dll:
@@ -617,6 +760,7 @@ def main():
         lan_link = None
         print(f"coopnet: LAN saknas: {e}", flush=True)
     bridge = Bridge(args.dir, link, args.savedir, lan=lan_link)
+    bridge.file_rate = max(0, args.filerate) * 1024
     bridge.to_lua(link.hello_lines())
     try:
         if report.recover_unsaved(bridge.reporter.paths):
@@ -660,6 +804,16 @@ def main():
             s = bridge.session
             print(f"coopnet: skickat {bridge.sent}, mottaget {bridge.received}, vidare {s.relayed}, "
                   f"roll {s.role or '-'}, spelare {s.player_count() or '-'}", flush=True)
+            if s.stats:
+                print(f"coopnet: köer {dict(s.stats)}, hålls {sum(len(h) for h in s.held.values())}", flush=True)
+            # The numbers the gates go by, so the first real sessions show
+            # how full Steam's buffers get and whether it ever refuses.
+            if hasattr(bridge.game, "diag"):
+                for a in s.addresses():
+                    try:
+                        print(f"coopnet: länk {s.slot_of(a)}: {bridge.game.diag(a)}", flush=True)
+                    except (OSError, ValueError) as e:
+                        print(f"coopnet: länk {s.slot_of(a)}: {e!r}", flush=True)
             last_report = now
         # Each loop is a file seek and a socket poll; 2 ms keeps the wait
         # between the game and the link short without busy-looping.

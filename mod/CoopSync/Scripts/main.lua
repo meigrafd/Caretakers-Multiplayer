@@ -804,6 +804,7 @@ lobby.onPlayerLeft = function(id)
     peers.remove(id)
 end
 lobby.onDropped = function() hostlost.hostBye() end
+lobby.onLinkLost = function() hostlost.linkLost() end
 friends.init(net, log, lobby, ioName)
 hostlost.init(log, localPC, lobby)
 menu.init(lobby, log, localPC, friends)

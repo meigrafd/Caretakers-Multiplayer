@@ -21,15 +21,51 @@ coopnet's own:
 
 Several lines for the same player are sent as one frame, separated by
 newlines, which cuts the datagram count many times over when the host relays
-seven players' positions.
+seven players' positions. A reliable frame of ZIP_FROM bytes or more goes as
+`\x01` + zlib of it when that is shorter (a newline-separated frame never
+starts with that byte).
+
+When the link to a player backs up (Steam's send buffer, rudp's queue), its
+reliable lines wait in a hold queue here instead: one-off events in order and
+never dropped, state lines replaced by the newer line for the same thing, and
+bulk state that comes again anyway dropped. See HOLD_* below.
 """
+import collections
 import time
+import zlib
+
+import rudp
 
 MAX_PLAYERS = 8
 HOST_SLOT = 1
 # Sent without resending: the next one replaces it anyway.
 UNRELIABLE = (b"pos|",)
 MAX_FRAME = 1100
+# Longest line taken at all: under Steam's 512 KB message limit and rudp's
+# FRAME_MAX. A longer one is dropped where it enters (_queue) with a log line.
+LINE_MAX = 256 * 1024
+ZIP_FROM = 400
+ZIP = b"\x01"
+# The handshake must stay readable by an older coopnet, or it waits in
+# silence instead of showing the version warning: never compressed.
+NO_ZIP = (b"hello|", b"welcome|")
+
+# Backpressure per player. Congested above HOLD_SOFT bytes not yet sent or
+# HOLD_QUEUE_TIME s of queue, open again below half of both.
+HOLD_SOFT = 48 * 1024
+HOLD_QUEUE_TIME = 0.25
+# The oldest held line this long without being sent: the game hears linklost.
+HOLD_LOST_AFTER = 5.0
+# Kinds held latest-wins while congested. Keyed by the first field (the
+# object): npc.lua npc, boat.lua boat/bctl, vehicles.lua veh, props.lua prop,
+# weather.lua wvol. Keyed by sender: anim.lua anim, drone.lua dron, zap.lua
+# zap, power.lua cflow, weather.lua wtime, peerpower.lua pwrlvl (pos goes
+# unreliable and is never held). Dropped while congested, sent again in full
+# on the next round anyway: power.lua charge, swarms.lua swp. Every other
+# kind, and every coopnet line, is an event: kept, in order.
+HOLD_KEYED = frozenset((b"npc", b"boat", b"bctl", b"veh", b"prop", b"wvol"))
+HOLD_PER_SENDER = frozenset((b"anim", b"dron", b"zap", b"cflow", b"wtime", b"pwrlvl"))
+HOLD_DROP = frozenset((b"charge", b"swp"))
 KEEPALIVE = 1.0
 # A guest that has gone quiet keeps its slot (as the one guest did before):
 # when its lines come back, the game simply goes on. The slot goes to a
@@ -66,6 +102,12 @@ class Session:
         self.version = ""
         self.on_file = None         # callback(addr, line): a !file / !fileack line
         self.relayed = 0
+        self.held = {}              # addr -> OrderedDict(key -> (when held, line)), reliable lines waiting
+        self.congested = set()      # addrs whose gate is closed
+        self.lost_told = set()      # addrs whose linklost the game has heard
+        self.held_seq = 0
+        self.stats = collections.Counter()
+        self._zipped = {}           # frame -> compressed, within one flush
 
     # --- roles ----------------------------------------------------------
 
@@ -92,9 +134,10 @@ class Session:
             self._queue(self.host_addr, b"!bye", True)
         # What Lua sent just before leaving (hostbye) goes out first; the link
         # keeps resending it on its own ticks until it is acknowledged.
-        self.flush()
+        self.flush(force=True)
         self.role, self.peers, self.host_addr, self.slot = None, {}, None, None
         self.outbox, self.who_at = {}, {}
+        self.held, self.congested, self.lost_told = {}, set(), set()
 
     def is_member(self, addr):
         """An address of this session (its channel is never evicted for a stranger)."""
@@ -148,6 +191,13 @@ class Session:
     # --- sending --------------------------------------------------------
 
     def _queue(self, addr, line, reliable):
+        if len(line) > LINE_MAX:
+            # Covers the mod's lines, relayed ones and coopnet's own: one
+            # line this size would block the link to that player for seconds.
+            kind = line[:line.find(b"|")] if b"|" in line else line[:16]
+            print(f"coopnet: rad {kind[:40]!r} på {len(line)} byte är för lång, kastas", flush=True)
+            self.stats["toolong"] += 1
+            return
         self.outbox.setdefault((addr, reliable), []).append(line)
 
     def from_lua(self, line):
@@ -175,27 +225,179 @@ class Session:
     def send_control(self, addr, line, reliable=True):
         self._queue(addr, b"!" + line, reliable)
 
-    def flush(self):
+    @staticmethod
+    def _frames(lines):
+        """The lines packed into frames of at most MAX_FRAME (a longer line
+        is a frame of its own): [(first index, end index)]."""
+        out, start, size = [], 0, 0
+        for i, line in enumerate(lines):
+            if i > start and size + len(line) + 1 > MAX_FRAME:
+                out.append((start, i))
+                start, size = i, 0
+            size += len(line) + 1
+        if start < len(lines):
+            out.append((start, len(lines)))
+        return out
+
+    def _send(self, addr, lines, reliable):
+        """Sends the lines as frames. Returns how many were taken: fewer than
+        all when the link refused a frame (LIMIT), from that frame on."""
+        for a, b in self._frames(lines):
+            frame = lines[a] if b - a == 1 else b"\n".join(lines[a:b])
+            if reliable and len(frame) >= ZIP_FROM and not any(n in frame for n in NO_ZIP):
+                # The host sends the same broadcast or relayed frame to up to
+                # seven guests: compressed once per flush, not once per guest.
+                z = self._zipped.get(frame)
+                if z is None:
+                    z = zlib.compress(frame, 6)
+                    z = self._zipped[frame] = ZIP + z if len(z) + 1 < len(frame) else frame
+                frame = z
+            if self.link.send_to(addr, frame, reliable) == rudp.LIMIT and reliable:
+                return a
+        return len(lines)
+
+    def _status(self, addr):
+        fn = getattr(self.link, "link_status", None)
+        return fn(addr) if fn else None
+
+    def _gate(self, addr, now):
+        """True while the link to addr is backed up (with hysteresis)."""
+        st = self._status(addr)
+        if st is None:
+            return False
+        if addr in self.congested:
+            if st.queued < HOLD_SOFT // 2 and st.queue_time < HOLD_QUEUE_TIME / 2:
+                self.congested.discard(addr)
+                print(f"coopnet: länken till {self.link.addr_id(addr)} är fri igen ({len(self.held.get(addr) or ())} rader väntar)", flush=True)
+        elif st.queued > HOLD_SOFT or st.queue_time > HOLD_QUEUE_TIME:
+            self.congested.add(addr)
+            self.stats["congested"] += 1
+            print(f"coopnet: länken till {self.link.addr_id(addr)} är full ({st.queued} B, {st.queue_time * 1000:.0f} ms), rader hålls", flush=True)
+        return addr in self.congested
+
+    def _hold(self, addr, lines, now):
+        """Into the hold queue: events in order, state latest-wins, bulk
+        state dropped while congested. Never reorders two lines that both stay."""
+        held = self.held.get(addr)
+        if held is None:
+            held = self.held[addr] = collections.OrderedDict()
+        congested = addr in self.congested
+        for line in lines:
+            key = None
+            if line[:1] != b"!":
+                parts = line[2:].split(b"|", 3)
+                kind = parts[0]
+                if kind in HOLD_DROP:
+                    if congested:
+                        self.stats["dropped"] += 1
+                        continue
+                elif kind in HOLD_KEYED:
+                    if len(parts) >= 3:
+                        key = (line[1:2], kind, parts[2])
+                elif kind in HOLD_PER_SENDER:
+                    key = (line[1:2], kind)
+            if key is None:
+                self.held_seq += 1
+                key = self.held_seq
+            elif held.pop(key, None) is not None:
+                self.stats["replaced"] += 1
+            # A replaced state line counts as new: the age that tells the
+            # game (HOLD_LOST_AFTER) is the oldest line's, the first one.
+            held[key] = (now, line)
+
+    def _drain(self, addr, now, room):
+        """Held lines out, oldest first, up to about room bytes. A refused
+        frame and everything after it go back to the front."""
+        held = self.held.get(addr)
+        if not held:
+            self._unhold(addr)
+            return
+        items, lines, size = [], [], 0
+        while held and size < room:
+            key, (t, line) = held.popitem(last=False)
+            items.append((key, t))
+            lines.append(line)
+            size += len(line) + 1
+        taken = self._send(addr, lines, True)
+        if taken < len(lines):
+            for (key, t), line in zip(reversed(items[taken:]), reversed(lines[taken:])):
+                held[key] = (t, line)
+                held.move_to_end(key, last=False)
+            self.congested.add(addr)
+        if not held:
+            self._unhold(addr)
+
+    def _unhold(self, addr):
+        self.held.pop(addr, None)
+        self.lost_told.discard(addr)
+
+    def flush(self, force=False):
         if not self.link:
             self.outbox = {}
             return
         now = time.monotonic()
         for (addr, reliable), lines in self.outbox.items():
-            frame, size = [], 0
-            for line in lines:
-                if frame and size + len(line) + 1 > MAX_FRAME:
-                    self.link.send_to(addr, b"\n".join(frame), reliable)
-                    frame, size = [], 0
-                frame.append(line)
-                size += len(line) + 1
-            if frame:
-                self.link.send_to(addr, b"\n".join(frame), reliable)
+            if not reliable:
+                # Positions to a backed-up player only add to its queue, and
+                # the next one replaces them anyway; coopnet's own (!ka) go.
+                if addr in self.congested and not force:
+                    lines = [l for l in lines if l[:1] == b"!"]
+                if lines:
+                    self._send(addr, lines, False)
+            elif force:
+                if addr in self.held:
+                    self._hold(addr, lines, now)
+                    self._drain(addr, now, LINE_MAX * 4)
+                else:
+                    self._send(addr, lines, True)
+            elif addr in self.held or self._gate(addr, now):
+                self._hold(addr, lines, now)
+            else:
+                taken = self._send(addr, lines, True)
+                if taken < len(lines):
+                    self.congested.add(addr)
+                    self.stats["refused"] += 1
+                    self._hold(addr, lines[taken:], now)
             p = self.peers.get(addr)
             if p:
                 p.sent = now
             elif addr == self.host_addr:
                 self.last_sent = now
         self.outbox = {}
+        self._zipped.clear()
+        for addr in list(self.held):
+            if force or not self._gate(addr, now):
+                st = self._status(addr)
+                self._drain(addr, now, LINE_MAX * 4 if force or st is None else max(MAX_FRAME, HOLD_SOFT - st.queued))
+            # By the oldest line still waiting, not by when the hold began: a
+            # backlog that keeps moving never empties but is not lost.
+            held = self.held.get(addr)
+            if held and addr not in self.lost_told and now - next(iter(held.values()))[0] > HOLD_LOST_AFTER:
+                self.lost_told.add(addr)
+                slot = self.slot_of(addr)
+                print(f"coopnet: {len(self.held[addr])} rader till spelare {slot} har väntat i {HOLD_LOST_AFTER:.0f} s", flush=True)
+                if slot is not None:
+                    self._event(f"steam|0|linklost|{slot}|congested")
+
+    def link_lost(self, addr):
+        """The link says its session with addr failed (Steam's
+        SessionFailed): the game hears it as linklost."""
+        slot = self.slot_of(addr)
+        if slot is not None:
+            self._event(f"steam|0|linklost|{slot}|session")
+
+    @staticmethod
+    def _unzip(frame):
+        """A compressed frame's text, or None for a broken or oversized one
+        (from another computer: never an exception)."""
+        try:
+            d = zlib.decompressobj()
+            out = d.decompress(frame[1:], LINE_MAX * 2)
+        except zlib.error:
+            return None
+        if d.unconsumed_tail or not d.eof:
+            return None
+        return out
 
     # --- receiving ------------------------------------------------------
 
@@ -263,6 +465,9 @@ class Session:
         self.peers.pop(peer.addr, None)
         for key in [k for k in self.outbox if k[0] == peer.addr]:
             del self.outbox[key]
+        self.held.pop(peer.addr, None)
+        self.congested.discard(peer.addr)
+        self.lost_told.discard(peer.addr)
         if hasattr(self.link, "forget") and why != "bye":
             self.link.forget(peer.addr)
         self._event(f"steam|0|peerleft|{peer.slot}|{why}")
@@ -270,6 +475,16 @@ class Session:
 
     def _host_frame(self, addr, frame, now, lua):
         peer = self.peers.get(addr)
+        if frame[:1] == ZIP:
+            if peer is None:
+                # Not unpacked for a stranger; a guest the host has dropped
+                # still learns that it is out (as for a plain frame below).
+                self._unknown(addr, now)
+                return
+            frame = self._unzip(frame)
+            if frame is None:
+                self.stats["badzip"] += 1
+                return
         for line in frame.split(b"\n"):
             if not line:
                 continue
@@ -326,6 +541,11 @@ class Session:
                 self._queue(peer.addr, b"!ka", False)
 
     def _guest_frame(self, addr, frame, lua):
+        if frame[:1] == ZIP:
+            frame = self._unzip(frame)
+            if frame is None:
+                self.stats["badzip"] += 1
+                return
         for line in frame.split(b"\n"):
             if not line:
                 continue

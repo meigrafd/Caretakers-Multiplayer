@@ -5,7 +5,9 @@
 local M = {}
 local T = require("text")
 
-M.VERSION = "0.5-mp8"
+-- 0.6: coopnet compresses large frames and splits long ones on the LAN; an
+-- older coopnet cannot read them, so the versions must not mix.
+M.VERSION = "0.6-mp8"
 -- Up to eight players: the host and seven guests (coopnet/session.py gives
 -- every game a slot, the host 1 and guests 2..8).
 M.MAX_PLAYERS = 8
@@ -1166,6 +1168,16 @@ function M.handle(msg)
                 log("spelare %d borta (%s)", id, tostring(msg[5]))
                 dropPlayer(id)
                 rosterDirty = true
+            end
+        elseif what == "linklost" then
+            -- coopnet: the link to player msg[4] broke (Steam's session) or
+            -- has been backed up for seconds (msg[5]). For a guest whose host
+            -- it is, the lost-host dialog need not wait for the silence, but
+            -- only when the session broke: "congested" is this guest's own
+            -- upload backing up while the host's lines may still come in.
+            log("länken till spelare %s bruten (%s)", tostring(msg[4]), tostring(msg[5]))
+            if role == "guest" and tonumber(msg[4]) == 1 and msg[5] == "session" and M.onLinkLost then
+                pcall(M.onLinkLost)
             end
         elseif what == "joinfull" then
             if joining then

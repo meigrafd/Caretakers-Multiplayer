@@ -5,12 +5,15 @@ import base64
 import ctypes
 import os
 import time
-from ctypes import c_bool, c_char_p, c_int, c_uint32, c_uint64, c_void_p
+from ctypes import c_bool, c_char_p, c_float, c_int, c_int64, c_size_t, c_uint32, c_uint64, c_void_p
+
+from rudp import LIMIT, OK, LinkStatus
 
 APP_ID = "1783560"
 CODE_PREFIX = "TLC-"
 
 CB_SESSION_REQUEST = 1251
+CB_SESSION_FAILED = 1252        # SteamNetworkingMessagesSessionFailed_t
 CB_PERSONA_CHANGE = 304
 CB_JOIN_REQUESTED = 337
 FRIEND_CHANNEL = 1
@@ -20,6 +23,13 @@ SEND_NO_NAGLE = 1
 SEND_RELIABLE = 8
 SEND_AUTO_RESTART = 32
 IDENTITY_STEAMID = 16
+STATE_NONE = 0
+STATE_CONNECTED = 3
+# How long a link_status answer is used again: the session asks for every
+# peer on every loop (2.5 ms), and the numbers change on Steam's own beat.
+STATUS_CACHE = 0.010
+CONFIG_SEND_BUFFER_SIZE = 9     # k_ESteamNetworkingConfig_SendBufferSize
+CONFIG_SCOPE_GLOBAL = 1
 PERSONA_OFFLINE = 0
 FRIEND_FLAG_IMMEDIATE = 4
 
@@ -53,6 +63,20 @@ class Identity(ctypes.Structure):
     @classmethod
     def of(cls, steam_id):
         return cls(IDENTITY_STEAMID, 8, steam_id)
+
+
+class RealTimeStatus(ctypes.Structure):
+    """SteamNetConnectionRealTimeStatus_t (steamnetworkingtypes.h, SDK 1.64)."""
+    _fields_ = [("state", c_int), ("ping", c_int), ("quality_local", c_float), ("quality_remote", c_float),
+                ("out_pps", c_float), ("out_bps", c_float), ("in_pps", c_float), ("in_bps", c_float),
+                ("send_rate", c_int), ("pending_unreliable", c_int), ("pending_reliable", c_int),
+                ("sent_unacked_reliable", c_int), ("queue_time", c_int64), ("_reserved", c_uint32 * 16)]
+
+
+# A wrong layout would read garbage as the gate's numbers: checked at import.
+assert ctypes.sizeof(RealTimeStatus) == 120
+assert RealTimeStatus.send_rate.offset == 32 and RealTimeStatus.pending_unreliable.offset == 36
+assert RealTimeStatus.pending_reliable.offset == 40 and RealTimeStatus.queue_time.offset == 48
 
 
 class CallbackMsg(ctypes.Structure):
@@ -98,9 +122,16 @@ class SteamLink:
         dll.SteamAPI_ISteamNetworkingUtils_InitRelayNetworkAccess(c_void_p(dll.SteamAPI_SteamNetworkingUtils_SteamAPI_v004()))
         self.me = dll.SteamAPI_ISteamUser_GetSteamID(self.user)
         self.my_id = str(self.me)
+        self.utils = c_void_p(dll.SteamAPI_SteamNetworkingUtils_SteamAPI_v004())
         self.events = []
         self.q = []
         self.names_wanted = set()
+        self.lost = []              # Steam ids whose session failed (CB_SESSION_FAILED)
+        self.status_cache = {}      # addr -> [read at, LinkStatus, bytes sent since]
+        self.has_status = hasattr(dll, "SteamAPI_ISteamNetworkingMessages_GetSessionConnectionInfo")
+        # The first real session shows whether the 512 KB send buffer (the
+        # documented default) holds for the game's DLL.
+        print(f"coopnet: Steam SendBufferSize {self.send_buffer_size()}", flush=True)
 
     def _prototypes(self):
         d = self.dll
@@ -125,6 +156,17 @@ class SteamLink:
         d.SteamAPI_ISteamFriends_InviteUserToGame.argtypes = [c_void_p, c_uint64, c_char_p]
         d.SteamAPI_ISteamFriends_InviteUserToGame.restype = c_bool
         d.SteamAPI_ISteamNetworkingMessages_SendMessageToUser.argtypes = [c_void_p, ctypes.POINTER(Identity), c_void_p, c_uint32, c_int, c_int]
+        d.SteamAPI_ISteamNetworkingMessages_SendMessageToUser.restype = c_int
+        # Both checked in the game's Steamworks v164 DLL; still optional here,
+        # so an older DLL only loses the backpressure, not the link.
+        if hasattr(d, "SteamAPI_ISteamNetworkingMessages_GetSessionConnectionInfo"):
+            f = d.SteamAPI_ISteamNetworkingMessages_GetSessionConnectionInfo
+            f.argtypes = [c_void_p, ctypes.POINTER(Identity), c_void_p, ctypes.POINTER(RealTimeStatus)]
+            f.restype = c_int
+        if hasattr(d, "SteamAPI_ISteamNetworkingUtils_GetConfigValue"):
+            f = d.SteamAPI_ISteamNetworkingUtils_GetConfigValue
+            f.argtypes = [c_void_p, c_int, c_int, ctypes.c_ssize_t, ctypes.POINTER(c_int), c_void_p, ctypes.POINTER(c_size_t)]
+            f.restype = c_int
         d.SteamAPI_ISteamNetworkingMessages_ReceiveMessagesOnChannel.argtypes = [c_void_p, c_int, ctypes.POINTER(ctypes.POINTER(NetMessage)), c_int]
         d.SteamAPI_ISteamNetworkingMessages_AcceptSessionWithUser.argtypes = [c_void_p, c_void_p]
         d.SteamAPI_ISteamNetworkingMessages_AcceptSessionWithUser.restype = c_bool
@@ -183,8 +225,8 @@ class SteamLink:
         try:
             ident = Identity.of(int(to_id))
         except ValueError:
-            return
-        self.dll.SteamAPI_ISteamNetworkingMessages_SendMessageToUser(
+            return None
+        return self.dll.SteamAPI_ISteamNetworkingMessages_SendMessageToUser(
             self.msgs, ctypes.byref(ident), data, len(data), SEND_RELIABLE | SEND_AUTO_RESTART, FRIEND_CHANNEL)
 
     def receive_q(self):
@@ -205,18 +247,88 @@ class SteamLink:
 
     def send_to(self, addr, data, reliable=True):
         """Game traffic (channel 0) to one Steam id. Steam resends and orders
-        reliable messages itself; who may take part is the session's call."""
+        reliable messages itself; who may take part is the session's call.
+        Returns Steam's EResult: OK (1), LIMIT (25) when the send buffer to
+        that player is full and the message was NOT taken."""
         if not addr:
-            return
+            return None
         flags = (SEND_RELIABLE if reliable else SEND_UNRELIABLE | SEND_NO_NAGLE) | SEND_AUTO_RESTART
         ident = Identity.of(int(addr))
-        self.dll.SteamAPI_ISteamNetworkingMessages_SendMessageToUser(self.msgs, ctypes.byref(ident), data, len(data), flags, 0)
+        result = self.dll.SteamAPI_ISteamNetworkingMessages_SendMessageToUser(self.msgs, ctypes.byref(ident), data, len(data), flags, 0)
+        if result == OK:
+            # Until the next real reading, what went out since counts as
+            # still queued: a cached status would otherwise let the file
+            # pump fill the buffer on the strength of an old number.
+            entry = self.status_cache.get(addr)
+            if entry is not None:
+                entry[2] += len(data)
+        return result
 
     def send_raw(self, addr, data):
         self.send_to(addr, data, True)
 
+    def link_status(self, addr):
+        """The session's outgoing side to one player, from Steam's own
+        numbers (GetSessionConnectionInfo), read at most every STATUS_CACHE."""
+        if not self.has_status or not addr:
+            return LinkStatus()
+        now = time.monotonic()
+        entry = self.status_cache.get(addr)
+        if entry is None or now - entry[0] >= STATUS_CACHE:
+            st = RealTimeStatus()
+            ident = Identity.of(int(addr))
+            state = self.dll.SteamAPI_ISteamNetworkingMessages_GetSessionConnectionInfo(
+                self.msgs, ctypes.byref(ident), None, ctypes.byref(st))
+            if state == STATE_NONE:
+                # No session (yet, or Steam closed an idle one): a send
+                # starts one (SEND_AUTO_RESTART), so it is not a reason to wait.
+                ls = LinkStatus(connected=True, state=state)
+            else:
+                queued = max(0, st.pending_reliable) + max(0, st.pending_unreliable)
+                ls = LinkStatus(connected=state == STATE_CONNECTED, state=state,
+                                pending=queued + max(0, st.sent_unacked_reliable), queued=queued,
+                                queue_time=max(0, st.queue_time) / 1e6, send_rate=st.send_rate or None)
+            entry = self.status_cache[addr] = [now, ls, 0]
+        ls, extra = entry[1], entry[2]
+        if not extra:
+            return ls
+        return LinkStatus(ls.connected, ls.state, ls.pending + extra, ls.queued + extra, ls.queue_time, ls.send_rate)
+
     def pending(self, addr):
-        return 0
+        """Bytes to addr not acknowledged yet."""
+        return self.link_status(addr).pending
+
+    def queue_time(self, addr):
+        return self.link_status(addr).queue_time
+
+    def forget(self, addr):
+        self.status_cache.pop(addr, None)
+
+    def send_buffer_size(self):
+        """Steam's global SendBufferSize in bytes, or None when it cannot be read."""
+        f = getattr(self.dll, "SteamAPI_ISteamNetworkingUtils_GetConfigValue", None)
+        if f is None:
+            return None
+        kind, value, size = c_int(1), c_int(0), c_size_t(4)     # k_ESteamNetworkingConfig_Int32
+        try:
+            res = f(self.utils, CONFIG_SEND_BUFFER_SIZE, CONFIG_SCOPE_GLOBAL, 0, ctypes.byref(kind), ctypes.byref(value), ctypes.byref(size))
+        except OSError:
+            return None
+        return value.value if res > 0 else None
+
+    def diag(self, addr):
+        """One line for the coopnet log: the numbers the gates go by."""
+        if not self.has_status:
+            return "ingen GetSessionConnectionInfo"
+        st = RealTimeStatus()
+        ident = Identity.of(int(addr))
+        state = self.dll.SteamAPI_ISteamNetworkingMessages_GetSessionConnectionInfo(self.msgs, ctypes.byref(ident), None, ctypes.byref(st))
+        return (f"läge {state}, ping {st.ping} ms, takt {st.send_rate} B/s, väntar {st.pending_reliable}+{st.pending_unreliable} B, "
+                f"okvitterat {st.sent_unacked_reliable} B, kötid {st.queue_time / 1000:.0f} ms, ut {st.out_bps:.0f} B/s")
+
+    def take_lost(self):
+        lost, self.lost = self.lost, []
+        return lost
 
     def receive(self):
         """[(steam id, frame)] from anyone: the session picks its players."""
@@ -242,6 +354,12 @@ class SteamLink:
                     # comes from many. Game traffic (channel 0) only counts
                     # from players the session has let in (session.py).
                     d.SteamAPI_ISteamNetworkingMessages_AcceptSessionWithUser(self.msgs, msg.param)
+                elif msg.callback == CB_SESSION_FAILED:
+                    # SteamNetConnectionInfo_t starts with the remote identity.
+                    sid = Identity.from_address(msg.param).steam_id
+                    self.status_cache.pop(sid, None)
+                    self.lost.append(sid)
+                    print(f"coopnet: Steam-sessionen med {sid} bröts", flush=True)
                 elif msg.callback == CB_PERSONA_CHANGE:
                     sid = PersonaChange.from_address(msg.param).steam_id
                     if sid in self.names_wanted:

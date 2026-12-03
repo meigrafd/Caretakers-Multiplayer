@@ -6,9 +6,10 @@ numbered, acknowledged and resent until they arrive, and handed on in the
 order they were sent; unreliable frames (positions) go as they are.
 
 Wire format, one datagram each:
-    R<epoch>.<seq>.<base>|<frame>   reliable frame
-    U<frame>                        unreliable frame
-    A<epoch>.<cum>|<s1>,<s2>        ack: everything up to cum, and the listed later ones
+    R<epoch>.<seq>.<base>|<frame>       reliable frame
+    R<epoch>.<seq>.<base>.<F|M|L>|<piece>   piece of a reliable frame over PIECE
+    U<frame>                            unreliable frame
+    A<epoch>.<cum>|<s1>,<s2>            ack: everything up to cum, and the listed later ones
 
 The epoch is a random mark the sender picks when its channel starts. A new
 epoch from the same address means the other side started over (a restarted
@@ -17,6 +18,12 @@ being taken for an old one. The base is the sender's oldest frame not yet
 acknowledged: a receiver that has lost its side of the channel (it dropped a
 silent player who then came back) picks up from there instead of waiting for
 frames that were delivered long ago.
+
+A reliable frame longer than PIECE goes as consecutive pieces (first, middle,
+last) and is handed on whole once the last one is in. Sent as one datagram it
+was cut up by IP instead: one lost fragment lost the whole frame, and one
+over 64 KB was refused by the socket, stayed unacknowledged for ever and
+blocked the channel to that player for good.
 """
 import collections
 import os
@@ -31,6 +38,46 @@ HELD_MAX = 2048         # out-of-order frames kept per peer
 SACK_MAX = 32
 IDLE_FORGET = 60.0      # a channel nobody has used or heard on for this long is dropped
 ADDRESSES_MAX = 256     # channels kept at once (strangers cannot grow it without end)
+# Largest datagram payload: with the header and UDP/IP it stays under the
+# 1280 B a WireGuard/Tailscale tunnel carries. A save chunk line
+# (transfer.RAW_CHUNK) is sized to fit one piece.
+PIECE = 1150
+FRAME_MAX = 512 * 1024  # largest frame taken at all (session.LINE_MAX is below it)
+PIECES_MAX = FRAME_MAX // PIECE + 1
+# Bytes waiting behind the window. Past it send_to refuses (LIMIT) like
+# Steam's full send buffer, so the session holds its lines instead of the
+# queue growing without end while a player is unreachable.
+QUEUE_CAP = 512 * 1024
+SEND_ERROR_EVERY = 60.0
+
+# Send results, the same numbers as Steam's EResult.
+OK = 1
+NO_CONNECTION = 3
+LIMIT = 25
+
+FIRST, MIDDLE, LAST = b"F", b"M", b"L"
+
+
+class LinkStatus:
+    """What a link knows of one peer's outgoing side (both links fill it).
+
+    connected:   a send can go out now
+    state:       Steam's connection state (3 = connected); 3 on UDP
+    pending:     bytes sent or queued but not acknowledged yet
+    queued:      of those, bytes that have not left this machine yet
+    queue_time:  seconds a frame sent now waits before it leaves
+    send_rate:   bytes/s the link estimates it can send, or None
+    """
+    __slots__ = ("connected", "state", "pending", "queued", "queue_time", "send_rate")
+
+    def __init__(self, connected=True, state=3, pending=0, queued=0, queue_time=0.0, send_rate=None):
+        self.connected, self.state = connected, state
+        self.pending, self.queued = pending, queued
+        self.queue_time, self.send_rate = queue_time, send_rate
+
+    def __repr__(self):
+        return (f"LinkStatus(state={self.state}, pending={self.pending}, queued={self.queued}, "
+                f"queue_time={self.queue_time:.3f}, send_rate={self.send_rate})")
 
 
 class Channel:
@@ -38,17 +85,29 @@ class Channel:
         self.epoch = os.urandom(4).hex().encode()
         self.next_seq = 0
         self.base = 0                           # oldest seq not yet acknowledged
-        self.unacked = {}                       # seq -> [frame, sent_at, rto]
-        self.queue = collections.deque()        # frames waiting for room in the window
+        self.unacked = {}                       # seq -> [frame, sent_at, rto, flag]
+        self.unacked_bytes = 0
+        self.queue = collections.deque()        # (flag, frame) waiting for room in the window
+        self.queued_bytes = 0
         self.peer_epoch = None
         self.dead_epochs = collections.deque(maxlen=4)
         self.expected = 0
-        self.held = {}
+        self.held = {}                          # seq -> (flag, frame)
+        self.partial = None                     # pieces of a split frame being put together
         self.ack_due = False
         self.used = now
 
     def pending(self):
+        """Frames not yet acknowledged (sent or waiting)."""
         return len(self.unacked) + len(self.queue)
+
+    def pending_bytes(self):
+        return self.unacked_bytes + self.queued_bytes
+
+    def acked(self, seq):
+        entry = self.unacked.pop(seq, None)
+        if entry is not None:
+            self.unacked_bytes -= len(entry[0])
 
 
 class DatagramLink:
@@ -59,6 +118,8 @@ class DatagramLink:
         self.channels = {}
         self.legacy = []        # addresses that spoke the old two-player protocol
         self.loss = None        # tests: callable(datagram) -> True to drop it
+        self.send_errors = {}   # addr -> when the last send error was printed
+        self.dropped_big = 0    # unreliable frames over PIECE, not sent
 
     # --- socket ---------------------------------------------------------
 
@@ -67,8 +128,15 @@ class DatagramLink:
             return
         try:
             self.sock.sendto(data, addr)
-        except OSError:
-            pass
+        except OSError as e:
+            # Not fatal (the frame is resent), but never silent: a refused
+            # datagram once blocked a channel for good without a trace.
+            now = time.monotonic()
+            if now - self.send_errors.get(addr, -SEND_ERROR_EVERY) >= SEND_ERROR_EVERY:
+                if len(self.send_errors) > 64:
+                    self.send_errors = {}
+                self.send_errors[addr] = now
+                print(f"coopnet: sändfel till {addr}: errno {e.errno}, {len(data)} byte", flush=True)
 
     def _raw(self, pkt, addr):
         """Subclasses take packets that are not channel traffic; True = taken."""
@@ -98,39 +166,83 @@ class DatagramLink:
     # --- sending --------------------------------------------------------
 
     def send_to(self, addr, data, reliable=True):
+        """OK, LIMIT (the queue to this peer is full: nothing was taken) or
+        NO_CONNECTION."""
         if not self.sock or addr is None:
-            return
+            return NO_CONNECTION
         now = time.monotonic()
         if not reliable:
+            if len(data) + 1 > PIECE:
+                # Positions are only worth it whole and now; split they would
+                # need the reliable channel's reassembly.
+                self.dropped_big += 1
+                return OK
             self._wire(b"U" + data, addr)
             ch = self.channels.get(addr)
             if ch:
                 ch.used = now
-            return
+            return OK
         ch = self._channel(addr, now)
         if ch is None:
-            return
+            return NO_CONNECTION
+        if len(data) > FRAME_MAX:
+            print(f"coopnet: ram på {len(data)} byte till {addr} för stor, kastas", flush=True)
+            return OK
+        if ch.queued_bytes + len(data) > QUEUE_CAP:
+            return LIMIT
         ch.used = now
+        if len(data) <= PIECE:
+            self._send_piece(ch, addr, b"", data, now)
+            return OK
+        # All pieces in one go: their numbers follow each other, and the
+        # receiver joins whatever comes between the first and the last.
+        last = (len(data) - 1) // PIECE
+        for k in range(last + 1):
+            flag = FIRST if k == 0 else LAST if k == last else MIDDLE
+            self._send_piece(ch, addr, flag, data[k * PIECE:(k + 1) * PIECE], now)
+        return OK
+
+    def _send_piece(self, ch, addr, flag, data, now):
         # Behind what is already queued: sent ahead of it, a new frame got a
         # lower number and reached the other side first.
         if ch.queue or len(ch.unacked) >= WINDOW:
-            ch.queue.append(data)
+            ch.queue.append((flag, data))
+            ch.queued_bytes += len(data)
             return
-        self._transmit(ch, addr, data, now)
+        self._transmit(ch, addr, flag, data, now)
 
-    def _transmit(self, ch, addr, data, now):
+    def _transmit(self, ch, addr, flag, data, now):
         seq = ch.next_seq
         ch.next_seq += 1
-        ch.unacked[seq] = [data, now, RTO_FIRST]
-        self._wire(b"R%s.%d.%d|" % (ch.epoch, seq, ch.base) + data, addr)
+        ch.unacked[seq] = [data, now, RTO_FIRST, flag]
+        ch.unacked_bytes += len(data)
+        self._wire(self._header(ch, seq, flag) + data, addr)
+
+    @staticmethod
+    def _header(ch, seq, flag):
+        if flag:
+            return b"R%s.%d.%d.%s|" % (ch.epoch, seq, ch.base, flag)
+        return b"R%s.%d.%d|" % (ch.epoch, seq, ch.base)
 
     def send_raw(self, addr, data):
         """A datagram outside the channels (answer to an old-protocol client)."""
         self._wire(data, addr)
 
     def pending(self, addr):
+        """Bytes to addr not acknowledged yet (sent or waiting)."""
         ch = self.channels.get(addr)
-        return ch.pending() if ch else 0
+        return ch.pending_bytes() if ch else 0
+
+    def queue_time(self, addr):
+        return 0.0
+
+    def link_status(self, addr):
+        ch = self.channels.get(addr)
+        if ch is None:
+            return LinkStatus(connected=self.sock is not None)
+        # "Queued" is what waits behind the full window: the part that has
+        # not left this machine, like Steam's pending bytes.
+        return LinkStatus(connected=self.sock is not None, pending=ch.pending_bytes(), queued=ch.queued_bytes)
 
     def forget(self, addr):
         self.channels.pop(addr, None)
@@ -169,7 +281,10 @@ class DatagramLink:
     def _reliable(self, pkt, addr, now, out):
         head, sep, frame = pkt[1:].partition(b"|")
         parts = head.split(b".")
-        if not sep or len(parts) != 3 or not parts[1].isdigit() or not parts[2].isdigit():
+        if not sep or len(parts) not in (3, 4) or not parts[1].isdigit() or not parts[2].isdigit():
+            return
+        flag = parts[3] if len(parts) == 4 else b""
+        if flag not in (b"", FIRST, MIDDLE, LAST):
             return
         epoch, seq, base = parts[0], int(parts[1]), int(parts[2])
         if base > seq:
@@ -183,24 +298,45 @@ class DatagramLink:
                 return
             if ch.peer_epoch is not None:
                 ch.dead_epochs.append(ch.peer_epoch)
-            ch.peer_epoch, ch.expected, ch.held = epoch, 0, {}
+            ch.peer_epoch, ch.expected, ch.held, ch.partial = epoch, 0, {}, None
         if base > ch.expected:
             # Everything below base reached this address before (the sender
-            # has its acks); only this side's memory of it is gone.
+            # has its acks); only this side's memory of it is gone. A frame
+            # half put together is gone with it.
             ch.expected = base
             ch.held = {s: f for s, f in ch.held.items() if s >= base}
+            ch.partial = None
         ch.ack_due = True
         if seq < ch.expected:
             return
         if seq > ch.expected:
             if len(ch.held) < HELD_MAX:
-                ch.held[seq] = frame
+                ch.held[seq] = (flag, frame)
             return
-        out.append((addr, frame))
+        self._deliver(ch, addr, flag, frame, out)
         ch.expected += 1
         while ch.expected in ch.held:
-            out.append((addr, ch.held.pop(ch.expected)))
+            self._deliver(ch, addr, *ch.held.pop(ch.expected), out)
             ch.expected += 1
+
+    @staticmethod
+    def _deliver(ch, addr, flag, frame, out):
+        """In order: a whole frame is handed on, pieces are joined first."""
+        if not flag:
+            ch.partial = None       # a split frame never finished: its pieces are gone
+            out.append((addr, frame))
+        elif flag == FIRST:
+            ch.partial = [frame]
+        elif ch.partial is None:
+            return                  # the rest of a frame whose start this side never had
+        elif len(ch.partial) >= PIECES_MAX:
+            ch.partial = None
+        elif flag == MIDDLE:
+            ch.partial.append(frame)
+        else:
+            ch.partial.append(frame)
+            out.append((addr, b"".join(ch.partial)))
+            ch.partial = None
 
     def _ack(self, pkt, addr, now):
         ch = self.channels.get(addr)
@@ -218,9 +354,9 @@ class DatagramLink:
         ch.used = now
         if cum >= 0:
             for seq in [s for s in ch.unacked if s <= cum]:
-                del ch.unacked[seq]
+                ch.acked(seq)
         for seq in extra:
-            ch.unacked.pop(seq, None)
+            ch.acked(seq)
         while ch.base < ch.next_seq and ch.base not in ch.unacked:
             ch.base += 1
 
@@ -238,12 +374,14 @@ class DatagramLink:
             for seq, entry in ch.unacked.items():
                 if now - entry[1] >= entry[2]:
                     entry[1], entry[2] = now, min(RTO_MAX, entry[2] * 1.5)
-                    self._wire(b"R%s.%d.%d|" % (ch.epoch, seq, ch.base) + entry[0], addr)
+                    self._wire(self._header(ch, seq, entry[3]) + entry[0], addr)
                     resent += 1
                     if resent >= RESENDS_PER_TICK:
                         break
             while ch.queue and len(ch.unacked) < WINDOW:
-                self._transmit(ch, addr, ch.queue.popleft(), now)
+                flag, data = ch.queue.popleft()
+                ch.queued_bytes -= len(data)
+                self._transmit(ch, addr, flag, data, now)
             if now - ch.used > IDLE_FORGET:
                 gone.append(addr)
         for addr in gone:

@@ -50,6 +50,13 @@ function M.since()
     return os.time() - lastHeard
 end
 
+-- coopnet says the link to the host broke: counted as the full silence at
+-- once. Unlike hostBye it is undone by the host's next line, as the link may
+-- come back by itself.
+function M.linkLost()
+    lastHeard = math.min(lastHeard, os.time() - LOST_SECONDS)
+end
+
 -- The host left on purpose, or has dropped this game.
 function M.hostBye()
     gone = true

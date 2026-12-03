@@ -29,7 +29,7 @@ def test_roundtrip(tmp_path):
 
 def test_shuffled(tmp_path):
     src = _make(tmp_path)
-    lines = transfer.chunks(str(src), "_klient.sav")
+    lines = list(transfer.chunks(str(src), "_klient.sav"))
     random.Random(1).shuffle(lines)
     done, _ = _receive(tmp_path, lines)
     assert open(done, "rb").read() == src.read_bytes()
@@ -37,7 +37,7 @@ def test_shuffled(tmp_path):
 
 def test_bad_hash(tmp_path):
     src = _make(tmp_path, 50_000)
-    lines = transfer.chunks(str(src), "_klient.sav")
+    lines = list(transfer.chunks(str(src), "_klient.sav"))
     head, data = lines[3].rsplit(b"|", 1)
     lines[3] = head + b"|" + (b"A" if data[:1] != b"A" else b"B") + data[1:]
     done, dest_dir = _receive(tmp_path, lines)

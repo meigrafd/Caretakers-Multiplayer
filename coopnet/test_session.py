@@ -182,8 +182,11 @@ def test_lines_are_bundled_into_frames_below_the_limit():
         g.from_lua(b"door|%d|" % i + b"x" * 40)
     g.flush()
     assert 1 < len(sent) < 10
-    assert all(len(f) <= session.MAX_FRAME for f in sent)
-    assert sum(f.count(b"\n") + 1 for f in sent) == 100
+    # Packed by the raw size; big frames then go compressed.
+    raw = [session.Session._unzip(f) if f[:1] == session.ZIP else f for f in sent]
+    assert any(f[:1] == session.ZIP for f in sent)
+    assert all(len(f) <= session.MAX_FRAME for f in raw + sent)
+    assert sum(f.count(b"\n") + 1 for f in raw) == 100
 
 
 def test_leaving_guest_frees_its_slot_for_the_next():
@@ -285,7 +288,7 @@ def test_new_frame_waits_behind_the_queue():
     # Acks free the window; a frame sent before the next tick goes behind the queue.
     ch.unacked.clear()
     a.send_to(addr, b"new")
-    assert list(ch.queue)[-1] == b"new"
+    assert list(ch.queue)[-1] == (b"", b"new")
     a.tick()
     order = [d.split(b"|", 1)[1] for d in sent if d.startswith(b"R")][rudp.WINDOW:]
     assert order == [b"f%d" % i for i in range(rudp.WINDOW, rudp.WINDOW + 3)] + [b"new"]
