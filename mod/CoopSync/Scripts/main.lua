@@ -7,6 +7,13 @@
 PITCH_FIX = true
 function RotP(r) if not PITCH_FIX then return r and r.Pitch end return r and (r.pitch or r.Pitch) end
 function Rot(p, y, r) if not PITCH_FIX then return { Pitch = p, Yaw = y, Roll = r } end return { pitch = p, Pitch = p, Yaw = y, Roll = r } end
+-- Rot into a table the caller keeps (per-frame placement, P4: a new rotator
+-- per puppet per frame was garbage). Only for tables that go into a call.
+function RotInto(t, p, y, r)
+    if PITCH_FIX then t.pitch = p else t.pitch = nil end
+    t.Pitch, t.Yaw, t.Roll = p, y, r
+    return t
+end
 
 -- The mod makes 1.5-3.5 MB of short-lived garbage a second; incremental
 -- collection stalled whichever module was running 30-50 ms in most 5 s
@@ -205,6 +212,7 @@ local POS_INTERVAL = 1 / 30
 -- is gate.lua's (posGate), with this frame's pose in posPose.
 local lastPosSent, posReady = -100, false
 local gate = require("gate")
+local xform = require("xform")
 local posGate, posPose = gate.newPos(), {}
 
 local lastPosLog = 0
@@ -326,36 +334,83 @@ local function measureDeck(old, based)
     end
 end
 
-local function onDeckNow(pawn, l, r)
-    if not deckKey then return nil end
-    if deckDriving then return onDeck end
-    local b = boat.find(deckKey)
-    if not b then return nil end
+-- The boat's and the base's transforms as numbers (xform.read), and the
+-- answer, kept from send to send (30 a second, P4/P25).
+local boatTf, baseTf, deckNow = {}, {}, {}
+-- Whether the movement base (by address) belongs to the boat (by key): asked
+-- per send it was GetOwner and two GetAddress calls.
+local baseOn = { addr = nil, key = nil, on = false }
+
+-- The KismetMathLibrary way, for a UE4SS whose FTransform has no plain fields.
+local function onDeckKml(pawn, b, l)
     local kml = UEHelpers.GetKismetMathLibrary()
     local rel = kml:InverseTransformLocation(b:GetTransform(), l)
-    -- The character's location can be a frame behind the boat's (whichever moved last
-    -- this frame), so at speed the puppet slid back and forth (user 2026-11-18). The
-    -- location relative to the deck it stands on is saved together with the character.
     local okB, based = pcall(function()
         local bm = pawn.BasedMovement
         local base = bm.MovementBase
         if not (base and base:IsValid() and base:GetOwner():GetAddress() == b:GetAddress()) then return nil end
-        -- Location is in the deck's frame without its scale, and a NetQuantize vector
-        -- UE4SS will not pass on as a Vector.
         local frame = kml:MakeTransform(base:K2_GetComponentLocation(), base:K2_GetComponentRotation(), { X = 1, Y = 1, Z = 1 })
         local q = bm.Location
         return kml:InverseTransformLocation(b:GetTransform(), kml:TransformLocation(frame, { X = q.X, Y = q.Y, Z = q.Z }))
     end)
-    if okB and based and math.abs(based.X - rel.X) + math.abs(based.Y - rel.Y) + math.abs(based.Z - rel.Z) > 100 then based = nil end
-    if Coop and Coop.deckMeasure then measureDeck(rel, okB and based or nil) end
-    if okB and based then rel = based end
-    return { key = deckKey, x = rel.X, y = rel.Y, z = rel.Z, yaw = r.Yaw - b:K2_GetActorRotation().Yaw }
+    return rel, okB and based or nil, b:K2_GetActorRotation().Yaw
+end
+
+-- The place on the deck from one read of the boat's transform, in Lua.
+local function onDeckLua(pawn, b, bt, l)
+    local x, y, z = xform.inverseLocation(bt, l.X, l.Y, l.Z)
+    local rel = { X = x, Y = y, Z = z }
+    local okB, based = pcall(function()
+        local bm = pawn.BasedMovement
+        local base = bm.MovementBase
+        if not (base and base:IsValid()) then return nil end
+        local addr = base:GetAddress()
+        local c = baseOn
+        if c.addr ~= addr or c.key ~= deckKey then
+            c.addr, c.key, c.on = addr, deckKey, base:GetOwner():GetAddress() == b:GetAddress()
+        end
+        if not c.on then return nil end
+        -- Location is in the deck's frame without its scale (as the frame was
+        -- made with scale 1 before), and a NetQuantize vector UE4SS will not
+        -- pass on as a Vector.
+        local ft = xform.read(base:K2_GetComponentToWorld(), baseTf)
+        if not ft then return nil end
+        local q = bm.Location
+        local wx, wy, wz = xform.locationNoScale(ft, q.X, q.Y, q.Z)
+        local bx, by, bz = xform.inverseLocation(bt, wx, wy, wz)
+        return { X = bx, Y = by, Z = bz }
+    end)
+    return rel, okB and based or nil, xform.yaw(bt)
+end
+
+local function onDeckNow(pawn, l, r)
+    if not deckKey then return nil end
+    if deckDriving then return onDeck end
+    -- The tick decided this boat (refreshDeck): only whether it is still there.
+    local b = boat.get(deckKey)
+    if not b then return nil end
+    -- The character's location can be a frame behind the boat's (whichever moved last
+    -- this frame), so at speed the puppet slid back and forth (user 2026-11-18). The
+    -- location relative to the deck it stands on is saved together with the character.
+    local bt = xform.read(b:GetTransform(), boatTf)
+    local rel, based, boatYaw
+    if bt then rel, based, boatYaw = onDeckLua(pawn, b, bt, l) else rel, based, boatYaw = onDeckKml(pawn, b, l) end
+    if based and math.abs(based.X - rel.X) + math.abs(based.Y - rel.Y) + math.abs(based.Z - rel.Z) > 100 then based = nil end
+    if Coop and Coop.deckMeasure then measureDeck(rel, based) end
+    if based then rel = based end
+    local d = deckNow
+    d.key, d.x, d.y, d.z, d.yaw = deckKey, rel.X, rel.Y, rel.Z, r.Yaw - boatYaw
+    return d
 end
 
 -- Flying the photo drone possesses the drone: its position was sent and the
 -- puppet flew around (2026-11-18). The body stays where it stood, so for any
 -- pawn that is neither the character nor a vehicle the character is sent.
 local ownCharPath, bodyFor, bodyIsPawn, pawnIsChar
+-- The character found by ownCharPath, kept and checked with IsValid instead of
+-- a StaticFindObject per send while the drone flies (P25); and the vehicle
+-- pawn class, looked up once.
+local ownChar, vehClass
 local function ownBody(pawn)
     local addr = pawn:GetAddress()
     if bodyFor ~= addr then
@@ -364,9 +419,11 @@ local function ownBody(pawn)
         pawnIsChar = cls:find("FirstPersonCharacter", 1, true) ~= nil
         if pawnIsChar then
             ownCharPath = pawn:GetFullName():match("%S+%s+(%S+)")
+            ownChar = nil
             bodyIsPawn = true
         else
-            local veh = StaticFindObject("/Script/Voyage.VoyageVehiclePawn")
+            if not (vehClass and vehClass:IsValid()) then vehClass = StaticFindObject("/Script/Voyage.VoyageVehiclePawn") end
+            local veh = vehClass
             -- The camera drone is a vehicle pawn too, but the body stays behind.
             bodyIsPawn = not cls:find("Drone", 1, true) and (boat.isBoat(pawn) or (veh and pawn:IsA(veh)) or not ownCharPath)
             if not bodyIsPawn then log("egen pawn %s: skickar gubbens läge i stället", cls) end
@@ -382,8 +439,8 @@ local function ownBody(pawn)
         if okD and d and d:IsValid() then return d, true end
     end
     if bodyIsPawn then return pawn end
-    local c = StaticFindObject(ownCharPath)
-    if c and c:IsValid() then return c end
+    if not (ownChar and ownChar:IsValid()) then ownChar = ownCharPath and StaticFindObject(ownCharPath) or nil end
+    if ownChar and ownChar:IsValid() then return ownChar end
     return pawn
 end
 
@@ -409,7 +466,9 @@ local function sendOwnPosition()
     local isChar = pawnIsChar or not bodyIsPawn or driver
     -- The gait goes with the position (fields 13-17), stamped like it.
     local okF, a1, a2, a3, a4, a5, ai = false
-    if isChar then okF, a1, a2, a3, a4, a5, ai = pcall(anim.fields, pawn) end
+    -- The body's address when ownBody already has it (the character itself is
+    -- the pawn): anim.lua keeps the anim instance for it (P25).
+    if isChar then okF, a1, a2, a3, a4, a5, ai = pcall(anim.fields, pawn, own == pawn and bodyFor or nil) end
     if not (okF and a1) then okF, ai = false, nil end
     -- The line is built every frame but sent only when the pose changed
     -- (gate.lua, P14): still, one line every 0.25 s instead of 30 a second.
@@ -459,6 +518,9 @@ local pingSent, pongs, rttSum, rttMax, lastPing = 0, 0, 0, 0, 0
 local rttLast
 
 local worldSince
+-- The level name, read once at the top of each tick (P11): the tick asked it
+-- ten times, each four game calls. Nil before the first tick.
+local curLevel
 -- The guest keeps the host's world messages until its own world has settled
 -- (the same 30 s the modules wait). Handled while the world was still loading,
 -- the host's first burst (boat, weather, swarms) crashed the guest inside
@@ -476,10 +538,12 @@ local EARLY_SKIP = {
 -- A crate's, vehicle's or door's last pose goes out once, at the end of the
 -- movement: these are kept, but only the newest per sender and object. The
 -- older line is blanked (false) and the new one goes to the end, so it stays
--- behind any letgo/rest/weld that came between the two.
-local EARLY_LATEST = { prop = true, veh = true, doorpos = true }
+-- behind any letgo/rest/weld that came between the two. Which kinds carry
+-- their whole state in each line is net.STREAM_KEEP's (the ones kept to one
+-- line; bctl and dron are in EARLY_SKIP above): prop, veh, doorpos.
 -- A crate's movement is over with these: a later carry must not take away
--- the pose its rest stands on.
+-- the pose its rest stands on. (net.STREAM_FENCE also has gone and
+-- doorstate; kept as before here.)
 local EARLY_ENDS = { rest = true, letgo = true, weld = true }
 local earlyLast = {}
 local earlyFullLogged = false
@@ -495,7 +559,7 @@ local function keepEarly(msg)
         return
     end
     local key = msg[3] and (tostring(msg.from) .. "|" .. kind .. "|" .. msg[3])
-    if key and EARLY_LATEST[kind] then
+    if key and net.STREAM_KEEP[kind] == 1 then
         local old = earlyLast[key]
         if old then early[old] = false end
         earlyLast[key] = #early + 1
@@ -526,11 +590,14 @@ local function updateSettle()
     end
 end
 
-local function guestSettled()
-    return worldSince ~= nil and settledAt ~= nil and levelName() == "VoyageWorld2"
+-- inWorld: the level is VoyageWorld2, read once per batch of messages by the
+-- caller (pumpNet), not here: levelName is four game calls, and a guest takes
+-- in 300-400 lines a second with seven other players (P11).
+local function guestSettled(inWorld)
+    return worldSince ~= nil and settledAt ~= nil and inWorld
 end
 
-local function handle(msg)
+local function handle(msg, inWorld)
     if msg[1] == "mouse" then pcall(death.mouse, msg) pcall(pausemenu.mouse, msg) end
     -- coopnet's own lines have no sender. Only the host's own lines show that
     -- the host is alive: its coopnet goes on passing the other guests' lines
@@ -546,7 +613,7 @@ local function handle(msg)
     if msg.from and msg.from == net.me then return end
     if bugreport.handle(msg) or menu.handle(msg) or friends.handle(msg) or lobby.handle(msg) then return end
     if not role then return end
-    if role == "guest" and not guestSettled() then
+    if role == "guest" and not guestSettled(inWorld) then
         keepEarly(msg)
         return
     end
@@ -610,6 +677,13 @@ local function pumpNet(fromFrame)
         for _, msg in ipairs(msgs) do backlog[#backlog + 1] = msg end
         msgs, backlog = backlog, {}
     end
+    -- Whether the guest is in the world, read once for the batch and only
+    -- when a guest has something to handle (the host never asks): the level
+    -- cannot change inside one Lua call (travel waits for the engine), so it
+    -- is the same for every message. Modules must not read levelName per
+    -- message (P11). Read lazily: a message in the batch can make this game
+    -- a guest (lobby.handle on a join).
+    local inWorld
     -- Per tick the handling stops after NET_BUDGET ms and the rest waits for
     -- the next: a burst of messages took 51 ms in one tick (2026-11-17).
     for i, msg in ipairs(msgs) do
@@ -624,7 +698,15 @@ local function pumpNet(fromFrame)
             break
         end
         local c1 = os.clock()
-        local ok, err = pcall(handle, msg)
+        if inWorld == nil and role == "guest" then
+            if fromFrame or curLevel == nil then
+                local okL, lv = pcall(levelName)
+                inWorld = okL and lv == "VoyageWorld2"
+            else
+                inWorld = curLevel == "VoyageWorld2"
+            end
+        end
+        local ok, err = pcall(handle, msg, inWorld == true)
         if not ok then log("fel i %s: %s", msg[1], tostring(err)) end
         local name = "m:" .. tostring(msg[1])
         local k = sectionCost[name] or { sum = 0, max = 0 }
@@ -684,11 +766,57 @@ local worldModules = {
 local WORLD_BUDGET = 4
 local worldTurn, worldNext = 0, 0
 
+-- Lua's own heap (P4), so a log shows whether the stalls come from a large
+-- live heap or from much garbage: sampled after every tick and frame (cheap,
+-- no game call), logged with the 5 s diagnosis. The lowest value seen is about
+-- the heap after a full collection. A drop of over 1 MB between two samples
+-- is a major collection, and when that frame or tick took over 10 ms of Lua
+-- it is counted as a stall the collector probably caused.
+local heap = { low = math.huge, high = 0, last = nil, majors = 0, stalls = 0, stallMax = 0 }
+local function sampleHeap(ms)
+    local kb = collectgarbage("count")
+    local h = heap
+    if kb < h.low then h.low = kb end
+    if kb > h.high then h.high = kb end
+    if h.last and h.last - kb > 1024 then
+        h.majors = h.majors + 1
+        if ms > 10 then
+            h.stalls = h.stalls + 1
+            if ms > h.stallMax then h.stallMax = ms end
+        end
+    end
+    h.last = kb
+end
+boat.frameCost = sampleHeap
+
+-- A full collection where the game stalls anyway (P4): a world left (the
+-- loading screen) and the session over (back on the title screen). Never in
+-- the join snapshot's handling, which already stalls the frame (P6).
+local function collectAtSafePoint(why)
+    local c0 = os.clock()
+    local before = collectgarbage("count")
+    collectgarbage("collect")
+    log("minne: städat vid %s, %.1f -> %.1f MB på %.0f ms", why, before / 1024, collectgarbage("count") / 1024,
+        (os.clock() - c0) * 1000)
+end
+
 local function tick()
+    -- The level once per tick (P11); every check below compares this.
+    do
+        local c0 = os.clock()
+        local okL, lv = pcall(levelName)
+        curLevel = okL and lv or nil
+        local e = sectionCost["nivånamn"] or { sum = 0, max = 0 }
+        local ms = (os.clock() - c0) * 1000
+        e.sum, e.max = e.sum + ms, math.max(e.max, ms)
+        sectionCost["nivånamn"] = e
+    end
     timed("lobby", lobby.tick)
     timed("grafik", grafik.tick)
     timed("vänner", friends.tick)
-    if levelName() == "Empty" then
+    -- No level to be had: the tick stops here, as when each check asked it.
+    if curLevel == nil then error("nivånamnet gick inte att läsa") end
+    if curLevel == "Empty" then
         local okMenu, errMenu = pcall(menu.tick)
         if not okMenu then log("meny-fel: %s", tostring(errMenu)) end
     else
@@ -696,23 +824,27 @@ local function tick()
     end
     spy.tick()
     timed("nät", pumpNet)
-    timed("nivånamn", levelName)
     if not role then return end
-    if levelName() == "Empty" and worldSince then
-        -- Left a world (the guest follows the host to a reload or another world):
-        -- nothing of the old world carries over into the next one.
-        early, earlyLast, earlyFullLogged = {}, {}, false
-        props.reset() power.reset() drops.reset() doors.reset() ladders.reset() prog.reset()
+    if curLevel == "Empty" then
+        local leftWorld = worldSince ~= nil
+        if leftWorld then
+            -- Left a world (the guest follows the host to a reload or another world):
+            -- nothing of the old world carries over into the next one.
+            early, earlyLast, earlyFullLogged = {}, {}, false
+            props.reset() power.reset() drops.reset() doors.reset() ladders.reset() prog.reset()
+        end
+        settledAt, calmSince, lastTickAt = nil, nil, nil
+        -- GetRealTimeSeconds starts over with each world: with the old stamps kept, no own
+        -- position was sent and the other's new ones were dropped as older (user 2026-11-27).
+        lastPosSent = -100 posGate = gate.newPos() peers.worldLeft()
+        worldSince = nil posReady = false death.reset() inv.reset() build.reset() boat.reset() weather.reset() ocean.reset() swarms.reset() npc.reset() loading.reset() boxes.reset() machines.reset() repair.reset() vehicles.reset() lamp.reset() phone.reset() paint.reset() gear.reset() zap.reset() drone.reset() mapicons.reset() terminals.reset() peerinv.reset() peerpower.reset() hostlost.reset()
+        if leftWorld then collectAtSafePoint("världsbyte") end
+        return
     end
-    if levelName() == "Empty" then settledAt, calmSince, lastTickAt = nil, nil, nil end
-    -- GetRealTimeSeconds starts over with each world: with the old stamps kept, no own
-    -- position was sent and the other's new ones were dropped as older (user 2026-11-27).
-    if levelName() == "Empty" then lastPosSent = -100 posGate = gate.newPos() peers.worldLeft() end
-    if levelName() == "Empty" then worldSince = nil posReady = false death.reset() inv.reset() build.reset() boat.reset() weather.reset() ocean.reset() swarms.reset() npc.reset() loading.reset() boxes.reset() machines.reset() repair.reset() vehicles.reset() lamp.reset() phone.reset() paint.reset() gear.reset() zap.reset() drone.reset() mapicons.reset() terminals.reset() peerinv.reset() peerpower.reset() hostlost.reset() return end
     worldSince = worldSince or realTime()
     updateSettle()
     timed("rapportnot", reportstate.tick)
-    if role == "guest" and levelName() == "VoyageWorld2" then
+    if role == "guest" and curLevel == "VoyageWorld2" then
         local since = realTime() - worldSince
         local p = localPC().Pawn
         -- Six seconds after settling (was a fixed 36 s), with the host's position in.
@@ -742,13 +874,13 @@ local function tick()
     local okProps, errProps = timed("props", props.tick)
     if not okProps then log("props-fel: %s", tostring(errProps)) end
     local okDrops, errDrops = true, nil
-    if levelName() == "VoyageWorld2" then okDrops, errDrops = timed("drops", drops.tick) end
+    if curLevel == "VoyageWorld2" then okDrops, errDrops = timed("drops", drops.tick) end
     if not okDrops then log("drops-fel: %s", tostring(errDrops)) end
     local okPower, errPower = true, nil
-    if levelName() == "VoyageWorld2" then okPower, errPower = timed("power", power.tick) end
+    if curLevel == "VoyageWorld2" then okPower, errPower = timed("power", power.tick) end
     if not okPower then log("power-fel: %s", tostring(errPower)) end
     timed("docka", peers.tick)
-    if levelName() == "VoyageWorld2" then
+    if curLevel == "VoyageWorld2" then
         -- The world modules run in turn, as many as fit in WORLD_BUDGET ms
         -- this tick, starting where the last tick stopped. All in one tick,
         -- their scans coincided and the guest's frame stood still for 20-57 ms
@@ -804,6 +936,9 @@ local function setRole(r)
     if not npcFrameAdded then npcFrameAdded = true boat.addFrame(function() timed("nät", pumpNet, true) end) boat.addFrame(function()
         if posReady and realTime() - lastPosSent >= POS_INTERVAL then timed("pos", sendOwnPosition) end
         peers.frame()
+    end) boat.addFrame(function()
+        -- A part of its own in boat.lua's per-frame log (P19): the drone's
+        -- cost shows apart from the puppets'.
         local okDf, errDf = pcall(drone.frame)
         if not okDf then log("drönare-fel: %s", tostring(errDf)) end
     end) boat.addFrame(npc.frame) boat.addFrame(props.frame) boat.addFrame(vehicles.frame) end
@@ -820,10 +955,10 @@ local function setRole(r)
     log("roll: %s", r)
 end
 grafik.init(log, cmdline)
-lobby.init(net, log, levelName, setRole, ioName)
+lobby.init(net, log, levelName, setRole, ioName, function() return curLevel end)
 -- Back on the title screen after a session: the sync stops (a guest role left
 -- on would, among other things, stop the swarm spawners in a singleplayer world).
-lobby.onLeave = function() role = nil peers.clear() grafik.leave() end
+lobby.onLeave = function() role = nil peers.clear() grafik.leave() collectAtSafePoint("sessionens slut") end
 -- The session's players as lobby learns of them (the host from coopnet, a
 -- guest from the host's roster).
 lobby.onPlayer = function(id, name) peers.ensure(id) peers.setName(id, name) end
@@ -1000,6 +1135,7 @@ LoopInGameThreadWithDelay(50, function()
     local ms = (os.clock() - c0) * 1000
     tickCost.n, tickCost.sum = tickCost.n + 1, tickCost.sum + ms
     if ms > tickCost.max then tickCost.max = ms end
+    sampleHeap(ms)
     if os.time() - tickCost.at >= 5 then
         local parts = {}
         for name, e in pairs(sectionCost) do
@@ -1008,6 +1144,14 @@ LoopInGameThreadWithDelay(50, function()
         sectionCost = {}
         log("diagnos: modens tick %.1f ms snitt, %.1f ms max (%d tick) %s", tickCost.sum / tickCost.n, tickCost.max, tickCost.n, table.concat(parts, ", "))
         tickCost = { at = os.time(), n = 0, sum = 0, max = 0 }
+        -- The heap (P4) and the stream lines coalesced away after a hitch (P10):
+        -- a pos gap in peers.lua's log right after such a burst is no loss.
+        local h = heap
+        log("minne: %.1f MB nu, lägst %.1f, högst %.1f, %d stora städningar, %d stopp över 10 ms (längsta %.0f ms), %d rader sammanslagna",
+            (h.last or 0) / 1024, (h.low < math.huge and h.low or 0) / 1024, h.high / 1024, h.majors, h.stalls, h.stallMax,
+            net.coalesced)
+        heap = { low = math.huge, high = 0, last = h.last, majors = 0, stalls = 0, stallMax = 0 }
+        net.coalesced = 0
         if os.time() - hookLogAt >= 60 then
             local list = {}
             for name, n in pairs(hookCalls) do list[#list + 1] = { name = name, n = n } end

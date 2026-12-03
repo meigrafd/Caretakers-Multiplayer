@@ -102,10 +102,38 @@ def test_sender_sends_no_gait_line(game):
     game.run('''
         local ai = { GetCurrentActiveMontage = function() return nil end, IsValid = function() return true end,
                      GroundSpeedForward = 300, GroundSpeedRight = 0, GroundSpeedUp = 0, IsAlive = true }
-        local pawn = { Mesh = { GetAnimInstance = function() return ai end } }
+        local pawn = { Mesh = { GetAnimInstance = function() return ai end }, GetAddress = function() return 7 end }
         for i = 1, 20 do anim.send(pawn, ai) end
         f1, f2, f3, f4, f5, f6 = anim.fields(pawn)
         sameAi = (f6 == ai)
     ''')
     assert g.sent[1] is None
     assert g.f1 == "300" and g.f4 == "-" and g.sameAi
+
+
+def test_own_anim_instance_is_kept_per_body(game):
+    """P25: the sender reads the anim instance once per body, not per send."""
+    _setup(game)
+    game.run('''
+        looked = 0
+        local ai = { IsValid = function() return true end, GroundSpeedForward = 10, GroundSpeedRight = 0,
+                     GroundSpeedUp = 0, IsAlive = true }
+        function bodyAt(addr)
+            return { Mesh = { GetAnimInstance = function() looked = looked + 1 return ai end },
+                     GetAddress = function() return addr end }
+        end
+        for i = 1, 10 do anim.fields(bodyAt(1)) end
+        afterSame = looked
+        anim.fields(bodyAt(2))
+        afterOther = looked
+        anim.fields(bodyAt(2), 2)
+        afterGiven = looked
+    ''')
+    g = game.lua.globals()
+    assert g.afterSame == 1
+    assert g.afterOther == 2
+    assert g.afterGiven == 2
+    # A second later it is looked up again (the game may swap the anim class).
+    game.clock += 1.5
+    game.run('anim.fields(bodyAt(2), 2)')
+    assert g.looked == 3

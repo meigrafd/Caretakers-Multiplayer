@@ -355,6 +355,171 @@ local function switchFile(n)
     if old ~= IN then os.remove(old) end
 end
 
+-- Latest-wins coalescing (P10) ------------------------------------------------
+-- After a hitch (a loading stall, a lost datagram holding the channel) one
+-- read holds seconds of every other player's streams, and all of it was split
+-- and handled in one frame. Of a stream whose every line carries the whole
+-- state, only the newest few per thing are needed: the rest is dropped here,
+-- before the split, so the burst costs about the number of things, not the
+-- length of the stall. Listed is only a kind whose handler takes each line as
+-- the full state (newest wins):
+--   pos     peers.onPos (one stream per sender; 4 keep the interpolation
+--           buffer filled over the PUPPET_DELAY window, 0.16 s x 30 a second)
+--   npc     npc.handle "npc" (a line with the class, field 4, is never dropped:
+--           the class comes only every LIST_SECONDS and the copy waits for it)
+--   boat    boat.handle "boat" (full 22-field state)
+--   prop    props.handle "prop" (the pose; carried and not carried are kept
+--           apart, the hand mark ends earlier rests in net.lua's guard)
+--   veh     vehicles.handle "veh"; doorpos doors.handlePos; bctl the lever
+--           value (boat.handle); dron drone.handle (the drone's place)
+-- Wanted: how many lines of one thing are kept per read.
+M.STREAM_KEEP = { pos = 4, npc = 3, boat = 3, prop = 1, veh = 1, doorpos = 1, bctl = 1, dron = 1 }
+-- Lines that end a thing's stream (value: the stream they end). A pose sent
+-- before one of them is never coalesced with a pose sent after it: the rest
+-- or weld stands on the pose before it, the next carry starts after it.
+M.STREAM_FENCE = { rest = "prop", letgo = "prop", weld = "prop", gone = "prop", doorstate = "doorpos" }
+-- Steady reads hold a line or two per thing: below this many lines in a read
+-- nothing is looked at (no work, the same messages as before).
+M.COALESCE_MIN = 8
+-- How much of in.log one call reads. Thousands of one-off lines (the loose
+-- items of a new area) took one call and one frame; the rest waits for the
+-- next call. A single longer line is still read whole.
+M.MAX_READ = 131072
+M.coalesced = 0
+
+-- Reused per call: where each line starts and ends, its sender, drop marks.
+local lineA, lineE, lineFrom, lineDrop = {}, {}, {}, {}
+
+-- Start and end (inclusive) of field n (1-based) of the line data[a..e].
+local function fieldAt(data, a, e, n)
+    local s = a
+    for _ = 2, n do
+        local p = string.find(data, "|", s, true)
+        if not p or p > e then return nil end
+        s = p + 1
+    end
+    local p = string.find(data, "|", s, true)
+    if not p or p > e then p = e + 1 end
+    return s, p - 1
+end
+
+-- Marks the lines that a newer line of the same thing makes needless.
+local function coalesce(data, n)
+    local fenceGen, senderGen, globalGen = {}, {}, 0
+    local keyOf, seqOf, count = {}, {}, {}
+    local over = false
+    for i = 1, n do
+        local a, e, from = lineA[i], lineE[i], lineFrom[i]
+        if not from then
+            -- coopnet's own line (a slot, a player gone): nothing is
+            -- coalesced across it.
+            globalGen = globalGen + 1
+        else
+            local ks, ke = fieldAt(data, a, e, 1)
+            local kind = ks and string.sub(data, ks, ke)
+            local keep = kind and M.STREAM_KEEP[kind]
+            local fence = kind and M.STREAM_FENCE[kind]
+            if kind == "hello" then
+                -- The sender's game started over: its new counter is not
+                -- compared with the old one.
+                senderGen[from] = (senderGen[from] or 0) + 1
+            elseif fence then
+                local s3, e3 = fieldAt(data, a, e, 3)
+                if s3 then
+                    local fk = from .. "|" .. fence .. "|" .. string.sub(data, s3, e3)
+                    fenceGen[fk] = (fenceGen[fk] or 0) + 1
+                end
+            elseif keep then
+                local s2, e2 = fieldAt(data, a, e, 2)
+                local seq = s2 and tonumber(string.sub(data, s2, e2))
+                local key
+                if seq and (kind == "pos" or kind == "dron") then
+                    key = from .. "|" .. kind
+                elseif seq then
+                    local s3, e3 = fieldAt(data, a, e, 3)
+                    if s3 then
+                        local base = from .. "|" .. kind .. "|" .. string.sub(data, s3, e3)
+                        key = base .. "#" .. (fenceGen[base] or 0)
+                        if kind == "npc" then
+                            local s4, e4 = fieldAt(data, a, e, 4)
+                            if s4 and e4 >= s4 then key = nil end
+                        elseif kind == "prop" then
+                            local s12, e12 = fieldAt(data, a, e, 12)
+                            key = key .. "|" .. ((s12 and string.sub(data, s12, e12)) or "")
+                        end
+                    end
+                end
+                if key then
+                    key = key .. "@" .. (senderGen[from] or 0) .. ":" .. globalGen
+                    keyOf[i], seqOf[i] = key, seq
+                    local c = (count[key] or 0) + 1
+                    count[key] = c
+                    if c > keep then over = true end
+                end
+            end
+        end
+    end
+    if not over then return 0 end
+    -- The newest K by the sender's counter, not by arrival: these kinds go
+    -- unreliable and the last line of a stream reliably, so the newest may
+    -- have come first. net.lua's guard drops anything older afterwards.
+    local groups = {}
+    for i = 1, n do
+        local key = keyOf[i]
+        if key and count[key] > M.STREAM_KEEP[string.match(key, "^%d+|(%a+)")] then
+            local g = groups[key]
+            if not g then g = {} groups[key] = g end
+            g[#g + 1] = i
+        end
+    end
+    local dropped = 0
+    for key, g in pairs(groups) do
+        local keep = M.STREAM_KEEP[string.match(key, "^%d+|(%a+)")]
+        -- A sender whose counter started over inside the read (a hot reload
+        -- without hello): which line is newest is not known, all are kept.
+        -- Seen as a fall of more than RESTART_GAP in arrival order (g is in
+        -- wire order), not by the group's span: the counter counts every line
+        -- that game sends, so a host at 8 players spans over RESTART_GAP in a
+        -- few seconds and a long stall's burst was never coalesced.
+        local restarted, prev = false, nil
+        for _, i in ipairs(g) do
+            local s = seqOf[i]
+            if prev and s < prev - RESTART_GAP then restarted = true break end
+            prev = s
+        end
+        if not restarted then
+            table.sort(g, function(x, y)
+                if seqOf[x] ~= seqOf[y] then return seqOf[x] > seqOf[y] end
+                return x > y
+            end)
+            for j = keep + 1, #g do
+                lineDrop[g[j]] = true
+                dropped = dropped + 1
+            end
+        end
+    end
+    return dropped
+end
+
+-- The fields of the line data[a..e], as the handlers get them.
+local function split(data, a, e)
+    -- Sized for the longest common lines (boat 22 fields): no regrowth.
+    local fields = { nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil,
+        nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil }
+    local k, s = 0, a
+    while true do
+        local p = string.find(data, "|", s, true)
+        if not p or p > e then
+            k = k + 1
+            fields[k] = string.sub(data, s, e)
+            return fields, k
+        end
+        k = k + 1
+        fields[k] = string.sub(data, s, p - 1)
+        s = p + 1
+    end
+end
+
 -- Returns a list of messages, each a table {kind, seq, field1, ..., from = slot}.
 function M.receive()
     -- Called every frame and tick: what was sent since goes out here at the latest.
@@ -377,24 +542,58 @@ function M.receive()
     if size < inOffset then inOffset = 0 end
     if size == inOffset then return {} end
     f:seek("set", inOffset)
-    local data = f:read(size - inOffset)
+    local left = size - inOffset
+    local want = math.min(left, M.MAX_READ)
+    local data = f:read(want)
     if not data then return {} end
-    local lastNewline = data:match(".*()\n")
-    if not lastNewline then return {} end
-    inOffset = inOffset + lastNewline
+    -- The lines are walked in place (no copy of the block, of each line, or
+    -- of each line with a "|" added: 1.7-2.7 KB of garbage per line, P4).
+    local n, pos = 0, 1
+    while true do
+        local nl = string.find(data, "\n", pos, true)
+        if not nl then
+            -- One line longer than the cap: the rest of it is read too, or
+            -- the reader would never get past it.
+            if n == 0 and want < left then
+                local more = f:read(left - want)
+                if not more then return {} end
+                data = data .. more
+                want = left
+                nl = string.find(data, "\n", pos, true)
+                if not nl then break end
+            else
+                break
+            end
+        end
+        n = n + 1
+        local a, from = pos, nil
+        local b1, b2 = string.byte(data, pos, pos + 1)
+        if b2 == 62 and b1 and b1 >= 49 and b1 <= 56 then
+            from = b1 - 48
+            a = pos + 2
+        end
+        lineA[n], lineE[n], lineFrom[n] = a, nl - 1, from
+        pos = nl + 1
+    end
+    if n == 0 then return {} end
+    inOffset = inOffset + pos - 1
+    if n >= M.COALESCE_MIN then
+        local d = coalesce(data, n)
+        M.coalesced = M.coalesced + d
+    end
     local msgs = {}
     local rotateTo
     local now = os.clock()
-    for line in data:sub(1, lastNewline):gmatch("([^\n]*)\n") do
-        local from
-        local b1, b2 = line:byte(1, 2)
-        if b2 == 62 and b1 and b1 >= 49 and b1 <= 56 then
-            from = b1 - 48
-            line = line:sub(3)
+    for i = 1, n do
+        local from = lineFrom[i]
+        local fields, count
+        if lineDrop[i] then
+            lineDrop[i] = nil
+            count = 0
+        else
+            fields, count = split(data, lineA[i], lineE[i])
         end
-        local fields = {}
-        for part in (line .. "|"):gmatch("([^|]*)|") do fields[#fields + 1] = part end
-        if #fields >= 2 then
+        if count >= 2 then
             if from then
                 if not LOCAL_ONLY[fields[1]] and fields[2] ~= "0" then
                     if admit(fields, from, now) then

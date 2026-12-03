@@ -88,12 +88,14 @@ end
 
 -- Drawing at the other games. slot -> what that player's drone is:
 --   wanted    the mesh list last received
---   shown     the components made for it: list of { path, rel loc, rel rot }
+--   shown     the components made for it: list of { comp, path, rel loc, rel rot }
+--             (comp kept, P19; looked up by path when no longer valid)
 --   shownFor  address of the puppet they were made on
 --   missing   a part could not be built: its mesh was not loaded
 --   target    the place last received, heardAt when
 local drones = {}
 local cache = {}
+local kmlObj
 
 local function droneOf(slot)
     local d = drones[slot]
@@ -120,12 +122,24 @@ end
 
 local IDENTITY = { Translation = { X = 0, Y = 0, Z = 0 }, Rotation = { X = 0, Y = 0, Z = 0, W = 1 }, Scale3D = { X = 1, Y = 1, Z = 1 } }
 
+local function partOf(s)
+    local c = s.comp
+    if c and c:IsValid() then return c end
+    c = StaticFindObject(s.path)
+    if c and c:IsValid() then
+        s.comp = c
+        return c
+    end
+    s.comp = nil
+end
+
 local function clear(d)
     for _, s in ipairs(d.shown) do
-        local c = StaticFindObject(s.path)
-        if c and c:IsValid() then pcall(function() c:K2_DestroyComponent(c) end) end
+        local c = partOf(s)
+        if c then pcall(function() c:K2_DestroyComponent(c) end) end
     end
     d.shown = {}
+    d.placedTarget, d.placedOn = nil, nil
 end
 
 -- The player has gone (before its puppet is destroyed); the slot may be the
@@ -156,7 +170,7 @@ local function build(slot, d, puppet)
             pcall(function() c:SetCollisionEnabled(0) end)
             c:SetAbsolute(true, true, true)
             c:SetWorldScale3D({ X = tonumber(sx), Y = tonumber(sy), Z = tonumber(sz) })
-            shown[#shown + 1] = { path = pathOf(c), loc = { X = tonumber(lx), Y = tonumber(ly), Z = tonumber(lz) },
+            shown[#shown + 1] = { comp = c, path = pathOf(c), loc = { X = tonumber(lx), Y = tonumber(ly), Z = tonumber(lz) },
                 rot = rot(tonumber(rp), tonumber(ry), tonumber(rr)) }
         end)
         if not ok then log("drönare-fel: %s", tostring(err)) end
@@ -211,21 +225,29 @@ local function frameOne(slot, d, t)
         return
     end
     if not (d.target and d.wanted) then return end
+    -- The place only changes with a dron line (30 a second): a frame with the
+    -- same target on the same puppet has nothing to do, and no game call is
+    -- made (P19). The puppet is the same while peers keeps the same object.
+    local p = M.peers and M.peers.find(slot)
+    if d.target == d.placedTarget and d.shownFor ~= nil and p and p.puppet == d.placedOn and d.placedOn ~= nil then return end
     local puppet = M.peers and M.peers.puppet(slot)
     if not puppet then return end
     if d.shownFor ~= puppet:GetAddress() then build(slot, d, puppet) end
-    local kml = StaticFindObject(KML)
+    if not (kmlObj and kmlObj:IsValid()) then kmlObj = StaticFindObject(KML) end
+    local kml = kmlObj
     local tr = kml:MakeTransform(d.target.loc, d.target.rot, { X = 1, Y = 1, Z = 1 })
     for _, s in ipairs(d.shown) do
-        local c = StaticFindObject(s.path)
-        if c and c:IsValid() then
+        local c = partOf(s)
+        if c then
             c:K2_SetWorldLocationAndRotation(kml:TransformLocation(tr, s.loc), kml:TransformRotation(tr, s.rot), false, {}, true)
         end
     end
+    d.placedTarget, d.placedOn = d.target, p and p.puppet
 end
 
--- Called with every own position sent (30 a second): each flying player's
--- drone on that player's puppet. One player's error does not stop the others.
+-- Every rendered frame (main's frame callback, next to the puppets): each
+-- flying player's drone on that player's puppet, placed again only when a new
+-- place came. One player's error does not stop the others.
 function M.frame()
     local t = now()
     for slot, d in pairs(drones) do

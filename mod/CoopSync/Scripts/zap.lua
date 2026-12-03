@@ -17,7 +17,8 @@ local SPLINE_CLASS = "/Script/Engine.SplineMeshComponent"
 -- late, which through the host to another guest is most of the time.
 local REFRESH_SECONDS, SHOW_SECONDS = 2, 0.3
 
-local rays, lastRefresh = {}, -100   -- own weapon's ray component paths
+local rays, lastRefresh = {}, -100   -- the held weapon's ray component paths
+local raysFor = nil                  -- address of the weapon they are of
 local wasVisible = false
 local lastSentAt = 0
 
@@ -25,19 +26,27 @@ local function pathOf(o) return o:GetFullName():match("%S+%s+(%S+)") end
 local UEHelpers = require("UEHelpers")
 local function v3(v) return string.format("%.0f,%.0f,%.0f", v.X, v.Y, v.Z) end
 
-local function refresh()
+-- Class objects, looked up once (and again when no longer valid), P25.
+local classes = {}
+local function classOf(path)
+    local c = classes[path]
+    if c and c:IsValid() then return c end
+    c = StaticFindObject(path)
+    classes[path] = c
+    return c
+end
+
+-- Only the weapon in the hand has rays to send (P25): the stowed electric
+-- pistol's rays were read every frame, and the component list fetched anew
+-- every REFRESH_SECONDS whatever was held.
+local function refresh(weapon)
     lastRefresh = now()
-    rays = {}
-    local okG, gear = pcall(require, "gear")
-    if not okG then return end
-    for _, path in ipairs(gear.weaponPaths or {}) do
-        local a = StaticFindObject(path)
-        if a and a:IsValid() then
-            for _, e in ipairs(a:K2_GetComponentsByClass(StaticFindObject(SPLINE_CLASS)) or {}) do
-                local c = e.get and e:get() or e
-                rays[#rays + 1] = pathOf(c)
-            end
-        end
+    rays, raysFor = {}, nil
+    if not weapon then return end
+    raysFor = weapon:GetAddress()
+    for _, e in ipairs(weapon:K2_GetComponentsByClass(classOf(SPLINE_CLASS)) or {}) do
+        local c = e.get and e:get() or e
+        rays[#rays + 1] = pathOf(c)
     end
 end
 
@@ -75,8 +84,9 @@ end
 
 -- Sending: every frame, cheap (a visibility read per ray); the geometry only
 -- when a line is due.
-local function poll()
-    if now() - lastRefresh >= REFRESH_SECONDS then refresh() end
+local function poll(weapon)
+    local addr = weapon and weapon:GetAddress() or nil
+    if addr ~= raysFor or now() - lastRefresh >= REFRESH_SECONDS then refresh(weapon) end
     if #rays == 0 then
         -- The end of a shot goes reliably: zap lines go unreliable, and a
         -- lost last one left the rays drawn at the others.
@@ -144,12 +154,36 @@ local noFlashUntil = {}    -- weapon class -> time before which no new search
 -- of those next to the own weapon must not be learnt as the own flash.
 local othersFlash = {}
 
+-- The weapon in the hand, worked out by zap itself HAND_EVERY s apart and
+-- reused in between (P25): gear.lua's own look (weaponInHand) is a second
+-- apart, and a weapon drawn and fired within it sent no rays. The weapons
+-- are gear's list (every POLL_SECONDS), their actors kept until it changes.
+local HAND_EVERY = 0.1
+local hand = { at = -100, weapon = nil, list = nil, actors = {} }
 local function heldWeapon()
+    local t = now()
+    if t - hand.at < HAND_EVERY then
+        local w = hand.weapon
+        if w == nil or w:IsValid() then return w end
+    end
+    hand.at = t
     local okG, gear = pcall(require, "gear")
-    if not okG then return nil end
-    for _, path in ipairs(gear.weaponPaths or {}) do
-        local a = StaticFindObject(path)
-        if a and a:IsValid() and a.RootComponent:GetAttachSocketName():ToString():find("hand", 1, true) then return a end
+    if not okG then hand.weapon = nil return nil end
+    local paths = gear.weaponPaths or {}
+    if paths ~= hand.list then
+        hand.list, hand.actors = paths, {}
+    end
+    hand.weapon = nil
+    for i, path in ipairs(paths) do
+        local a = hand.actors[i]
+        if not (a and a:IsValid()) then
+            a = StaticFindObject(path)
+            hand.actors[i] = a
+        end
+        if a and a:IsValid() and a.RootComponent:GetAttachSocketName():ToString():find("hand", 1, true) then
+            hand.weapon = a
+            return a
+        end
     end
 end
 
@@ -182,7 +216,7 @@ end
 
 local function pollShots(a)
     if not a then held, heldSounds = nil, -1 return end
-    local n = #(a:K2_GetComponentsByClass(StaticFindObject(AUDIO_CLASS)) or {})
+    local n = #(a:K2_GetComponentsByClass(classOf(AUDIO_CLASS)) or {})
     local addr = a:GetAddress()
     if held ~= addr then held, heldSounds = addr, n return end
     if n <= heldSounds then heldSounds = n return end
@@ -237,7 +271,7 @@ local function pollWeaponFx(a)
         fxComps = alive
         local seen = {}
         for _, f in ipairs(fxComps) do seen[f.path] = true end
-        for _, e in ipairs(a:K2_GetComponentsByClass(StaticFindObject(NIAGARA_CLASS)) or {}) do
+        for _, e in ipairs(a:K2_GetComponentsByClass(classOf(NIAGARA_CLASS)) or {}) do
             local c = e.get and e:get() or e
             local p = pathOf(c)
             if not seen[p] then
@@ -554,17 +588,29 @@ end
 
 -- Called every frame from the position sending.
 function M.frame()
-    local ok, err = pcall(poll)
-    if not ok then log("blixt-fel: %s", tostring(err)) rays = {} end
-    -- The held weapon is looked up once for both polls.
+    -- The held weapon is looked up once for all three polls. With nothing in
+    -- the hand and nothing shown, none of them has anything to do; with a
+    -- weapon just put away each runs once more to send its end (zap 0,
+    -- wfx 0) and to forget the weapon.
     local okH, weapon = pcall(heldWeapon)
-    if okH then
-        local okS, errS = pcall(pollShots, weapon)
-        if not okS then log("skott-fel: %s", tostring(errS)) held = nil end
-        local okF, errF = pcall(pollWeaponFx, weapon)
-        if not okF then log("vapeneffekt-fel: %s", tostring(errF)) fxHeld = nil end
-    else
+    if not okH then
         log("skott-fel: %s", tostring(weapon))
+        weapon = nil
+    end
+    if weapon or wasVisible or raysFor then
+        local ok, err = pcall(poll, weapon)
+        if not ok then log("blixt-fel: %s", tostring(err)) rays, raysFor = {}, nil end
+    end
+    if okH then
+        if weapon or held ~= nil then
+            local okS, errS = pcall(pollShots, weapon)
+            if not okS then log("skott-fel: %s", tostring(errS)) held = nil end
+        end
+        if weapon or fxHeld ~= nil then
+            local okF, errF = pcall(pollWeaponFx, weapon)
+            if not okF then log("vapeneffekt-fel: %s", tostring(errF)) fxHeld = nil end
+        end
+    else
         held, fxHeld = nil, nil
     end
     local t = now()
@@ -578,7 +624,8 @@ function M.frame()
 end
 
 function M.reset()
-    rays, lastRefresh, wasVisible = {}, -100, false
+    rays, lastRefresh, wasVisible, raysFor = {}, -100, false, nil
+    hand.at, hand.weapon, hand.list, hand.actors = -100, nil, nil, {}
     held, heldSounds = nil, -1
     fxHeld, fxComps, fxOn, fxScanAt = nil, {}, {}, -100
     -- What was drawn went with the world.

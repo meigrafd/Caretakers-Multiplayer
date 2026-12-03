@@ -34,6 +34,10 @@ local MAP = "VoyageWorld2"
 local CLIENT = "_klient"
 
 local net, log, levelName, setRole
+-- The level as main's tick read it this tick (P11), for the per-tick and
+-- menu questions; before the first tick it is read live. Handlers that act
+-- on the world (join, load) keep the live levelName.
+local cachedLevel = function() return levelName() end
 local UEHelpers = require("UEHelpers")
 
 local role, world
@@ -363,8 +367,11 @@ local function becomeRole(r, w)
     askGuard()
 end
 
-function M.init(netModule, logFn, levelNameFn, setRoleFn, ioName)
+function M.init(netModule, logFn, levelNameFn, setRoleFn, ioName, cachedLevelFn)
     net, log, levelName, setRole = netModule, logFn, levelNameFn, setRoleFn
+    if cachedLevelFn then
+        cachedLevel = function() return cachedLevelFn() or levelName() end
+    end
     namePath = "ue4ss/Mods/CoopSync/io/" .. ioName .. "/spelarnamn.txt"
     ioDir = [[ue4ss\Mods\CoopSync\io\]] .. ioName .. [[\]]
     local f = io.open(namePath, "r")
@@ -665,12 +672,12 @@ function M.isJoining() return joining end
 -- A guest on the title screen on its way into the host's world: joining,
 -- waiting for or receiving the world, or loading it.
 function M.isConnecting()
-    return joining or (role == "guest" and levelName() ~= MAP)
+    return joining or (role == "guest" and cachedLevel() ~= MAP)
 end
 -- Cancel works until the world starts loading; loaded then it would open the
 -- host's world as a singleplayer game.
 function M.canCancel()
-    return joining or (role == "guest" and levelName() == "Empty" and not pendingLoad
+    return joining or (role == "guest" and cachedLevel() == "Empty" and not pendingLoad
         and not (travelingSince and os.time() - travelingSince < TRAVEL_LIMIT))
 end
 
@@ -819,7 +826,7 @@ function M.cancelJoin()
 end
 
 function M.tick()
-    local level = levelName()
+    local level = cachedLevel()
     -- Not while joining: the hello carries the name, and a line ahead of the
     -- hello makes the host's coopnet turn the whole frame away.
     if role and not joining and M.playerName ~= "" and (M.playerName ~= sentName or os.time() - lastNameSent >= 30) then

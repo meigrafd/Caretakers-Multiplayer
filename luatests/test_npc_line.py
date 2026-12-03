@@ -155,3 +155,39 @@ def test_npchp_from_the_owner_only(game):
     g = _guest(game)
     assert game.eval('npc.handle({ "npchp", "9", "id7", "0", from = 3 })')
     assert game.eval('npc.handle({ "npchp", "9", "id7", "0", from = 1 })')
+
+
+def test_guest_copy_is_not_moved_again_while_its_pose_stands(game):
+    """P19: an idle NPC the host keeps streaming is placed once, not every
+    frame; a new pose or velocity places it at once, and every 0.5 s anyway.
+    Its actor is kept, not looked up by path every frame."""
+    g = _guest(game)
+    game.run('''
+        moves = 0
+        package.loaded.boat = { moveActor = function() moves = moves + 1 end }
+        finds = 0
+        StaticFindObject = function(path) finds = finds + 1 return copy end
+        npc.handle({ "npcs", "5", "id7", from = 1 })
+        npc.handle({ "npc", "7", "id7", "/Game/NPC/BP_NPC_Shark.BP_NPC_Shark_C", "20", "0", "0", "0.0", "0", "100.000", "100", "0", from = 1 })
+        clock = 101 npc.tick()
+        copy = makeShark(9)
+        found = { copy }
+        clock = 102.1 npc.tick()
+    ''')
+    assert g.consoled[1] == "summon BP_NPC_Shark_C"
+    # Two still lines a moment apart: the copy stands.
+    game.run('npc.handle({ "npc", "8", "id7", "", "20", "0", "0", "0.0", "0", "100.100", "100", "0", from = 1 })')
+    game.run('finds = 0')
+    for i in range(30):
+        game.run(f'clock = {102.2 + i / 60} npc.frame()')
+    assert 1 <= game.eval('moves') <= 2
+    assert game.eval('finds') <= 1
+    # Half a second on: placed again whatever.
+    game.run('before = moves')
+    for i in range(40):
+        game.run(f'clock = {102.8 + i / 60} npc.frame()')
+    assert game.eval('moves - before') >= 1
+    # A new pose: placed at once.
+    game.run('npc.handle({ "npc", "9", "id7", "", "80", "0", "0", "0.0", "0", "100.300", "100", "0", from = 1 })')
+    game.run('before = moves clock = 103.6 npc.frame()')
+    assert game.eval('moves - before') == 1

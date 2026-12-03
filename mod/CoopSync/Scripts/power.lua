@@ -2375,13 +2375,21 @@ end
 local FLOW = { SECONDS = 1, HOLD = 11, MIN = 0.02, last = -100, forced = {}, hooked = false, miss = {},
     STEP = 0.05, REFRESH = 5, PART = 900, sentStr = nil, sentAt = -100, snap = 0, parts = {}, top = {} }
 
+-- Each forced cable's object is kept (f.obj, P20) and looked up by path
+-- again with every cflow line that names it (once a second): a
+-- StaticFindObject per flowing cable per frame before. Not valid: one
+-- lookup by path, and the entry goes when that finds nothing either.
 function FLOW.frame()
     local t = now()
     for key, f in pairs(FLOW.forced) do
         if t > f.untilT then
             FLOW.forced[key] = nil
         else
-            local c = StaticFindObject(f.path)
+            local c = f.obj
+            if not (c and c:IsValid()) then
+                c = StaticFindObject(f.path)
+                f.obj = c
+            end
             if c and c:IsValid() then
                 c.FlowStrength = f.s
                 c.FlowDirection = f.d
@@ -2471,8 +2479,12 @@ function FLOW.receive(msg)
                 local c = resolve(key)
                 if not (c and c:IsValid()) then FLOW.miss[key] = t return end
                 FLOW.miss[key] = nil
-                f = { path = pathOf(c) }
+                f = { path = pathOf(c), obj = c }
                 FLOW.forced[key] = f
+            else
+                -- The kept object is refreshed by path: a freed and reused
+                -- one is caught within a second.
+                f.obj = StaticFindObject(f.path)
             end
             f.s, f.d, f.untilT, f.from, f.snap = tonumber(st), tonumber(d), t + FLOW.HOLD, msg.from, snap
         end)

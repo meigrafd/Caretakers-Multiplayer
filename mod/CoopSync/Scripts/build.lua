@@ -461,10 +461,17 @@ local function fastenOnBoat(a)
     if not (b or props.onBoat(l)) then return false end
     props.weldOnBoat(root, l, b)
     if not StaticFindObject("/Script/Voyage.Default__VoyageMiscBlueprintFunctionLibrary"):IsPrimitiveWelded(root) then
+        -- A player box's root is marked as one, so the catch looks at it
+        -- before the next box list has it.
+        local okB, isBox = pcall(props.isPlayerBox, a)
+        local rootAddr = okB and isBox and root:GetAddress()
         for _, e in ipairs(a:K2_GetComponentsByClass(StaticFindObject("/Script/Engine.PrimitiveComponent")) or {}) do
             local okG, c = pcall(function() return e:get() end)
             c = (okG and c) or e
             pcall(function() c:SetCollisionEnabled(1) end)
+            -- Watched by props' F-move catch at once (P20), not only after
+            -- its next box list.
+            pcall(function() props.watchQueryOnly(c, rootAddr and c:GetAddress() == rootAddr) end)
         end
     end
     return true

@@ -181,6 +181,32 @@ def test_one_lost_refresh_does_not_stop_the_flow(game):
     assert game.eval('power.FLOW.forced')[ka] is not None
 
 
+
+def test_forced_cable_is_kept_not_looked_up_each_frame(game):
+    """P20: FLOW.frame writes the kept cable object; the path is looked up
+    once per cflow line naming it, and when the object is no longer valid."""
+    g = _setup(game)
+    game.run(CABLE + '''
+        cableA = addCable("A", 0)
+        finds = 0
+        local raw = StaticFindObject
+        StaticFindObject = function(path) finds = finds + 1 return raw(path) end
+    ''')
+    ka = game.eval('power.keyOf(cableA)')
+    recv = game.eval('function(snap) power.FLOW.receive({ "cflow", "9", snap, "1/1", "' + ka + '=0.50=1", from = 2 }) end')
+    recv("1")
+    game.run('finds = 0')
+    for i in range(30):
+        game.run(f'clock = {100 + i / 60} power.FLOW.frame()')
+    assert game.eval('finds') == 0 and game.eval('cableA.FlowStrength') == 0.5
+    # The next line looks it up again by path (a reused object is caught).
+    recv("2")
+    assert game.eval('finds') == 1
+    # Gone: one lookup in the frame, then the entry is dropped.
+    game.run('cableA.IsValid = function() return false end objects[cableA.path] = nil finds = 0')
+    game.run('power.FLOW.frame()')
+    assert game.eval('finds') == 1 and game.eval('power.FLOW.forced')[ka] is None
+
 # --- module registry and charges (P17) ----------------------------------------
 
 def test_charges_go_to_the_guests_near_them(game):

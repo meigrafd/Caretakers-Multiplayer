@@ -97,9 +97,30 @@ local function whole(v)
     return s == "-0" and "0" or s
 end
 
-function M.fields(pawn)
+-- The own anim instance, kept for the body it was read from (P25): two game
+-- calls per send fewer. Looked up again when the body changes, when it is no
+-- longer valid, and every AI_REFRESH s (the game may swap the anim class).
+local AI_REFRESH = 1
+local cur = { addr = nil, ai = nil, at = -100 }
+
+-- addr: the body's address when the caller has it, else it is read here.
+local function ownAnimInstance(pawn, addr)
+    addr = addr or pawn:GetAddress()
+    local c = cur
+    local t = os.clock()
+    if c.ai and c.addr == addr and t - c.at < AI_REFRESH and c.ai:IsValid() then return c.ai end
     local ai = pawn.Mesh:GetAnimInstance()
-    if not (ai and ai:IsValid()) then return nil end
+    if not (ai and ai:IsValid()) then
+        c.ai = nil
+        return nil
+    end
+    c.addr, c.ai, c.at = addr, ai, t
+    return ai
+end
+
+function M.fields(pawn, addr)
+    local ai = ownAnimInstance(pawn, addr)
+    if not ai then return nil end
     return whole(ai.GroundSpeedForward), whole(ai.GroundSpeedRight), whole(ai.GroundSpeedUp), flagsOf(ai),
         whole(ai.ClimbLadderSpeed), ai
 end
@@ -131,7 +152,12 @@ function M.newState()
     return {
         want = nil, playing = nil, blend = { x = 0, y = 0 },
         action = nil, actionAt = 0, actionPlaying = nil, stampedAt = -100,
-        ratio = 0.5, ratioLog = 0, lastRate = nil, lastBlendSet = nil,
+        ratio = 0.5, ratioLog = 0, lastRate = nil,
+        -- The blend position last written (lastBlendSet: one was written) and
+        -- when; the puppet's anim instance while the same asset plays (P3),
+        -- and the per-frame tables kept with the state (P4).
+        lastBlendSet = false, lastBlendX = 0, lastBlendY = 0, lastBlendAt = -100, ai = nil,
+        pos = { x = 0, y = 0 }, moved = { fwd = 0, right = 0 },
     }
 end
 
@@ -194,29 +220,38 @@ function M.handle(msg)
     return true
 end
 
--- Which asset, and the blend position or play rate for it.
-local function choose(want, moved, seated)
-    local function has(flag) return want.flags:find(flag, 1, true) ~= nil end
+local function hasFlag(want, flag) return want.flags:find(flag, 1, true) ~= nil end
+
+-- Which asset, and the blend position or play rate for it. The blend position
+-- goes into out (the state's own table: one per frame per puppet was garbage).
+local function choose(want, moved, seated, out)
     if seated then return "seated" end
-    if has("L") then
+    if hasFlag(want, "L") then
         local down = want.ladder < 0
         return down and "ladderDown" or "ladderUp", nil, math.min(1.5, math.abs(want.ladder) / LADDER_RATE_REF)
     end
-    if has("D") then return has("S") and "diveFast" or "dive", { x = want.right, y = want.up } end
-    if has("W") then return "swim", { x = 0, y = math.sqrt(want.fwd ^ 2 + want.right ^ 2) } end
-    if has("F") then return "fall" end
-    if has("B") and math.abs(want.fwd) < CRAFT_STILL and math.abs(want.right) < CRAFT_STILL then return "craft" end
+    if hasFlag(want, "D") then
+        out.x, out.y = want.right, want.up
+        return hasFlag(want, "S") and "diveFast" or "dive", out
+    end
+    if hasFlag(want, "W") then
+        out.x, out.y = 0, math.sqrt(want.fwd ^ 2 + want.right ^ 2)
+        return "swim", out
+    end
+    if hasFlag(want, "F") then return "fall" end
+    if hasFlag(want, "B") and math.abs(want.fwd) < CRAFT_STILL and math.abs(want.right) < CRAFT_STILL then return "craft" end
     -- The blueprint lays weapon arms over the legs; one sequence at a time
     -- shows the aim standing still. Moving, the legs matter more: the weapon
     -- run sequence moved only the upper body (2026-11-18).
-    if has("G") and math.abs(want.fwd) < CRAFT_STILL and math.abs(want.right) < CRAFT_STILL then return "aim" end
+    if hasFlag(want, "G") and math.abs(want.fwd) < CRAFT_STILL and math.abs(want.right) < CRAFT_STILL then return "aim" end
     -- On the ground the legs follow how the puppet itself moves on screen, so
     -- the steps match the ground also while it eases or catches up.
     local x, y = want.right, want.fwd
     if moved then x, y = moved.right, moved.fwd end
-    if has("C") then return "crouch", { x = x, y = y } end
-    if has("S") and want.fwd > 50 then return "sprint" end
-    return "move", { x = x, y = y }
+    out.x, out.y = x, y
+    if hasFlag(want, "C") then return "crouch", out end
+    if hasFlag(want, "S") and want.fwd > 50 then return "sprint" end
+    return "move", out
 end
 
 -- Called every frame with the puppet's mesh. Returns false before the first
@@ -249,7 +284,7 @@ local function applyAction(st, skc, delay, show)
         if m then
             skc:PlayAnimation(m, false)
             pcall(function() skc:SetPlayRate(1) end)
-            st.actionPlaying, st.playing = st.action, nil
+            st.actionPlaying, st.playing, st.ai = st.action, nil, nil
             -- How far from the sender's moment it started (ms, + late), so the
             -- first sessions show whether the stamps line up.
             local off = (st.actionSt and show) and string.format(", %+.0f ms", (show - st.actionSt) * 1000) or ""
@@ -284,6 +319,10 @@ local function learnRatio(st, moved)
     end
 end
 
+-- The blend position is written at most this often (and only past the dead
+-- band of 0.5): at 120 fps a walking puppet wrote it every frame (P3).
+local BLEND_EVERY = 1 / 30
+
 -- Every frame, for one puppet. st is that player's state (M.newState), vel
 -- the puppet's own movement in its own frame (cm/s, fwd/right/up), delay how
 -- far behind the other player it is shown, seated whether the player sits in
@@ -294,13 +333,18 @@ function M.apply(st, skc, vel, delay, dt, seated, show)
     local want = st.want
     if not want then return false end
     if vel then learnRatio(st, vel) end
-    local moved = vel and { fwd = vel.fwd * st.ratio, right = vel.right * st.ratio }
-    local key, pos, rate = choose(want, moved, seated)
+    local moved
+    if vel then
+        moved = st.moved
+        moved.fwd, moved.right = vel.fwd * st.ratio, vel.right * st.ratio
+    end
+    local key, pos, rate = choose(want, moved, seated, st.pos)
     if key ~= st.playing then
         local a = asset(key)
         if not a then return false end
         skc:PlayAnimation(a, true)
-        st.playing, st.lastRate, st.lastBlendSet = key, nil, nil
+        -- A new asset is a new anim instance on the puppet.
+        st.playing, st.lastRate, st.lastBlendSet, st.ai = key, nil, false, nil
         if os.time() - lastLog >= 2 then
             lastLog = os.time()
             log("docka: %s (%s, fram %.0f höger %.0f)", key, want.flags, want.fwd, want.right)
@@ -312,11 +356,17 @@ function M.apply(st, skc, vel, delay, dt, seated, show)
         local blend = st.blend
         blend.x = blend.x + (pos.x - blend.x) * k
         blend.y = blend.y + (pos.y - blend.y) * k
-        local last = st.lastBlendSet
-        if not last or math.abs(blend.x - last.x) > 0.5 or math.abs(blend.y - last.y) > 0.5 then
-            local ai = skc:GetAnimInstance()
-            if ai and ai:IsValid() then ai:SetBlendSpacePosition({ X = blend.x, Y = blend.y, Z = 0 }) end
-            st.lastBlendSet = { x = blend.x, y = blend.y }
+        local t = os.clock()
+        if not st.lastBlendSet or ((math.abs(blend.x - st.lastBlendX) > 0.5 or math.abs(blend.y - st.lastBlendY) > 0.5)
+            and t - st.lastBlendAt >= BLEND_EVERY) then
+            local ai = st.ai
+            if not ai then
+                ai = skc:GetAnimInstance()
+                if not (ai and ai:IsValid()) then ai = nil end
+                st.ai = ai
+            end
+            if ai then ai:SetBlendSpacePosition({ X = blend.x, Y = blend.y, Z = 0 }) end
+            st.lastBlendSet, st.lastBlendX, st.lastBlendY, st.lastBlendAt = true, blend.x, blend.y, t
         end
     end
     rate = rate or 1
@@ -330,8 +380,8 @@ end
 -- A new puppet for this player (or a new world): nothing is playing on it.
 function M.reset(st)
     if not st then return end
-    st.playing, st.actionPlaying, st.action, st.lastRate, st.lastBlendSet = nil, nil, nil, nil, nil
-    st.actionSt = nil
+    st.playing, st.actionPlaying, st.action, st.lastRate, st.lastBlendSet = nil, nil, nil, nil, false
+    st.actionSt, st.ai = nil, nil
 end
 
 return M

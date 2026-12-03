@@ -776,6 +776,9 @@ local noLeak = (function()
     local ok, major = pcall(function() return UE4SS.GetVersion() end)
     return ok and type(major) == "number" and major >= 4
 end)()
+-- Read only: peers.lua places puppets with the relative setter under the same
+-- gate (its hit result parameter leaked in 3.0.1 like this one).
+M.noLeak = noLeak
 
 function M.moveActor(a, loc, rot)
     if noLeak then
@@ -1532,9 +1535,19 @@ end
 -- Diagnosis of the lag on the follower: frame times, the mod's own time per
 -- frame, and how much the local player moves relative to the boat.
 local partCost = {}
+-- Kept together (the file is at Lua's limit of 200 locals): poseNow's cache
+-- (key -> pose) and the frame it belongs to, the checks' own frame times by
+-- name, whether the trap ran last frame, boatUnder's cache.
+local fr = { poseCache = {}, poseFrame = 0, partNamed = {}, trapWasOn = false,
+    under = { addr = nil, boat = false, at = -100 } }
 local diag = { at = 0, frames = 0, maxDt = 0, slow = 0, luaMax = 0, luaSum = 0, relMax = 0, base = "-" }
 local lastRel
+-- The checks of the frame, timed apart (P20): what each costs per frame shows
+-- in the log instead of one sum (fr.partNamed). Set by main: called with each
+-- frame's Lua ms.
+M.frameCost = nil
 local function diagnose(t, dt, luaMs)
+    if M.frameCost then pcall(M.frameCost, luaMs) end
     diag.frames = diag.frames + 1
     if dt > diag.maxDt then diag.maxDt = dt end
     if dt > 0.025 then diag.slow = diag.slow + 1 end
@@ -1562,12 +1575,17 @@ local function diagnose(t, dt, luaMs)
             log("diagnos: %d bildrutor, längsta %.0f ms, %d över 25 ms, mod %.2f ms snitt %.2f max per bildruta, gubbe mot båt max %.1f cm/bildruta, bas %s, %s",
                 diag.frames, diag.maxDt * 1000, diag.slow, diag.luaSum / diag.frames, diag.luaMax, diag.relMax, diag.base,
                 next(remote) and "följer" or "styr")
-            -- ms per frame: 0 diagnose, 1 smoothness measure, 2 boat follow, 3.. callbacks in order added
+            -- ms per frame: 0 diagnose, 1 smoothness measure, 2 boat follow (and
+            -- hold, release), 3.. callbacks in order added; then the checks by name.
             local p = {}
             for i = 0, #partCost do p[#p + 1] = string.format("%d:%.2f", i, (partCost[i] or 0) * 1000 / diag.frames) end
+            for _, name in ipairs({ "fälla", "lutning", "luft" }) do
+                p[#p + 1] = string.format("%s:%.2f", name, (fr.partNamed[name] or 0) * 1000 / diag.frames)
+            end
             log("bildrutedelar ms: %s", table.concat(p, " "))
         end
         partCost = {}
+        fr.partNamed = {}
         diag = { at = t, frames = 0, maxDt = 0, slow = 0, luaMax = 0, luaSum = 0, relMax = 0, base = diag.base }
     end
 end
@@ -1592,15 +1610,28 @@ local function endCarry()
     carry.key, carry.frames, carry.dist = nil, 0, 0
 end
 
+-- The boat under the character, kept per base (by address) for 1 s
+-- (P20): walking the base's owners every frame was 4-10 game calls. A base
+-- that turns out to be no boat's is asked again after that time, as is one
+-- whose boat is no longer valid.
 local function boatUnder(pawn)
     local base = pawn.BasedMovement.MovementBase
     if not (base and base:IsValid()) then return nil end
+    local addr = base:GetAddress()
+    local c = fr.under
+    if c.addr == addr and now() - c.at < 1 then
+        if not c.boat then return nil end
+        if c.boat:IsValid() then return c.boat end
+    end
+    local found
     local owner = base:GetOwner()
     for _ = 1, 5 do
-        if not (owner and owner:IsValid()) then return nil end
-        if M.isBoat(owner) then return owner end
+        if not (owner and owner:IsValid()) then break end
+        if M.isBoat(owner) then found = owner break end
         owner = owner:GetAttachParentActor()
     end
+    c.addr, c.boat, c.at = addr, found or false, now()
+    return found
 end
 
 local function setImpart(cm, addr, on)
@@ -1647,7 +1678,11 @@ function M.addFrame(fn) frameCallbacks[#frameCallbacks + 1] = fn end
 -- Trap (2026-11-19): the boat this game moves jolted while the guest drove, never
 -- while the host did. When its tilt jumps by more than TRAP_DEG in a frame, every
 -- actor with collision near the hull is logged, to see what pushed it.
-M.trap = true
+-- Off unless a test turns it on (P20): the jolt was traced to grinder output
+-- fastened with full collision (props.lua fastenWithoutWeld, query only since),
+-- and it read every own boat's rotation twice per frame. Turned on, it starts
+-- from fresh poses (trapLast is cleared), not from ones of long ago.
+M.trap = false
 local TRAP_DEG, TRAP_GAP, TRAP_MAX = 8, 2, 15
 local trapLast, trapAt = {}, -100
 local KSL = "/Script/Engine.Default__KismetSystemLibrary"
@@ -1728,31 +1763,49 @@ local function onFrame(fromHook)
         local okC, errC = pcall(runCatchup)
         if not okC then log("båt-inställningsfel: %s", tostring(errC)) catchup = {} end
     end
+    -- A new frame for poseNow: the boats are placed below.
+    fr.poseFrame = fr.poseFrame + 1
+    local named = fr.partNamed
     local ok, err = pcall(followAll)
     if next(hold) then
         local okH, errH = pcall(holdAll)
         if not okH then log("båt-förtöjningsfel: %s", tostring(errH)) hold = {} end
     end
+    if M.trap ~= fr.trapWasOn then
+        fr.trapWasOn = M.trap
+        trapLast = {}
+    end
+    local ct = os.clock()
     if M.trap then
         local okP, errP = pcall(trap)
         if not okP then log("fälla-fel: %s", tostring(errP)) end
     end
+    local trapMs = os.clock() - ct
     if next(soft) then
         local okS, errS = pcall(softRelease)
         if not okS then log("båt-frisläppningsfel: %s", tostring(errS)) soft = {} end
     end
+    local cl = os.clock()
     local okT, errT = pcall(limitTilt)
     if not okT then log("båt-lutningsfel: %s", tostring(errT)) end
+    local tiltMs = os.clock() - cl
+    ct = os.clock()
     if M.trap then pcall(trapStore) end
+    trapMs = trapMs + os.clock() - ct
+    local ca = os.clock()
     local okA, errA = pcall(carryAirborne)
     if not okA then
         if not carryFailed then log("båt-luftfel: %s", tostring(errA)) end
         carryFailed = true
         carry.key, carry.frames, carry.dist = nil, 0, 0
     end
+    local airMs = os.clock() - ca
+    named["fälla"] = (named["fälla"] or 0) + trapMs
+    named["lutning"] = (named["lutning"] or 0) + tiltMs
+    named["luft"] = (named["luft"] or 0) + airMs
     local parts = partCost
     parts[1] = (parts[1] or 0) + (c1 - c0)
-    parts[2] = (parts[2] or 0) + (os.clock() - c1)
+    parts[2] = (parts[2] or 0) + (os.clock() - c1) - trapMs - tiltMs - airMs
     for i, fn in ipairs(frameCallbacks) do
         local cf = os.clock()
         local okF, errF = pcall(fn)
@@ -1951,6 +2004,49 @@ M.keyOf = keyOf
 function M.find(key)
     local b = boats[key]
     if b and usable(key, b) then return b end
+end
+
+-- A saved boat by key with only its own validity checked (P25): for a key the
+-- tick has just found with M.find (the own sender's deck, 30 a second).
+function M.get(key)
+    local b = key and boats[key]
+    if b and key:sub(1, 2) == "id" and b:IsValid() then return b end
+end
+
+-- The boat's pose once per rendered frame (P19), shared by everything placed
+-- on it (crates, puppets on UE4SS 3): b, its transform, its rotation, and a
+-- stamp that changes whenever the boat moved (SKIP_MOVE / SKIP_ANGLE), so a
+-- caller can skip placing what did not move relative to an unmoved boat.
+-- Read after the frame hook placed the boats (frame callbacks run after it).
+-- fresh: read live, not the pose of the last frame. For one-off placements
+-- outside the frame path (props' settle and takeOver on the tick): physics
+-- moves a boat this game drives after the frame callbacks, and a crate welded
+-- or handed to physics from last frame's pose stayed a frame's travel off.
+function M.poseNow(key, fresh)
+    local c = fr.poseCache[key]
+    local raw = boats[key]
+    if not fresh and c and c.frame == fr.poseFrame and c.raw == raw then return c.b, c.tf, c.rot, c.stamp end
+    local b = M.find(key)
+    if not b then
+        fr.poseCache[key] = nil
+        return nil
+    end
+    local tf, rot = b:GetTransform(), b:K2_GetActorRotation()
+    local l = tf.Translation
+    if not c or c.raw ~= raw then
+        c = { stamp = 0 }
+        fr.poseCache[key] = c
+    end
+    local x, y, z = l.X, l.Y, l.Z
+    local pitch, yaw, roll = RotP(rot) or 0, rot.Yaw or 0, rot.Roll or 0
+    if not c.x or math.abs(c.x - x) >= SKIP_MOVE or math.abs(c.y - y) >= SKIP_MOVE or math.abs(c.z - z) >= SKIP_MOVE
+        or math.abs(wrap(c.yaw - yaw)) >= SKIP_ANGLE or math.abs(wrap(c.pitch - pitch)) >= SKIP_ANGLE
+        or math.abs(wrap(c.roll - roll)) >= SKIP_ANGLE then
+        c.stamp = c.stamp + 1
+        c.x, c.y, c.z, c.pitch, c.yaw, c.roll = x, y, z, pitch, yaw, roll
+    end
+    c.frame, c.raw, c.b, c.tf, c.rot = fr.poseFrame, raw, b, tf, rot
+    return b, tf, rot, c.stamp
 end
 -- The table entry alone, no game call: peers.lua's memo of M.find checks that
 -- the boat behind a key is still the same object (another world, a rescan).
@@ -2329,6 +2425,8 @@ end
 -- from then on (2026-11-21).
 function M.reset()
     lastPlaced, tickMyKey = {}, nil
+    fr.poseCache = {}
+    fr.under.addr, fr.under.boat = nil, false
     movementOff, clockOffset, catchup, orderedBoats, hold, rest, hulls = {}, {}, {}, {}, {}, {}, {}
     boats, lastScan, remote, owner, described, lastPawnClass, bodies, bodySearch, lastSent = {}, -100, {}, {}, {}, nil, {}, {}, {}
     own.forced, own.quiet, own.corrected, own.tickAt = {}, {}, {}, nil

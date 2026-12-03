@@ -135,6 +135,9 @@ def test_senders_are_kept_apart(game):
 
 def test_one_stream_per_sender_kinds_stay_bounded(game):
     net = _net(game)
+    # The guard itself: the read-side coalescing (P10, test_net_coalesce.py)
+    # would leave one dron line of the 299 here.
+    net.COALESCE_MIN = 10 ** 9
     # dron's third field is a coordinate, anim's a speed: one key per sender.
     game.write_in("".join("2>dron|%d|%d.5|0|0|0|0|0\n" % (i, i) for i in range(1, 300)))
     game.write_in("2>dron|5|1|0|0|0|0|0\n2>anim|400|350|0|0|-|0\n2>anim|399|0|0|0|-|0\n")

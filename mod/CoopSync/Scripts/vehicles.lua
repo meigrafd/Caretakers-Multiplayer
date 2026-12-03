@@ -89,10 +89,28 @@ local function scan()
     vehicles = fresh
 end
 
+-- The actor found by a vehicle's path, kept (P19): a StaticFindObject per
+-- followed vehicle per frame. Checked with IsValid on each use and looked up
+-- by path again every HANDLE_RECHECK s, when not valid, and when the path
+-- changed (the list is rebuilt).
+local HANDLE_RECHECK = 1
+local handles = {}          -- key -> { path, a, at }
+
 local function actorOf(key)
     local p = vehicles[key]
-    local a = p and StaticFindObject(p)
-    if a and a:IsValid() then return a end
+    if not p then return nil end
+    local h = handles[key]
+    if h and h.path == p and now() - h.at < HANDLE_RECHECK and h.a:IsValid() then return h.a end
+    local a = StaticFindObject(p)
+    if a and a:IsValid() then
+        if not h then
+            h = {}
+            handles[key] = h
+        end
+        h.path, h.a, h.at = p, a, now()
+        return a
+    end
+    handles[key] = nil
 end
 
 local function setPhysics(key, a, on)
@@ -292,6 +310,7 @@ function M.reset()
     vehicles, owner, sent, remote, physicsOff, lastScan, driving, peerDrives = {}, {}, {}, {}, {}, -100, nil, {}
     physicsChecked, taken, seatedAt = {}, {}, {}
     durSeen, durSet, durAt = {}, {}, -100
+    handles = {}
 end
 
 function M.tick()

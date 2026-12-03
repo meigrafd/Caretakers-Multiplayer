@@ -666,9 +666,36 @@ local function setWelded(comp, welded)
 end
 M.setWelded = setWelded
 
+-- Components made query only (collision 1) by the mod: catchFallingBoxes
+-- looks only at these (P20), not at every player box every frame. Added where
+-- the mod sets 1 (fastenWithoutWeld, build.lua through M.watchQueryOnly),
+-- removed where it gives full collision back (3); refreshBoxes adds any box
+-- found query only every BOX_LIST s, so one fastened some other way is
+-- caught after that at the latest. address -> component.
+local queryOnly = {}
+-- Player boxes registered by build.lua before the next box list has them in
+-- boxByAddr: catchFallingBoxes checks these too, so a box built or moved on a
+-- boat is caught at once, not up to BOX_LIST s later. Cleared by that list.
+local queryOnlyBox = {}
+
+-- box: the caller knows comp is a player box's root (build.lua).
+function M.watchQueryOnly(comp, box)
+    local ok, addr = pcall(function() return comp:GetAddress() end)
+    if ok and addr then
+        queryOnly[addr] = comp
+        if box then queryOnlyBox[addr] = true end
+    end
+end
+
+local function unwatch(comp)
+    local ok, addr = pcall(function() return comp:GetAddress() end)
+    if ok and addr then queryOnly[addr] = nil end
+end
+
 loosen = function(comp)
     setWelded(comp, false)
     pcall(function() comp:SetCollisionEnabled(3) end)
+    unwatch(comp)
 end
 
 -- Welded with the game's own function. Its second
@@ -705,6 +732,7 @@ local function weldInto(comp, parent)
         return pa ~= nil and pa:IsValid() and pa:GetAddress() == parent:GetAddress(), false
     end
     pcall(function() comp:SetCollisionEnabled(3) end)
+    unwatch(comp)
     pcall(function() comp:SetSimulatePhysics(true) end)
     local ok, res = pcall(function() return StaticFindObject(MISC):WeldPrimitive(parent, comp) end)
     local welded = StaticFindObject(MISC):IsPrimitiveWelded(comp)
@@ -757,6 +785,7 @@ fastenWithoutWeld = function(comp, hull)
     -- collision, grinder output fastened at the outlet kept shoving the hull once
     -- this game moved the boat (2026-11-19).
     pcall(function() comp:SetCollisionEnabled(1) end)
+    M.watchQueryOnly(comp)
 end
 
 -- Host: the other player's crate after they let go falls with physics on
@@ -892,7 +921,7 @@ function M.takeOver(id, asOwner)
     end)
     if not (okR and alive) then log("låda %s finns inte längre här, tas inte över", id) return end
     -- Shown RENDER_DELAY late; physics takes over from the newest pose.
-    if rem.to then pcall(function() rem.buf, rem.prev = nil, nil place(rem, now()) end) end
+    if rem.to then pcall(function() rem.buf, rem.prev, rem.placed = nil, nil, nil place(rem, now(), true) end) end
     if asOwner then
         loosen(rem.comp)
         pcall(function() rem.comp:GetOwner():SetActorEnableCollision(true) end)
@@ -932,7 +961,7 @@ function M.settle(id)
     if not rem then return end
     remote[id] = nil
     pcall(function() boxQuiet[rem.comp:GetAddress()] = now() + 2 end)
-    pcall(function() rem.buf, rem.prev = nil, nil place(rem, now()) end)
+    pcall(function() rem.buf, rem.prev, rem.placed = nil, nil, nil place(rem, now(), true) end)
     pcall(function() rem.comp:GetOwner():SetActorEnableCollision(true) end)
     local b = rem.boatKey and require("boat").find(rem.boatKey)
     if b then
@@ -959,6 +988,7 @@ function M.settle(id)
     -- On land the copy keeps physics: frozen, the game's grab could not lift it
     -- (2026-11-17). Only the guest's boat is too unsteady for physics.
     pcall(function() rem.comp:SetCollisionEnabled(3) end)
+    unwatch(rem.comp)
     pcall(function() rem.comp:SetSimulatePhysics(true) end)
     log("föremål %s vilar hos ägaren, ligger här med fysik: %s", id, where(rem.comp))
 end
@@ -1093,13 +1123,22 @@ end
 -- placement and fell through the deck. The game offers F only on boxes tagged
 -- Fabricated; boxes that came through the mod lacked the tags a built one has.
 local BOX_CLASSES = { "BP_Inventory_PlayerBox_Small_C", "BP_Inventory_PlayerBox_C", "BP_Inventory_PlayerBox_Large_C" }
+-- One class name read: build.lua asks it once per built module.
+function M.isPlayerBox(a)
+    local cls = a:GetClass():GetFName():ToString()
+    for _, c in ipairs(BOX_CLASSES) do
+        if c == cls then return true end
+    end
+    return false
+end
 local FAB_TAGS = { "Fabricated", "ExcludeFromModuleGroups" }
 local BOX_POLL, BOX_LIST, BOX_MOVE = 0.5, 5, 10
 local boxes, boxListAt, boxPollAt = {}, -100, -100
 local boxSeen = {}   -- root address -> { key = parent address, p = place }
+local boxByAddr = {} -- root address -> entry of boxes
 
 local function refreshBoxes()
-    local list = {}
+    local list, byAddr = {}, {}
     for _, cls in ipairs(BOX_CLASSES) do
         for _, a in ipairs(FindObjects(0, cls, "", 0, 0x30, false) or {}) do
             pcall(function()
@@ -1108,11 +1147,21 @@ local function refreshBoxes()
                 for _, t in ipairs(FAB_TAGS) do
                     if not a:ActorHasTag(FName(t)) then a.Tags[a.Tags:GetArrayNum() + 1] = FName(t) end
                 end
-                list[#list + 1] = { actor = a, root = a.RootComponent }
+                local e = { actor = a, root = a.RootComponent }
+                list[#list + 1] = e
+                local addr = e.root:GetAddress()
+                byAddr[addr] = e
+                -- The watch set's safety net: query only by any way at all.
+                if e.root:GetCollisionEnabled() == 1 then queryOnly[addr] = e.root end
             end)
         end
     end
-    boxes = list
+    boxes, boxByAddr, queryOnlyBox = list, byAddr, {}
+    -- What no longer exists leaves the watch set.
+    for addr, c in pairs(queryOnly) do
+        local ok, alive = pcall(function() return c:IsValid() end)
+        if not (ok and alive) then queryOnly[addr] = nil end
+    end
 end
 
 local function boxPlace(root)
@@ -1167,16 +1216,34 @@ end
 
 -- The placement turns physics on; a copy fastened query-only (fastenWithoutWeld)
 -- then falls through the boat at once, so it is caught in the same frame.
+-- Only player boxes the mod made query only are looked at (P20): the check
+-- was three game calls and a closure per box per frame, for a rare F move.
+local NONE
+local function checkBox(addr, root)
+    if not root:IsValid() then queryOnly[addr] = nil return end
+    if root:GetCollisionEnabled() ~= 1 then queryOnly[addr] = nil return end
+    NONE = NONE or FName("None")
+    if not root:IsSimulatingPhysics(NONE) then return end
+    local b = boatAt(root:K2_GetComponentLocation())
+    local hull = b and hullOf(b)
+    if hull then
+        -- Fastened again: stays query only, and watched.
+        fastenWithoutWeld(root, hull)
+    else
+        root:SetCollisionEnabled(3)
+        queryOnly[addr] = nil
+    end
+    local e = boxByAddr[addr]
+    local owner = e and e.actor or root:GetOwner()
+    log("låda %s fick fysik utan kollision (flyttad med F), %s", owner:GetFName():ToString(), hull and "fäst vid båten igen" or "kollision på")
+end
+
 local function catchFallingBoxes()
-    for _, e in ipairs(boxes) do
-        pcall(function()
-            local root = e.root
-            if not root:IsValid() or root:GetCollisionEnabled() ~= 1 or not root:IsSimulatingPhysics(FName("None")) then return end
-            local b = boatAt(root:K2_GetComponentLocation())
-            local hull = b and hullOf(b)
-            if hull then fastenWithoutWeld(root, hull) else root:SetCollisionEnabled(3) end
-            log("låda %s fick fysik utan kollision (flyttad med F), %s", e.actor:GetFName():ToString(), hull and "fäst vid båten igen" or "kollision på")
-        end)
+    if next(queryOnly) == nil then return end
+    for addr, root in pairs(queryOnly) do
+        -- Player boxes only, as before: a crate fastened query only and then
+        -- grabbed has physics in the hand until the tick gives it collision.
+        if boxByAddr[addr] or queryOnlyBox[addr] then pcall(checkBox, addr, root) end
     end
 end
 
@@ -1255,6 +1322,7 @@ function M.tick()
             if okT and t == WELDED_TYPE then setWelded(comp, false) end
             -- A piece fastened query-only (fastenWithoutWeld) gets full collision in the hand.
             pcall(function() comp:SetCollisionEnabled(3) end)
+            unwatch(comp)
             log("håller %s (id %s), %s", comp:GetOwner():GetFullName(), tostring(id), physState(comp))
         end
     elseif held and not (function()
@@ -1492,21 +1560,57 @@ local function stamped(rem, t)
     return renderT < buf[1].st and buf[1] or last
 end
 
-place = function(rem, t)
+-- A pose the same as the last one placed (within boat.lua's SKIP limits) on
+-- a boat that did not move is not placed again (P19); every PLACE_FORCE s it
+-- is, whatever happened to the crate in between.
+local PLACE_SKIP, PLACE_SKIP_ANGLE, PLACE_FORCE = 0.02, 0.002, 0.5
+local kmlObj
+local function kmlLib()
+    if not (kmlObj and kmlObj:IsValid()) then kmlObj = StaticFindObject(KML) end
+    return kmlObj
+end
+
+local function samePlaced(q, loc, rot)
+    return math.abs(q.x - loc.X) < PLACE_SKIP and math.abs(q.y - loc.Y) < PLACE_SKIP and math.abs(q.z - loc.Z) < PLACE_SKIP
+        and math.abs(lerpAngle(0, (rot.Yaw or 0) - q.yaw, 1)) < PLACE_SKIP_ANGLE
+        and math.abs(lerpAngle(0, (RotP(rot) or 0) - q.pitch, 1)) < PLACE_SKIP_ANGLE
+        and math.abs(lerpAngle(0, (rot.Roll or 0) - q.roll, 1)) < PLACE_SKIP_ANGLE
+end
+
+-- live: a one-off placement outside the frame path (settle, takeOver), which
+-- reads the boat's pose now instead of the one cached for this frame.
+place = function(rem, t, live)
     local p = stamped(rem, t) or current(rem, t)
     local boat = require("boat")
-    local b = rem.boatKey and boat.find(rem.boatKey)
     local loc, rot = p.loc, p.rot
+    local b, tf, brot, stamp
+    if rem.boatKey then b, tf, brot, stamp = boat.poseNow(rem.boatKey, live) end
+    local q = rem.placed
+    local now0 = now()
+    if q and q.boatKey == rem.boatKey and q.stamp == stamp and now0 - q.at < PLACE_FORCE and samePlaced(q, loc, rot) then
+        return
+    end
+    if not q then
+        q = {}
+        rem.placed = q
+    end
+    q.x, q.y, q.z, q.pitch, q.yaw, q.roll = loc.X, loc.Y, loc.Z, RotP(rot) or 0, rot.Yaw or 0, rot.Roll or 0
+    q.boatKey, q.stamp, q.at = rem.boatKey, stamp, now0
     if b then
-        local kml = StaticFindObject(KML)
+        local kml = kmlLib()
         -- Location and rotation only: a whole transform built from Lua may
         -- carry a broken scale, and a crate scaled to nothing fell through.
-        loc, rot = kml:TransformLocation(b:GetTransform(), p.loc), kml:ComposeRotators(p.rot, b:K2_GetActorRotation())
+        loc, rot = kml:TransformLocation(tf, p.loc), kml:ComposeRotators(p.rot, brot)
     end
     -- The comp is the crate's root, so moving the actor moves it (without the
     -- hit result out parameter that leaks in UE4SS, see boat.moveActor).
     rem.owner = rem.owner or rem.comp:GetOwner()
     boat.moveActor(rem.owner, loc, rot)
+end
+
+-- A named function, not a closure per crate per frame.
+local function placeOne(id, rem, t)
+    if rem.comp:IsValid() then place(rem, t) else remote[id] = nil end
 end
 
 -- Every frame (from boat.lua, after the boat has been placed), so a crate
@@ -1520,9 +1624,7 @@ function M.frame()
     end
     for id, rem in pairs(remote) do
         if rem.to and t >= (rem.lastUpdate or 0) then
-            local ok = pcall(function()
-                if rem.comp:IsValid() then place(rem, t) else remote[id] = nil end
-            end)
+            local ok = pcall(placeOne, id, rem, t)
             if not ok then remote[id] = nil end
         end
     end
@@ -1911,6 +2013,7 @@ function M.reset()
     detached, boundsCache, watching, lastReweld, onBack, goneAt = {}, {}, {}, {}, {}, {}
     muteUntil, stampOffset = 0, {}
     boxes, boxListAt, boxPollAt, boxSeen, boxQuiet = {}, -100, -100, {}, {}
+    boxByAddr, queryOnly, queryOnlyBox, kmlObj = {}, {}, {}, nil
     live, paused = false, false
     idsDone, idsFrom = false, nil
 end

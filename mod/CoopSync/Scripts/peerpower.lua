@@ -416,18 +416,33 @@ local function extCable(bat)
     end
 end
 
+-- The cables' objects are kept (extObj, cableObj; P20), set with their paths
+-- in the 0.5 s pass and looked up by path only when no longer valid: a
+-- StaticFindObject per cable per frame before.
+local function cableObj(body, objKey, pathKey)
+    local c = body[objKey]
+    if c and c:IsValid() then return c end
+    c = body[pathKey] and StaticFindObject(body[pathKey])
+    if not (c and c:IsValid()) then
+        body[objKey] = nil
+        return nil
+    end
+    body[objKey] = c
+    return c
+end
+
 local function extFlowFrame(body)
     if not (body.extUntil and now() < body.extUntil and body.extPath) then return end
-    local c = StaticFindObject(body.extPath)
-    if not (c and c:IsValid()) then body.extPath = nil return end
+    local c = cableObj(body, "extObj", "extPath")
+    if not c then body.extPath = nil return end
     c.FlowStrength = 1
     c.FlowDirection = body.extBodyIsA and 1 or -1
 end
 
 local function cableFlowFrame(body)
     if not (body.flowUntil and now() < body.flowUntil and body.cablePath) then return end
-    local c = StaticFindObject(body.cablePath)
-    if not (c and c:IsValid()) then body.cablePath = nil return end
+    local c = cableObj(body, "cableObj", "cablePath")
+    if not c then body.cablePath = nil return end
     -- From the A end to the B end is negative (tested 2026-11-17: it ran backwards).
     local fromA = (body.flowFromBody and body.bodyIsA) or (not body.flowFromBody and not body.bodyIsA)
     c.FlowStrength = 1
@@ -456,8 +471,8 @@ end
 
 local function balance(id, body, bat)
     local c, bodyIsA = myCable(bat)
-    if not c then body.modeSeen, body.cablePath = nil, nil return end
-    body.cablePath, body.bodyIsA = c:GetFullName():match("%S+%s+(%S+)"), bodyIsA
+    if not c then body.modeSeen, body.cablePath, body.cableObj = nil, nil, nil return end
+    body.cablePath, body.bodyIsA, body.cableObj = c:GetFullName():match("%S+%s+(%S+)"), bodyIsA, c
     hookFrame()
     local okM, errM = pcall(syncMode, id, body, c, bodyIsA)
     if not okM then log("kroppsuttag-läge: %s", tostring(errM)) end
@@ -541,7 +556,7 @@ local function bodyStep(id, body, puppet)
         local c, bodyIsA = extCable(bat)
         local path = c and c:GetFullName():match("%S+%s+(%S+)")
         if path and path ~= body.extPath then log("kroppsuttag: laddas från en modul, kabeln visar flöde") end
-        body.extPath, body.extBodyIsA = path, bodyIsA
+        body.extPath, body.extBodyIsA, body.extObj = path, bodyIsA, c
         if path then hookFrame() end
     end
 end

@@ -441,11 +441,29 @@ local function hide(a, key)
     log("npc: egen %s finns inte hos värden, dold", key)
 end
 
+-- The copy found by its path, kept (P19): StaticFindObject per copy per
+-- frame was most of a copy's frame cost. Checked with IsValid each call, and
+-- looked up by path again every COPY_RECHECK s and whenever it is not valid,
+-- comparing addresses, so an actor made anew in the same place is followed.
+local COPY_RECHECK = 1
+local copyObj = {}          -- key -> { path, a, addr, at }
+
 localFor = function(key)
     local path = copies[key]
     if path then
+        local c = copyObj[key]
+        if c and c.path == path and now() - c.at < COPY_RECHECK and c.a:IsValid() then return c.a end
         local a = StaticFindObject(path)
-        if a and a:IsValid() then return a end
+        if a and a:IsValid() then
+            local addr = a:GetAddress()
+            if not (c and c.path == path and c.addr == addr) then
+                c = { path = path, a = a, addr = addr }
+                copyObj[key] = c
+            end
+            c.at = now()
+            return a
+        end
+        copyObj[key] = nil
         copies[key] = nil
         for addr, k in pairs(copyOf) do if k == key then copyOf[addr] = nil end end
     end
@@ -702,6 +720,40 @@ local function wrap(a) return (a + 180) % 360 - 180 end
 -- finding and moving a character costs about 0.3 ms a frame.
 local FAR_DIST, FAR_EVERY = 10000, 4
 local frameNo = 0
+-- A copy whose pose and velocity are what was last written is not moved
+-- again (P19): the host streams idle NPCs too. Limits as boat.lua's skip;
+-- every SKIP_FORCE s it is written anyway.
+local SKIP_MOVE, SKIP_ANGLE, SKIP_VEL, SKIP_FORCE = 0.02, 0.002, 1, 0.5
+-- key -> { a, cm }: the movement component of the actor last placed.
+local moverOf = {}
+
+local function samePlaced(q, s, t)
+    return q and t - q.at < SKIP_FORCE
+        and math.abs(q.x - s.x) < SKIP_MOVE and math.abs(q.y - s.y) < SKIP_MOVE and math.abs(q.z - s.z) < SKIP_MOVE
+        and math.abs(wrap(q.yaw - s.yaw)) < SKIP_ANGLE and math.abs(wrap(q.pitch - (s.pitch or 0))) < SKIP_ANGLE
+        and math.abs(wrap(q.roll - (s.roll or 0))) < SKIP_ANGLE
+        and math.abs(q.vx - (s.vx or 0)) < SKIP_VEL and math.abs(q.vy - (s.vy or 0)) < SKIP_VEL
+        and math.abs(q.vz - (s.vz or 0)) < SKIP_VEL
+end
+
+local function placeCopy(key, r, a, s, t)
+    -- The same actor as last placed (a copy made anew is placed at once).
+    local q0 = r.placed
+    if q0 and q0.a == a and samePlaced(q0, s, t) then return end
+    require("boat").moveActor(a, { X = s.x, Y = s.y, Z = s.z }, Rot(s.pitch or 0, s.yaw, s.roll or 0))
+    -- The animation reads the movement component's velocity.
+    local m = moverOf[key]
+    if not (m and m.a == a) then
+        m = { a = a, cm = a.CharacterMovement }
+        moverOf[key] = m
+    end
+    local cm = m.cm
+    pcall(function() cm.Velocity = { X = s.vx or 0, Y = s.vy or 0, Z = s.vz or 0 } end)
+    local q = r.placed or {}
+    q.x, q.y, q.z, q.yaw, q.pitch, q.roll = s.x, s.y, s.z, s.yaw, s.pitch or 0, s.roll or 0
+    q.vx, q.vy, q.vz, q.at, q.a = s.vx or 0, s.vy or 0, s.vz or 0, t, a
+    r.placed = q
+end
 
 function M.frame()
     frameNo = frameNo + 1
@@ -737,9 +789,7 @@ function M.frame()
                     end
                 end
                 s = s or buf[#buf]
-                require("boat").moveActor(a, { X = s.x, Y = s.y, Z = s.z }, Rot(s.pitch or 0, s.yaw, s.roll or 0))
-                -- The animation reads the movement component's velocity.
-                pcall(function() a.CharacterMovement.Velocity = { X = s.vx or 0, Y = s.vy or 0, Z = s.vz or 0 } end)
+                placeCopy(key, r, a, s, t)
             end)
         end
     end
@@ -836,6 +886,7 @@ end
 function M.reset()
     npcs, lastScan, lastList, remote, hostList, hostListAt = {}, -100, -100, {}, nil, nil
     copies, copyOf, tamed, hidden, pending, clockOffset = {}, {}, {}, {}, nil, {}
+    copyObj, moverOf = {}, {}
     owner, lastSwitch, healthSeen, deadKeys = {}, {}, {}, {}
     classOf, classSentAt, npcGates = {}, {}, {}
     -- The keys are save ids, the same in the next world: who was hunted and who

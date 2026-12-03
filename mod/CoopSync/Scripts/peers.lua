@@ -69,6 +69,16 @@ local VEL_TAU, VEL_MAX = 0.08, 3000
 -- the own player is animated FAR_ANIM_HZ times a second: at that distance the
 -- steps cannot be told apart.
 local FAR_CM, FAR_ANIM_HZ = 6000, 10
+-- A puppet that is far (FAR_CM) and was not drawn in the last LOD_SEEN s (the
+-- tick asks the engine, WasRecentlyRendered) is placed LOD_HZ times a second
+-- instead of every frame: it is behind the camera or a wall, and nobody sees
+-- it step. Near or drawn puppets stay every frame (a cap judders at 120 Hz),
+-- and so does one on a deck (it moves with the boat). M.lod = false turns it off.
+local LOD_HZ, LOD_SEEN = 10, 0.2
+M.lod = true
+-- The attachment to a deck is checked when the boat (or its actor) changes,
+-- and else every ATTACH_RECHECK s: it was 6-8 game calls per puppet per tick.
+local ATTACH_RECHECK = 1
 
 local function frozen() return Coop and Coop.freezePuppet end
 
@@ -86,10 +96,22 @@ local function newPlayer(id)
         posGap = { at = 0, n = 0, recvMax = 0, sendMax = 0, lastRecv = nil, lastSt = nil },
         speed = 0, lastTarget = nil, lastTargetT = nil, animState = nil, lastSpeedLog = 0,
         -- What the puppet is attached to (boat key or false), decided in the
-        -- tick; a pose equal to the last one placed is not placed again.
-        on = false, placed = nil,
-        velPrev = nil, velWorld = { x = 0, y = 0, z = 0 }, vel = nil,
+        -- tick; a pose equal to the last one placed (placed, while placedValid)
+        -- is not placed again.
+        on = false, placed = { x = 0, y = 0, z = 0, yaw = 0 }, placedValid = false,
+        -- The per-frame tables are the player's own, filled in place (P4): a
+        -- sample, the previous shown place and the velocity were new tables
+        -- each frame.
+        sampleOut = {}, velPrev = { x = 0, y = 0, z = 0, t = 0, boat = false }, velPrevValid = false,
+        velWorld = { x = 0, y = 0, z = 0 }, vel = nil, velOut = { fwd = 0, right = 0, up = 0 },
         lastAnimAt = -100, far = false,
+        -- The sender's world place from its last pos (far is worked out from
+        -- it, no game call), whether the puppet was drawn lately (far ones
+        -- only), when it was last placed at the LOD rate.
+        wx = nil, wy = nil, wz = nil, hidden = false, lodAt = -100,
+        -- Kept from the adoption (P3): the puppet's root and mesh, and the
+        -- deck address it was last checked against and when next.
+        root = nil, skc = nil, attAddr = nil, attCheckAt = 0,
         anim = anim.newState(),
     }
 end
@@ -294,13 +316,26 @@ end
 
 local function wrapYaw(a) return (a + 180) % 360 - 180 end
 
+-- The sample is written into the player's own table (P4), never a buffer
+-- entry handed out: those are recycled and kept as targets.
+local function sampleInto(o, x, y, z, yaw, boatKey, a)
+    o.x, o.y, o.z, o.yaw, o.boat, o.a = x, y, z, yaw, boatKey, a
+    return o
+end
+
+local function copySample(o, t)
+    if not t then return nil end
+    return sampleInto(o, t.x, t.y, t.z, t.yaw, t.boat, t.a)
+end
+
 local function puppetSample(p)
     local buf = p.posBuf
     local n = #buf
+    local o = p.sampleOut
     -- p.renderT: the moment of the other player's clock shown this frame
     -- (anim.lua plays a stamped montage by it).
     p.renderT = nil
-    if n == 0 or not p.posOffset then return p.target end
+    if n == 0 or not p.posOffset then return copySample(o, p.target) end
     local t = realTime()
     p.posOffset = boat.relaxOffset(p.posOffset, buf, t - (p.posRelaxedAt or t))
     p.posRelaxedAt = t
@@ -322,25 +357,25 @@ local function puppetSample(p)
         local a, b = buf[i], buf[i + 1]
         if a.st <= renderT and renderT <= b.st then
             local k = (renderT - a.st) / math.max(b.st - a.st, 0.001)
-            return { x = a.x + (b.x - a.x) * k, y = a.y + (b.y - a.y) * k, z = a.z + (b.z - a.z) * k,
-                yaw = a.yaw + wrapYaw(b.yaw - a.yaw) * k, boat = b.boat, a = a.a }
+            return sampleInto(o, a.x + (b.x - a.x) * k, a.y + (b.y - a.y) * k, a.z + (b.z - a.z) * k,
+                a.yaw + wrapYaw(b.yaw - a.yaw) * k, b.boat, a.a)
         end
     end
     local last = buf[n]
     if n >= 2 and renderT > last.st then
         local prev = buf[n - 1]
         local k = math.min(renderT - last.st, MAX_EXTRAPOLATE) / math.max(last.st - prev.st, 0.001)
-        return { x = last.x + (last.x - prev.x) * k, y = last.y + (last.y - prev.y) * k, z = last.z + (last.z - prev.z) * k,
-            yaw = last.yaw, boat = last.boat, a = last.a }
+        return sampleInto(o, last.x + (last.x - prev.x) * k, last.y + (last.y - prev.y) * k, last.z + (last.z - prev.z) * k,
+            last.yaw, last.boat, last.a)
     end
-    return renderT < buf[1].st and buf[1] or last
+    return copySample(o, renderT < buf[1].st and buf[1] or last)
 end
 
 -- Set by main: is this player sitting in a vehicle (not the boat)?
 M.seated = function() return false end
 
 local function animatePuppet(p, dt)
-    local skc = p.puppet.SkeletalMeshComponent
+    local skc = p.skc or p.puppet.SkeletalMeshComponent
     if anim.apply(p.anim, skc, p.vel, p.delay, dt, M.seated(p.id), p.renderT) then return end
     local want = stateFor(p.speed)
     if want ~= p.animState then
@@ -464,6 +499,35 @@ local function savePuppetNames()
     f:close()
 end
 
+-- The engine skips the pose of a puppet nobody sees (P3): its mesh only ticks
+-- montages while not rendered. The number comes from the enum by name when
+-- UE4SS lists it (UE5 put another value in the middle of this enum), else
+-- the UE5 index 2; what the property holds afterwards is logged.
+local TICK_OPTION = "OnlyTickMontagesWhenNotRendered"
+local tickOptionValue
+local function animTickOption()
+    if tickOptionValue then return tickOptionValue end
+    local value = 2
+    pcall(function()
+        local e = StaticFindObject("/Script/Engine.EVisibilityBasedAnimTickOption")
+        if not (e and e:IsValid()) then return end
+        e:ForEachName(function(name, v)
+            local n = type(name) == "string" and name or name:ToString()
+            if n:find(TICK_OPTION, 1, true) then value = v return true end
+        end)
+    end)
+    tickOptionValue = value
+    return value
+end
+
+local function setAnimTickOption(p, skc)
+    local want = animTickOption()
+    local ok, err = pcall(function() skc.VisibilityBasedAnimTickOption = want end)
+    local okR, got = pcall(function() return skc.VisibilityBasedAnimTickOption end)
+    log("docka %d: animering utom synhåll %s (skrivet %d, läst %s)", p.id, ok and "ok" or tostring(err), want,
+        okR and tostring(got) or "?")
+end
+
 local function adoptPuppet(p)
     local ok, found = pcall(FindObjects, 0, "SkeletalMeshActor", "", 0, 0, true)
     local candidates = (ok and found) or {}
@@ -485,7 +549,9 @@ local function adoptPuppet(p)
                 log("dockans kapsel: %s", tostring(errC))
                 actor:SetActorEnableCollision(false)
             end
-            p.puppet, p.animState, p.on, p.placed, p.velPrev, p.marker = actor, nil, false, nil, nil, nil
+            p.puppet, p.animState, p.on, p.placedValid, p.velPrevValid, p.marker = actor, nil, false, false, false, nil
+            p.root, p.skc, p.attAddr, p.attRaw, p.hidden = actor.RootComponent, skc, nil, nil, false
+            setAnimTickOption(p, skc)
             anim.reset(p.anim)
             local okK, errK = pcall(addMarker, p, actor)
             if not okK then log("markör-fel: %s", tostring(errK)) end
@@ -522,31 +588,39 @@ end
 local function trackPuppetVel(p, s)
     local t = realTime()
     local q = p.velPrev
-    if q and q.boat == (s.boat or false) then
+    local w = p.velWorld
+    if p.velPrevValid and q.boat == (s.boat or false) then
         local dt = t - q.t
         if dt < 0.002 then return end
         local vx, vy, vz = (s.x - q.x) / dt, (s.y - q.y) / dt, (s.z - q.z) / dt
         if vx * vx + vy * vy > VEL_MAX * VEL_MAX then
-            p.velWorld = { x = 0, y = 0, z = 0 }
+            w.x, w.y, w.z = 0, 0, 0
         else
             local k = 1 - math.exp(-dt / VEL_TAU)
-            local w = p.velWorld
-            p.velWorld = { x = w.x + (vx - w.x) * k, y = w.y + (vy - w.y) * k, z = w.z + (vz - w.z) * k }
+            w.x, w.y, w.z = w.x + (vx - w.x) * k, w.y + (vy - w.y) * k, w.z + (vz - w.z) * k
         end
     else
-        p.velWorld = { x = 0, y = 0, z = 0 }
+        w.x, w.y, w.z = 0, 0, 0
     end
-    p.velPrev = { x = s.x, y = s.y, z = s.z, t = t, boat = s.boat or false }
+    q.x, q.y, q.z, q.t, q.boat = s.x, s.y, s.z, t, s.boat or false
+    p.velPrevValid = true
     local r = math.rad(s.yaw)
     local c, sn = math.cos(r), math.sin(r)
-    local w = p.velWorld
-    p.vel = { fwd = w.x * c + w.y * sn, right = -w.x * sn + w.y * c, up = w.z }
+    local v = p.velOut
+    v.fwd, v.right, v.up = w.x * c + w.y * sn, -w.x * sn + w.y * c, w.z
+    p.vel = v
 end
 
--- Every frame (boat.lua's frame hook) and every tick: the puppet where the
--- interpolated sample says, in the boat's frame when it is attached to one.
-local function placePuppet(p)
-    if not valid(p.puppet) then return end
+-- The location and rotation handed to the move (P4: two new tables per
+-- puppet per frame). UE4SS copies them into the call's parameters.
+local LOC, ROT = { X = 0, Y = 0, Z = 0 }, {}
+
+-- Every frame (boat.lua's frame hook), and from the tick while the frame
+-- path is silent: the puppet where the interpolated sample says, in the
+-- boat's frame when it is attached to one. checked: the caller has just seen
+-- the puppet valid.
+local function placePuppet(p, checked)
+    if not checked and not valid(p.puppet) then return end
     local s = puppetSample(p)
     if not s or (s.boat or false) ~= p.on then return end
     trackPuppetVel(p, s)
@@ -554,25 +628,44 @@ local function placePuppet(p)
     -- A player standing on a bobbing boat sends positions that wobble by
     -- hundredths of a centimetre; placing (about 85 µs) is skipped for those.
     local q = p.placed
-    if q and math.abs(q.x - s.x) < 0.3 and math.abs(q.y - s.y) < 0.3 and math.abs(q.z - s.z) < 0.3
+    if p.placedValid and math.abs(q.x - s.x) < 0.3 and math.abs(q.y - s.y) < 0.3 and math.abs(q.z - s.z) < 0.3
         and math.abs(wrapYaw(q.yaw - s.yaw)) < 0.3 then return end
-    p.placed = s
-    local rot = Rot(0, s.yaw + PUPPET_YAW_OFFSET, 0)
-    local loc = { X = s.x, Y = s.y, Z = s.z + PUPPET_Z_OFFSET }
+    q.x, q.y, q.z, q.yaw = s.x, s.y, s.z, s.yaw
+    p.placedValid = true
+    local rot = RotInto(ROT, 0, s.yaw + PUPPET_YAW_OFFSET, 0)
+    local loc = LOC
+    loc.X, loc.Y, loc.Z = s.x, s.y, s.z + PUPPET_Z_OFFSET
     if s.boat then
-        -- Placed in the world from the boat's pose (the attachment stays): the
-        -- relative setter has a hit result out parameter that leaks in UE4SS.
-        local b = boat.find(s.boat)
+        local root = p.root
+        -- Only while the boat behind the key is the one attached to (a Lua
+        -- comparison, no game call): a boat actor made anew under the same
+        -- key left the puppet unattached until the tick's check, and a
+        -- relative place without a parent is a world place near the origin.
+        if boat.noLeak and root and boat.raw(s.boat) == p.attRaw then
+            -- Attached to the deck (updatePuppet), so the sample, already in
+            -- the deck's frame, is the relative place: one call instead of
+            -- the boat lookup and four KismetMathLibrary calls per frame (P3).
+            -- Its hit result out parameter leaked in UE4SS 3.0.1 only; the
+            -- world setter with the same parameter no longer does in 4.x
+            -- (boat.lua moveActor, bench 2026-11-17), hence the same gate.
+            root:K2_SetRelativeLocationAndRotation(loc, rot, false, {}, true)
+            return
+        end
+        -- UE4SS 3, or a deck not (yet) attached to: placed in the world from
+        -- the boat's pose (an attachment stays), and the tick checks the
+        -- attachment again at once.
+        if boat.noLeak then p.attAddr = nil end
+        local b, tf, brot = boat.poseNow(s.boat)
         if not b then return end
         local kml = UEHelpers.GetKismetMathLibrary()
-        loc = kml:TransformLocation(b:GetTransform(), loc)
-        rot = kml:ComposeRotators(rot, b:K2_GetActorRotation())
+        loc = kml:TransformLocation(tf, loc)
+        rot = kml:ComposeRotators(rot, brot)
     end
     boat.moveActor(p.puppet, loc, rot)
 end
 
-local function animateFrame(p, force)
-    if not valid(p.puppet) then return end
+local function animateFrame(p, force, checked)
+    if not checked and not valid(p.puppet) then return end
     local t = realTime()
     if p.far and not force and t - p.lastAnimAt < 1 / FAR_ANIM_HZ then return end
     local dt = math.min(0.25, t - p.lastAnimAt)
@@ -580,6 +673,31 @@ local function animateFrame(p, force)
     local okA, errA = pcall(animatePuppet, p, dt)
     if not okA then log("anim-fel (docka %d): %s", p.id, tostring(errA)) end
 end
+
+-- boat.find for onPos and the tick, kept FIND_MEMO s: it is 3 game calls, and
+-- with seven players the pos lines asked it some 600 times a second. Only
+-- whether the boat is here is used from it in onPos; the tick attaches the
+-- puppet to it. A boat swapped in boat.lua's table (another world, a rescan)
+-- is looked up again.
+local FIND_MEMO = 0.05
+local findMemo = {}         -- key -> { b, raw, at }
+local function findBoat(key)
+    local t = realTime()
+    local m = findMemo[key]
+    if m and t - m.at < FIND_MEMO and t >= m.at and boat.raw(key) == m.raw then return m.b end
+    local b = boat.find(key)
+    if not m then
+        m = {}
+        findMemo[key] = m
+    end
+    m.b, m.raw, m.at = b, boat.raw(key), t
+    return b
+end
+
+-- When M.frame last ran to its end: the tick places a puppet only while the
+-- frame path has been silent (P9). Each frame placed it already, and the
+-- tick's extra pose (85 µs) was overwritten by the next frame.
+local lastFrameAt = -100
 
 local function updatePuppet(p, ownLoc)
     if not p.target then return end
@@ -600,30 +718,112 @@ local function updatePuppet(p, ownLoc)
         end
         return
     end
+    local t = realTime()
     -- On a boat the puppet is attached to it and placed in the boat's frame,
     -- so it moves with the boat every frame and only deck movement animates.
-    local deck = p.target.boat and boat.find(p.target.boat)
-    local root = p.puppet.RootComponent
-    local parent = root:GetAttachParent()
-    local attachedTo = parent and parent:IsValid() and parent:GetOwner()
-    if deck then
-        if not (attachedTo and attachedTo:IsValid() and attachedTo:GetAddress() == deck:GetAddress()) then
-            p.puppet:K2_AttachToActor(deck, FName("None"), 1, 1, 1, false)
-            log("docka %d fäst på båten %s", p.id, p.target.boat)
+    local deck = p.target.boat and findBoat(p.target.boat)
+    local deckAddr = deck and deck:GetAddress() or false
+    -- Checked when the deck changes (another boat, the boat's actor made
+    -- anew, onto or off a deck, a new puppet: attAddr nil) and once a
+    -- second as a safety net (staggered per slot), not every tick.
+    if deckAddr ~= p.attAddr or t >= p.attCheckAt then
+        local root = p.root
+        if not (root and root:IsValid()) then
+            root = p.puppet.RootComponent
+            p.root = root
         end
-    elseif attachedTo and attachedTo:IsValid() then
-        p.puppet:K2_DetachFromActor(1, 1, 1)
-        log("docka %d lossad från båten", p.id)
+        local parent = root:GetAttachParent()
+        local attachedTo = parent and parent:IsValid() and parent:GetOwner()
+        if deck then
+            if not (attachedTo and attachedTo:IsValid() and attachedTo:GetAddress() == deckAddr) then
+                p.puppet:K2_AttachToActor(deck, FName("None"), 1, 1, 1, false)
+                log("docka %d fäst på båten %s", p.id, p.target.boat)
+            end
+        elseif attachedTo and attachedTo:IsValid() then
+            p.puppet:K2_DetachFromActor(1, 1, 1)
+            log("docka %d lossad från båten", p.id)
+        end
+        p.attAddr, p.attCheckAt = deckAddr, t + ATTACH_RECHECK + (p.id % 8) * 0.05
+        -- The boat table's entry for the deck attached to, which placePuppet
+        -- compares before it places relative to it.
+        p.attRaw = deck and boat.raw(p.target.boat) or nil
     end
     local on = deck and p.target.boat or false
-    if on ~= p.on then p.on, p.placed = on, nil end
-    if ownLoc then
-        local l = p.puppet:K2_GetActorLocation()
-        local dx, dy, dz = l.X - ownLoc.X, l.Y - ownLoc.Y, l.Z - ownLoc.Z
+    if on ~= p.on then p.on, p.placedValid = on, false end
+    -- Far by the sender's own world place (every pos carries it, on a deck
+    -- too), not by a game call per puppet.
+    if ownLoc and p.wx then
+        local dx, dy, dz = p.wx - ownLoc.X, p.wy - ownLoc.Y, p.wz - ownLoc.Z
         p.far = dx * dx + dy * dy + dz * dz > FAR_CM * FAR_CM
     end
-    placePuppet(p)
-    if realTime() - p.lastAnimAt > 0.2 then animateFrame(p, true) end
+    -- Drawn lately? Asked for far puppets only (one call each per tick).
+    if p.far and M.lod then
+        local puppet = p.puppet
+        local okR, seen = pcall(function() return puppet:WasRecentlyRendered(LOD_SEEN) end)
+        if okR then
+            p.hidden = not seen
+        else
+            p.hidden = false
+            M.lod = false
+            log("docka %d: kan inte fråga om den syns (%s), placeras varje bildruta", p.id, tostring(seen))
+        end
+    else
+        p.hidden = false
+    end
+    -- Placed here only while the frame path has been silent (it stopped, or
+    -- threw) or right after onto or off a deck: placed every frame already.
+    if t - lastFrameAt > 0.1 or not p.placedValid then placePuppet(p, true) end
+    if t - p.lastAnimAt > 0.2 then animateFrame(p, true, true) end
+end
+
+-- What a move of a puppet costs (P3, the decision on a native mover): 200
+-- calls each, on one puppet, of a read (the baseline), the world setter, the
+-- relative setter and the teleport, all to the pose it has; with Lua's heap
+-- before and after, so a leaking out parameter shows. Run once when the test
+-- bench sets Coop.measurePuppet, 30 s after the first puppet stands.
+local benchDone, benchFirstAt = false, nil
+local function benchMoves(p)
+    local a = p.puppet
+    local l, r = a:K2_GetActorLocation(), a:K2_GetActorRotation()
+    local root = p.root or a.RootComponent
+    local rl, rr = root.RelativeLocation, root.RelativeRotation
+    local rel = { X = rl.X, Y = rl.Y, Z = rl.Z }
+    local relRot = Rot(RotP(rr) or 0, rr.Yaw, rr.Roll)
+    local tests = {
+        { "läsa", function() a:K2_GetActorLocation() end },
+        { "världen", function() a:K2_SetActorLocationAndRotation(l, r, false, {}, true) end },
+        { "relativt", function() root:K2_SetRelativeLocationAndRotation(rel, relRot, false, {}, true) end },
+        { "teleport", function() a:K2_TeleportTo(l, r) end },
+    }
+    local parts = {}
+    for _, test in ipairs(tests) do
+        local kb0 = collectgarbage("count")
+        local c0 = os.clock()
+        local ok = true
+        for _ = 1, 200 do
+            ok = pcall(test[2])
+            if not ok then break end
+        end
+        local us = (os.clock() - c0) * 1e6 / 200
+        parts[#parts + 1] = string.format("%s %s", test[1],
+            ok and string.format("%.1f µs (minne %+.1f KB)", us, collectgarbage("count") - kb0) or "fel")
+    end
+    log("docka %d: flyttmätning %s", p.id, table.concat(parts, ", "))
+end
+
+local function maybeBench()
+    if benchDone or not (Coop and Coop.measurePuppet) then return end
+    for _, p in pairs(M.list) do
+        if p.puppet and p.puppet:IsValid() then
+            benchFirstAt = benchFirstAt or realTime()
+            if realTime() - benchFirstAt >= 30 then
+                benchDone = true
+                local ok, err = pcall(benchMoves, p)
+                if not ok then log("docka: flyttmätning: %s", tostring(err)) end
+            end
+            return
+        end
+    end
 end
 
 -- The mod loop (20 a second): puppets are made, fastened to the boat their
@@ -640,36 +840,35 @@ function M.tick()
         local ok, err = pcall(updatePuppet, p, ownLoc)
         if not ok then log("docka %d: %s", id, tostring(err)) end
     end
+    maybeBench()
 end
 
--- Every rendered frame.
+-- One puppet per frame: one validity check for placing and animating (P3).
+local function frameOne(p, t)
+    local a = p.puppet
+    if not (a and a:IsValid()) then return end
+    if M.lod and p.far and p.hidden and not p.on then
+        if t - p.lodAt < 1 / LOD_HZ then return end
+        p.lodAt = t
+    end
+    placePuppet(p, true)
+    animateFrame(p, false, true)
+end
+
+-- Every rendered frame. One puppet's error does not stop the others.
 function M.frame()
     if frozen() then return end
+    local t = realTime()
     for _, p in pairs(M.list) do
         if p.puppet then
-            placePuppet(p)
-            animateFrame(p)
+            local ok, err = pcall(frameOne, p, t)
+            if not ok and t - (p.frameErrAt or -100) >= 5 then
+                p.frameErrAt = t
+                log("docka %d: bildrute-fel: %s", p.id, tostring(err))
+            end
         end
     end
-end
-
--- boat.find for onPos, kept FIND_MEMO s: it is 3 game calls, and with seven
--- players the pos lines asked it some 600 times a second. Only whether the
--- boat is here is used from it, nothing is called on it. A boat swapped
--- in boat.lua's table (another world, a rescan) is looked up again.
-local FIND_MEMO = 0.05
-local findMemo = {}         -- key -> { b, raw, at }
-local function findBoat(key)
-    local t = realTime()
-    local m = findMemo[key]
-    if m and t - m.at < FIND_MEMO and t >= m.at and boat.raw(key) == m.raw then return m.b end
-    local b = boat.find(key)
-    if not m then
-        m = {}
-        findMemo[key] = m
-    end
-    m.b, m.raw, m.at = b, boat.raw(key), t
-    return b
+    lastFrameAt = realTime()
 end
 
 -- A "pos" message: the sender's place, 30 a second while moving, 4 a second
@@ -684,6 +883,8 @@ function M.onPos(msg)
     p.lastPosSeq = s
     local st = tonumber(msg[3])
     local t = { x = tonumber(msg[4]), y = tonumber(msg[5]), z = tonumber(msg[6]), yaw = tonumber(msg[7]) }
+    -- The world place also on a deck: the tick's far test needs no game call.
+    if t.x and t.y and t.z then p.wx, p.wy, p.wz = t.x, t.y, t.z end
     local rel = { x = tonumber(msg[9]), y = tonumber(msg[10]), z = tonumber(msg[11]), yaw = tonumber(msg[12]) }
     if msg[8] and msg[8] ~= "" and rel.x and rel.y and rel.z and rel.yaw and findBoat(msg[8]) then
         rel.boat = msg[8]
@@ -710,7 +911,7 @@ local function destroyPuppet(p)
     if valid(p.puppet) then
         pcall(function() p.puppet:K2_DestroyActor() end)
     end
-    p.puppet, p.marker = nil, nil
+    p.puppet, p.marker, p.root, p.skc, p.attAddr, p.attRaw = nil, nil, nil, nil, nil, nil
 end
 
 -- A player has gone: its puppet is taken away and its slot is free again.
@@ -745,7 +946,8 @@ function M.worldLeft()
         p.posBuf, p.posOffset, p.posRelaxedAt, p.jitterPeak, p.playLag, p.playLagAt = {}, nil, nil, 0, nil, nil
         p.posGap.lastRecv, p.posGap.lastSt = nil, nil
         p.lastTarget, p.lastTargetT, p.speed = nil, nil, 0
-        p.on, p.placed, p.velPrev, p.vel, p.animState = false, nil, nil, nil, nil
+        p.on, p.placedValid, p.velPrevValid, p.vel, p.animState = false, false, false, nil, nil
+        p.root, p.skc, p.attAddr, p.attRaw, p.wx, p.wy, p.wz, p.far, p.hidden = nil, nil, nil, nil, nil, nil, nil, false, false
         anim.reset(p.anim)
     end
     summon = nil

@@ -22,14 +22,23 @@ function ray:K2_GetComponentScale() return v(1, 1, 1) end
 function ray:GetForwardAxis() return 0 end
 function ray:GetMaterial() return { IsValid = function() return true end, GetFullName = function() return "M /M.M" end } end
 ray.StaticMesh = { IsValid = function() return true end, GetFullName = function() return "SM /S.S" end }
-local weapon = { IsValid = function() return true end }
-function weapon:K2_GetComponentsByClass() return { ray } end
+-- The weapon hangs at a hand socket (zap's own hand check, P25) until a test
+-- puts it away; only its spline components are rays.
+weaponSocket = "hand_r"
+rayLooks = 0
+local weapon = { IsValid = function() return true end, GetAddress = function() return 5 end }
+weapon.RootComponent = { GetAttachSocketName = function() return { ToString = function() return weaponSocket end } end }
+function weapon:K2_GetComponentsByClass(cls)
+    if cls and cls.path == "/Script/Engine.SplineMeshComponent" then return { ray } end
+    return {}
+end
 StaticFindObject = function(path)
+    if path == "/W.W:Ray1" then rayLooks = rayLooks + 1 end
     if path == "/W.W" then return weapon end
     if path == "/W.W:Ray1" then return ray end
     if path:find("^/Puppet") then return comps[path] end
     if path == "/S.S" or path == "/M.M" then return { IsValid = function() return true end, path = path } end
-    return { IsValid = function() return true end }
+    return { IsValid = function() return true end, path = path }
 end
 LoadAsset = StaticFindObject
 FName = function(s) return s end
@@ -135,3 +144,22 @@ def test_receiver_sets_scales_once_and_moves_rays(game):
     # The next shot's rays without its header: this shot's header is not used.
     game.run('recv("zap|-|130,200,300,1,0,0,50,10,-10,0,1,0")')
     assert game.eval('count("SetStartAndEnd")') == 3
+
+
+def test_nothing_in_the_hand_reads_no_rays(game):
+    """P25: with no weapon in the hand the rays are not polled at all, and a
+    weapon put away during a shot still ends it (zap 0, reliably)."""
+    g = _setup(game)
+    game.run('weaponSocket = "back"')
+    for i in range(10):
+        game.run(f'clock = {10 + i / 30} zap.frame()')
+    assert game.eval('rayLooks') == 0 and _sent(g) == []
+    game.run('weaponSocket = "hand_r" ray.visible = true clock = 11 zap.frame()')
+    assert _sent(g)[0].startswith("SURE zap|H|")
+    # Put away while the rays still show: the shot is ended.
+    game.run('weaponSocket = "back" clock = 11.2 zap.frame()')
+    assert _sent(g)[-1] == "SURE zap|0"
+    looks = game.eval('rayLooks')
+    for i in range(5):
+        game.run(f'clock = {11.3 + i / 30} zap.frame()')
+    assert game.eval('rayLooks') == looks
