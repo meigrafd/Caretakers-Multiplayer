@@ -44,9 +44,11 @@ end
 -- IsValid first and a pass is finished at the latest PASS_MAX s after its
 -- walk, whatever turns the rotation skipped.
 -- A freed address is reused by the next object made there, so tmpl is
--- started over every TMPL_SECONDS (and beyond TMPL_MAX entries): a module
--- streamed in at a reused address is taken for what was there before for at
--- most that long.
+-- started over every TMPL_SECONDS (and beyond TMPL_MAX entries). The kept
+-- path only decides whether to look closer: a module found near the player
+-- has its path read again (one call, for the few near ones), since a module
+-- streamed in at a reused address got the old path, poll found nothing or
+-- another object there, and a repair at it within that minute was never sent.
 local SLICES, PASS_MAX, TMPL_MAX, TMPL_SECONDS = 4, 0.5, 4096, 60
 local tmpl, tmplN, tmplAt = {}, 0, -100   -- component address -> path, or false for a template
 local scanPass              -- { list, i, found, pos, at }
@@ -60,29 +62,40 @@ local OVERLAP_MODE = "shadow"
 local KSL = "/Script/Engine.Default__KismetSystemLibrary"
 local abLogged = {}
 
--- The path of a module component, or false for a template; per address.
-local function pathFor(c)
-    local addr = c:GetAddress()
-    local t = tmpl[addr]
-    if t == nil then
-        local path = pathOf(c)
-        -- Templates first: calls on them have crashed the game.
-        t = (path and not path:find("Default__", 1, true) and not path:find("_GEN_VARIABLE", 1, true)) and path or false
+-- The path of a module component read now, or false for a template; the
+-- verdict is kept per address.
+local function freshPath(c, addr)
+    local path = pathOf(c)
+    -- Templates first: calls on them have crashed the game.
+    local t = (path and not path:find("Default__", 1, true) and not path:find("_GEN_VARIABLE", 1, true)) and path or false
+    if tmpl[addr] == nil then
         if tmplN >= TMPL_MAX then tmpl, tmplN = {}, 0 end   -- addresses get reused as the world streams
-        tmpl[addr], tmplN = t, tmplN + 1
+        tmplN = tmplN + 1
     end
+    tmpl[addr] = t
     return t
 end
 
--- One module of the walk: near the player, its durability goes into found.
+-- The kept path of a module component, or false for a template; per address.
+-- It may be another object's that was at this address: only a filter.
+local function pathFor(c)
+    local addr = c:GetAddress()
+    local t = tmpl[addr]
+    if t == nil then t = freshPath(c, addr) end
+    return t
+end
+
+-- One module of the walk: near the player, its durability goes into found,
+-- under its path read now (see tmpl).
 local function visit(c, p, found)
     if not c:IsValid() then return end
-    local path = pathFor(c)
-    if not path then return end
+    if not pathFor(c) then return end
     local owner = c:GetOwner()
     if not (owner and owner:IsValid()) then return end
     local l = owner:K2_GetActorLocation()
     if (l.X - p.X) ^ 2 + (l.Y - p.Y) ^ 2 + (l.Z - p.Z) ^ 2 < NEAR * NEAR then
+        local path = freshPath(c, c:GetAddress())
+        if not path then return end
         found[path] = near[path] or c:GetDurability()
     end
 end
@@ -104,7 +117,8 @@ local function overlapNear(pawn, p)
             if not (a and a:IsValid()) then return end
             local c = a:GetComponentByClass(cls)
             if not (c and c:IsValid()) then return end
-            local path = pathFor(c)
+            -- All near: the path read now, as visit does.
+            local path = pathFor(c) and freshPath(c, c:GetAddress())
             if path then set[path] = true end
         end)
     end

@@ -359,3 +359,61 @@ def test_module_key_is_read_again_when_the_ids_change(game):
     assert game.eval('power.NP.REG.lazyLeft') == 9
     assert game.eval('power.NP.REG.info(e).key') == "ih42"
     assert game.eval('power.NP.REG.lazyLeft') == 9               # read once per change
+
+
+def test_carried_module_is_listed_at_its_new_place(game):
+    # Known modules' places were read again only every FULL_EVERY-th census:
+    # a lamp carried off stayed at its old place, out of the machine-state
+    # list, and switching it at the new place was never sent.
+    g = _setup(game)
+    game.run('''
+        guests[2] = { X = 30000, Y = 0 }
+        lampM, lampA = addModule("Lamp", 500, 0, 50, { cls = "BP_Lamp_C" })
+        census()
+        for i = 1, 5 do power.NP.REG.lazyLeft = 20 power.listModuleStates() end
+        for i = 1, 5 do power.pollModuleStates() end      -- baseline: off
+        -- Carried 30 km off with the player; switched on there.
+        lampA.loc = { X = 30500, Y = 0, Z = 0 }
+        pawnAt = { X = 30000, Y = 0, Z = 0 }
+        lampM.state = 2
+        clock = clock + 10
+        census()                                         -- not a full one
+        for i = 1, 5 do power.NP.REG.lazyLeft = 20 power.listModuleStates() end
+        clock = clock + 1.1
+        for i = 1, 5 do power.pollModuleStates() end
+    ''')
+    assert game.eval('power.NP.REG.round % power.NP.REG.FULL_EVERY') != 0
+    assert game.eval('power.NP.REG.list[1].mobile') is True
+    ms = _sent(g, "mstate")
+    assert len(ms) == 1 and "Lamp_UAID_Lamp" in ms[0][1] and ms[0][1].endswith("|2")
+    # Its charge goes to the guest at the new place.
+    game.run('chargeRound()')
+    assert any("Lamp_UAID_Lamp=0:50.0" in ln for d, ln in _sent(g, "charge") if d in ("2", "*"))
+
+
+def test_module_first_listed_sends_a_state_off_the_wire(game):
+    # A module first polled here took its state as the baseline even when it
+    # differed from the last state on the wire for it.
+    g = _setup(game)
+    game.run('''
+        pump = addModule("Pump", 500, 0, 0, { cls = "BP_Pump_C" })
+        census()
+        for i = 1, 5 do power.NP.REG.lazyLeft = 20 power.listModuleStates() end
+        power.MS.wire[power.NP.REG.list[1].key] = 0     -- last sent or received: off
+        pump.state = 2
+        for i = 1, 5 do power.pollModuleStates() end
+        clock = clock + 1.1
+        for i = 1, 5 do power.pollModuleStates() end
+    ''')
+    ms = _sent(g, "mstate")
+    assert len(ms) == 1 and ms[0][1].endswith("|2")
+    # A module never on the wire stays a plain baseline.
+    game.run('''
+        addModule("Tank", 600, 0, 0, { cls = "BP_Tank_C" }).state = 2
+        clock = clock + 10
+        census()
+        for i = 1, 5 do power.NP.REG.lazyLeft = 20 power.listModuleStates() end
+        clock = clock + 1.1
+        for i = 1, 5 do power.pollModuleStates() end
+    ''')
+    assert len(_sent(g, "mstate")) == 1

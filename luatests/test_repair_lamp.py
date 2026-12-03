@@ -44,20 +44,52 @@ def test_repair_scan_spreads_over_turns_and_keeps_names(game):
     assert 0 < first < 38                              # only part of the list this turn
     for _ in range(4):
         game.run('clock = clock + 0.05 repair.tick()')
-    assert game.eval('names') == 38
-    # The next pass (5 s later) reads no name again.
+    # Every name once, and again for the 19 non-templates within NEAR (their
+    # path is read anew: the kept one may be a reused address's).
+    assert game.eval('names') == 38 + 19
+    # The next pass (5 s later) reads only the near ones' names again.
     game.run('clock = clock + 5')
     for _ in range(5):
         game.run('clock = clock + 0.05 repair.tick()')
     assert game.eval('walks') == 2
-    assert game.eval('names') == 38
+    assert game.eval('names') == 38 + 2 * 19
+
+
+def test_repair_module_at_a_reused_address_is_watched(game):
+    # A module streamed in at a freed address got the old one's kept path:
+    # poll found nothing there and its repair was never sent.
+    game.run(REPAIR)
+    game.run('''
+        objects = {}
+        StaticFindObject = function(path) return objects[path] end
+        repair.init({ send = function(...) sent[#sent + 1] = { ... } end }, function() end,
+            function() return { Pawn = pawn } end, function() return clock end, { wire = function(s) return s end },
+            { idOfActor = function() return "7" end })
+        old = addModule(5000, 50)                      -- far away, at address 16
+        for i = 1, 5 do clock = clock + 0.05 repair.tick() end
+        -- Streamed out; a new module made at the same address, near the player.
+        mods = {}
+        new = addModule(100, 20)
+        new.addr = old.addr
+        new.path = "/Game/L.L:PersistentLevel.Solar_New.Module"
+        objects[new.path] = new
+        function new.owner:GetFName() return { ToString = function() return "Solar_New" end } end
+        function new:GetMaxDurability() return 100 end
+        clock = clock + 5
+        for i = 1, 5 do clock = clock + 0.05 repair.tick() end
+        new.dur = 80                                   -- repaired here
+        clock = clock + 1
+        repair.tick()
+    ''')
+    assert game.eval('#sent') == 1
+    assert game.eval('sent[1][1]') == "rep" and game.eval('sent[1][3]') == "80.00"
 
 
 def test_repair_pass_finishes_after_half_a_second(game):
     game.run(REPAIR)
     game.run('for i = 1, 40 do addModule(i * 10, 50) end repair.tick()')
     game.run('clock = clock + 0.6 repair.tick()')       # turns were skipped: the rest goes now
-    assert game.eval('names') == 40
+    assert game.eval('names') == 2 * 40                # all near: each path read anew too
     game.run('clock = clock + 0.05 repair.tick()')
     assert game.eval('walks') == 1
 

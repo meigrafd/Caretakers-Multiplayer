@@ -1239,13 +1239,21 @@ NP.chargeTo = {}
 
 function NP.REG.reset()
     local R = NP.REG
-    R.byPath, R.list, R.census, R.at, R.round, R.lazyLeft = {}, {}, nil, -100, 0, R.LAZY_PER_TICK
+    R.byPath, R.list, R.census, R.at, R.round, R.lazyLeft, R.moved = {}, {}, nil, -100, 0, R.LAZY_PER_TICK, false
     R.stats = { at = now and now() or 0, cand = 0, lines = 0, rounds = 0 }
 end
 NP.REG.reset()
 
--- One census tick. Every FULL_EVERY-th census reads the known modules' place
--- and mobility again too (a module moved without a new path).
+-- One census tick. Every census reads a known module's place again (two
+-- calls: owner and its location); every FULL_EVERY-th one its mobility too.
+-- With the place read only every FULL_EVERY-th census, a portable module a
+-- player carried off (a lamp, a generator, onto the boat) stayed at its old
+-- place for up to a minute: out of the machine-state list, so switching it
+-- there was never sent, and its charge went to the guests at the old place.
+-- One that moved since the last census counts as mobile from then on (REG.place
+-- reads it live) until a full census finds it attached to nothing.
+-- Squared distance (units) a known module must move to count as moved.
+NP.REG.MOVED2 = 50 ^ 2
 function NP.REG.step()
     local R = NP.REG
     if not R.census then
@@ -1267,6 +1275,13 @@ function NP.REG.step()
             local e = R.byPath[path]
             if e and not cs.full then
                 e.seen = R.round
+                -- Already mobile: REG.place reads it live when it is wanted.
+                if e.mobile then return end
+                local l = m:GetOwner():K2_GetActorLocation()
+                if (l.X - e.x) ^ 2 + (l.Y - e.y) ^ 2 + (l.Z - e.z) ^ 2 > R.MOVED2 then
+                    e.x, e.y, e.z, e.mobile = l.X, l.Y, l.Z, true
+                    R.moved = true
+                end
                 return
             end
             if not m:IsValid() then return end
@@ -1477,16 +1492,21 @@ end
 -- player before. The list comes from NP.REG; the reads are spread over SLICES
 -- ticks, a full pass once a second.
 -- seen: module key -> desired state last seen or set here
+-- wire: module key -> desired state last sent or received
 local MS = { RADIUS = 6000, SECONDS = 1, LIST_SECONDS = 10, SLICES = 5 }
 local function resetModuleStates()
     MS.list, MS.building, MS.slice, MS.lastList, MS.lastPoll, MS.seen, MS.pollSlice = {}, nil, nil, -100, -100, {}, nil
+    MS.wire = {}
 end
 resetModuleStates()
 
 local function listModuleStates()
     local R = NP.REG
     if not MS.slice then
-        if now() - MS.lastList < MS.LIST_SECONDS then return end
+        -- A module the census found moved (carried here) is listed now, not
+        -- up to LIST_SECONDS later.
+        if now() - MS.lastList < MS.LIST_SECONDS and not R.moved then return end
+        R.moved = false
         MS.lastList = now()
         MS.slice, MS.building, MS.short = 0, {}, false
     end
@@ -1542,7 +1562,12 @@ local function pollModuleStates()
             local st = m:GetDesiredModuleState()
             local was = MS.seen[e.key]
             MS.seen[e.key] = st
+            -- First read here: the baseline, unless the state last on the
+            -- wire for it differs (switched while it was out of the list,
+            -- e.g. carried off; the other games still have the wire state).
+            if was == nil then was = MS.wire[e.key] end
             if was == nil or was == st then return end
+            MS.wire[e.key] = st
             net.send("mstate", e.key, st)
             log("maskin %s -> läge %d", e.key, st)
         end)
@@ -1557,7 +1582,7 @@ local function handleModuleState(msg)
     -- Here but not indexed yet: set once props' next index pass is done (P18).
     if not a and props.parkIfUnsure and props.parkIfUnsure("mstate", key:sub(2), function() handleModuleState(msg) end) then return end
     if not (m and m:IsValid()) then log("maskin %s finns inte här", key) return end
-    MS.seen[key] = st
+    MS.seen[key], MS.wire[key] = st, st
     if m:GetDesiredModuleState() == st then return end
     m:SetDesiredModuleState(st)
     log("maskin %s satt till läge %d (nu %s)", key, st, tostring(m:GetDesiredModuleState()))
@@ -3068,7 +3093,7 @@ function M.handle(msg)
                 local a = resolve(key)
                 local m = a and a:GetComponentByClass(StaticFindObject(MODULE_CLASS))
                 if not (m and m:IsValid()) then return end
-                MS.seen[key] = tonumber(st)
+                MS.seen[key], MS.wire[key] = tonumber(st), tonumber(st)
                 if m:GetDesiredModuleState() ~= tonumber(st) then
                     m:SetDesiredModuleState(tonumber(st))
                     changed = changed + 1
