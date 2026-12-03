@@ -1,23 +1,31 @@
 -- Machines on the boat and in the world (not the player's own fabricator).
 --
 -- Whoever starts a job runs it (the one who handles owns, arkiv.md pattern 4):
--- the machine in their game hands out the result, the other game mirrors the
--- job for the look and empties its output just before its DropItem (a
--- pre-hook) and in the tick. The owner's output reaches the other as a drop
+-- the machine in their game hands out the result, the other games mirror the
+-- job for the look and empty their output just before its DropItem (a
+-- pre-hook) and in the tick. The owner's output reaches the others as a drop
 -- (drops.lua sends drops next to a machine it runs whatever the distance).
 -- A machine nobody has used yet belongs to the host.
 --
 -- Fabricators: whoever queues pays for it in their own game; the queue is
--- mirrored to the other (fabq), whose game takes the materials at queue time,
+-- mirrored to the others (fabq), whose games take the materials at queue time,
 -- so the mirror puts back exactly what was taken (and lends what was missing
 -- for the queue to be accepted). Cancelling is mirrored the same way (fabx).
 --
--- Recyclers: the one who puts something in runs it (recin tells the other,
--- whose copy then hands nothing out). Contents are not sent: both games sent
+-- Recyclers: the one who puts something in runs it (recin tells the others,
+-- whose copies then hand nothing out). Contents are not sent: both games sent
 -- the whole input on every start and added what came, so it doubled each
 -- round, to billions of scraps and fabric pouring out (2026-11-16). A
 -- recycler working with no player near (its intake took something floating
--- by) belongs to the host's world; the guest's copy empties its intake.
+-- by) belongs to whoever runs it (the host's world when nobody has used it);
+-- the other copies empty their intake.
+--
+-- Up to eight players: the owner of a machine is a slot. Two players taking
+-- the same machine within the network delay each saw the other's claim last
+-- and both gave it up, so nothing came out anywhere. The host settles it: for
+-- every claim it handles, its own included, it says who has the machine now
+-- (mown), in the order the claims reached it, and that is what counts. When
+-- a player leaves, its machines go back to the host in every game.
 local M = {}
 
 local FAB_CLASS = "/Script/Voyage.VoyageFabricatorComponent"
@@ -32,25 +40,42 @@ local net, log, localPC, now, props, boxes, isHost
 local applying = false
 local hooked = false
 local machinePaths, lastScan = {}, -100
-local jobOwner = {}         -- machine actor path -> "me" | "peer"
+local jobOwner = {}         -- machine actor path -> slot of the player whose game runs it
+
+-- The own slot. Before it is known (never in a running session) a mark of
+-- its own, so an own claim still counts as mine.
+local function mine()
+    return net.me or (isHost and net.HOST) or "me"
+end
+
+local function who(slot)
+    if slot == mine() then return "mig" end
+    return "spelare " .. tostring(slot)
+end
 
 local function pathOf(obj)
     return obj:GetFullName():match("%S+%s+(%S+)")
 end
 
-local function setOwner(actor, who)
+local function setOwner(actor, slot)
     if not (actor and actor:IsValid()) then return end
     local p = pathOf(actor)
-    if jobOwner[p] ~= who then
-        log("maskiner: %s körs nu hos %s", actor:GetFName():ToString(), who == "me" and "mig" or "den andra")
+    if jobOwner[p] ~= slot then
+        log("maskiner: %s körs nu hos %s", actor:GetFName():ToString(), who(slot))
     end
-    jobOwner[p] = who
+    jobOwner[p] = slot
 end
 
+-- A machine nobody has claimed is the host's.
 local function runsJobAt(actorPath)
-    local o = jobOwner[actorPath]
-    if o then return o == "me" end
-    return isHost
+    return (jobOwner[actorPath] or net.HOST) == mine()
+end
+
+-- Host: tells every guest who has the machine now (see the top).
+local function confirm(actor, slot)
+    if not isHost or type(slot) ~= "number" then return end
+    local id = boxes.idOfActor(actor)
+    if id then net.send("mown", props.wire(id), slot) end
 end
 
 -- Blueprints are build.lua's: as machines the copy's queue was sent back and
@@ -148,10 +173,11 @@ local function lend(fab, item, count)
     end
 end
 
-local function mirrorQueue(id, path, count)
+local function mirrorQueue(id, path, count, from)
     local fab, owner = fabOf(id)
     if not fab then log("maskiner: tillverkaren %s finns inte här", tostring(id)) return end
-    setOwner(owner, "peer")
+    setOwner(owner, from)
+    confirm(owner, from)
     local item = boxes.loadItem(path)
     if not item then log("maskiner: hittar inte %s", path) return end
     local list = inventoriesFor(fab)
@@ -167,11 +193,11 @@ local function mirrorQueue(id, path, count)
     end)
     applying = false
     local moved = restore(list, before)
-    log("maskiner: köade %s x%d i %s som den andra: %s, kö %d -> %d, %d föremål tillbaka", path:match("[^%.]+$") or path,
-        count, id, ok and "ok" or tostring(err), q0, fab:GetQueueLength(), moved)
+    log("maskiner: köade %s x%d i %s som spelare %s: %s, kö %d -> %d, %d föremål tillbaka", path:match("[^%.]+$") or path,
+        count, id, tostring(from), ok and "ok" or tostring(err), q0, fab:GetQueueLength(), moved)
 end
 
-local function mirrorCancel(id, what, index)
+local function mirrorCancel(id, what, index, from)
     local fab = fabOf(id)
     if not fab then return end
     local list = inventoriesFor(fab)
@@ -184,7 +210,8 @@ local function mirrorCancel(id, what, index)
     end)
     applying = false
     restore(list, before)
-    log("maskiner: avbröt %s %s i %s som den andra: %s, kö %d", what, tostring(index or ""), id, ok and "ok" or tostring(err), fab:GetQueueLength())
+    log("maskiner: avbröt %s %s i %s som spelare %s: %s, kö %d", what, tostring(index or ""), id, tostring(from),
+        ok and "ok" or tostring(err), fab:GetQueueLength())
 end
 
 local function sendFor(ctx, kind, ...)
@@ -194,8 +221,9 @@ local function sendFor(ctx, kind, ...)
     if not isMachine(owner) then return end
     local id = boxes.idOfActor(owner)
     if not id then return end
-    if kind == "fabq" then setOwner(owner, "me") end
+    if kind == "fabq" then setOwner(owner, mine()) end
     net.send(kind, props.wire(id), ...)
+    if kind == "fabq" then confirm(owner, mine()) end
 end
 
 local hookedNames, lastArm = {}, -100
@@ -224,12 +252,19 @@ local function arm()
             near = (p.X - l.X) ^ 2 + (p.Y - l.Y) ^ 2 + (p.Z - l.Z) ^ 2 < NEAR_RECYCLER ^ 2
         end)
         if near then
-            if jobOwner[pathOf(owner)] ~= "me" then
+            -- The last player to feed it takes it over, as with two players;
+            -- sent once per take-over, not while it keeps running.
+            if jobOwner[pathOf(owner)] ~= mine() then
                 net.send("recin", props.wire(id))
                 log("maskiner: kvarnen %s startad intill mig, körs här", id)
+                setOwner(owner, mine())
+                confirm(owner, mine())
             end
-            setOwner(owner, "me")
-        elseif not isHost then
+        elseif not runsJobAt(pathOf(owner)) then
+            -- Not the game that runs it: nothing may come out here. The one
+            -- that does run it keeps its intake also when its player has
+            -- walked away (a guest that fed it and left lost what was still
+            -- queued while only "not the host" was asked here).
             inv:ClearItems(true)
         end
     end }
@@ -240,7 +275,7 @@ local function arm()
         if out and out:IsValid() and out:GetTotalNumItems() > 0 then
             local what = boxes.encode(boxes.counts(out))
             out:ClearItems(true)
-            log("maskiner: min kopia av %s släpper inte %s (den andras kommer)", owner:GetFName():ToString(), what)
+            log("maskiner: min kopia av %s släpper inte %s (ägarens kommer)", owner:GetFName():ToString(), what)
         end
     end }
     local left = 0
@@ -316,7 +351,7 @@ function M.nearMachine(loc, radius)
     end
 end
 
--- A machine whose job runs in the other game never hands anything out here.
+-- A machine whose job runs in another game never hands anything out here.
 local function emptyOutputs()
     if now() - lastScan >= SCAN_EVERY then scan() end
     for _, m in ipairs(machines) do
@@ -325,18 +360,44 @@ local function emptyOutputs()
             if out and out:IsValid() and out:GetTotalNumItems() > 0 then
                 local what = boxes.encode(boxes.counts(out))
                 out:ClearItems(true)
-                log("maskiner: tömde min kopias utdata (%s), den andras kommer som släpp", what)
+                log("maskiner: tömde min kopias utdata (%s), ägarens kommer som släpp", what)
             end
         end
     end
 end
 
--- The other player started this recycler: its output comes from their game.
-local function recyclerTaken(id)
+-- Another player started this recycler: its output comes from their game.
+local function recyclerTaken(id, from)
     local pc = props.findById(id)
     local owner = pc and pc:IsValid() and pc:GetOwner()
     if not (owner and owner:IsValid()) then log("maskiner: kvarnen %s finns inte här", tostring(id)) return end
-    setOwner(owner, "peer")
+    setOwner(owner, from)
+    confirm(owner, from)
+end
+
+-- Guest: the host's word on who has a machine. It comes after the claims it
+-- settles, so it replaces what this game assumed from them.
+local function ownerSaid(id, slot)
+    local pc = props.findById(id)
+    local owner = pc and pc:IsValid() and pc:GetOwner()
+    if not (owner and owner:IsValid()) or not slot then return end
+    setOwner(owner, slot)
+end
+
+-- A player has left: what it ran is the host's again, in every game alike
+-- (no message needed), or the others would empty their output for ever.
+local listening = false
+local function listen()
+    if listening or not M.peers then return end
+    listening = true
+    M.peers.onLeave(function(slot)
+        for path, owner in pairs(jobOwner) do
+            if owner == slot then
+                jobOwner[path] = nil
+                log("maskiner: %s tillbaka hos värden, spelare %d har lämnat", path:match("[^%.]+$") or path, slot)
+            end
+        end
+    end)
 end
 
 function M.init(netModule, logFn, localPCFn, nowFn, propsModule, boxesModule, host)
@@ -346,24 +407,27 @@ end
 function M.reset() machinePaths, machines, lastScan, jobOwner = {}, {}, -100, {} end
 
 function M.tick()
+    listen()
     arm()
     emptyOutputs()
 end
 
 function M.handle(msg)
     local kind = msg[1]
-    if kind == "recin" then
-        recyclerTaken(msg[3])
-        return true
-    end
-    if kind == "fabq" then
-        mirrorQueue(msg[3], msg[4], tonumber(msg[5]) or 1)
-        return true
+    if kind ~= "recin" and kind ~= "fabq" and kind ~= "fabx" and kind ~= "mown" then return false end
+    -- A claim or a job always has a sender, and never this game: applied to
+    -- its own machine it would give the machine away and queue the job twice.
+    if not msg.from or msg.from == mine() then return true end
+    if kind == "mown" then
+        if not isHost and msg.from == net.HOST then ownerSaid(msg[3], tonumber(msg[4])) end
+    elseif kind == "recin" then
+        recyclerTaken(msg[3], msg.from)
+    elseif kind == "fabq" then
+        mirrorQueue(msg[3], msg[4], tonumber(msg[5]) or 1, msg.from)
     elseif kind == "fabx" then
-        mirrorCancel(msg[3], msg[4], tonumber(msg[5]))
-        return true
+        mirrorCancel(msg[3], msg[4], tonumber(msg[5]), msg.from)
     end
-    return false
+    return true
 end
 
 return M

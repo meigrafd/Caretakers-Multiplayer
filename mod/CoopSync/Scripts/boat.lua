@@ -1,9 +1,14 @@
 -- Boats: one game is the authority for each boat and sends its state 20 times a
 -- second. The driver is the authority; with nobody driving it is the host. The
--- other game keeps its own physics running and only steers the velocity toward
+-- other games keep their own physics running and only steer the velocity toward
 -- the received state, so the boat moves smoothly between updates and anyone
 -- standing on it is carried along. Pitch, roll and height stay with the local
 -- buoyancy. Large errors are teleported.
+--
+-- Up to eight players: the authority of a boat is a slot (net.lua), kept with
+-- a round number that goes up by one each time a game takes the boat. Every
+-- state carries its sender's round, so all games agree on who moves the boat
+-- whatever order the messages are handled in (see adopt below).
 local M = {}
 local UEHelpers = require("UEHelpers")
 
@@ -18,8 +23,39 @@ local remote = {}                     -- key -> received state
 local rest = {}     -- key -> average height and tilt while not held (mooring hold)
 local hold = {}     -- key -> held z/pitch/roll, and x/y/yaw once settled
 -- Whoever drove a boat last keeps sending its state after leaving the helm,
--- since only that game has the throttle set; the other takes over by driving.
-local peerAuthority = {}              -- key -> true while the peer drives or drove last
+-- since only that game has the throttle set; another takes over by driving.
+-- key -> { id = slot, epoch = round }; no entry: the host, round 0 (before
+-- anyone has driven, the host's boat is the one that counts).
+local owner = {}
+-- More per boat, in one table (the file is near Lua's 200 locals):
+--   forced[key]: true while this game moves a boat it took because its owner
+--     went away (left, or fell silent): its throttle is not a driver's (forcedTake).
+--   quiet[key]: seconds of this game's own ticks without a state from the owner.
+--   corrected[key/slot]: when a player sending as owner was last told the round.
+--   SILENT: seconds without a state (longer than a hitch) after which the
+--     owner counts as gone.
+local own = { forced = {}, quiet = {}, corrected = {}, tickAt = nil, hooked = false, SILENT = 4 }
+
+-- The own slot. A guest is in a world only after the host let it in, so it has
+-- one; 9 (no slot, loses every tie) only keeps the comparisons defined, also
+-- for a module that asks M.peerControls before init.
+local function me()
+    return (net and net.me) or (isHost and 1) or 9
+end
+local function ownerId(key)
+    local o = owner[key]
+    return o and o.id or 1   -- net.HOST
+end
+local function epochOf(key)
+    local o = owner[key]
+    return o and o.epoch or 0
+end
+-- This game took the boat itself (drove it, or claimed it); the host's
+-- ownership of a boat nobody has taken does not count.
+local function iOwn(key)
+    local o = owner[key]
+    return o ~= nil and o.id == me()
+end
 local described = {}
 local lastPawnClass
 
@@ -460,7 +496,10 @@ local function sendState(key, actor, driving)
     net.send("boat", key, f1(l.X), f1(l.Y), f1(l.Z), string.format("%.2f", RotP(r) or 0), string.format("%.2f", r.Yaw or 0),
         string.format("%.2f", r.Roll or 0), f1(v.X), f1(v.Y), f1(v.Z), f1(w.Z), (okA and anch) and 1 or 0, driving and 1 or 0,
         string.format("%.3f", now()), string.format("%.3f", control(actor, "GetThrottleActual")),
-        string.format("%.3f", control(actor, "GetSteeringActual")), h and 1 or 0, modulesOrEmpty(key, actor))
+        string.format("%.3f", control(actor, "GetSteeringActual")), h and 1 or 0, modulesOrEmpty(key, actor),
+        -- 21: the round this game owns the boat in; 22: taken from an owner that
+        -- went away, so the throttle sent is not a driver's.
+        epochOf(key), own.forced[key] and 1 or 0)
 end
 
 local lastFollowLog = 0
@@ -490,7 +529,7 @@ local function followModuleAnchors(key, actor, list)
             h.cmdAt = now()
             local comp = StaticFindObject(part.module).VoyageAnchor
             if want then comp:DropAnchor() else comp:LiftAnchor() end
-            log("båt %s: ankare %s %s som hos den andra", key, name:match("Anchor[%w_]*") or name, want and "ner" or "upp")
+            log("båt %s: ankare %s %s som hos spelare %d", key, name:match("Anchor[%w_]*") or name, want and "ner" or "upp", ownerId(key))
         end
     end
 end
@@ -498,7 +537,10 @@ end
 -- The follower plays the sender's motion back a little late, between two
 -- known states stamped with the sender's clock, so arrival jitter never shows.
 local RENDER_DELAY = 0.12
-local clockOffset = {}     -- key -> local time minus sender time (smallest seen)
+-- key -> local time minus sender time (smallest seen). The clock is the
+-- sender's, so it starts over with each new stream: another owner, or the
+-- same one after a silence (M.handle).
+local clockOffset = {}
 
 -- A game that hitches loses time on its clock, so the real offset grows and
 -- the smallest one seen goes stale: playback ran up to 5 s ahead of every
@@ -579,7 +621,7 @@ function M.rawSample(key, buf, renderT)
 end
 
 -- The game's own boat movement would push the follower's boat every frame
--- against the mod; it is off while the peer controls the boat.
+-- against the mod; it is off while another player controls the boat.
 local movementOff = {}
 -- The follower's boat keeps its own tick (ladders and other systems aboard
 -- need it; with it off, nobody but the controller could climb). Instead the
@@ -807,7 +849,7 @@ local function follow(key, actor, s)
     if not okA and not s.anchorErr then s.anchorErr = true log("båt %s: ankarhållning: %s", key, tostring(errA)) end
     if os.time() - lastFollowLog >= 10 then
         lastFollowLog = os.time()
-        log("båt %s: följer, %d lägen, klockskillnad %.3f, deras gas %s roder %s, placerad %d hoppad %d, största steg %.2f cm %.3f grader", key, #buf, clockOffset[key],
+        log("båt %s: följer spelare %s, %d lägen, klockskillnad %.3f, gas %s roder %s, placerad %d hoppad %d, största steg %.2f cm %.3f grader", key, tostring(s.from), #buf, clockOffset[key],
             tostring(s.throttle), tostring(s.steer), placedCount.placed, placedCount.skipped, placedCount.dPos or 0, placedCount.dAng or 0)
         log("båt %s: samma tid %d, samma höjd %d (varav efter sista läget %d), längst före sista läget %.3f s", key,
             placedCount.sameT or 0, placedCount.flat or 0, placedCount.late or 0, placedCount.ahead or 0)
@@ -1184,12 +1226,29 @@ local function startHold(key, actor, here)
     return h
 end
 
+-- Taking the boat without driving it is refused with more throttle than this
+-- left in this game's boat (M.claim); a boat the host had to take is pinned
+-- instead (forcedTake).
+local CLAIM_THROTTLE = 0.05
+
 local function updateHold(key, actor, driving)
     local root = actor.RootComponent
     local l = root:K2_GetComponentLocation()
     if not M.native then
         local okA, errA = pcall(anchorRules, key, actor)
         if not okA then log("båt %s: ankarreglerna: %s", key, tostring(errA)) end
+    end
+    -- Pinned (forcedTake): held where it lay although no line is in, until
+    -- someone sits at this game's helm, a line is plugged, or the throttle is
+    -- gone. Then it is an ordinary hold, let go below the usual way.
+    local hf = hold[key]
+    if hf and hf.forced and not M.native then
+        if driving or M.moored or math.abs(control(actor, "GetThrottleActual")) <= CLAIM_THROTTLE then
+            hf.forced = nil
+            log("båt %s: hålls inte längre fast efter övertagandet (%s)", key, driving and "någon kör" or M.moored and "förtöjd" or "ingen gas")
+        else
+            return
+        end
     end
     -- A line moved to another bollard leaves the boat without lines for a moment; let
     -- go and taken again, the hull got physics back each time and was knocked (2026-11-19).
@@ -1288,7 +1347,7 @@ local function holdAll()
             M.moveActor(actor, { X = x, Y = y, Z = h.z }, Rot(h.pitch, yaw, h.roll))
             stillBody(actor)
         else
-            -- The other game took the moored boat: this one follows, and a follower keeps
+            -- Another game took the moored boat: this one follows, and a follower keeps
             -- its hull's physics (turned on at a later take-over, the boat threw itself about).
             -- Not while still moored: the follower turns it off again for a held boat, and the
             -- second on against the quay shook the boat at each handover (2026-11-22);
@@ -1577,7 +1636,7 @@ local function trapLog(key, actor, jump)
     local list = {}
     for i = 1, math.min(TRAP_MAX, #rows) do list[#list + 1] = rows[i].s end
     log("fälla: båt %s hoppade %.1f° på en bildruta (%s styr); %d aktörer nära: %s", key, jump,
-        M.peerControls(key) and "den andra" or "jag", #rows, table.concat(list, "; "))
+        M.peerControls(key) and ("spelare " .. tostring(ownerId(key))) or "jag", #rows, table.concat(list, "; "))
 end
 
 local function trap()
@@ -1726,16 +1785,91 @@ local function applyControls()
     wantControls = {}
 end
 
+-- Who moves a boat is (round, slot): a game that takes it raises the round by
+-- one. Every game adopts the higher round; with the same round the lower slot
+-- wins (two players taking the wheel, or handling mooring lines, within one
+-- network delay: with "the other took over" both let go and nobody moved the
+-- boat). The rule depends on no order: the round comes with every state (frame
+-- path) and with bclaim/bhp (tick path), and those are not handled in the
+-- order they were sent. Returns true when `id` is the owner afterwards.
+local function adopt(key, id, epoch)
+    local curId, curEpoch = ownerId(key), epochOf(key)
+    if epoch < curEpoch or (epoch == curEpoch and id > curId) then return false end
+    if epoch == curEpoch and id == curId then return true end
+    owner[key] = { id = id, epoch = epoch }
+    if id == curId then return true end
+    own.quiet[key], own.forced[key] = 0, nil
+    -- What was kept of the stream is the previous owner's: its clock, its
+    -- anchors. (This game's hold is dropped by holdAll.)
+    local r = remote[key]
+    if not (r and r.from == id) then
+        remote[key], clockOffset[key], anchorHeld[key], moduleHeld[key] = nil, nil, nil, nil
+    end
+    log("båt %s: spelare %d styr nu (omgång %d, förut %s)", key, id, epoch,
+        curId == me() and "jag" or ("spelare " .. tostring(curId)))
+    return true
+end
+
+-- This game becomes the owner, one round up. The caller tells the others: the
+-- state it sends next carries the round, a bclaim does where no state follows.
+local function take(key)
+    owner[key] = { id = me(), epoch = epochOf(key) + 1 }
+    own.quiet[key], own.forced[key] = nil, nil
+    -- Lever values the previous owner sent are not for a boat this game steers.
+    wantControls = {}
+end
+
+-- A game that sends as the owner with an older round (it just joined, or its
+-- world started over) and is not heard by the real owner's states is told the
+-- round, at most once a second: the one answer of this file to one player.
+function own.correct(slot, key)
+    if ownerId(key) ~= me() then return end
+    local k = key .. "/" .. tostring(slot)
+    if now() - (own.corrected[k] or -100) < 1 then return end
+    own.corrected[k] = now()
+    net.sendTo(slot, "bclaim", key, epochOf(key))
+end
+
+-- A guest's way out of a round that is not of this world: rounds start over
+-- with every world, and a line of the old world's owner handled after the
+-- change (kept while this game loaded) leaves a round here that the new world
+-- does not reach, every state of the real owner refused as older. The host
+-- relays every line, so a host that sends as the owner with a lower round
+-- while the owner known here has been silent longer than the host's own
+-- take-over waits can only mean the round here is stale: the host is believed.
+-- Returns true when the host is the owner afterwards.
+function own.hostSays(key, from, epoch)
+    if isHost or from ~= net.HOST or ownerId(key) == me() then return false end
+    if (own.quiet[key] or 0) <= own.SILENT then return false end
+    log("båt %s: spelare %d är tyst och värden styr i omgång %d, omgång %d här gällde en annan värld",
+        key, ownerId(key), epoch, epochOf(key))
+    owner[key] = { id = from, epoch = epoch }
+    own.quiet[key], own.forced[key] = 0, nil
+    remote[key], clockOffset[key], anchorHeld[key], moduleHeld[key] = nil, nil, nil, nil
+    return true
+end
+
 function M.init(netModule, logFn, localPCFn, nowFn, host)
     net, log, localPC, now, isHost = netModule, logFn, localPCFn, nowFn, host
+    -- init runs again for every session; the listener is registered once.
+    if not own.hooked and M.peers then
+        own.hooked = true
+        M.peers.onLeave(function(slot) M.peerLeft(slot) end)
+    end
     startLoop()
 end
 
--- Before anyone has driven, the host's boat is the one that counts.
+-- Does another game move this boat? Before anyone has driven, the host's boat
+-- is the one that counts.
 function M.peerControls(key)
-    local p = peerAuthority[key]
-    if p == nil then return not isHost end
-    return p
+    return ownerId(key) ~= me()
+end
+
+-- The slot of the player whose game moves this boat (the one who drove or
+-- took it last; the host before anyone has), or nil without a key.
+function M.controller(key)
+    if key == nil then return nil end
+    return ownerId(key)
 end
 
 -- Only saved boats with a root: the level also holds an empty placeholder
@@ -1767,7 +1901,7 @@ end
 -- No hull damage while a line is in and for a while after the last is out: the
 -- boat knocked on the quay and lost health easily while moored and at the release
 -- (user 2026-11-22). Each game guards its own boat; health is not synced.
--- The owner's health counts and is sent (bhp); the other game takes it. Each game
+-- The owner's health counts and is sent (bhp); the other games take it. Each game
 -- had its own: the guest's boat, free in the guest's world until it settled, knocked
 -- on the quay on its lines and lost health the host's never did (user 2026-11-22).
 local GUARD_AFTER = 30
@@ -1783,7 +1917,7 @@ local function guardHull()
             if d and d:IsValid() and not M.peerControls(key) and (not hs or now() - hs.t > HEALTH_SEND) then
                 local h = math.floor(d.Health + 0.5)
                 if not hs or hs.h ~= h or now() - hs.t > 10 then
-                    net.send("bhp", key, tostring(h))
+                    net.send("bhp", key, tostring(h), epochOf(key))
                     healthSent[key] = { h = h, t = now() }
                 end
             end
@@ -1805,23 +1939,101 @@ local function guardHull()
     end
 end
 
+-- The host takes a boat whose owner went away (it left, or its game sends
+-- nothing any more: a crash or a new world there is not told to anyone), so
+-- one game moves the boat again and the others follow it. Until 0.2.29 nobody
+-- did, and every game's boat went its own way.
+-- The throttle of this game's boat is whatever was left when this game last
+-- drove, and there is no setter: with throttle left, the boat is pinned where
+-- it lies (a hold without lines, see updateHold) instead of sailing off with
+-- nobody aboard in every game. The state says so (field 22), so the next
+-- driver does not set its throttle after this one's.
+function own.forcedTake(key, actor, why)
+    take(key)
+    net.send("bclaim", key, epochOf(key))
+    if not (actor and actor:IsValid()) then
+        -- Pinned when the boat turns up here (M.tick): found later, it was
+        -- moved as any own boat, leftover throttle and all.
+        own.forced[key] = "pending"
+        log("båt %s: %s, jag styr nu (båten finns inte här)", key, why)
+        return
+    end
+    own.pin(key, actor, why)
+end
+
+-- The second half of forcedTake, with the boat at hand: at once, or on the
+-- first tick that has the actor.
+function own.pin(key, actor, why)
+    own.forced[key] = true
+    local thr = control(actor, "GetThrottleActual")
+    if M.moored then
+        if not hold[key] then startHold(key, actor, true) end
+    elseif math.abs(thr) > CLAIM_THROTTLE and not M.native then
+        local h = hold[key] or startHold(key, actor, true)
+        h.forced = true
+    else
+        setHullPhysics(key, actor, true)
+        inheritMotion(key, actor)
+        if #M.mooringCables == 0 then restartRaisedAnchors(key) end
+    end
+    sendState(key, actor, false)
+    log("båt %s: %s, jag styr nu (gas %.3f här%s)", key, why, thr,
+        (hold[key] and hold[key].forced) and ", båten hålls fast tills någon kör" or "")
+end
+
+-- A player left (peers.lua, before its puppet goes). Its slot may be given to
+-- the next player to join: nothing kept of its stream may pass for the new
+-- one's. Its boats go to the host; the guests hear that from the host (a
+-- higher round) and keep the owner they know until then.
+function M.peerLeft(slot)
+    for key, r in pairs(remote) do
+        if r.from == slot then
+            remote[key], clockOffset[key], anchorHeld[key], moduleHeld[key] = nil, nil, nil, nil
+        end
+    end
+    for k in pairs(own.corrected) do
+        if k:match("/(%d+)$") == tostring(slot) then own.corrected[k] = nil end
+    end
+    if not isHost then return end
+    for key, o in pairs(owner) do
+        if o.id == slot then
+            local actor = boats[key]
+            local ok, err = pcall(own.forcedTake, key, actor, string.format("spelare %d lämnade", slot))
+            if not ok then log("båt %s: övertagandet: %s", key, tostring(err)) end
+        end
+    end
+end
+
 function M.tick()
     scan()
     pcall(orderTicks)
     local okG, errG = pcall(guardHull)
     if not okG then log("båt-skadeskydd: %s", tostring(errG)) end
-    local anyPeer = false
+    local anyPeer, anyOwn = false, false
     -- Only saved boats count; the level also holds an empty placeholder barge.
-    for key in pairs(boats) do if key:sub(1, 2) == "id" and M.peerControls(key) then anyPeer = true end end
-    if anyPeer then pcall(applyControls) else pcall(sendControls) end
+    for key in pairs(boats) do
+        if key:sub(1, 2) == "id" then
+            if M.peerControls(key) then anyPeer = true else anyOwn = true end
+        end
+    end
+    -- Lever values are sent only by a game that moves a saved boat: a guest
+    -- whose boat had not streamed in yet sent its own, and through the host
+    -- they would reach every other guest.
+    if anyPeer then pcall(applyControls) elseif anyOwn then pcall(sendControls) end
+    -- Seconds of this game's own time: after a hitch here the owner's states
+    -- are still waiting to be read, and it has not been silent.
+    local tickDt = math.min(0.1, math.max(0, now() - (own.tickAt or now())))
+    own.tickAt = now()
     local myKey, myBoat = drivenKey()
-    -- One at the wheel (user 2026-11-21): stepping in while the other drives
-    -- steps straight out again.
-    if myKey and peerAuthority[myKey] ~= false then
+    -- One at the wheel (user 2026-11-21): stepping in while another player
+    -- drives steps straight out again. remote holds only the owner's states,
+    -- so of two who sit down at once the one who lost the boat (adopt) is the
+    -- one who steps out.
+    if myKey and not iOwn(myKey) then
         local r = remote[myKey]
         if r and r.driving and now() - r.t < 1.0 then
             local ok = pcall(function() myBoat:OnExitVehicle() end)
-            log("båt %s: den andra kör redan, kliver ur (%s)", myKey, ok and "ok" or "fel")
+            log("båt %s: spelare %s kör redan, kliver ur (%s)", myKey, tostring(r.from), ok and "ok" or "fel")
             myKey, myBoat = nil, nil
         end
     end
@@ -1830,7 +2042,7 @@ function M.tick()
     for key, actor in pairs(boats) do
         if actor:IsValid() then
             if key == myKey then
-                if peerAuthority[key] ~= false then
+                if not iOwn(key) then
                     -- A moored boat stays held (hull physics off) when someone takes the wheel.
                     if not hold[key] then
                         setHullPhysics(key, actor, true)
@@ -1843,8 +2055,11 @@ function M.tick()
                     end
                     log("båt %s: jag kör, jag styr (gas %.3f roder %.3f)", key,
                         control(actor, "GetThrottleActual"), control(actor, "GetSteeringActual"))
+                    -- remote[key] is the previous owner's last state. Not after one
+                    -- that only took the boat from an owner that went away: its
+                    -- throttle is what it had left, not what drove the boat.
                     local r = remote[key]
-                    if peerAuthority[key] == true and r and r.throttle then
+                    if owner[key] and owner[key].id ~= me() and r and r.throttle and not r.forced then
                         catchup[key] = { throttle = r.throttle, steer = r.steer or 0, untilT = now() + CATCHUP_SECONDS,
                             path = actor:GetFullName():match("%S+%s+(%S+)") }
                         log("båt %s: ställer in den förra förarens gas %.3f roder %.3f", key, r.throttle, r.steer or 0)
@@ -1862,39 +2077,65 @@ function M.tick()
                     end)
                 end
                 setOwnMovement(key, actor, true)
-                peerAuthority[key] = false
+                -- The state sent below carries the new round: that is the claim.
+                if not iOwn(key) then take(key) end
+                own.forced[key] = nil
                 if usable(key, actor) then pcall(updateHold, key, actor, true) end
                 sendState(key, actor, true)
             elseif not M.peerControls(key) then
+                -- Taken from an owner that went away while the boat was not
+                -- loaded here: pinned now, before the first state goes out.
+                if own.forced[key] == "pending" and usable(key, actor) then
+                    local okP, errP = pcall(own.pin, key, actor, "båten finns här nu")
+                    if not okP then log("båt %s: övertagandet: %s", key, tostring(errP)) end
+                    -- Not tried again each tick should it fail half-way.
+                    if own.forced[key] == "pending" then own.forced[key] = true end
+                end
                 if not (hold[key] and hold[key].x) then setHullPhysics(key, actor, true) end
                 if usable(key, actor) then
                     local okH, errH = pcall(updateHold, key, actor, false)
                     if not okH then log("båt-förtöjningsfel: %s", tostring(errH)) end
                 end
                 sendState(key, actor, false)
-            elseif remote[key] and now() - remote[key].t > 1.0 then
-                log("båt %s: inga uppdateringar, släpper", key)
-                remote[key] = nil
+            else
+                if remote[key] and now() - remote[key].t > 1.0 then
+                    log("båt %s: inga uppdateringar, släpper", key)
+                    remote[key] = nil
+                end
+                -- The owner's game went silent without leaving the session: after
+                -- OWNER_SILENT seconds (longer than a hitch) the host takes the boat.
+                -- Should the owner come back, it adopts the host's higher round.
+                -- Counted in every game: a guest uses it to tell a stale owner
+                -- from a live one (own.hostSays); only the host takes the boat.
+                if usable(key, actor) then
+                    local quiet = (own.quiet[key] or 0) + tickDt
+                    own.quiet[key] = quiet
+                    if isHost and quiet > own.SILENT then
+                        local okT, errT = pcall(own.forcedTake, key, actor, string.format("spelare %d är tyst", ownerId(key)))
+                        if not okT then log("båt %s: övertagandet: %s", key, tostring(errT)) end
+                    end
+                end
             end
         end
     end
 end
 
 -- Taking the boat without driving it (power.lua, on handling a mooring line):
--- this game's boat moves itself and the other follows. Not while the other
+-- this game's boat moves itself and the others follow. Not while another
 -- player is driving, and not with throttle left in this game's boat (the
 -- throttle stays from when this game last drove, and the boat would sail off).
-local CLAIM_THROTTLE = 0.05
+-- Two players handling lines at once both take it in the same round; the
+-- lower slot keeps it and the other follows again (adopt).
 function M.claim(why)
     for key, actor in pairs(boats) do
         if key:sub(1, 2) == "id" and actor:IsValid() and M.peerControls(key) then
             local r = remote[key]
             if r and r.driving and now() - r.t < 1.0 then
-                log("båt %s: %s, den andra kör, tar inte över", key, why)
+                log("båt %s: %s, spelare %s kör, tar inte över", key, why, tostring(r.from))
             elseif math.abs(control(actor, "GetThrottleActual")) > CLAIM_THROTTLE then
                 log("båt %s: %s, gas %.3f kvar här, tar inte över", key, why, control(actor, "GetThrottleActual"))
             else
-                peerAuthority[key] = false
+                take(key)
                 -- Moored a moment ago (the line list is from before this change): hold it
                 -- here at once, hull physics staying off. Turned on and off again a second
                 -- later, it shook against the quay at each handover; and pulling the last
@@ -1908,7 +2149,7 @@ function M.claim(why)
                     inheritMotion(key, actor)
                     if #M.mooringCables == 0 then restartRaisedAnchors(key) end
                 end
-                net.send("bclaim", key)
+                net.send("bclaim", key, epochOf(key))
                 sendState(key, actor, false)
                 log("båt %s: %s, jag styr nu", key, why)
             end
@@ -1916,15 +2157,37 @@ function M.claim(why)
     end
 end
 
+-- Every kind here goes to every player (net.send), so a guest also gets what
+-- another guest sent: msg.from says whose it is, and only the boat's owner is
+-- listened to.
 function M.handle(msg)
-    if msg[1] == "bctl" then
-        wantControls[msg[3]] = tonumber(msg[4])
+    local kind = msg[1]
+    if kind ~= "boat" and kind ~= "bctl" and kind ~= "bhp" and kind ~= "bclaim" then return false end
+    local from = msg.from
+    if not from then return true end
+    if kind == "bctl" then
+        -- Only from a player that moves a saved boat, as far as this game knows
+        -- (the lever's key is not the boat's): a stale value is sent again
+        -- within two seconds, a wrong one moved the levers.
+        local moves = false
+        for key in pairs(boats) do
+            if key:sub(1, 2) == "id" and ownerId(key) == from then moves = true break end
+        end
+        if not moves then
+            for _, o in pairs(owner) do
+                if o.id == from then moves = true break end
+            end
+        end
+        if moves then wantControls[msg[3]] = tonumber(msg[4]) end
         return true
     end
-    if msg[1] == "bhp" then
-        local key, h = msg[3], tonumber(msg[4])
+    if kind == "bhp" then
+        -- 5: the sender's round. Handled on the tick, after states that came
+        -- later: health from a game that has lost the boat since is dropped.
+        local key, h, e = msg[3], tonumber(msg[4]), tonumber(msg[5])
+        if key and e and not adopt(key, from, e) then own.hostSays(key, from, e) end
         local actor = boats[key]
-        if h and actor and actor:IsValid() and M.peerControls(key) then
+        if h and actor and actor:IsValid() and M.peerControls(key) and from == ownerId(key) and (not e or e == epochOf(key)) then
             pcall(function()
                 local d = actor.DestructibleObjectComponent
                 if math.abs(d.Health - h) >= 1 then
@@ -1935,42 +2198,52 @@ function M.handle(msg)
         end
         return true
     end
-    if msg[1] == "bclaim" then
-        if peerAuthority[msg[3]] ~= true then
-            peerAuthority[msg[3]] = true
-            log("båt %s: den andra tog över (förtöjning), den andra styr", msg[3])
-        end
+    if kind == "bclaim" then
+        -- 4: the round the sender owns the boat in. Often handled after the
+        -- sender's first state (tick against frame path): then it changes nothing.
+        local key, e = msg[3], tonumber(msg[4])
+        if key and e and not adopt(key, from, e) and not own.hostSays(key, from, e) then own.correct(from, key) end
         return true
     end
-    if msg[1] ~= "boat" then return false end
-    local seq, key = tonumber(msg[2]), msg[3]
-    local prev = remote[key]
-    if prev and seq and seq <= prev.seq and seq > prev.seq - 50 then return true end
+    local key = msg[3]
     local n = {}
     for i = 4, 13 do n[i] = tonumber(msg[i]) end
-    if not (n[4] and n[5] and n[6] and n[8]) then return true end
-    if msg[15] == "1" and peerAuthority[key] ~= true then
-        peerAuthority[key] = true
-        log("båt %s: den andra kör, den andra styr", key)
+    if not (key and n[4] and n[5] and n[6] and n[8]) then return true end
+    -- Only the owner's states count; the round in the state can make its
+    -- sender the owner (taking the wheel sends nothing else).
+    local round = tonumber(msg[21]) or 0
+    if not adopt(key, from, round) and not own.hostSays(key, from, round) then
+        own.correct(from, key)
+        return true
     end
-    if not boats[key] and not prev then log("båt %s från den andra, finns inte här än", key) end
+    own.quiet[key] = 0
+    -- One stream per sender: after another owner, or a silence (the owner's
+    -- game may have started again in between, its clock with it), what was
+    -- kept is not continued.
+    local prev = remote[key]
+    if prev and (prev.from ~= from or now() - prev.t > 1.0) then prev = nil end
     local st = tonumber(msg[16]) or now()
+    -- In the order of the sender's own clock. A guest whose world has just
+    -- settled is handed the states kept meanwhile through the tick, among the
+    -- live ones of the frame path: an old one put the boat back where it was.
+    if prev and st <= prev.st then return true end
+    if not boats[key] and not prev then log("båt %s från spelare %d, finns inte här än", key, from) end
     local off = now() - st
     -- The smallest delay seen is the clock difference; both games run on the
-    -- same kind of clock, so it does not drift.
-    if not clockOffset[key] or off < clockOffset[key] then clockOffset[key] = off end
+    -- same kind of clock, so it does not drift. It starts over with a new stream.
+    if not prev or not clockOffset[key] or off < clockOffset[key] then clockOffset[key] = off end
     local buf = (prev and prev.buf) or {}
-    if #buf > 0 and st < buf[#buf].st - 5 then buf = {} end   -- sender restarted
     buf[#buf + 1] = { st = st, off = off, x = n[4], y = n[5], z = n[6], pitch = n[7] or 0, yaw = n[8], roll = n[9] or 0 }
     while #buf > 30 do table.remove(buf, 1) end
     remote[key] = {
-        seq = seq or 0, t = now(), buf = buf, throttle = tonumber(msg[17]), steer = tonumber(msg[18]),
+        from = from, st = st, t = now(), buf = buf, throttle = tonumber(msg[17]), steer = tonumber(msg[18]),
         v = (n[10] and n[11] and n[12]) and { X = n[10], Y = n[11], Z = n[12], W = n[13] or 0 } or nil,
         anchors = msg[14] == "1", driving = msg[15] == "1",
         -- Kept across messages: reset with each one, the follower lifted the
         -- anchors 20 times a second (2026-11-18).
         held = msg[19] == "1",
         anchorMods = msg[20] or "",
+        forced = msg[22] == "1",
         anchorsSeen = prev and prev.anchorsSeen, anchorsAt = prev and prev.anchorsAt, anchorsLogged = prev and prev.anchorsLogged,
     }
     return true
@@ -1983,7 +2256,8 @@ end
 function M.reset()
     lastPlaced, tickMyKey = {}, nil
     movementOff, clockOffset, catchup, orderedBoats, hold, rest, hulls = {}, {}, {}, {}, {}, {}, {}
-    boats, lastScan, remote, peerAuthority, described, lastPawnClass, bodies, bodySearch, lastSent = {}, -100, {}, {}, {}, nil, {}, {}, {}
+    boats, lastScan, remote, owner, described, lastPawnClass, bodies, bodySearch, lastSent = {}, -100, {}, {}, {}, nil, {}, {}, {}
+    own.forced, own.quiet, own.corrected, own.tickAt = {}, {}, {}, nil
     anchorParts, soft, throttleOn, anchorLiftAt, lastSet, trapLast, restartAnchors = {}, {}, {}, {}, {}, {}, {}
     liftTimes, anchorRestUntil, anchorHeld, moduleHeld = {}, {}, {}, {}
     wantControls, lastControls, lastControlSend, orderedPawn, lastRel = {}, {}, 0, nil, nil

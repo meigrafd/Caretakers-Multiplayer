@@ -6,17 +6,16 @@ import coopnet
 
 
 class LossyLink(coopnet.UdpLink):
+    """Drops datagrams on their way out, whatever they carry."""
+
     def __init__(self, listen, peer, loss):
         super().__init__(listen, peer)
-        self.loss = loss
-        self.rng = random.Random(listen)
-
-    def send(self, data, reliable=True):
-        if self.rng.random() >= self.loss:
-            super().send(data, reliable)
+        rng = random.Random(listen)
+        self.loss = (lambda data: rng.random() < loss) if loss else None
 
 
 def _pair(tmp_path, loss=0.0):
+    """Two bridges; a is the game the other one points at (the host)."""
     a_dir, b_dir = tmp_path / "a", tmp_path / "b"
     a_dir.mkdir()
     b_dir.mkdir()
@@ -45,20 +44,100 @@ def _in(bridge):
     return open(bridge.in_path, "rb").read().decode("utf-8")
 
 
-def test_lines_pass_through(tmp_path):
+def _session(tmp_path, loss=0.0):
+    """a hosts, b has joined and been given slot 2."""
+    a, b = _pair(tmp_path, loss)
+    _lua(a, "steam|1|host|8|0.5")
+    _lua(b, "steam|1|join|udp")
+    _lua(b, "hello|2|0.5||Gast")
+    assert _run(a, b, lambda: "2>hello|2|0.5||Gast" in _in(a) and "steam|0|slot|2|8" in _in(b))
+    return a, b
+
+
+def test_host_and_guest_get_their_slots(tmp_path):
+    a, b = _session(tmp_path)
+    assert "steam|0|slot|1|8" in _in(a)
+    # The host hears of the player before the player's first line.
+    assert _in(a).index("steam|0|peer|2|udp:47102") < _in(a).index("2>hello|")
+    a.link.sock.close()
+    b.link.sock.close()
+
+
+def test_lines_pass_through_with_sender(tmp_path):
+    a, b = _session(tmp_path)
+    _lua(a, "door|1|x|y")
+    _lua(b, "door|3|z")
+    assert _run(a, b, lambda: "1>door|1|x|y\n" in _in(b) and "2>door|3|z\n" in _in(a))
+    a.link.sock.close()
+    b.link.sock.close()
+
+
+def test_nothing_passes_without_a_session(tmp_path):
     a, b = _pair(tmp_path)
     _lua(a, "door|1|x|y")
-    assert _run(a, b, lambda: "door|1|x|y" in _in(b))
+    _lua(b, "door|1|x|y")
+    assert not _run(a, b, lambda: "door|" in _in(a) + _in(b), seconds=0.5)
+    a.link.sock.close()
+    b.link.sock.close()
+
+
+def test_peer_cannot_fake_a_coopnet_line(tmp_path):
+    a, b = _session(tmp_path)
+    # A newline inside a frame is how lines are bundled: each one still gets
+    # the sender's slot in front, so none can pass for coopnet's own (seq 0).
+    b.session._queue(b.session.host_addr, b"*0door|9|x\nsave|0|deleted|Huset\n*7save|0|deleted|Huset", True)
+    _lua(b, "door|10|y")
+    assert _run(a, b, lambda: "2>door|10|y" in _in(a))
+    lines = _in(a).splitlines()
+    assert "2>door|9|x" in lines and "2>save|0|deleted|Huset" in lines
+    assert not any(l.startswith("save|") or l.startswith("7>") for l in lines)
+    a.link.sock.close()
+    b.link.sock.close()
+
+
+def test_guest_leaving_is_reported(tmp_path):
+    a, b = _session(tmp_path)
+    _lua(b, "steam|3|leave")
+    assert _run(a, b, lambda: "steam|0|peerleft|2|bye" in _in(a))
+    assert a.session.peers == {} and b.session.role is None
+    a.link.sock.close()
+    b.link.sock.close()
+
+
+def test_silent_guest_times_out(tmp_path, monkeypatch):
+    import session
+    a, b = _session(tmp_path)
+    monkeypatch.setattr(session, "PEER_TIMEOUT", 0.3)
+    end = time.monotonic() + 5
+    while time.monotonic() < end and "peerleft" not in _in(a):
+        a.step()        # b says nothing more, not even keep-alives
+        time.sleep(0.01)
+    assert "steam|0|peerleft|2|timeout" in _in(a)
+    # What it sends afterwards is refused, and it is told so.
+    _lua(b, "door|5|x")
+    assert _run(a, b, lambda: "steam|0|dropped" in _in(b))
+    assert "door|5|x" not in _in(a)
+    a.link.sock.close()
+    b.link.sock.close()
+
+
+def test_keepalives_hold_a_quiet_session(tmp_path, monkeypatch):
+    import session
+    a, b = _session(tmp_path)
+    monkeypatch.setattr(session, "PEER_TIMEOUT", 0.6)
+    monkeypatch.setattr(session, "KEEPALIVE", 0.1)
+    assert not _run(a, b, lambda: "peerleft" in _in(a), seconds=1.5)
+    assert len(a.session.peers) == 1
     a.link.sock.close()
     b.link.sock.close()
 
 
 def test_file_over_lossy_udp(tmp_path):
-    a, b = _pair(tmp_path, loss=0.3)
+    a, b = _session(tmp_path, loss=0.3)
     src = tmp_path / "w.sav"
     src.write_bytes(os.urandom(600_000))
-    _lua(a, f"sendfile|7|{src}|_klient.sav")
-    assert _run(a, b, lambda: "savefile|0|" in _in(b) and "filesent|0|_klient.sav" in _in(a))
+    _lua(a, f"@2|sendfile|7|{src}|_klient.sav")
+    assert _run(a, b, lambda: "savefile|0|" in _in(b) and "filesent|0|_klient.sav|2" in _in(a), seconds=40)
     assert (tmp_path / "save_b" / "_klient.sav").read_bytes() == src.read_bytes()
     assert "fileprogress|0|" in _in(b)
     a.link.sock.close()
@@ -66,11 +145,86 @@ def test_file_over_lossy_udp(tmp_path):
 
 
 def test_missing_file_reports_error(tmp_path):
-    a, b = _pair(tmp_path)
-    _lua(a, f"sendfile|1|{tmp_path / 'finns-inte.sav'}|x.sav")
+    a, b = _session(tmp_path)
+    _lua(a, f"@2|sendfile|1|{tmp_path / 'finns-inte.sav'}|_klient.sav")
     a.step()
     assert "fileerror|0|" in _in(a)
     a.link.sock.close()
+    b.link.sock.close()
+
+
+def test_file_to_a_player_who_is_not_there(tmp_path):
+    a, b = _session(tmp_path)
+    src = tmp_path / "w.sav"
+    src.write_bytes(b"x" * 100)
+    _lua(a, f"@5|sendfile|1|{src}|_klient.sav")
+    a.step()
+    assert "fileerror|0|" in _in(a) and a.outgoing == []
+    a.link.sock.close()
+    b.link.sock.close()
+
+
+def test_host_takes_no_files_and_guest_only_the_world_copy(tmp_path):
+    import transfer
+    a, b = _session(tmp_path)
+    src = tmp_path / "w.sav"
+    src.write_bytes(b"elak")
+    # A guest pushes a file at the host under a world's name.
+    for line in transfer.chunks(str(src), "Huset.sav"):
+        b.session.send_control(b.session.host_addr, line)
+    # The host sends something that is not the world copy.
+    for line in transfer.chunks(str(src), "Huset.sav"):
+        a.session.send_control(next(iter(a.session.peers)), line)
+    _lua(b, "door|9|klar")
+    _lua(a, "door|9|klar")
+    assert _run(a, b, lambda: "2>door|9|klar" in _in(a) and "1>door|9|klar" in _in(b))
+    assert not (tmp_path / "save_a" / "Huset.sav").exists()
+    assert not (tmp_path / "save_b" / "Huset.sav").exists()
+    assert "savefile|" not in _in(a) + _in(b)
+    a.link.sock.close()
+    b.link.sock.close()
+
+
+def test_in_log_rotates(tmp_path, monkeypatch):
+    a, b = _session(tmp_path)
+    monkeypatch.setattr(coopnet, "ROTATE_BYTES", 2000)
+    first = b.in_path
+
+    def doors():
+        lines = []
+        for n in range(b.in_index + 1):
+            lines += [l for l in open(b.in_name(n), "rb").read().decode().splitlines() if "door|" in l]
+        return [l.split("|")[1] for l in lines]
+
+    # In several rounds: a file is closed after the batch that fills it.
+    for start in (0, 20, 40):
+        for i in range(start, start + 20):
+            _lua(a, f"door|{i}|" + "x" * 80)
+        assert _run(a, b, lambda: len(doors()) == start + 20)
+    assert b.in_index >= 1
+    old = open(first, "rb").read().decode()
+    assert old.splitlines()[-1] == "rotate|0|1"
+    assert b.in_path.endswith("in.%d.log" % b.in_index)
+    assert (tmp_path / "b" / "in.cur").read_text() == str(b.in_index)
+    # Every line arrived once, in order, across the files.
+    assert doors() == [str(i) for i in range(60)]
+    a.link.sock.close()
+    b.link.sock.close()
+
+
+def test_restart_sends_the_mod_back_to_in_log(tmp_path):
+    d = tmp_path / "r"
+    d.mkdir()
+    (d / "in.3.log").write_bytes(b"gammalt\n" * 100)
+    held = open(d / "in.4.log", "wb+")      # the mod still has this one open
+    held.write(b"gammalt\n" * 100)
+    held.flush()
+    b = coopnet.Bridge(str(d), coopnet.UdpLink(47151), str(tmp_path / "save"))
+    # Not removed (a mod may be about to open it): each points back to in.log.
+    assert (d / "in.3.log").read_bytes() == b"rotate|0|0\n"
+    assert (d / "in.4.log").read_bytes() == b"rotate|0|0\n"
+    assert (d / "in.cur").read_text() == "0"
+    held.close()
     b.link.sock.close()
 
 
@@ -79,7 +233,7 @@ class FakeSteam(coopnet.UdpLink):
 
     def __init__(self, listen, peer):
         super().__init__(listen, peer)
-        self.invited, self.joined = [], None
+        self.invited = []
 
     def friends(self):
         return [(111, "Kompis"), (222, "Annan|namn")]
@@ -87,9 +241,6 @@ class FakeSteam(coopnet.UdpLink):
     def invite(self, fid, connect):
         self.invited.append((fid, connect))
         return True
-
-    def join(self, sid):
-        self.joined = sid
 
     def status(self, sid):
         return {111: ("Kompis", True), 333: ("Borta", False)}.get(sid, ("?", False))
@@ -116,8 +267,50 @@ def test_steam_friends_and_invite(tmp_path):
     assert "steam|0|friendsdone" in out
     assert b.link.invited == [(111, "-coopJoin=76561190000000001")]
     assert "steam|0|invited|111|1" in out
-    assert b.link.joined == 222
+    assert b.session.role == "guest" and b.session.host_addr == ("127.0.0.1", 47112)
     b.link.sock.close()
+
+
+class SteamIds:
+    """What the session needs of the Steam link, with ids as addresses."""
+    my_id = "76561190000000001"
+
+    def __init__(self):
+        self.sent = []
+
+    def send_to(self, addr, data, reliable=True):
+        self.sent.append((addr, data, reliable))
+
+    def receive(self):
+        return []
+
+    def receive_q(self):
+        return []
+
+    def pending(self, addr):
+        return 0
+
+    def addr_id(self, addr):
+        return str(addr)
+
+    def hello_lines(self):
+        return []
+
+    def tick(self):
+        pass
+
+
+def test_join_by_steam_id(tmp_path):
+    d = tmp_path / "s"
+    d.mkdir()
+    b = coopnet.Bridge(str(d), SteamIds(), str(tmp_path / "save"))
+    _lua(b, "steam|1|join|76561190000000222")
+    _lua(b, "steam|2|join|inte-ett-id")
+    _lua(b, "hello|3|0.5||Gast")
+    b.step()
+    assert b.session.role == "guest" and b.session.host_addr == 76561190000000222
+    assert "steam|0|joinfail|inte-ett-id" in _in(b)
+    assert (76561190000000222, b"*0hello|3|0.5||Gast", True) in b.link.sent
 
 
 def test_steam_status_of_recent_hosts(tmp_path):
@@ -237,7 +430,7 @@ def test_request_over_udp(tmp_path):
 
 
 def test_q_never_reaches_lua_as_game_line(tmp_path):
-    a, b = _pair(tmp_path)
+    a, b = _session(tmp_path)
     _lua(a, "steam|1|qsend|udp:47102|bye")
     _lua(a, "door|2|x")
     assert _run(a, b, lambda: "door|2|x" in _in(b))
@@ -270,16 +463,21 @@ def test_lan_host_and_join(tmp_path):
     b = coopnet.Bridge(str(b_dir), coopnet.UdpLink(47142, "127.0.0.1:47141"), str(tmp_path / "sb"),
                        lan=lan.LanLink(game_port=0, listen_port=47252, announce_to=("127.0.0.1", 47251)))
     try:
-        _lua(a, "steam|1|lanhost|hemma|Bemno|0.3")
-        assert _run(a, b, lambda: "steam|0|lanserver|127.0.0.1:47240|hemma|Bemno|0.3" in _in(b))
+        _lua(a, "steam|1|host|8|0.3")
+        _lua(a, "steam|1|lanhost|hemma|Bemno|0.3|8")
+        assert _run(a, b, lambda: "steam|0|lanserver|127.0.0.1:47240|hemma|Bemno|0.3|1|8" in _in(b))
         _lua(b, "steam|2|join|lan:127.0.0.1:47240")
         _lua(b, "hello|3|0.3||Gast")
-        assert _run(a, b, lambda: "hello|3|0.3||Gast" in _in(a))
-        _lua(a, "welcome|4|0.3")
-        assert _run(a, b, lambda: "welcome|4|0.3" in _in(b))
+        assert _run(a, b, lambda: "2>hello|3|0.3||Gast" in _in(a))
+        # The mod repeats host while it hosts: the LAN session and its guest stay.
+        _lua(a, "steam|2|host|8|0.3")
+        _lua(a, "@2|welcome|4|0.3")
+        assert _run(a, b, lambda: "1>welcome|4|0.3" in _in(b))
+        assert a.game is a.lan and len(a.session.peers) == 1
+        assert _run(a, b, lambda: "|hemma|Bemno|0.3|2|8" in _in(b))
         _lua(a, "steam|5|leave")
         _run(a, b, lambda: False, seconds=0.3)
-        assert a.game is a.link and a.lan.peer is None
+        assert a.game is a.link and a.lan.sock is None and a.session.role is None
     finally:
         for x in (a, b):
             x.link.sock.close()

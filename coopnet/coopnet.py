@@ -12,7 +12,9 @@ import sys
 import time
 
 import report
+import rudp
 import saves
+import session
 import social
 import transfer
 import update
@@ -21,6 +23,9 @@ DEFAULT_SAVEDIR = os.path.join(os.environ.get("LOCALAPPDATA", ""), "Voyage", "Sa
 RESEND_AFTER = 1.0
 GUARD_EVERY = 2.0
 CHUNKS_PER_LOOP = 200
+IN_FLIGHT = 128         # file chunks on their way to one player at a time
+ROTATE_BYTES = 32 << 20
+ACCEPTED_FILE = (saves.CLIENT + ".sav").encode()
 DISK_FULL = (112, 39)   # Windows: ERROR_DISK_FULL, ERROR_HANDLE_DISK_FULL
 
 
@@ -81,63 +86,52 @@ def left_mouse_down():
     return bool(ctypes.windll.user32.GetAsyncKeyState(0x01) & 0x8001)
 
 
-class UdpLink:
-    """Test bench link. Friend-list traffic (channel 1 on Steam) travels as
-    lines starting with q|, addressed udp:<port> on the peer's host."""
+class UdpLink(rudp.DatagramLink):
+    """Test bench link: every game on one machine, told apart by port. The
+    host is the game the others point --peer at. Friend-list traffic (channel
+    1 on Steam) travels as lines starting with q|, addressed udp:<port>."""
 
-    def __init__(self, listen, peer):
-        host, port = peer.rsplit(":", 1)
-        self.peer = (host, int(port))
+    def __init__(self, listen, peer=None):
+        super().__init__()
+        host, port = peer.rsplit(":", 1) if peer else ("127.0.0.1", "0")
+        self.q_host = socket.gethostbyname(host)
+        self.default_peer = (self.q_host, int(port)) if peer else None
         self.my_id = f"udp:{listen}"
         self.q = []
-        self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        self.sock.bind(("0.0.0.0", listen))
-        self.sock.setblocking(False)
+        self.sock = self.open_socket(listen)
 
-    def peer_id(self):
-        return f"udp:{self.peer[1]}"
+    def addr_id(self, addr):
+        return f"udp:{addr[1]}"
 
     def hello_lines(self):
         return [f"steam|0|me|{self.my_id}|".encode()]
-
-    def send(self, data, reliable=True):
-        self.sock.sendto(data, self.peer)
 
     def send_q(self, to_id, data):
         try:
             port = int(str(to_id).split(":", 1)[1])
         except (IndexError, ValueError):
             return
-        self.sock.sendto(b"q|" + data, (self.peer[0], port))
+        self._wire(b"q|" + data, (self.q_host, port))
 
-    def receive(self):
-        out = []
-        while True:
-            try:
-                pkt, addr = self.sock.recvfrom(65535)
-            except BlockingIOError:
-                return out
-            except ConnectionResetError:
-                continue
-            if pkt.startswith(b"q|"):
-                self.q.append((f"udp:{addr[1]}", pkt[2:]))
-            else:
-                out.append(pkt)
+    def _raw(self, pkt, addr):
+        if pkt.startswith(b"q|"):
+            self.q.append((f"udp:{addr[1]}", pkt[2:]))
+            return True
+        return False
 
     def receive_q(self):
+        # Friend-list lines arrive on the game socket: read it even when the
+        # session is on another link (LAN) or idle.
         q, self.q = self.q, []
         return q
 
-    def tick(self):
-        pass
-
 
 class Outgoing:
-    """One file being sent; chunks are resent until the peer acks them."""
+    """One file being sent to one player; chunks are resent until acked."""
 
-    def __init__(self, path, name):
-        self.lines = transfer.chunks(path, name)
-        self.name = name
+    def __init__(self, lines, name, addr, slot):
+        self.lines = list(lines)
+        self.name, self.addr, self.slot = name, addr, slot
         self.tid, _, self.n = transfer.parse(self.lines[0])
         self.sent_at = {}
 
@@ -160,10 +154,15 @@ class Bridge:
         # hosts or joins on the LAN; friend-list traffic always uses link.
         self.lan = lan
         self.game = link
+        self.session = session.Session()
+        self.session.on_file = self.file_packet
+        self.io_dir = io_dir
         self.out_path = os.path.join(io_dir, "out.log")
-        self.in_path = os.path.join(io_dir, "in.log")
+        self.in_index, self.in_bytes, self.in_file = 0, 0, None
+        self.in_path = self.in_name(0)
         for p in (self.out_path, self.in_path):
             open(p, "wb").close()
+        self.clear_rotated()
         self.out_offset = 0
         self.out_file = None
         self.rx = transfer.Receiver(savedir)
@@ -172,6 +171,7 @@ class Bridge:
         self.guarding = False
         self.last_guard = 0.0
         self.outgoing = []
+        self.file_lua = []
         self.reported = {}
         self.sent = self.received = 0
         # The mod's menu buttons swallow clicks before the game sees them, so
@@ -179,13 +179,57 @@ class Bridge:
         self.mouse_down = left_mouse_down
         self.mouse_was = False
         self.social = social.Social()
-        self.social.peer_fn = lambda: self.game.peer_id() if hasattr(self.game, "peer_id") else None
+        self.social.full_fn = self.session.is_full_for
         self.updater = None
         self.reporter = report.Sender(report.load_webhook(), report.Paths(io_dir, os.environ.get("LOCALAPPDATA", "")), time.time())
 
+    def in_name(self, index):
+        return os.path.join(self.io_dir, "in.log" if index == 0 else f"in.{index}.log")
+
+    def clear_rotated(self):
+        """A fresh start writes in.log again. A mod still reading a rotated
+        file of the last coopnet is sent back to in.log; files nobody holds
+        are removed."""
+        # Never removed here: a mod that starts before this coopnet may already
+        # be on its way to a rotated file named in in.cur (it opens the file
+        # later), and a removed one left it reading nothing. Each is cut down
+        # to the way back; the mod removes it when it follows that line.
+        for f in os.listdir(self.io_dir):
+            if f.startswith("in.") and f.endswith(".log") and f != "in.log":
+                try:
+                    with open(os.path.join(self.io_dir, f), "wb") as h:
+                        h.write(b"rotate|0|0\n")
+                except OSError:
+                    pass
+        self.note_index()
+
+    def note_index(self):
+        # For a mod that starts (hot reload) while a rotated file is current.
+        try:
+            with open(os.path.join(self.io_dir, "in.cur"), "w") as f:
+                f.write(str(self.in_index))
+        except OSError:
+            pass
+
     def to_lua(self, lines):
-        with open(self.in_path, "ab") as f:
-            f.write(b"".join(line + b"\n" for line in lines))
+        if not lines:
+            return
+        data = b"".join(line + b"\n" for line in lines)
+        if self.in_file is None:
+            self.in_file = open(self.in_path, "ab")
+        self.in_file.write(data)
+        self.in_bytes += len(data)
+        if self.in_bytes < ROTATE_BYTES:
+            self.in_file.flush()
+            return
+        # With eight players in.log grew by hundreds of MB an hour: past
+        # ROTATE_BYTES the mod is sent on to a new file and removes the old.
+        nxt = self.in_index + 1
+        open(self.in_name(nxt), "wb").close()
+        self.in_file.write(b"rotate|0|%d\n" % nxt)
+        self.in_file.close()
+        self.in_index, self.in_path, self.in_bytes, self.in_file = nxt, self.in_name(nxt), 0, None
+        self.note_index()
 
     def read_lua(self):
         # The size comes from an open handle: os.path.getsize reads the
@@ -209,23 +253,58 @@ class Bridge:
         """steam|<seq>|<cmd>|... from Lua; returns lines for Lua."""
         link, cmd = self.link, args[0]
         if cmd == "lanhost" and self.lan:
-            self.lan.host(*(args[1:4] + ["", "", ""])[:3])
+            world, name, version, most = (args[1:5] + ["", "", "", ""])[:4]
+            try:
+                self.lan.host(world, name, version)
+            except OSError as e:
+                return [f"steam|0|error|LAN: {str(e).replace('|', '/')}"]
             self.game = self.lan
+            self.session.version = version
+            self.session.host(self.lan, most if most.isdigit() else session.MAX_PLAYERS)
+            return []
+        if cmd == "host":
+            # Repeated by the mod while it hosts (coopnet may have started
+            # late): hosting on the LAN stays on the LAN.
+            most = args[1] if len(args) > 1 and args[1].isdigit() else session.MAX_PLAYERS
+            if len(args) > 2:
+                self.session.version = args[2]
+            if self.session.role != "host":
+                self.game = link
+            self.session.host(self.game, most)
             return []
         if cmd == "join" and len(args) > 1 and args[1].startswith("lan:") and self.lan:
-            self.lan.join(args[1][4:])
-            self.game = self.lan
+            try:
+                addr = self.lan.join(args[1][4:])
+            except OSError as e:
+                return [f"steam|0|joinfail|{args[1]}", f"steam|0|error|LAN: {str(e).replace('|', '/')}"]
+            if addr:
+                self.game = self.lan
+                self.session.join(self.lan, addr)
+            return []
+        if cmd == "join" and len(args) > 1:
+            # Steam id, or "udp" on the bench (the host is the --peer).
+            if isinstance(link, UdpLink):
+                addr = link.default_peer
+            else:
+                try:
+                    addr = int(args[1])
+                except ValueError:
+                    addr = None
+            if addr is None:
+                return [f"steam|0|joinfail|{args[1]}"]
+            if self.game is self.lan:
+                self.session.leave()
+                self.lan.leave()
+                self.game = link
+            self.session.join(link, addr)
             return []
         if cmd == "leave":
+            self.session.leave()
             if self.lan:
                 self.lan.leave()
-            # The bench's UDP peer is fixed; Steam's is whoever comes next.
-            if not isinstance(link, UdpLink) and hasattr(link, "peer"):
-                link.peer = None
             self.game = link
+            self.outgoing = []
             return []
-        if cmd == "join" and self.game is self.lan:
-            self.game = link
         if cmd in ("approved", "state", "ask", "qsend"):
             packets, lines = self.social.command(args)
             for to_id, data in packets:
@@ -263,9 +342,6 @@ class Bridge:
         if cmd == "invite":
             ok = link.invite(int(args[1]), f"-coopJoin={link.me}")
             return [f"steam|0|invited|{args[1]}|{1 if ok else 0}"]
-        if cmd == "join":
-            link.join(int(args[1]))
-            return []
         if cmd == "status":
             out = []
             for sid in filter(None, args[1].split(",")):
@@ -347,24 +423,64 @@ class Bridge:
             if reply:
                 self.to_lua([r.encode("utf-8") for r in reply])
             return
-        if line.startswith(b"sendfile|"):
-            _, _, path, name = line.decode("utf-8").split("|", 3)
-            try:
-                self.outgoing.append(Outgoing(path, name))
-                print(f"coopnet: skickar {path} som {name}", flush=True)
-            except OSError as e:
-                self.to_lua([f"fileerror|0|{e}".encode("utf-8")])
+        dest, body = b"*", line
+        if line[:1] == b"@":
+            head, sep, rest = line.partition(b"|")
+            if sep:
+                dest, body = head[1:], rest
+        if body.startswith(b"sendfile|"):
+            self.send_file(dest, body)
             return
-        self.game.send(line, reliable=not line.startswith(b"pos|"))
+        self.session.from_lua(line)
         self.sent += 1
 
-    def from_peer(self, pkt, lua_lines):
+    def send_file(self, dest, body):
+        """`sendfile|<seq>|<path>|<name>`: to every guest, or with `@<n>|` in
+        front to player n. Only the host sends files (the world, to a guest
+        that joins)."""
+        _, _, path, name = body.decode("utf-8").split("|", 3)
+        if self.session.role != "host":
+            self.to_lua([b"fileerror|0|not hosting"])
+            return
+        if dest == b"*":
+            targets = [(p.addr, p.slot) for p in self.session.peers.values()]
+        else:
+            p = self.session.by_slot(int(dest)) if dest.isdigit() else None
+            targets = [(p.addr, p.slot)] if p else []
+        if not targets:
+            self.to_lua([f"fileerror|0|player {dest.decode()} is not here|{dest.decode()}".encode("utf-8")])
+            return
+        try:
+            lines = transfer.chunks(path, name)
+        except OSError as e:
+            self.to_lua([f"fileerror|0|{str(e).replace('|', '/')}|{dest.decode()}".encode("utf-8")])
+            return
+        for addr, slot in targets:
+            self.outgoing = [o for o in self.outgoing if o.addr != addr]
+            self.outgoing.append(Outgoing(lines, name, addr, slot))
+        print(f"coopnet: skickar {path} som {name} till {[s for _, s in targets]}", flush=True)
+
+    def file_packet(self, addr, pkt):
+        """A `file|` or `fileack|` line from a player of the session."""
         if pkt.startswith(b"file|"):
-            tid, i, n = transfer.parse(pkt)
-            self.game.send(f"fileack|{tid}|{i}".encode())
-            done = self.rx.feed(pkt)
+            # Only a guest takes a file, only from its host, and only the
+            # world copy: with seven guests anyone could otherwise write over
+            # the host's worlds by name.
+            if self.session.role != "guest":
+                return
+            parsed = transfer.parse(pkt)
+            if not parsed or pkt.split(b"|", 6)[5] != ACCEPTED_FILE:
+                return
+            tid, i, n = parsed
+            self.session.send_control(addr, f"fileack|{tid}|{i}".encode())
+            try:
+                done = self.rx.feed(pkt)
+            except (ValueError, KeyError, IndexError) as e:
+                print(f"coopnet: trasig fildel ignoreras: {e}", flush=True)
+                return
             if done:
-                lua_lines.append(f"savefile|0|{done}".encode("utf-8"))
+                self.reported.pop(tid, None)
+                self.file_lua.append(f"savefile|0|{done}".encode("utf-8"))
                 print(f"coopnet: tog emot {done}", flush=True)
                 return
             got = self.rx.progress(tid)
@@ -372,39 +488,55 @@ class Bridge:
                 step = max(1, got[1] // 20)
                 if got[0] // step != self.reported.get(tid, -1):
                     self.reported[tid] = got[0] // step
-                    lua_lines.append(f"fileprogress|0|{got[0]}|{got[1]}".encode())
+                    self.file_lua.append(f"fileprogress|0|{got[0]}|{got[1]}".encode())
             return
         if pkt.startswith(b"fileack|"):
-            _, tid, i = pkt.decode().split("|")
+            try:
+                _, tid, i = pkt.decode().split("|")
+                i = int(i)
+            except ValueError:
+                return
             for o in self.outgoing:
-                if o.tid == tid:
-                    o.ack(int(i))
-            return
-        lua_lines.append(pkt)
-        self.received += 1
+                if o.tid == tid and o.addr == addr and 0 <= i < len(o.lines):
+                    o.ack(i)
 
     def pump_files(self, now, lua_lines):
         budget = CHUNKS_PER_LOOP
         for o in list(self.outgoing):
             if o.done():
                 self.outgoing.remove(o)
-                lua_lines.append(f"filesent|0|{o.name}".encode("utf-8"))
+                lua_lines.append(f"filesent|0|{o.name}|{o.slot}".encode("utf-8"))
                 continue
+            if self.session.slot_of(o.addr) != o.slot:
+                self.outgoing.remove(o)
+                lua_lines.append(f"fileerror|0|player left|{o.slot}".encode("utf-8"))
+                continue
+            # No more in flight than the link has room for: the rest would
+            # only queue up behind the game's own lines.
+            room = IN_FLIGHT - self.game.pending(o.addr)
             for i, line in o.due(now):
-                if budget <= 0:
-                    return
-                self.game.send(line)
+                if budget <= 0 or room <= 0:
+                    break
+                self.session.send_control(o.addr, line)
                 o.sent_at[i] = now
                 budget -= 1
+                room -= 1
 
     def step(self):
         for line in self.read_lua():
             self.from_lua(line)
         lua_lines = []
-        if self.game is not self.link:
-            self.link.receive()  # Steam's channel 0 is drained, not used
-        for pkt in self.game.receive():
-            self.from_peer(pkt, lua_lines)
+        if self.session.link is not self.link:
+            # No session on this link (idle, or playing on the LAN): Steam's
+            # channel 0 is drained, and the bench's socket is read for the
+            # friend-list lines that share it.
+            self.link.receive()
+        from_games = self.session.step()
+        self.received += len(from_games)
+        lua_lines.extend(from_games)
+        if self.file_lua:
+            lua_lines.extend(self.file_lua)
+            self.file_lua = []
         for sender, data in self.link.receive_q():
             packets, lines = self.social.incoming(sender, data)
             for to_id, reply in packets:
@@ -421,7 +553,9 @@ class Bridge:
         if self.updater:
             lua_lines.extend(self.updater.take_events())
         lua_lines.extend(self.reporter.take_events())
+        self.session.flush()
         if self.lan:
+            self.lan.players = (max(1, self.session.player_count()), self.session.max_players)
             self.lan.tick()
             lua_lines.extend(e.encode("utf-8") for e in self.lan.take_events())
         if lua_lines:
@@ -521,7 +655,9 @@ def main():
                 bridge.updater.install()
                 return
         if now - last_report > 10:
-            print(f"coopnet: skickat {bridge.sent}, mottaget {bridge.received}", flush=True)
+            s = bridge.session
+            print(f"coopnet: skickat {bridge.sent}, mottaget {bridge.received}, vidare {s.relayed}, "
+                  f"roll {s.role or '-'}, spelare {s.player_count() or '-'}", flush=True)
             last_report = now
         # Each loop is a file seek and a socket poll; 2 ms keeps the wait
         # between the game and the link short without busy-looping.

@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased — up to 8 players
+
+Sessions can now hold a host and up to seven guests. Not yet tested in the game with more than two players, and not at all over Steam; every player needs this version (it does not talk to 0.2.x).
+
+- Up to 8 players: the host gives each guest a slot and passes what one guest sends on to the others, so guests only ever connect to the host
+- Every other player has their own puppet, name dot, animation, gear, backpack and power socket; a player who leaves is taken out of the world for everyone
+- Several guests can join at the same time and share one save of the world; a guest joining while another is still receiving the world gets the next one instead of waiting for ever
+- A full session says so instead of leaving the joining player waiting; LAN servers show how many players are in
+- LAN and IP play: lost packets are sent again and arrive in order (before, a lost "door opened" stayed lost, most of all over a VPN)
+- Less network overhead: lines to the same player travel together in one packet
+- A player can no longer pass something off as coming from the host or from the mod's own helper, and only a guest takes a world file, only from its host
+- The helper's log to the game no longer grows without end during long sessions
+- Fixed: after a guest vanished while the world was being sent, the host's session could never end
+
 ## 0.2.29 — 2026-12-01
 
 Fixes a crash when the other player took out a tool, and syncs machines, cable flow and night egg sacks. Still a beta for 2 players, not yet tested over Steam; feedback is very welcome.

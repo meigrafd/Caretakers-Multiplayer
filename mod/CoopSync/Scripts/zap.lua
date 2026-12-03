@@ -3,11 +3,19 @@
 -- muzzle to where the bolts strike; tested 2026-11-18). The firing game polls
 -- them every frame and sends the rays of each shot; the other game draws the
 -- same rays from spline meshes of its own for as long.
+--
+-- Up to eight players: everything goes to every other player (net.send), and
+-- what is drawn is kept per sender (rx[msg.from]): each player has its own
+-- rays and its own effects on its own puppet.
 local M = {}
 local net, log, localPC, now
 
 local SPLINE_CLASS = "/Script/Engine.SplineMeshComponent"
-local REFRESH_SECONDS, SHOW_SECONDS = 2, 0.12
+-- The sender says when its rays went out (a zap without rays), so SHOW_SECONDS
+-- is only what a beam lasts when that never comes. It was 0.12 with the next
+-- zap due after 0.10-0.13 s: a held beam blinked whenever one came a little
+-- late, which through the host to another guest is most of the time.
+local REFRESH_SECONDS, SHOW_SECONDS = 2, 0.3
 
 local rays, lastRefresh = {}, -100   -- own weapon's ray component paths
 local wasVisible = false
@@ -16,10 +24,6 @@ local lastSentAt = 0
 local function pathOf(o) return o:GetFullName():match("%S+%s+(%S+)") end
 local UEHelpers = require("UEHelpers")
 local function v3(v) return string.format("%.0f,%.0f,%.0f", v.X, v.Y, v.Z) end
-
-function M.init(netModule, logFn, localPCFn, nowFn)
-    net, log, localPC, now = netModule, logFn, localPCFn, nowFn
-end
 
 local function refresh()
     lastRefresh = now()
@@ -40,7 +44,11 @@ end
 -- Sending: every frame, cheap (a visibility read per ray).
 local function poll()
     if now() - lastRefresh >= REFRESH_SECONDS then refresh() end
-    if #rays == 0 then wasVisible = false return end
+    if #rays == 0 then
+        if wasVisible then net.send("zap", "-", "-", "") end
+        wasVisible = false
+        return
+    end
     local visible, parts, material, mesh = false, {}, nil, nil
     for _, path in ipairs(rays) do
         local c = StaticFindObject(path)
@@ -64,6 +72,9 @@ local function poll()
     if visible and (not wasVisible or now() - lastSentAt >= 0.1) then
         lastSentAt = now()
         net.send("zap", mesh or "-", material or "-", table.concat(parts, ";"))
+    elseif wasVisible and not visible then
+        -- The shot is over: the others hide the rays now, as here.
+        net.send("zap", "-", "-", "")
     end
     wasVisible = visible
 end
@@ -81,6 +92,9 @@ local flashOf = {}         -- weapon class -> { path, loc, rot (relative to the 
 -- each taken for a shot, and the search through every Niagara component in the
 -- world ran almost every frame: 60 ms per frame at the host (2026-11-20).
 local noFlashUntil = {}    -- weapon class -> time before which no new search
+-- Flashes spawned here for other players' shots (component path -> time): one
+-- of those next to the own weapon must not be learnt as the own flash.
+local othersFlash = {}
 
 local function heldWeapon()
     local okG, gear = pcall(require, "gear")
@@ -102,6 +116,7 @@ local function learnFlash(a, cls)
             local sys = c:GetAsset()
             local name = sys and sys:IsValid() and sys:GetFName():ToString() or ""
             if not (name:find("Muzzle", 1, true)) then return end
+            if othersFlash[pathOf(c)] then return end
             local l = c:K2_GetComponentLocation()
             local d = math.sqrt((l.X - wl.X) ^ 2 + (l.Y - wl.Y) ^ 2 + (l.Z - wl.Z) ^ 2)
             if d < 300 and (not bestD or d < bestD) then
@@ -117,8 +132,7 @@ local function learnFlash(a, cls)
     end
 end
 
-local function pollShots()
-    local a = heldWeapon()
+local function pollShots(a)
     if not a then held, heldSounds = nil, -1 return end
     local n = #(a:K2_GetComponentsByClass(StaticFindObject(AUDIO_CLASS)) or {})
     local addr = a:GetAddress()
@@ -150,10 +164,11 @@ local NIAGARA_CLASS = "/Script/Niagara.NiagaraComponent"
 -- Firing adds components of its own (the flame jet was not among those on the
 -- weapon when drawn, 2026-11-20), so the list is read again now and then.
 local FX_RESCAN = 0.3
+-- fxOn: key -> the fields sent with "on" (true when there was nothing to send),
+-- kept so that a player who comes later can be told what is running.
 local fxHeld, fxComps, fxOn, fxScanAt = nil, {}, {}, -100
 
-local function pollWeaponFx()
-    local a = heldWeapon()
+local function pollWeaponFx(a)
     local addr = a and a:GetAddress()
     if addr ~= fxHeld then
         for key in pairs(fxOn) do net.send("wfx", key, "0") end
@@ -188,6 +203,7 @@ local function pollWeaponFx()
         local on = c and c:IsValid() and c:IsActive() and c:IsVisible()
         if on and not fxOn[f.key] then
             local sys = c:GetAsset()
+            local fields
             if sys and sys:IsValid() then
                 local root = a.RootComponent
                 local socket = root:GetAttachSocketName():ToString()
@@ -196,10 +212,11 @@ local function pollWeaponFx()
                 local st = body:GetSocketTransform(FName(socket), 0)
                 local l = kml:InverseTransformLocation(st, c:K2_GetComponentLocation())
                 local r = kml:InverseTransformRotation(st, c:K2_GetComponentRotation())
-                net.send("wfx", f.key, "1", pathOf(sys), socket, v3(l), string.format("%.1f,%.1f,%.1f", r.pitch or r.Pitch or 0, r.Yaw or 0, r.Roll or 0))
+                fields = { pathOf(sys), socket, v3(l), string.format("%.1f,%.1f,%.1f", r.pitch or r.Pitch or 0, r.Yaw or 0, r.Roll or 0) }
+                net.send("wfx", f.key, "1", table.unpack(fields))
                 log("vapeneffekt på: %s", sys:GetFName():ToString())
             end
-            fxOn[f.key] = true
+            fxOn[f.key] = fields or true
         elseif not on and fxOn[f.key] then
             net.send("wfx", f.key, "0")
             fxOn[f.key] = nil
@@ -207,11 +224,43 @@ local function pollWeaponFx()
     end
 end
 
--- Drawing at the other game.
-local drawn = {}           -- ray component paths on this side
-local hideAt = 0
-local drawnFor             -- puppet address the components belong to
+-- Drawing at the other games. Kept per sender (rx[slot]): with one pool and
+-- one hide time for all, two players firing at once drew over each other's
+-- rays, and one player's "off" put out another's flame.
+--   drawn     ray component paths, 1..n
+--   drawnFor  address of the puppet they were added to
+--   hideAt    when the rays are hidden unless more come (0: nothing shown)
+--   fx        effect key -> component path on that player's puppet
+--   fxFor     address of the puppet they are attached to
+--   want      effect key -> the fields of an effect that is on, kept so that
+--             it can be shown again on a new puppet
+local rx = {}
 local cache = {}
+
+local function stateOf(id)
+    local st = rx[id]
+    if not st then
+        st = { drawn = {}, drawnFor = nil, hideAt = 0, fx = {}, fxFor = nil, want = {} }
+        rx[id] = st
+    end
+    return st
+end
+
+local function puppetOf(id)
+    return M.peers and M.peers.puppet(id) or nil
+end
+
+local function destroyAll(paths)
+    for _, path in pairs(paths) do
+        local c = StaticFindObject(path)
+        if c and c:IsValid() then pcall(function() c:K2_DestroyComponent(c) end) end
+    end
+end
+
+local function hide(path)
+    local c = path and StaticFindObject(path)
+    if c and c:IsValid() then pcall(function() c:SetVisibility(false, false) end) end
+end
 
 local function load(path)
     if not path or path == "-" then return nil end
@@ -227,15 +276,15 @@ end
 
 local IDENTITY = { Translation = { X = 0, Y = 0, Z = 0 }, Rotation = { X = 0, Y = 0, Z = 0, W = 1 }, Scale3D = { X = 1, Y = 1, Z = 1 } }
 
-local function rayComponent(puppet, i, mesh, material)
-    local c = drawn[i] and StaticFindObject(drawn[i])
+local function rayComponent(st, puppet, i, mesh, material)
+    local c = st.drawn[i] and StaticFindObject(st.drawn[i])
     if c and c:IsValid() then return c end
     c = puppet:AddComponentByClass(StaticFindObject(SPLINE_CLASS), true, IDENTITY, false)
     pcall(function() c:SetMobility(2) end)
     pcall(function() c:SetCollisionEnabled(0) end)
     if mesh then c:SetStaticMesh(mesh) end
     if material then c:SetMaterial(0, material) end
-    drawn[i] = pathOf(c)
+    st.drawn[i] = pathOf(c)
     return c
 end
 
@@ -252,46 +301,76 @@ local function playFx(msg)
     for n in (msg[4] or ""):gmatch("[^,]+") do l[#l + 1] = tonumber(n) or 0 end
     for n in (msg[5] or ""):gmatch("[^,]+") do r[#r + 1] = tonumber(n) or 0 end
     if #l < 3 or #r < 3 then return end
-    StaticFindObject("/Script/Niagara.Default__NiagaraFunctionLibrary"):SpawnSystemAtLocation(localPC(), sys,
+    local c = StaticFindObject("/Script/Niagara.Default__NiagaraFunctionLibrary"):SpawnSystemAtLocation(localPC(), sys,
         { X = l[1], Y = l[2], Z = l[3] }, { pitch = r[1], Pitch = r[1], Yaw = r[2], Roll = r[3] }, { X = 1, Y = 1, Z = 1 }, true, true, 0, false)
+    -- Remembered for a few seconds: learnFlash must not take it for the own
+    -- weapon's flash when the two players stand close together.
+    pcall(function()
+        local t = now()
+        for path, at in pairs(othersFlash) do
+            if t - at > 5 then othersFlash[path] = nil end
+        end
+        if c and c:IsValid() then othersFlash[pathOf(c)] = t end
+    end)
 end
 
-local puppetFx, puppetFxFor = {}, nil   -- key -> component path on the puppet
-
-local function handleWeaponFx(msg, puppet)
-    if not (puppet and puppet:IsValid()) then return end
+-- One effect of one player, as wanted (st.want[key]): the old component goes,
+-- and a new one is attached to that player's puppet when the effect is on.
+local function showFx(st, puppet, key)
     local addr = puppet:GetAddress()
-    if puppetFxFor ~= addr then puppetFx, puppetFxFor = {}, addr end
-    local key = msg[3]
-    local old = puppetFx[key] and StaticFindObject(puppetFx[key])
+    if st.fxFor ~= addr then
+        -- A new puppet: whatever still runs on the old one is ended.
+        destroyAll(st.fx)
+        st.fx, st.fxFor = {}, addr
+    end
+    local old = st.fx[key] and StaticFindObject(st.fx[key])
     if old and old:IsValid() then pcall(function() old:K2_DestroyComponent(old) end) end
-    puppetFx[key] = nil
-    if msg[4] ~= "1" then return end
-    local sys = load(msg[5])
+    st.fx[key] = nil
+    local w = st.want[key]
+    if not w then return end
+    local sys = load(w[1])
     if not sys then return end
-    local l, r = nums(msg[7] or ""), nums(msg[8] or "")
+    local l, r = nums(w[3] or ""), nums(w[4] or "")
     if #l < 3 or #r < 3 then return end
     local c = StaticFindObject("/Script/Niagara.Default__NiagaraFunctionLibrary"):SpawnSystemAttached(sys,
-        puppet.SkeletalMeshComponent, FName(msg[6]), { X = l[1], Y = l[2], Z = l[3] }, { pitch = r[1], Pitch = r[1], Yaw = r[2], Roll = r[3] },
+        puppet.SkeletalMeshComponent, FName(w[2]), { X = l[1], Y = l[2], Z = l[3] }, { pitch = r[1], Pitch = r[1], Yaw = r[2], Roll = r[3] },
         0, false, true, 0, true)
-    if c and c:IsValid() then puppetFx[key] = pathOf(c) end
+    if c and c:IsValid() then st.fx[key] = pathOf(c) end
 end
 
-function M.handle(msg, puppet)
-    if msg[1] == "wfx" then
-        local ok, err = pcall(handleWeaponFx, msg, puppet)
-        if not ok then log("vapeneffekt-fel: %s", tostring(err)) end
-        return true
+local function handleWeaponFx(msg)
+    local from = msg.from
+    if not from then return end
+    local st = stateOf(from)
+    local key = msg[3]
+    local puppet = puppetOf(from)
+    local w = (msg[4] == "1") and { msg[5], msg[6], msg[7], msg[8] } or nil
+    -- Said again for a player who came later (resendFx): what already runs
+    -- here is left alone.
+    local had = st.want[key]
+    if w and had and puppet and st.fxFor == puppet:GetAddress()
+        and had[1] == w[1] and had[2] == w[2] and had[3] == w[3] and had[4] == w[4] then
+        local c = st.fx[key] and StaticFindObject(st.fx[key])
+        if c and c:IsValid() then return end
     end
-    if msg[1] == "fx" then
-        local ok, err = pcall(playFx, msg)
-        if not ok then log("mynning-fel: %s", tostring(err)) end
-        return true
-    end
-    if msg[1] ~= "zap" then return false end
-    if not (puppet and puppet:IsValid()) then return true end
+    st.want[key] = w
+    -- Without a puppet yet the effect waits in st.want (puppetMade).
+    if puppet then showFx(st, puppet, key) end
+end
+
+local function handleZap(msg)
+    local from = msg.from
+    if not from then return end
+    local st = stateOf(from)
+    -- The rays lie in world space; the sender's puppet only owns the
+    -- components (they go with it when the player leaves).
+    local puppet = puppetOf(from)
+    if not puppet then return end
     local addr = puppet:GetAddress()
-    if drawnFor ~= addr then drawn, drawnFor = {}, addr end
+    if st.drawnFor ~= addr then
+        destroyAll(st.drawn)
+        st.drawn, st.drawnFor = {}, addr
+    end
     local mesh, material = load(msg[3]), load(msg[4])
     local i = 0
     for ray in (msg[5] or ""):gmatch("[^;]+") do
@@ -299,7 +378,7 @@ function M.handle(msg, puppet)
         if #n >= 12 then
             i = i + 1
             local ok, err = pcall(function()
-                local c = rayComponent(puppet, i, mesh, material)
+                local c = rayComponent(st, puppet, i, mesh, material)
                 if #n >= 20 then
                     c:SetWorldScale3D({ X = n[18], Y = n[19], Z = n[20] })
                     c:SetForwardAxis(math.floor(n[17]), false)
@@ -313,7 +392,74 @@ function M.handle(msg, puppet)
             if not ok then log("blixt-fel: %s", tostring(err)) end
         end
     end
-    hideAt = now() + SHOW_SECONDS
+    -- Fewer rays than last time: the rest kept their old place and stayed
+    -- lit while the trigger was held. None at all: the shot is over.
+    for j = i + 1, #st.drawn do hide(st.drawn[j]) end
+    st.hideAt = (i > 0) and (now() + SHOW_SECONDS) or 0
+end
+
+-- The effects running on the own weapon, said again to one player: it joined
+-- or loaded a world after they were switched on.
+local function resendFx(id)
+    if not id then return end
+    for key, fields in pairs(fxOn) do
+        if type(fields) == "table" then net.sendTo(id, "wfx", key, "1", table.unpack(fields)) end
+    end
+end
+
+-- A player's puppet has been made: its running effects go onto it, and that
+-- player is told about the ones running here.
+local function puppetMade(id, actor)
+    local st = rx[id]
+    if st and actor and actor:IsValid() then
+        for key in pairs(st.want) do
+            local ok, err = pcall(showFx, st, actor, key)
+            if not ok then log("vapeneffekt-fel: %s", tostring(err)) end
+        end
+    end
+    resendFx(id)
+end
+
+-- A player left: its rays and effects go (before its puppet does).
+local function peerLeft(id)
+    local st = rx[id]
+    if not st then return end
+    pcall(destroyAll, st.drawn)
+    pcall(destroyAll, st.fx)
+    rx[id] = nil
+end
+
+local listening = false
+
+function M.init(netModule, logFn, localPCFn, nowFn)
+    net, log, localPC, now = netModule, logFn, localPCFn, nowFn
+    -- init runs again for every session; the listeners are added once.
+    if not listening and M.peers then
+        listening = true
+        M.peers.onLeave(function(id) peerLeft(id) end)
+        M.peers.onPuppet(function(id, _, actor) puppetMade(id, actor) end)
+    end
+end
+
+function M.handle(msg)
+    if msg[1] == "ready" then
+        -- A guest's world has settled (power.lua answers it; not consumed here).
+        pcall(resendFx, msg.from)
+        return false
+    end
+    if msg[1] == "wfx" then
+        local ok, err = pcall(handleWeaponFx, msg)
+        if not ok then log("vapeneffekt-fel: %s", tostring(err)) end
+        return true
+    end
+    if msg[1] == "fx" then
+        local ok, err = pcall(playFx, msg)
+        if not ok then log("mynning-fel: %s", tostring(err)) end
+        return true
+    end
+    if msg[1] ~= "zap" then return false end
+    local ok, err = pcall(handleZap, msg)
+    if not ok then log("blixt-fel: %s", tostring(err)) end
     return true
 end
 
@@ -321,23 +467,32 @@ end
 function M.frame()
     local ok, err = pcall(poll)
     if not ok then log("blixt-fel: %s", tostring(err)) rays = {} end
-    local okS, errS = pcall(pollShots)
-    if not okS then log("skott-fel: %s", tostring(errS)) held = nil end
-    local okF, errF = pcall(pollWeaponFx)
-    if not okF then log("vapeneffekt-fel: %s", tostring(errF)) fxHeld = nil end
-    if hideAt > 0 and now() >= hideAt then
-        hideAt = 0
-        for _, path in pairs(drawn) do
-            local c = StaticFindObject(path)
-            if c and c:IsValid() then pcall(function() c:SetVisibility(false, false) end) end
+    -- The held weapon is looked up once for both polls.
+    local okH, weapon = pcall(heldWeapon)
+    if okH then
+        local okS, errS = pcall(pollShots, weapon)
+        if not okS then log("skott-fel: %s", tostring(errS)) held = nil end
+        local okF, errF = pcall(pollWeaponFx, weapon)
+        if not okF then log("vapeneffekt-fel: %s", tostring(errF)) fxHeld = nil end
+    else
+        log("skott-fel: %s", tostring(weapon))
+        held, fxHeld = nil, nil
+    end
+    local t = now()
+    for _, st in pairs(rx) do
+        if st.hideAt > 0 and t >= st.hideAt then
+            st.hideAt = 0
+            for _, path in pairs(st.drawn) do hide(path) end
         end
     end
 end
 
 function M.reset()
-    rays, lastRefresh, wasVisible, drawn, drawnFor, hideAt = {}, -100, false, {}, nil, 0
+    rays, lastRefresh, wasVisible = {}, -100, false
     held, heldSounds = nil, -1
-    fxHeld, fxComps, fxOn, fxScanAt, puppetFx, puppetFxFor = nil, {}, {}, -100, {}, nil
+    fxHeld, fxComps, fxOn, fxScanAt = nil, {}, {}, -100
+    -- What was drawn went with the world.
+    rx, othersFlash = {}, {}
 end
 
 return M

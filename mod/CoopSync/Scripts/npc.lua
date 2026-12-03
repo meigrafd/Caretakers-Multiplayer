@@ -17,6 +17,11 @@
 -- bench 2026-11-16: the guest's summoned copy has no health at all (0 of 0,
 -- not settable with AddOrUpdateAttribute*/Init) and with its AI on it fell
 -- through the world. It needs copies made like the game's spawner makes them.
+--
+-- Up to eight players: every guest mirrors the host's NPCs the same way. A
+-- hit says who dealt it (msg.from), an NPC hunts one player at a time (the
+-- host picks among all the puppets) and its bite goes to that player only.
+-- An owner is a slot (net.lua), the host's when nothing else is said.
 local M = {}
 
 local PERSIST_CLASS = "/Script/Voyage.VoyagePersistentActorComponent"
@@ -29,14 +34,16 @@ local npcs, lastScan, lastList = {}, -100, -100      -- key -> actor (active one
 local remote = {}            -- host key -> { buf, class, t }
 local hostList, hostListAt = nil, nil
 local copies = {}            -- host key -> local actor path (summoned)
+local copyOf = {}            -- local address of a summoned copy -> the host key it was made for
 local tamed, hidden = {}, {} -- local address -> true
 local pending                -- { key, className, before, t }
 local clockOffset = {}
-local owner = {}             -- key -> "host" | "guest"; host when missing
+local owner = {}             -- key -> slot of the game that runs its AI; the host when missing
 local lastSwitch = {}        -- key -> time of the last hand-over
 local healthSeen = {}        -- key -> { h, at } own health read for sending
 local deadKeys = {}          -- key -> true once dead at the owner
 local untame                 -- defined below tame
+local damageType             -- defined in the hit part
 
 local function pathOf(o) return o:GetFullName():match("%S+%s+(%S+)") end
 
@@ -88,9 +95,12 @@ local function healthOf(a)
     return tonumber(h.Health)
 end
 
-local function myRole() return isHost and "host" or "guest" end
-local function iOwn(key) return (owner[key] or "host") == myRole() end
-M.ownerOf = function(key) return owner[key] or "host" end
+-- Owners are slots, so that two guests never both read "guest" as "me".
+local function ownerSlot(key) return owner[key] or net.HOST end
+-- The own slot; the host is always 1, also before coopnet has said so.
+local function mySlot() return net.me or (isHost and net.HOST) or nil end
+local function iOwn(key) return ownerSlot(key) == mySlot() end
+M.ownerOf = function(key) return ownerSlot(key) end
 M.owners = function() return owner end
 
 local localFor               -- defined in the guest part
@@ -147,16 +157,23 @@ end
 -- closing in, so it bites from up to its melee range plus BITE_SLACK.
 -- The host's own shark took about 20 health per 5 s from the host; 75 every
 -- 1.5 s killed the guest in two bites. To be tuned in play.
+-- With several guests the same is done for each puppet and the NPC is turned
+-- to one of them: a player who hit it before one who did not, then the
+-- nearest. Only that player gets the bite.
 local HUNT_RADIUS, WATER_Z, BITE_COOLDOWN, BITE_SLACK, HUNT_EVERY = 3000, 0, 4, 600, 0.5
 local LAND_RADIUS = 20000
-local lastBite, lastHunt = {}, -100
+local lastBite, lastHunt = {}, -100      -- key -> time of its last bite
+local huntTarget = {}        -- key -> slot of the player it is turned to
+-- Another player must be this much nearer before an NPC lets go of the one it
+-- is after: two players side by side would have it turn back and forth.
+local HUNT_STICK = 300
 -- A shark only goes for someone who hit it; left alone it swims off. Hunting
 -- for the guest whenever the guest swam near made the shark chase both
 -- players all the time (2026-11-18). So the host hunts for the guest only
 -- this long after the guest's last hit on that shark.
 local PROVOKED_SECONDS = 30
-local provokedAt = {}        -- key -> time of the guest's last hit
-M.peer = nil                 -- function returning the guest's puppet (set by main.lua)
+local provokedAt = {}        -- key -> { slot -> time of that player's last hit }
+M.peer = nil                 -- still set by main.lua (any one puppet); M.peers is used instead
 
 local function dist(a, b) return math.sqrt((a.X - b.X) ^ 2 + (a.Y - b.Y) ^ 2 + (a.Z - b.Z) ^ 2) end
 
@@ -181,15 +198,22 @@ end
 local function hunt()
     if now() - lastHunt < HUNT_EVERY then return end
     lastHunt = now()
-    local doll = M.peer and M.peer()
-    if not (doll and doll:IsValid()) then return end
-    local dollAt = doll:K2_GetActorLocation()
-    local dollWet = inWater(doll)
+    -- Every puppet in the world, in slot order: equally good ones go to the lower slot.
+    local dolls = {}
+    if M.peers then
+        M.peers.each(function(slot, doll)
+            pcall(function()
+                dolls[#dolls + 1] = { slot = slot, doll = doll, addr = doll:GetAddress(), at = doll:K2_GetActorLocation(),
+                    wet = inWater(doll) }
+            end)
+        end)
+    end
+    if #dolls == 0 and next(huntTarget) == nil then return end
     local me = localPC().Pawn
     local meAt = me and me:IsValid() and me:K2_GetActorLocation()
     local ml = me and me:IsValid() and inWater(me)
     for key, a in pairs(npcs) do
-        if owner[key] == "guest" then goto continue end
+        if ownerSlot(key) ~= net.HOST then goto continue end
         pcall(function()
             if not a:IsValid() then return end
             local al = a:K2_GetActorLocation()
@@ -198,44 +222,67 @@ local function hunt()
             -- The flying creatures keep 80-130 m up and 140 m off (bench 2026-11-27);
             -- neither they nor the rolling enemy have a melee ability.
             local melee = a.EnableMeleeAbility
-            local provoked = now() - (provokedAt[key] or -1e9) <= PROVOKED_SECONDS
-            local dl = aquatic and dollWet or (not aquatic and dollAt)
-            local d = dl and dist(al, dl)
-            local onHost = c and c:IsValid() and meAt and targetOf(c)
-            onHost = onHost and onHost:GetAddress() == me:GetAddress()
-            local wanted = d and d <= (aquatic and HUNT_RADIUS or LAND_RADIUS)
-            if wanted and aquatic then
-                -- The host in the water and nearer: the shark's own choice stands.
-                wanted = provoked and not (ml and dist(al, ml) < d)
-            elseif wanted then
-                local nearer = not meAt or dist(al, meAt) > d
-                local onDoll = c and c:IsValid() and targetOf(c)
-                onDoll = onDoll and onDoll:GetAddress() == doll:GetAddress()
-                wanted = (provoked or onHost or onDoll) and (nearer or provoked)
+            local hits = provokedAt[key]
+            local target = c and c:IsValid() and targetOf(c)
+            local targetAddr = target and target:GetAddress()
+            local onHost = meAt and targetAddr and targetAddr == me:GetAddress()
+            -- After any puppet: it may turn to a nearer player, as it would from the host.
+            local onDoll = false
+            if targetAddr then
+                for _, p in ipairs(dolls) do
+                    if p.addr == targetAddr then onDoll = true break end
+                end
             end
-            if not wanted then
-                if lastBite[key] then
-                    lastBite[key] = nil
-                    -- Back to the host when it was turned to the puppet: the host's AI
+            local cur = huntTarget[key]
+            local best, bestD, bestProvoked, curP, curD, curProvoked
+            for _, p in ipairs(dolls) do
+                local dl = aquatic and p.wet or (not aquatic and p.at)
+                local d = dl and dist(al, dl)
+                if d and d <= (aquatic and HUNT_RADIUS or LAND_RADIUS) then
+                    local provoked = hits ~= nil and now() - (hits[p.slot] or -1e9) <= PROVOKED_SECONDS
+                    local wanted
+                    if aquatic then
+                        -- The host in the water and nearer: the shark's own choice stands.
+                        wanted = provoked and not (ml and dist(al, ml) < d)
+                    else
+                        local nearer = not meAt or dist(al, meAt) > d
+                        wanted = (provoked or onHost or onDoll) and (nearer or provoked)
+                    end
+                    if wanted then
+                        if p.slot == cur then curP, curD, curProvoked = p, d, provoked end
+                        if not best or (provoked and not bestProvoked) or (provoked == bestProvoked and d < bestD) then
+                            best, bestD, bestProvoked = p, d, provoked
+                        end
+                    end
+                end
+            end
+            if best and curP and best.slot ~= cur and curProvoked == bestProvoked and curD <= bestD + HUNT_STICK then
+                best, bestD = curP, curD
+            end
+            if not best then
+                if cur then
+                    huntTarget[key], lastBite[key] = nil, nil
+                    -- Back to the host when it was turned to a puppet: the host's AI
                     -- may not pick its target again by itself.
-                    local t = c and c:IsValid() and targetOf(c)
-                    if fromHost[key] and t and t:GetAddress() == doll:GetAddress() and meAt then c:SetCurrentTarget(me) end
+                    if fromHost[key] and onDoll and meAt then c:SetCurrentTarget(me) end
                     fromHost[key] = nil
-                    log("npc: %s lämnar gästen", key)
+                    log("npc: %s lämnar spelare %d", key, cur)
                 end
                 return
             end
-            if not lastBite[key] and onHost then fromHost[key] = true end
-            if c and c:IsValid() then c:SetCurrentTarget(doll) end
-            if not lastBite[key] then
-                lastBite[key] = -100
-                log("npc: %s jagar gästen (%.1f m, %s)", key, d / 100, aquatic and "vatten" or "land")
+            if not cur and onHost then fromHost[key] = true end
+            if c and c:IsValid() then c:SetCurrentTarget(best.doll) end
+            if cur ~= best.slot then
+                huntTarget[key] = best.slot
+                log("npc: %s jagar spelare %d (%.1f m, %s)", key, best.slot, bestD / 100, aquatic and "vatten" or "land")
             end
-            if melee and d <= a:GetMeleeAttackRange() + BITE_SLACK and now() - (lastBite[key] or -100) >= BITE_COOLDOWN then
+            if melee and bestD <= a:GetMeleeAttackRange() + BITE_SLACK and now() - (lastBite[key] or -100) >= BITE_COOLDOWN then
                 lastBite[key] = now()
                 local dmg = a.MeleeAttack.Damage
-                net.send("npcbite", key, f1(dmg), f1(al.X), f1(al.Y), f1(al.Z))
-                log("npc: %s biter gästen (%.0f) på %.1f m", key, dmg, d / 100)
+                -- To the bitten player only; the slot is in the line as well, so a
+                -- bite that went astray hurts nobody else.
+                net.sendTo(best.slot, "npcbite", key, f1(dmg), f1(al.X), f1(al.Y), f1(al.Z), best.slot)
+                log("npc: %s biter spelare %d (%.0f) på %.1f m", key, best.slot, dmg, bestD / 100)
             end
         end)
         ::continue::
@@ -342,9 +389,17 @@ localFor = function(key)
         local a = StaticFindObject(path)
         if a and a:IsValid() then return a end
         copies[key] = nil
+        for addr, k in pairs(copyOf) do if k == key then copyOf[addr] = nil end end
     end
     local a = npcs[key]
-    if a and a:IsValid() then return a end
+    if a and a:IsValid() then
+        -- A summoned copy gets a save id of its own in this game, which can be
+        -- the id of another of the host's NPCs (the games hand out new ids in
+        -- step, props.lua): the copy made for one key is not the actor of another.
+        local made = copyOf[a:GetAddress()]
+        if made and made ~= key then return nil end
+        return a
+    end
 end
 
 local function adoptSummon()
@@ -355,6 +410,7 @@ local function adoptSummon()
         if a:IsValid() and not p.before[a:GetAddress()] then
             pending = nil
             copies[p.key] = pathOf(a)
+            copyOf[a:GetAddress()] = p.key
             tame(a, p.key)
             log("npc: kopia av %s skapad: %s", p.key, pathOf(a))
             return
@@ -366,6 +422,9 @@ end
 local function mirror()
     stopSpawners()
     adoptSummon()
+    -- Loaded here, in the tick: followHealth runs in the frame hook, where a
+    -- LoadAsset kills the game (main.lua, FRAME_KINDS).
+    damageType(true)
     if not hostList then return end
     local wanted = {}
     for key in pairs(hostList) do
@@ -390,9 +449,12 @@ local function mirror()
     end
 end
 
--- Host: who owns each NPC. The guest takes one when near it and nearer than
--- the host by SWITCH_MARGIN; the host takes it back the same way or when the
+-- Host: who owns each NPC. A guest takes one when near it and nearer than
+-- the host by SWITCH_MARGIN; the host takes it back the same way or when that
 -- guest is far off. At most one hand-over per NPC every SWITCH_GAP s.
+-- With several guests the host decides alone and names the owner by slot: the
+-- nearest puppet takes it from the host, and it goes from guest to guest by
+-- way of the host.
 local HANDOVER = false
 local ENGAGE, RELEASE, SWITCH_MARGIN, SWITCH_GAP, OWN_EVERY = 2000, 4000, 300, 5, 0.5
 local lastOwn = -100
@@ -400,26 +462,35 @@ local lastOwn = -100
 local function decideOwners()
     if not HANDOVER or now() - lastOwn < OWN_EVERY then return end
     lastOwn = now()
-    local doll = M.peer and M.peer()
     local me = localPC().Pawn
-    if not (doll and doll:IsValid() and me and me:IsValid()) then return end
-    local dl, ml = doll:K2_GetActorLocation(), me:K2_GetActorLocation()
+    if not (M.peers and me and me:IsValid()) then return end
+    local ml = me:K2_GetActorLocation()
     for key, a in pairs(npcs) do
         pcall(function()
             if not a:IsValid() or deadKeys[key] then return end
             if now() - (lastSwitch[key] or -100) < SWITCH_GAP then return end
             local al = a:K2_GetActorLocation()
-            local dg, dh = dist(al, dl), dist(al, ml)
-            local cur = owner[key] or "host"
-            local want = cur
-            if cur == "host" and dg < ENGAGE and dg + SWITCH_MARGIN < dh then want = "guest"
-            elseif cur == "guest" and (dg > RELEASE or (dh < ENGAGE and dh + SWITCH_MARGIN < dg)) then want = "host" end
+            local dh = dist(al, ml)
+            local cur = ownerSlot(key)
+            local want, dg = cur, nil
+            if cur == net.HOST then
+                local _, slot, d = M.peers.nearest(al)
+                dg = d
+                if slot and d < ENGAGE and d + SWITCH_MARGIN < dh then want = slot end
+            else
+                local doll = M.peers.puppet(cur)
+                dg = doll and dist(al, doll:K2_GetActorLocation()) or math.huge
+                if dg > RELEASE or (dh < ENGAGE and dh + SWITCH_MARGIN < dg) then want = net.HOST end
+            end
             if want == cur then return end
             owner[key], lastSwitch[key] = want, now()
             local l, r = al, a:K2_GetActorRotation()
             net.send("npcown", key, want, f1(l.X), f1(l.Y), f1(l.Z), f1(r.Yaw))
-            if want == "guest" then tame(a, key) else untame(a, key) remote[key] = nil end
-            log("npc: %s ägs nu av %s (gästen %.1f m, jag %.1f m)", key, want == "guest" and "gästen" or "mig", dg / 100, dh / 100)
+            if want ~= net.HOST then tame(a, key) else untame(a, key) end
+            -- The positions now come from another game, with another clock.
+            remote[key], clockOffset[key] = nil, nil
+            log("npc: %s ägs nu av %s (den spelaren %.1f m, jag %.1f m)", key,
+                want ~= net.HOST and ("spelare " .. want) or "mig", (dg or 0) / 100, dh / 100)
         end)
     end
 end
@@ -432,9 +503,13 @@ local damageHooked, dealing = false, false
 -- Damage to an NPC without a damage type crashed the game (read 0x118,
 -- 2026-11-16), also on a shark with health.
 local DAMAGE_TYPE = "/Game/Blueprints/DamageTypes/BP_DamageTypePhysicalForce.BP_DamageTypePhysicalForce_C"
-local function damageType()
+-- mayLoad only from the tick: loading inside the frame hook kills the game.
+damageType = function(mayLoad)
     local c = StaticFindObject(DAMAGE_TYPE)
-    if not (c and c:IsValid()) then pcall(LoadAsset, (DAMAGE_TYPE:gsub("%.[^%.]+$", ""))) c = StaticFindObject(DAMAGE_TYPE) end
+    if not (c and c:IsValid()) and mayLoad then
+        pcall(LoadAsset, (DAMAGE_TYPE:gsub("%.[^%.]+$", "")))
+        c = StaticFindObject(DAMAGE_TYPE)
+    end
     if c and c:IsValid() then return c end
 end
 
@@ -447,10 +522,37 @@ local function keyOfCopy(path)
     end
 end
 
+-- Damage another creature's controller dealt happens in every game: sent by
+-- each guest, the host would deal it once per guest. Only a controller that is
+-- not this player's is left out; whatever else it is, the hit is sent as before.
+local function byAnotherController(instigator)
+    local other = false
+    pcall(function()
+        local o = instigator and instigator:get()
+        if not (o and o:IsValid()) then return end
+        local cls = StaticFindObject("/Script/Engine.Controller")
+        if not (cls and cls:IsValid() and o:IsA(cls)) then return end
+        other = o:GetAddress() ~= localPC():GetAddress()
+    end)
+    return other
+end
+
+-- Did this player deal it (its controller or its pawn as the instigator)?
+local function byMe(instigator)
+    local mine = false
+    pcall(function()
+        local o = instigator and instigator:get()
+        if not (o and o:IsValid()) then return end
+        local pc = localPC()
+        mine = o:GetAddress() == pc:GetAddress() or (pc.Pawn and o:GetAddress() == pc.Pawn:GetAddress()) or false
+    end)
+    return mine
+end
+
 local function hookDamage()
     if damageHooked then return end
     damageHooked = true
-    local ok, err = pcall(RegisterHook, DAMAGE_HOOK, function(_, damaged, damage)
+    local ok, err = pcall(RegisterHook, DAMAGE_HOOK, function(_, damaged, damage, _, instigator)
         if dealing then return end
         pcall(function()
             local a = damaged:get()
@@ -458,30 +560,49 @@ local function hookDamage()
             if not (a and a:IsValid() and d and d > 0) then return end
             local key = keyOfCopy(pathOf(a))
             if not key then return end
-            net.send("npchit", key, f1(d))
+            if byAnotherController(instigator) then return end
+            -- Only the host deals it to the real NPC. The last field says
+            -- whether this player did it (see takeHit).
+            net.sendHost("npchit", key, f1(d), byMe(instigator) and "1" or "0")
             log("npc: jag träffade %s (%.0f), skickat", key, d)
         end)
     end)
     log("npc: träffkrok %s", ok and "ok" or tostring(err))
 end
 
--- Host: the guest's hit, dealt to this game's NPC.
-local function takeHit(key, dmg)
+-- Host: a guest's hit, dealt to this game's NPC with that guest's puppet as
+-- the one who did it; the NPC then goes for that guest (hunt).
+-- The same damage on the same NPC from two guests at the same moment is one
+-- event that happened in both their games (something other than a player hit
+-- their copies): it is dealt once. Only when neither guest says the hit was
+-- its own (own): two guests firing the same weapon at one NPC send the same
+-- damage too, and every second shot was lost while the other kept firing.
+local SAME_HIT_SECONDS = 0.15
+local lastHit = {}           -- key -> { t, dmg, from, own }
+
+local function takeHit(key, dmg, from, own)
     local a = npcs[key]
     if not (a and a:IsValid()) then log("npc: träff på %s som inte finns här", key) return end
-    provokedAt[key] = now()
-    local doll = M.peer and M.peer()
-    local dt = damageType()
+    local was = lastHit[key]
+    if was and not own and not was.own and was.from ~= from and was.dmg == dmg
+        and now() - was.t < SAME_HIT_SECONDS then return end
+    lastHit[key] = { t = now(), dmg = dmg, from = from, own = own }
+    if from then
+        provokedAt[key] = provokedAt[key] or {}
+        provokedAt[key][from] = now()
+    end
+    local doll = M.peers and from and M.peers.puppet(from)
+    local dt = damageType(true)
     if not dt then log("npc: skadetypen saknas, träffen på %s tas inte", key) return end
     dealing = true
     local ok, err = pcall(function()
         local l = a:K2_GetActorLocation()
-        FindFirstOf("VoyageCombatSubsystem"):DoDamage(a, (doll and doll:IsValid()) and doll or nil, (doll and doll:IsValid()) and doll or nil, dt, l,
+        FindFirstOf("VoyageCombatSubsystem"):DoDamage(a, doll or nil, doll or nil, dt, l,
             { X = 0, Y = 0, Z = -1 }, dmg)
     end)
     dealing = false
     local okH, h = pcall(healthOf, a)
-    log("npc: gästen träffade %s (%.0f): %s, liv nu %s", key, dmg, ok and "ok" or tostring(err), okH and tostring(h) or "?")
+    log("npc: spelare %s träffade %s (%.0f): %s, liv nu %s", tostring(from), key, dmg, ok and "ok" or tostring(err), okH and tostring(h) or "?")
 end
 
 -- Follower: health only goes down, by the game's own damage.
@@ -499,8 +620,10 @@ local function followHealth(key, a, h)
         return
     end
     local okH, mine = pcall(healthOf, a)
-    local dt = damageType()
-    if okH and mine and mine > h + 1 and dt then
+    if not (okH and mine and mine > h + 1) then return end
+    -- Only looked up, never loaded: this runs in the frame hook (mirror loads it).
+    local dt = damageType(false)
+    if dt then
         dealing = true
         pcall(function()
             local l = a:K2_GetActorLocation()
@@ -563,14 +686,64 @@ end
 
 -- --------------------------------------------------------------------------
 
+-- A player left: what was kept about that slot goes (the next player to join
+-- gets the lowest free slot), and what its puppet was to the NPCs is undone
+-- while the puppet still stands.
+local function playerLeft(slot)
+    for _, hits in pairs(provokedAt) do hits[slot] = nil end
+    for _, was in pairs(lastHit) do if was.from == slot then was.from = nil end end
+    if not isHost then return end
+    local doll = M.peers and M.peers.puppet(slot)
+    for key, who in pairs(huntTarget) do
+        if who == slot then
+            huntTarget[key], lastBite[key] = nil, nil
+            pcall(function()
+                local a = npcs[key]
+                local c = a and a:IsValid() and a.Controller
+                local t = c and c:IsValid() and targetOf(c)
+                local me = localPC().Pawn
+                if fromHost[key] and doll and t and t:GetAddress() == doll:GetAddress() and me and me:IsValid() then
+                    c:SetCurrentTarget(me)
+                end
+            end)
+            fromHost[key] = nil
+            log("npc: %s lämnar spelare %d (borta)", key, slot)
+        end
+    end
+    -- Its NPCs come back to the host, and every guest is told.
+    for key, who in pairs(owner) do
+        if who == slot then
+            owner[key], lastSwitch[key] = nil, now()
+            remote[key], clockOffset[key] = nil, nil
+            pcall(function()
+                local a = npcs[key]
+                if not (a and a:IsValid()) then return end
+                untame(a, key)
+                local l, r = a:K2_GetActorLocation(), a:K2_GetActorRotation()
+                net.send("npcown", key, net.HOST, f1(l.X), f1(l.Y), f1(l.Z), f1(r.Yaw))
+            end)
+        end
+    end
+end
+
+local leaveHooked = false
+
 function M.init(netModule, logFn, localPCFn, nowFn, consoleFn, host)
     net, log, localPC, now, console, isHost = netModule, logFn, localPCFn, nowFn, consoleFn, host
+    -- init runs again for every session; the listener is added once.
+    if M.peers and not leaveHooked then
+        leaveHooked = true
+        M.peers.onLeave(playerLeft)
+    end
 end
 
 function M.reset()
     npcs, lastScan, lastList, remote, hostList, hostListAt = {}, -100, -100, {}, nil, nil
-    copies, tamed, hidden, pending, clockOffset = {}, {}, {}, nil, {}
+    copies, copyOf, tamed, hidden, pending, clockOffset = {}, {}, {}, {}, nil, {}
     owner, lastSwitch, healthSeen, deadKeys = {}, {}, {}, {}
+    -- The keys are save ids, the same in the next world: who was hunted and who
+    -- had hit what must not follow along.
+    lastBite, huntTarget, provokedAt, fromHost, lastHit, lastHunt = {}, {}, {}, {}, {}, -100
 end
 
 local lastMirror = -100
@@ -583,7 +756,7 @@ function M.tick()
         local okO, errO = pcall(decideOwners)
         if not okO then log("npc-ägar-fel: %s", tostring(errO)) end
         for key, a in pairs(npcs) do
-            if owner[key] == "guest" and a:IsValid() then pcall(function() tame(a, key) end) end
+            if ownerSlot(key) ~= net.HOST and a:IsValid() then pcall(function() tame(a, key) end) end
         end
     else
         if now() - lastMirror >= 1 then
@@ -591,9 +764,9 @@ function M.tick()
             mirror()
             hookDamage()
         end
-        -- Owned here: position and health go to the host.
+        -- Owned here: position and health go to the host and the other guests.
         for key, who in pairs(owner) do
-            if who == "guest" and not deadKeys[key] then
+            if who == mySlot() and not deadKeys[key] then
                 local a = localFor(key)
                 if a then pcall(sendOne, key, a) end
             end
@@ -601,30 +774,38 @@ function M.tick()
     end
 end
 
+-- A guest also gets what other guests send: what the host decides (npcown,
+-- npcs, npcbite) counts only from the host, and positions only from the owner.
 function M.handle(msg)
     local kind = msg[1]
     if kind == "npcown" then
-        if isHost then return true end
-        local key, who = msg[3], msg[4]
+        if isHost or msg.from ~= net.HOST then return true end
+        local key = msg[3]
+        local who = tonumber(msg[4]) or net.HOST
+        if who ~= ownerSlot(key) then
+            -- The positions now come from another game, with another clock.
+            remote[key], clockOffset[key] = nil, nil
+        end
         owner[key] = who
         local a = localFor(key)
         if a then
-            if who == "guest" then
+            if who == mySlot() then
                 pcall(function()
                     require("boat").moveActor(a, { X = tonumber(msg[5]), Y = tonumber(msg[6]), Z = tonumber(msg[7]) },
                         Rot(0, tonumber(msg[8]) or 0, 0))
                 end)
                 untame(a, key)
-                remote[key] = nil
             else
                 tame(a, key)
             end
         end
-        log("npc: %s ägs nu av %s", key, who == "guest" and "mig" or "värden")
+        log("npc: %s ägs nu av %s", key, who == mySlot() and "mig" or (who == net.HOST and "värden" or ("spelare " .. who)))
         return true
     elseif kind == "npc" then
         local key = msg[3]
-        if iOwn(key) then return true end
+        -- From the game that runs this NPC only (the host unless handed over):
+        -- never from oneself, so an NPC owned here is not moved by anyone.
+        if msg.from ~= ownerSlot(key) then return true end
         local st = tonumber(msg[10]) or now()
         local off = now() - st
         if not clockOffset[key] or off < clockOffset[key] then clockOffset[key] = off end
@@ -634,17 +815,26 @@ function M.handle(msg)
         r.buf[#r.buf + 1] = { st = st, off = off, x = tonumber(msg[5]), y = tonumber(msg[6]), z = tonumber(msg[7]),
             yaw = tonumber(msg[8]) or 0, pitch = tonumber(msg[9]) or 0, roll = tonumber(msg[12]) or 0 }
         while #r.buf > 20 do table.remove(r.buf, 1) end
+        -- The health is in every line (20 a second for each NPC) but read anew
+        -- by the sender every HEALTH_EVERY s: the copy's own health is compared
+        -- when the value changed and that often, not for every line.
         local h = tonumber(msg[11])
-        if h then
+        if h and (h ~= r.h or now() - (r.hAt or -100) >= HEALTH_EVERY) then
+            r.h, r.hAt = h, now()
             local a = actorFor(key)
             if a then followHealth(key, a, h) end
         end
         return true
     elseif kind == "npchit" then
-        if isHost then takeHit(msg[3], tonumber(msg[4]) or 0) end
+        -- msg[5]: "1" the sender's own hit, "0" something else hit its copy.
+        -- Without the field it counts as the sender's own (never dropped).
+        if isHost then takeHit(msg[3], tonumber(msg[4]) or 0, msg.from, msg[5] ~= "0") end
         return true
     elseif kind == "npcbite" then
-        if isHost then return true end
+        if isHost or msg.from ~= net.HOST then return true end
+        -- The bitten player's slot, when the line has it: not me, not my bite.
+        local victim = tonumber(msg[8])
+        if victim and victim ~= mySlot() then return true end
         local dmg = tonumber(msg[4]) or 0
         local from = { X = tonumber(msg[5]) or 0, Y = tonumber(msg[6]) or 0, Z = tonumber(msg[7]) or 0 }
         local dead = false
@@ -663,7 +853,7 @@ function M.handle(msg)
         log("npc: %s bet mig (%.0f): %s", msg[3], dmg, ok and "ok" or tostring(err))
         return true
     elseif kind == "npcs" then
-        if isHost then return true end
+        if isHost or msg.from ~= net.HOST then return true end
         local list = {}
         for key in (msg[3] or ""):gmatch("[^,]+") do list[key] = true end
         for key in pairs(remote) do if not list[key] then remote[key] = nil end end

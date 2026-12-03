@@ -1,21 +1,23 @@
 """LAN link for coopnet: game traffic over UDP on the local network, without
 Steam, and servers found by broadcast.
 
-A host binds the game port and announces `TLCLAN|<world>|<name>|<version>|<port>`
-every ANNOUNCE_EVERY seconds; the first one to send `hello|` becomes its guest,
-and nothing from anyone else counts as game traffic. Everyone listens on the
-announce port (shared with SO_REUSEADDR, so two copies on one machine work) and
-reports servers to the mod as `steam|0|lanserver|<ip:port>|<world>|<name>|<version>`.
+A host binds the game port and announces
+`TLCLAN|<world>|<name>|<version>|<port>|<players>|<max>` every ANNOUNCE_EVERY
+seconds. Who is let in is decided by the session (session.py): anyone saying
+hello while a slot is free. Everyone listens on the announce port (shared with
+SO_REUSEADDR, so several copies on one machine work) and reports servers to
+the mod as `steam|0|lanserver|<ip:port>|<world>|<name>|<version>|<players>|<max>`.
+
+Delivery (resending, order) is rudp.py's.
 """
 import socket
 import time
 
+import rudp
+
 GAME_PORT = 47020
 ANNOUNCE_PORT = 47021
 ANNOUNCE_EVERY = 2.0
-# A guest silent this long can be replaced by a new one saying hello (the
-# guest restarted its game and comes back from another port).
-PEER_QUIET = 10.0
 PREFIX = b"TLCLAN|"
 
 
@@ -23,14 +25,13 @@ def _clean(s):
     return (s or "").replace("|", "/").replace("\n", " ").replace("\r", " ")
 
 
-class LanLink:
+class LanLink(rudp.DatagramLink):
     def __init__(self, game_port=GAME_PORT, listen_port=ANNOUNCE_PORT, announce_to=("255.255.255.255", ANNOUNCE_PORT)):
+        super().__init__()
         self.game_port = game_port
         self.announce_to = announce_to
-        self.sock = None
-        self.peer = None
-        self.peer_heard = 0.0
         self.hosting = None
+        self.players = (1, 8)
         self.last_announce = 0.0
         self.events = []
         self.disc = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -42,83 +43,62 @@ class LanLink:
     def _bind(self, port):
         if self.sock:
             return
-        self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         # A second copy on the same machine takes the next free port.
-        for p in ([port + i for i in range(10)] if port else [0]):
-            try:
-                self.sock.bind(("0.0.0.0", p))
-                break
-            except OSError:
-                continue
-        self.sock.setblocking(False)
+        try:
+            self.sock = self.open_socket(port, tries=10)
+        except OSError:
+            self.sock = self.open_socket(0)
 
     def port(self):
         return self.sock.getsockname()[1] if self.sock else None
 
     def host(self, world, name, version):
-        self._bind(self.game_port)
-        self.peer = None
-        self.hosting = (_clean(world), _clean(name), _clean(version))
-        self.last_announce = 0.0
+        info = (_clean(world), _clean(name), _clean(version))
+        if self.hosting is None:
+            self._bind(self.game_port)
+            self.last_announce = 0.0
+        self.hosting = info
 
     def join(self, addr):
-        ip, port = addr.rsplit(":", 1)
+        """The host's address as the session keys it, or None (and a joinfail
+        event) when the name cannot be resolved."""
+        ip, _, port = addr.rpartition(":")
         # A name (Tailscale's MagicDNS) is resolved once: the host's packets
         # are matched on its address.
         try:
             ip = socket.gethostbyname(ip)
-        except OSError:
+            port = int(port)
+        except (OSError, ValueError):
             self.events.append(f"steam|0|joinfail|{_clean(addr)}")
-            return
+            return None
+        if self.hosting is not None:
+            self.leave()
         self._bind(0)
-        self.hosting = None
-        self.peer = (ip, int(port))
+        return (ip, port)
 
     def leave(self):
+        # The session's goodbye (hostbye, !bye) is still on its way: sent once
+        # and the socket closed, a lost one left the others waiting for a timeout.
+        self.drain()
         self.hosting = None
-        self.peer = None
+        self.channels = {}
         if self.sock:
             self.sock.close()
             self.sock = None
 
-    def peer_id(self):
-        return None if self.peer is None else f"lan:{self.peer[0]}:{self.peer[1]}"
-
-    def send(self, data, reliable=True):
-        if self.sock and self.peer:
-            try:
-                self.sock.sendto(data, self.peer)
-            except OSError:
-                pass
-
-    def receive(self):
-        out = []
-        while self.sock:
-            try:
-                pkt, addr = self.sock.recvfrom(65535)
-            except BlockingIOError:
-                break
-            except (ConnectionResetError, OSError):
-                continue
-            now = time.monotonic()
-            if (self.hosting and pkt.startswith(b"hello|") and addr != self.peer
-                    and (self.peer is None or now - self.peer_heard > PEER_QUIET)):
-                self.peer = addr
-                self.events.append(f"steam|0|peer|lan:{addr[0]}:{addr[1]}")
-            if addr == self.peer:
-                self.peer_heard = now
-                out.append(pkt)
-        return out
+    def addr_id(self, addr):
+        return f"lan:{addr[0]}:{addr[1]}"
 
     def receive_q(self):
         return []
 
     def tick(self):
+        super().tick()
         now = time.monotonic()
         if self.hosting and self.sock and now - self.last_announce >= ANNOUNCE_EVERY:
             self.last_announce = now
             world, name, version = self.hosting
-            msg = PREFIX + f"{world}|{name}|{version}|{self.port()}".encode("utf-8")
+            msg = PREFIX + f"{world}|{name}|{version}|{self.port()}|{self.players[0]}|{self.players[1]}".encode("utf-8")
             try:
                 self.disc.sendto(msg, self.announce_to)
             except OSError:
@@ -128,15 +108,19 @@ class LanLink:
                 pkt, addr = self.disc.recvfrom(2048)
             except BlockingIOError:
                 return
-            except (ConnectionResetError, OSError):
+            except ConnectionResetError:
                 continue
+            except OSError:
+                return
             if not pkt.startswith(PREFIX):
                 continue
             parts = pkt[len(PREFIX):].decode("utf-8", "replace").split("|")
-            if len(parts) != 4 or not parts[3].isdigit():
+            # Four fields: a two-player host of the older mod (its version shows).
+            if len(parts) not in (4, 6) or not parts[3].isdigit():
                 continue
-            world, name, version, port = (_clean(p) for p in parts)
-            self.events.append(f"steam|0|lanserver|{addr[0]}:{port}|{world}|{name}|{version}")
+            parts = [_clean(p) for p in parts] + ["", ""]
+            world, name, version, port, players, most = parts[:6]
+            self.events.append(f"steam|0|lanserver|{addr[0]}:{port}|{world}|{name}|{version}|{players}|{most}")
 
     def take_events(self):
         ev, self.events = self.events, []

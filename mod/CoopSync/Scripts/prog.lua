@@ -1,7 +1,15 @@
 -- Shared progression: level/exp, skills and enhancers live in the world save
--- (FGameProgress), so one world carries one progression for both players. While
--- both play, each side polls its own player state and sends a snapshot when it
--- changes; the receiver merges it upwards (progress never goes back).
+-- (FGameProgress), so one world carries one progression for all players. While
+-- they play, each game polls its own player state and sends a snapshot when it
+-- changes; the receivers merge it upwards (progress never goes back).
+--
+-- With up to eight players: a snapshot goes to everyone (net.send) and is
+-- merged the same way whoever sent it. Snapshots of several players that
+-- arrive before the next tick are merged into one (the larger of each value),
+-- none replaces another. A game that is ahead of a snapshot it receives says
+-- nothing by itself (its own state did not change), so the host answers a
+-- player whose snapshot is behind with its own, to that player only: a
+-- player who has just joined sends its state once and gets what it lacks.
 local M = {}
 
 local LIB = "/Script/Voyage.Default__VoyageGameplayBlueprintFunctionLibrary"
@@ -10,7 +18,13 @@ local SOURCE_UNKNOWN = 9    -- EVoyageExperienceType::Unknown
 
 local net, log, localPC, now
 local lastPoll, lastSent = 0, nil
-local peer                  -- last snapshot received
+-- The snapshots received since the last tick, merged: { level, exp, cap,
+-- skills = set of paths, enh = path -> points }.
+local pending
+-- Host: slot -> the last snapshot that player sent, until it has been
+-- compared with the host's own state (apply).
+local askers = {}
+local leaveHooked = false
 local diagDone = false
 
 local function pathOf(obj)
@@ -25,13 +39,28 @@ end
 
 -- Out-parameter arrays came back empty from these calls, so the assets are
 -- listed with FindObjects and checked one by one.
+-- The search walks every object, and with snapshots from seven players one
+-- merge asks for both lists several times: a list is kept for a few seconds
+-- (an asset that has gone in between is left out).
+local ASSETS_KEEP = 10
+local assetCache = {}       -- class name -> { at, list }
 local function assets(className)
+    local c = assetCache[className]
+    if c and now and now() - c.at < ASSETS_KEEP then
+        local list = {}
+        for _, a in ipairs(c.list) do
+            local okV, valid = pcall(function() return a:IsValid() end)
+            if okV and valid then list[#list + 1] = a end
+        end
+        return list
+    end
     local ok, found = pcall(FindObjects, 0, className, "", 0, 0, false)
     local list = {}
     for _, a in ipairs((ok and found) or {}) do
         local okV, valid = pcall(function() return a:IsValid() and not a:GetFullName():find("Default__", 1, true) end)
         if okV and valid then list[#list + 1] = a end
     end
+    if now then assetCache[className] = { at = now(), list = list } end
     return list
 end
 
@@ -137,15 +166,26 @@ local function applySkills(ps, remote)
     end
 end
 
-local function applyEnhancers(ps, remote)
-    local mine = {}
-    for _, e in ipairs(enhancersOf(ps)) do
-        local path, pts = e:match("^(.*)=(%d+)$")
-        mine[path] = tonumber(pts)
+-- "path=points,..." or a list of "path=points" as path -> points.
+local function pointsOf(items)
+    local map = {}
+    if type(items) == "string" then
+        for item in items:gmatch("[^,]+") do
+            local path, pts = item:match("^(.*)=(%d+)$")
+            if path then map[path] = tonumber(pts) end
+        end
+    else
+        for _, item in ipairs(items or {}) do
+            local path, pts = item:match("^(.*)=(%d+)$")
+            if path then map[path] = tonumber(pts) end
+        end
     end
-    for item in pairs(remote) do
-        local path, pts = item:match("^(.*)=(%d+)$")
-        pts = tonumber(pts)
+    return map
+end
+
+local function applyEnhancers(ps, remote)
+    local mine = pointsOf(enhancersOf(ps))
+    for path, pts in pairs(remote) do
         local have = mine[path] or 0
         if pts and pts > have then
             local enh = StaticFindObject(path)
@@ -165,23 +205,79 @@ local function applyEnhancers(ps, remote)
     end
 end
 
+-- Is the higher level/exp pair the first one?
+local function expAhead(level, exp, level2, exp2)
+    return level > level2 or (level == level2 and exp > exp2)
+end
+
+-- A received snapshot into the ones waiting: the larger of each value, so the
+-- order they came in and who sent them make no difference.
+local function mergePending(s)
+    local p = pending
+    if not p then
+        pending = s
+        return
+    end
+    if expAhead(s.level, s.exp, p.level, p.exp) then p.level, p.exp = s.level, s.exp end
+    if s.cap > p.cap then p.cap = s.cap end
+    for path in pairs(s.skills) do p.skills[path] = true end
+    for path, pts in pairs(s.enh) do
+        if pts > (p.enh[path] or 0) then p.enh[path] = pts end
+    end
+end
+
+-- Does a player's snapshot lack something this game's state has?
+local function behind(theirs, mine)
+    if expAhead(mine.level, mine.exp, theirs.level, theirs.exp) or mine.cap > theirs.cap then return true end
+    for _, path in ipairs(mine.skills or {}) do
+        if not theirs.skills[path] then return true end
+    end
+    for path, pts in pairs(pointsOf(mine.enh)) do
+        if pts > (theirs.enh[path] or 0) then return true end
+    end
+    return false
+end
+
 local function apply()
     local _, ps = playerState()
-    if not (ps and peer) then return end
-    local p = peer
-    peer = nil
+    if not (ps and pending) then return end
+    local p = pending
+    pending = nil
+    -- A change made here since the last poll (a skill just unlocked) goes out
+    -- first: below, the merged state is marked as sent, and the change with it.
+    local pre = snapshot(ps)
+    if table.concat({ encode(pre) }, "|") ~= lastSent then net.send("prog", encode(pre)) end
     local ok, err = pcall(applyExp, ps, p.level, p.exp, p.cap)
     if not ok then log("progression exp-fel: %s", tostring(err)) end
     ok, err = pcall(applySkills, ps, p.skills)
     if not ok then log("progression skill-fel: %s", tostring(err)) end
     ok, err = pcall(applyEnhancers, ps, p.enh)
     if not ok then log("progression enhancer-fel: %s", tostring(err)) end
-    -- Whatever changed here is not news for the peer.
-    lastSent = table.concat({ encode(snapshot(ps)) }, "|")
+    -- Whatever changed here came from the others and is not news for them.
+    local mine = snapshot(ps)
+    lastSent = table.concat({ encode(mine) }, "|")
+    -- Host: a player whose snapshot lacks something gets the host's state, and
+    -- only that player (the others are in step, or get their own answer).
+    -- Guests never answer: seven answers to one snapshot would be six too many.
+    if net.isHost() then
+        for slot, theirs in pairs(askers) do
+            local okB, isBehind = pcall(behind, theirs, mine)
+            if okB and isBehind then
+                net.sendTo(slot, "prog", encode(mine))
+                log("progression: spelare %d ligger efter, värdens läge skickat dit", slot)
+            end
+        end
+    end
+    askers = {}
 end
 
 function M.init(netModule, logFn, localPCFn, nowFn)
     net, log, localPC, now = netModule, logFn, localPCFn, nowFn
+    if not leaveHooked and M.peers then
+        leaveHooked = true
+        -- The slot may be the next player's: no answer meant for the one who left.
+        M.peers.onLeave(function(slot) askers[slot] = nil end)
+    end
 end
 
 -- The vault (the build menu) holds what the skills unlocked. A world saved
@@ -261,14 +357,14 @@ local function addToVault(list)
         end
         if item and item:IsValid() and vault:GetNumItems(item) == 0 then
             local added = vault:AddItems({ [item] = 1 }, false, true, 0)
-            log("progression: %s in i valvet från den andra: %s", path:match("[^%.]+$") or path, tostring(added))
+            log("progression: %s in i valvet från en annan spelare: %s", path:match("[^%.]+$") or path, tostring(added))
         end
         if vaultKnown then vaultKnown[path] = true end
     end
 end
 
 function M.tick()
-    if peer then apply() end
+    if pending then apply() end
     local pcNow, psNow = playerState()
     if pcNow and pcNow:GetAddress() ~= vaultCheckedFor then
         vaultCheckedFor = pcNow:GetAddress()
@@ -298,19 +394,25 @@ function M.handle(msg)
         return true
     end
     if msg[1] ~= "prog" then return false end
-    peer = {
+    local s = {
         level = tonumber(msg[3]), exp = tonumber(msg[4]), cap = tonumber(msg[5]),
-        skills = setOf(msg[6]), enh = setOf(msg[7]),
+        skills = setOf(msg[6]), enh = pointsOf(msg[7] or ""),
     }
-    if not (peer.level and peer.exp and peer.cap) then peer = nil end
+    if not (s.level and s.exp and s.cap) then return true end
+    -- Kept apart from "pending", which the merge below goes on changing.
+    if net.isHost() and msg.from then
+        askers[msg.from] = { level = s.level, exp = s.exp, cap = s.cap, skills = setOf(msg[6]), enh = pointsOf(msg[7] or "") }
+    end
+    mergePending(s)
     return true
 end
 
 -- A new world in the same game run: a snapshot from the old world must not be
 -- merged into the new one (the host loading an older save got it back).
 function M.reset()
-    peer, lastSent, lastPoll = nil, nil, 0
+    pending, askers, lastSent, lastPoll = nil, {}, nil, 0
     vaultCheckedFor, vaultKnown, vaultPrint = nil, nil, nil
+    assetCache = {}
 end
 
 return M

@@ -2,6 +2,10 @@
 -- language is not listed). T(key, ...) formats like string.format.
 local S = {
     en = {
+        -- Up to eight players: a full host, occupancy in the LAN list, a host of another
+        -- version (not joinable), the players in the session, respawn next to a named player.
+        full = "The server is full", join_lan_n = "Join %s (LAN, %s, %d/%d)", lan_full = "%s (LAN, %s) is full (%d/%d)", host_version = "%s (%s): other version, CoopSync %s",
+        players = "Players (%d/%d)", player_host = "%s (host)", player_you = "%s (you)", respawn_at = "Respawn next to %s",
         save_game = "Save…", saving = "Saving %s…", save_failed = "Save failed, try again", autosaves = "Autosaves…", no_autosaves = "No autosaves yet", autosave_entry = "Autosave %s  (%s)", slot_name = "Slot %d",
         save_world = "Save %s", saved = "Saved %s", load_list = "Load world…", reconnecting = "Waiting to reconnect…",
         create_world = "Create world", save_name = "Save name", rename = "Rename", name_hint = "World name", bad_name = "Invalid name", name_taken = "%s already exists", renamed = "Renamed to %s",
@@ -45,6 +49,8 @@ local S = {
         slots_host = "Multiplayer: save the world from the Esc menu", slots_guest = "Multiplayer: the host saves the world",
     },
     sv = {
+        full = "Servern är full", join_lan_n = "Anslut till %s (LAN, %s, %d/%d)", lan_full = "%s (LAN, %s) är full (%d/%d)", host_version = "%s (%s): annan version, CoopSync %s",
+        players = "Spelare (%d/%d)", player_host = "%s (värd)", player_you = "%s (du)", respawn_at = "Återuppstå vid %s",
         save_game = "Spara…", saving = "Sparar %s…", save_failed = "Sparningen misslyckades, försök igen", autosaves = "Autosparningar…", no_autosaves = "Inga autosparningar än", autosave_entry = "Autosparning %s  (%s)", slot_name = "Plats %d",
         save_world = "Spara %s", saved = "Sparade %s", load_list = "Ladda värld…", reconnecting = "Väntar på att återansluta…",
         slots_host = "Multiplayer: spara världen från Esc-menyn", slots_guest = "Multiplayer: värden sparar världen",
@@ -88,6 +94,8 @@ local S = {
         update_restart = "Starta om och installera %s", update_failed = "Uppdatering till %s misslyckades, försök igen",
     },
     de = {
+        full = "Der Server ist voll", join_lan_n = "%s beitreten (LAN, %s, %d/%d)", lan_full = "%s (LAN, %s) ist voll (%d/%d)", host_version = "%s (%s): andere Version, CoopSync %s",
+        players = "Spieler (%d/%d)", player_host = "%s (Host)", player_you = "%s (du)", respawn_at = "Bei %s wiederbeleben",
         save_game = "Speichern…", saving = "Speichere %s…", save_failed = "Speichern fehlgeschlagen, bitte erneut versuchen", autosaves = "Autospeicherungen…", no_autosaves = "Noch keine Autospeicherungen", autosave_entry = "Autospeicherung %s  (%s)", slot_name = "Platz %d",
         save_world = "%s speichern", saved = "%s gespeichert", load_list = "Welt laden…", reconnecting = "Warte auf erneute Verbindung…",
         create_world = "Welt erstellen", save_name = "Namen speichern", rename = "Umbenennen", name_hint = "Name der Welt", bad_name = "Ungültiger Name", name_taken = "%s existiert bereits", renamed = "Umbenannt in %s",
@@ -131,6 +139,8 @@ local S = {
         slots_host = "Mehrspieler: Welt über das Esc-Menü speichern", slots_guest = "Mehrspieler: der Host speichert die Welt",
     },
     fr = {
+        full = "Le serveur est complet", join_lan_n = "Rejoindre %s (LAN, %s, %d/%d)", lan_full = "%s (LAN, %s) est complet (%d/%d)", host_version = "%s (%s) : autre version, CoopSync %s",
+        players = "Joueurs (%d/%d)", player_host = "%s (hôte)", player_you = "%s (toi)", respawn_at = "Réapparaître près de %s",
         save_game = "Sauvegarder…", saving = "Sauvegarde de %s…", save_failed = "Échec de la sauvegarde, réessayez", autosaves = "Sauvegardes auto…", no_autosaves = "Aucune sauvegarde auto", autosave_entry = "Sauvegarde auto %s  (%s)", slot_name = "Emplacement %d",
         save_world = "Sauvegarder %s", saved = "%s sauvegardé", load_list = "Charger un monde…", reconnecting = "En attente de reconnexion…",
         create_world = "Créer le monde", save_name = "Enregistrer le nom", rename = "Renommer", name_hint = "Nom du monde", bad_name = "Nom invalide", name_taken = "%s existe déjà", renamed = "Renommé en %s",
@@ -174,6 +184,8 @@ local S = {
         slots_host = "Multijoueur : sauvegarde le monde depuis le menu Échap", slots_guest = "Multijoueur : l'hôte sauvegarde le monde",
     },
     es = {
+        full = "El servidor está lleno", join_lan_n = "Unirse a %s (LAN, %s, %d/%d)", lan_full = "%s (LAN, %s) está lleno (%d/%d)", host_version = "%s (%s): otra versión, CoopSync %s",
+        players = "Jugadores (%d/%d)", player_host = "%s (anfitrión)", player_you = "%s (tú)", respawn_at = "Reaparecer junto a %s",
         save_game = "Guardar…", saving = "Guardando %s…", save_failed = "Error al guardar, inténtalo de nuevo", autosaves = "Autoguardados…", no_autosaves = "Aún no hay autoguardados", autosave_entry = "Autoguardado %s  (%s)", slot_name = "Ranura %d",
         save_world = "Guardar %s", saved = "%s guardado", load_list = "Cargar mundo…", reconnecting = "Esperando para reconectar…",
         create_world = "Crear mundo", save_name = "Guardar nombre", rename = "Renombrar", name_hint = "Nombre del mundo", bad_name = "Nombre no válido", name_taken = "%s ya existe", renamed = "Renombrado a %s",
@@ -217,6 +229,8 @@ local S = {
         slots_host = "Multijugador: guarda el mundo desde el menú Esc", slots_guest = "Multijugador: el anfitrión guarda el mundo",
     },
     pt = {
+        full = "O servidor está cheio", join_lan_n = "Entrar com %s (LAN, %s, %d/%d)", lan_full = "%s (LAN, %s) está cheio (%d/%d)", host_version = "%s (%s): outra versão, CoopSync %s",
+        players = "Jogadores (%d/%d)", player_host = "%s (anfitrião)", player_you = "%s (você)", respawn_at = "Renascer perto de %s",
         save_game = "Salvar…", saving = "Salvando %s…", save_failed = "Falha ao salvar, tente novamente", autosaves = "Salvamentos automáticos…", no_autosaves = "Nenhum salvamento automático ainda", autosave_entry = "Salvamento automático %s  (%s)", slot_name = "Espaço %d",
         save_world = "Salvar %s", saved = "%s salvo", load_list = "Carregar mundo…", reconnecting = "Aguardando para reconectar…",
         create_world = "Criar mundo", save_name = "Salvar nome", rename = "Renomear", name_hint = "Nome do mundo", bad_name = "Nome inválido", name_taken = "%s já existe", renamed = "Renomeado para %s",
@@ -260,6 +274,8 @@ local S = {
         slots_host = "Multijogador: salve o mundo pelo menu Esc", slots_guest = "Multijogador: o anfitrião salva o mundo",
     },
     it = {
+        full = "Il server è pieno", join_lan_n = "Unisciti a %s (LAN, %s, %d/%d)", lan_full = "%s (LAN, %s) è pieno (%d/%d)", host_version = "%s (%s): altra versione, CoopSync %s",
+        players = "Giocatori (%d/%d)", player_host = "%s (host)", player_you = "%s (tu)", respawn_at = "Rinasci accanto a %s",
         save_game = "Salva…", saving = "Salvataggio di %s…", save_failed = "Salvataggio non riuscito, riprova", autosaves = "Salvataggi automatici…", no_autosaves = "Nessun salvataggio automatico", autosave_entry = "Salvataggio automatico %s  (%s)", slot_name = "Slot %d",
         save_world = "Salva %s", saved = "%s salvato", load_list = "Carica mondo…", reconnecting = "In attesa di riconnessione…",
         create_world = "Crea mondo", save_name = "Salva nome", rename = "Rinomina", name_hint = "Nome del mondo", bad_name = "Nome non valido", name_taken = "%s esiste già", renamed = "Rinominato in %s",
@@ -303,6 +319,8 @@ local S = {
         slots_host = "Multigiocatore: salva il mondo dal menu Esc", slots_guest = "Multigiocatore: l'host salva il mondo",
     },
     pl = {
+        full = "Serwer jest pełny", join_lan_n = "Dołącz do %s (LAN, %s, %d/%d)", lan_full = "%s (LAN, %s) jest pełny (%d/%d)", host_version = "%s (%s): inna wersja, CoopSync %s",
+        players = "Gracze (%d/%d)", player_host = "%s (host)", player_you = "%s (ty)", respawn_at = "Odrodź się przy: %s",
         save_game = "Zapisz…", saving = "Zapisywanie %s…", save_failed = "Zapis nie powiódł się, spróbuj ponownie", autosaves = "Autozapisy…", no_autosaves = "Brak autozapisów", autosave_entry = "Autozapis %s  (%s)", slot_name = "Miejsce %d",
         save_world = "Zapisz %s", saved = "Zapisano %s", load_list = "Wczytaj świat…", reconnecting = "Oczekiwanie na ponowne połączenie…",
         create_world = "Utwórz świat", save_name = "Zapisz nazwę", rename = "Zmień nazwę", name_hint = "Nazwa świata", bad_name = "Nieprawidłowa nazwa", name_taken = "%s już istnieje", renamed = "Zmieniono nazwę na %s",
@@ -346,6 +364,8 @@ local S = {
         slots_host = "Tryb wieloosobowy: zapisz świat w menu Esc", slots_guest = "Tryb wieloosobowy: host zapisuje świat",
     },
     ru = {
+        full = "Сервер заполнен", join_lan_n = "Присоединиться к %s (LAN, %s, %d/%d)", lan_full = "%s (LAN, %s): мест нет (%d/%d)", host_version = "%s (%s): другая версия, CoopSync %s",
+        players = "Игроки (%d/%d)", player_host = "%s (хост)", player_you = "%s (ты)", respawn_at = "Возродиться рядом с %s",
         save_game = "Сохранить…", saving = "Сохранение %s…", save_failed = "Не удалось сохранить, попробуйте снова", autosaves = "Автосохранения…", no_autosaves = "Автосохранений пока нет", autosave_entry = "Автосохранение %s  (%s)", slot_name = "Ячейка %d",
         save_world = "Сохранить %s", saved = "%s сохранён", load_list = "Загрузить мир…", reconnecting = "Ожидание переподключения…",
         create_world = "Создать мир", save_name = "Сохранить имя", rename = "Переименовать", name_hint = "Название мира", bad_name = "Недопустимое имя", name_taken = "%s уже существует", renamed = "Переименовано в %s",
@@ -389,6 +409,8 @@ local S = {
         slots_host = "Мультиплеер: сохраняй мир через меню Esc", slots_guest = "Мультиплеер: мир сохраняет хост",
     },
     uk = {
+        full = "Сервер заповнений", join_lan_n = "Приєднатися до %s (LAN, %s, %d/%d)", lan_full = "%s (LAN, %s): місць немає (%d/%d)", host_version = "%s (%s): інша версія, CoopSync %s",
+        players = "Гравці (%d/%d)", player_host = "%s (хост)", player_you = "%s (ти)", respawn_at = "Відродитися поруч із %s",
         save_game = "Зберегти…", saving = "Збереження %s…", save_failed = "Не вдалося зберегти, спробуйте ще раз", autosaves = "Автозбереження…", no_autosaves = "Автозбережень ще немає", autosave_entry = "Автозбереження %s  (%s)", slot_name = "Слот %d",
         save_world = "Зберегти %s", saved = "%s збережено", load_list = "Завантажити світ…", reconnecting = "Очікування повторного підключення…",
         create_world = "Створити світ", save_name = "Зберегти назву", rename = "Перейменувати", name_hint = "Назва світу", bad_name = "Недійсна назва", name_taken = "%s вже існує", renamed = "Перейменовано на %s",
@@ -432,6 +454,8 @@ local S = {
         slots_host = "Мультиплеєр: зберігай світ через меню Esc", slots_guest = "Мультиплеєр: світ зберігає хост",
     },
     fi = {
+        full = "Palvelin on täynnä", join_lan_n = "Liity: %s (LAN, %s, %d/%d)", lan_full = "%s (LAN, %s) on täynnä (%d/%d)", host_version = "%s (%s): eri versio, CoopSync %s",
+        players = "Pelaajat (%d/%d)", player_host = "%s (isäntä)", player_you = "%s (sinä)", respawn_at = "Herää pelaajan %s luona",
         save_game = "Tallenna…", saving = "Tallennetaan %s…", save_failed = "Tallennus epäonnistui, yritä uudelleen", autosaves = "Automaattitallennukset…", no_autosaves = "Ei vielä automaattitallennuksia", autosave_entry = "Automaattitallennus %s  (%s)", slot_name = "Paikka %d",
         save_world = "Tallenna %s", saved = "Tallennettu %s", load_list = "Lataa maailma…", reconnecting = "Odotetaan uudelleenyhdistämistä…",
         create_world = "Luo maailma", save_name = "Tallenna nimi", rename = "Nimeä uudelleen", name_hint = "Maailman nimi", bad_name = "Virheellinen nimi", name_taken = "%s on jo olemassa", renamed = "Nimetty uudelleen: %s",
@@ -475,6 +499,8 @@ local S = {
         slots_host = "Moninpeli: tallenna maailma Esc-valikosta", slots_guest = "Moninpeli: isäntä tallentaa maailman",
     },
     ja = {
+        full = "サーバーは満員です", join_lan_n = "%s に参加 (LAN、%s、%d/%d)", lan_full = "%s (LAN、%s) は満員です (%d/%d)", host_version = "%s (%s): 別のバージョン、CoopSync %s",
+        players = "プレイヤー (%d/%d)", player_host = "%s (ホスト)", player_you = "%s (自分)", respawn_at = "%s の近くでリスポーン",
         save_game = "セーブ…", saving = "%s をセーブ中…", save_failed = "セーブに失敗しました。もう一度お試しください", autosaves = "オートセーブ…", no_autosaves = "オートセーブはまだありません", autosave_entry = "オートセーブ %s  (%s)", slot_name = "スロット %d",
         save_world = "%s を保存", saved = "%s を保存しました", load_list = "ワールドを読み込む…", reconnecting = "再接続を待っています…",
         create_world = "ワールドを作成", save_name = "名前を保存", rename = "名前を変更", name_hint = "ワールド名", bad_name = "無効な名前", name_taken = "%s は既に存在します", renamed = "%s に名前を変更しました",
@@ -518,6 +544,8 @@ local S = {
         slots_host = "マルチプレイ: Esc メニューからワールドを保存", slots_guest = "マルチプレイ: ワールドはホストが保存します",
     },
     zh = {
+        full = "服务器已满", join_lan_n = "加入 %s (局域网，%s，%d/%d)", lan_full = "%s (局域网，%s) 已满 (%d/%d)", host_version = "%s (%s): 版本不同，CoopSync %s",
+        players = "玩家 (%d/%d)", player_host = "%s (主机)", player_you = "%s (你)", respawn_at = "在 %s 身边重生",
         save_game = "保存…", saving = "正在保存 %s…", save_failed = "保存失败，请重试", autosaves = "自动存档…", no_autosaves = "还没有自动存档", autosave_entry = "自动存档 %s  (%s)", slot_name = "存档位 %d",
         save_world = "保存 %s", saved = "已保存 %s", load_list = "加载世界…", reconnecting = "等待重新连接…",
         create_world = "创建世界", save_name = "保存名称", rename = "重命名", name_hint = "世界名称", bad_name = "名称无效", name_taken = "%s 已存在", renamed = "已重命名为 %s",
@@ -590,8 +618,18 @@ local function lang()
     return S[base] and base or "en"
 end
 
+-- Asked for every label of every menu redraw (and now a row per player): the
+-- language is looked up at most once a second, so a change in the options
+-- shows a moment later.
+local langNow, langAt = nil, -100
+local function currentLang()
+    local t = os.clock()
+    if not langNow or t - langAt > 1 then langNow, langAt = lang(), t end
+    return langNow
+end
+
 return function(key, ...)
-    local s = S[lang()][key] or S.en[key] or key
+    local s = S[currentLang()][key] or S.en[key] or key
     if select("#", ...) > 0 then return string.format(s, ...) end
     return s
 end

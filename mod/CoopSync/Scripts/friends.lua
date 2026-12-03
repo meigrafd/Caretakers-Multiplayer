@@ -19,6 +19,7 @@ M.entries = {}              -- id -> entry
 M.message = nil             -- last error for the menu (bad id)
 local active = false
 local lastAsk, lastResend = -100, -100
+local lastTick
 local sentState
 
 local function save()
@@ -44,9 +45,15 @@ local function changed()
     sendApproved()
 end
 
+-- Counted on from the number of friends; after a removal that number may be
+-- in use ("Friend 3" twice), so the next free one is taken.
 local function nextName()
-    local n = 1
-    for _ in pairs(M.entries) do n = n + 1 end
+    local n, used = 1, {}
+    for _, e in pairs(M.entries) do
+        n = n + 1
+        if e.name then used[e.name] = true end
+    end
+    while used[T("friend_n", n)] do n = n + 1 end
     return T("friend_n", n)
 end
 
@@ -155,10 +162,14 @@ function M.requests()
 end
 
 function M.setActive(on)
-    if on and not active then lastAsk = -100 end
+    if on and not active then lastAsk, lastTick = -100, nil end
     active = on
 end
 
+-- What friends are told about this game. A host stays "host" with guests in
+-- its world: whether there is room for one more is answered by the host's
+-- coopnet to each friend that asks ("full" only when every slot is taken and
+-- the asker is not one of the players), so no player count goes out here.
 local function myState()
     local role, world = lobby.role(), lobby.home()
     if role == "host" and world then return lobby.hostMode == "lan" and "lan" or "host", world end
@@ -174,6 +185,9 @@ end
 
 function M.tick()
     local now = os.time()
+    -- Everything below counts in whole seconds: once a second is enough.
+    if now == lastTick then return end
+    lastTick = now
     local mode, world = myState()
     local st = mode .. "|" .. world
     -- coopnet may start after the mod, so the state goes out again now and then.
@@ -201,12 +215,14 @@ function M.tick()
 end
 
 function M.handle(msg)
-    if msg[1] ~= "steam" then return false end
+    -- coopnet's own word only: net.lua drops a "steam" line from another
+    -- player, the check here is for whoever reads this alone.
+    if msg[1] ~= "steam" or msg.from then return false end
     local what, id = msg[3], msg[4]
     if what == "me" then
         -- coopnet has (re)started and emptied out.log: what was sent before it
         -- came up is lost, so the list and our state go out again now.
-        sentState, lastResend = nil, -100
+        sentState, lastResend, lastTick = nil, -100, nil
         for fid, e in pairs(M.entries) do
             if e.auto and not fid:match("^udp:") then net.send("steam", "name", fid) end
         end

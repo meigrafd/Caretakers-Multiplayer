@@ -3,10 +3,17 @@
 -- the pawn's visible meshes beyond the fixed ones and sends them when they
 -- change; the other game puts the same meshes on the puppet, skeletal ones
 -- driven by the puppet's own skeleton.
+--
+-- Up to eight players: the list goes to every other player, and each sender's
+-- list is kept and shown on its own puppet (worn[msg.from]).
 local M = {}
 local net, log, localPC, now, puppetFn
 
-local POLL_SECONDS, KEEPALIVE = 1, 10
+-- The list is said again to a player whose puppet has just been made here (it
+-- joined, or a new world) and to one that says "ready", so the keepalive is
+-- only a last resort. It was 10 s: the list is several kB in one line, and the
+-- host passes every player's on to all the others.
+local POLL_SECONDS, KEEPALIVE = 1, 60
 -- The crowbar is always there but hidden until held; visible it is sent.
 local FIXED = { CharacterMesh0 = true, SK_Head = true, SK_LeftArm = true, SK_RightArm = true, SK_Foot = true }
 local KML = "/Script/Engine.Default__KismetMathLibrary"
@@ -16,8 +23,17 @@ local SKEL_CLASS = "/Script/Engine.SkeletalMeshComponent"
 local STATIC_CLASS = "/Script/Engine.StaticMeshComponent"
 
 local lastPoll, lastSent, sent = -100, -100, nil
-local wanted, shownFor, shownList = nil, nil, nil
-local added = {}        -- entry -> path of the component added to the puppet for it
+-- slot -> what that player wears:
+--   wanted     the list it last sent
+--   shownFor   address of the puppet the list was put on, shownList that list
+--   added      entry -> path of the component added to the puppet for it
+--              (true: a body material, set but no component; false: failed)
+local worn = {}
+-- slot -> true: that player has the list in `sent`. Everyone in the session
+-- when it went to all (a player still loading keeps it in main.lua's early
+-- queue), and whoever got it alone since. Without it the several kB went out
+-- once more for every puppet made, also after a new world where all had it.
+local told = {}
 
 local function pathOf(o) return o:GetFullName():match("%S+%s+(%S+)") end
 -- "-0" and "0" flip while the hand moves, and the list was sent anew each second.
@@ -25,9 +41,6 @@ local function noNegZero(s) return (s:gsub("^%-(0%.?0*)$", "%1")) end
 local function f1(v) return noNegZero(string.format("%.1f", v or 0)) end
 local function f0(v) return noNegZero(string.format("%.0f", v or 0)) end
 
-function M.init(netModule, logFn, localPCFn, nowFn, puppetFunction)
-    net, log, localPC, now, puppetFn = netModule, logFn, localPCFn, nowFn, puppetFunction
-end
 
 -- The mesh's materials, so a painted or skinned weapon looks the same (the
 -- copies came out in the default colours, 2026-11-18). A material made at
@@ -152,6 +165,7 @@ local function ownList()
 end
 
 local function removeAdded(path)
+    if type(path) ~= "string" then return end
     local c = StaticFindObject(path)
     if c and c:IsValid() then pcall(function() c:K2_DestroyComponent(c) end) end
 end
@@ -173,7 +187,9 @@ local function setMaterial(puppet, entry)
 end
 
 local function addOne(puppet, entry)
-    if setMaterial(puppet, entry) then return end
+    -- A body material counts as done (true): left as not added, every one of
+    -- them was set again each time anything in the list changed.
+    if setMaterial(puppet, entry) then return true end
     local kind, asset, socket, lx, ly, lz, rp, ry, rr, sx, sy, sz, mats = entry:match(
         "^(%a),([^,]+),([^,]*),([^,]+),([^,]+),([^,]+),([^,]+),([^,]+),([^,]+),([^,]+),([^,]+),([^,]+),?([^,]*)$")
     if not kind then return end
@@ -209,13 +225,15 @@ local function addOne(puppet, entry)
     return pathOf(c)
 end
 
-local function showOnPuppet()
-    local puppet = puppetFn()
+-- One player's list (w = worn[slot]) on that player's puppet.
+local function showOnPuppet(w, puppet)
+    local wanted = w.wanted
     if not (wanted and puppet and puppet:IsValid()) then return end
     local addr = puppet:GetAddress()
-    if shownFor == addr and shownList == wanted then return end
-    if shownFor ~= addr then added = {} end
-    shownFor, shownList = addr, wanted
+    if w.shownFor == addr and w.shownList == wanted then return end
+    if w.shownFor ~= addr then w.added = {} end
+    w.shownFor, w.shownList = addr, wanted
+    local added = w.added
     -- Only what changed is swapped: rebuilding everything each time flickered.
     local want = {}
     for entry in wanted:gmatch("[^;]+") do want[entry] = true end
@@ -251,31 +269,97 @@ function M.tick()
         end
         sent, lastSent = list, now()
         net.send("gear", list == "" and "-" or list)
+        told = {}
+        for _, id in ipairs(M.peers and M.peers.ids() or {}) do told[id] = true end
     end
-    showOnPuppet()
+    -- Each player's list on its own puppet (a comparison each while nothing
+    -- has changed).
+    if M.peers then
+        M.peers.each(function(id, puppet)
+            local w = worn[id]
+            if not w then return end
+            local ok, err = pcall(showOnPuppet, w, puppet)
+            if not ok then log("utrustning-fel: %s", tostring(err)) end
+        end)
+    end
 end
 
--- Where a cable from the other player's weapon should end on the puppet: the
--- weapon's own socket mesh, else the right hand.
+-- Where a cable from another player's weapon should end on that player's
+-- puppet: the weapon's own socket mesh, else the right hand. Whose puppet it
+-- is shows in which list was put on it.
 function M.weaponSocketPoint(puppet)
-    for entry, path in pairs(added) do
-        if path and entry:find("Socket_Electrical", 1, true) and entry:find("hand", 1, true) then
-            local c = StaticFindObject(path)
-            if c and c:IsValid() then return c:K2_GetComponentLocation() end
+    local okA, addr = pcall(function() return puppet:GetAddress() end)
+    for _, w in pairs(worn) do
+        if okA and w.shownFor == addr then
+            for entry, path in pairs(w.added) do
+                if type(path) == "string" and entry:find("Socket_Electrical", 1, true) and entry:find("hand", 1, true) then
+                    local c = StaticFindObject(path)
+                    if c and c:IsValid() then return c:K2_GetComponentLocation() end
+                end
+            end
         end
     end
     local ok, l = pcall(function() return puppet.SkeletalMeshComponent:GetSocketLocation(FName("hand_r")) end)
     if ok then return l end
 end
 
+-- The own list to one player alone: it came after the list was last sent to
+-- everyone. Nothing before the first list has gone out (that one reaches it).
+local function resendTo(id)
+    if not id or sent == nil or told[id] then return end
+    told[id] = true
+    net.sendTo(id, "gear", sent == "" and "-" or sent)
+end
+
+-- A player left: what its puppet wore goes, and the slot starts empty for
+-- whoever gets it next.
+local function peerLeft(id)
+    local w = worn[id]
+    worn[id], told[id] = nil, nil
+    if not w then return end
+    for _, path in pairs(w.added) do
+        if path then pcall(removeAdded, path) end
+    end
+end
+
+local listening = false
+
+function M.init(netModule, logFn, localPCFn, nowFn, puppetFunction)
+    net, log, localPC, now, puppetFn = netModule, logFn, localPCFn, nowFn, puppetFunction
+    -- init runs again for every session; the listeners are added once.
+    if not listening and M.peers then
+        listening = true
+        M.peers.onLeave(function(id) peerLeft(id) end)
+        -- A puppet has been made: that player is in the world and listening.
+        M.peers.onPuppet(function(id) resendTo(id) end)
+    end
+end
+
 function M.handle(msg)
+    if msg[1] == "ready" then
+        -- A guest's world has settled (power.lua answers it; not consumed here).
+        pcall(resendTo, msg.from)
+        return false
+    end
     if msg[1] ~= "gear" then return false end
-    wanted = (msg[3] == "-" or not msg[3]) and "" or msg[3]
+    local id = msg.from
+    if not id then return true end
+    local w = worn[id]
+    if not w then
+        w = { wanted = nil, shownFor = nil, shownList = nil, added = {} }
+        worn[id] = w
+    end
+    w.wanted = (msg[3] == "-" or not msg[3]) and "" or msg[3]
     return true
 end
 
 function M.reset()
-    lastPoll, lastSent, sent, shownFor, shownList, added = -100, -100, nil, nil, nil, {}
+    lastPoll, lastSent, sent, told = -100, -100, nil, {}
+    -- The puppets went with the world. The lists stand, as before: the others
+    -- send theirs again only if their world was loaded anew too.
+    for _, w in pairs(worn) do
+        w.shownFor, w.shownList, w.added = nil, nil, {}
+    end
 end
 
 return M

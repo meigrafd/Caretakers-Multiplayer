@@ -1,9 +1,14 @@
--- The boat's phone rings once for both players, and whoever answers takes the
--- call: it stops ringing in the other game (user 2026-11-21). The phone rings
+-- The boat's phone rings once for all players, and whoever answers takes the
+-- call: it stops ringing in the other games (user 2026-11-21). The phone rings
 -- by chance (RingChance) and when a log fragment unlocks; each game rolled its
--- own chance and rang at other times. The host's chance rings for both; the
--- guest's chance is off, its fragment rings still go to the host.
+-- own chance and rang at other times. The host's chance rings for all; a
+-- guest's chance is off, its fragment rings still go out.
 -- IsRinging is polled; OnAnswerPhone tells an answer from a ring that ended.
+--
+-- Ring, answer and stop mean the same from whoever sent them and are applied
+-- by every game (net.send reaches all; another guest's line comes through the
+-- host), so nothing here depends on the sender. Exactly one game rolls the
+-- chance: the host.
 local M = {}
 
 local CLASS = "BP_Module_Boat_Phone_C"
@@ -26,6 +31,9 @@ local function phone()
         if x:IsValid() and not x:GetFullName():find("Default__", 1, true) then
             phonePath = x:GetFullName():match("%S+%s+(%S+)")
             seenRinging, seenCounter = nil, nil
+            -- Another phone actor than before has its own chance: a guest
+            -- turns that one off as well.
+            chanceOff = false
             return x
         end
     end
@@ -46,7 +54,7 @@ local function poll()
     if not isHost() and not chanceOff then
         a.RingChance = 0
         chanceOff = true
-        log("telefon: gästens slumpringning av, värden ringer för båda")
+        log("telefon: gästens slumpringning av, värden ringer för alla")
     end
     local ringing, counter = a.IsRinging, a.PlayCounter
     local wasRinging, wasCounter = seenRinging, seenCounter
@@ -58,7 +66,7 @@ local function poll()
     elseif wasRinging and not ringing then
         if now() - answeredAt < 3 or counter ~= wasCounter then
             net.send("phone", "answer", counter, a.LastRinged)
-            log("telefon: svarade här (samtal %d), tystas hos den andra", counter)
+            log("telefon: svarade här (samtal %d), tystas hos de andra", counter)
         else
             net.send("phone", "stop")
             log("telefon slutade ringa här")
@@ -84,12 +92,12 @@ end
 function M.handle(msg)
     if msg[1] ~= "phone" then return false end
     local a = phone()
-    if not a then log("telefon: %s från den andra, ingen telefon här", tostring(msg[3])) return true end
+    if not a then log("telefon: %s från spelare %s, ingen telefon här", tostring(msg[3]), tostring(msg.from)) return true end
     quietUntil = now() + QUIET
     if msg[3] == "ring" then
         if not a.IsRinging then
             local ok, err = pcall(function() a:StartRinging() end)
-            log("telefon ringer hos den andra: %s", ok and "ringer här också" or tostring(err))
+            log("telefon ringer hos spelare %s: %s", tostring(msg.from), ok and "ringer här också" or tostring(err))
         end
     else
         if a.IsRinging then pcall(function() a:StopRinging() end) end
@@ -99,7 +107,7 @@ function M.handle(msg)
                 a.LastRinged = tonumber(msg[5]) or a.LastRinged
             end)
         end
-        log("telefon: %s hos den andra, tyst här", msg[3] == "answer" and "besvarad" or "slutade ringa")
+        log("telefon: %s hos spelare %s, tyst här", msg[3] == "answer" and "besvarad" or "slutade ringa", tostring(msg.from))
     end
     return true
 end

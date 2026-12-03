@@ -3,6 +3,12 @@
 -- item type, transform and id; the other game spawns the same item with
 -- VoyageInventoryUtils.SpawnActorsForItems and maps the sender's id to the id
 -- of its own copy (props.alias), so carrying and picking it up stay in sync.
+--
+-- Up to eight players: "drop" and "rest" go to everyone, and every other game
+-- makes its copy. The id in the message is the dropper's (props.wire) and is
+-- passed on as it is, never marked with msg.from here: the game that moves the
+-- boat streams the copy back under that same id. Which game that is, is
+-- props.ownsPhysicsAt's answer and must be yes in exactly one game.
 local M = {}
 
 local DYN_CLASS = "/Script/Voyage.VoyageDynamicMeshActor"
@@ -47,8 +53,15 @@ end
 local net, log, localPC, now, props
 local worldSince
 local queue = {}            -- actors that began play, checked on the next tick
-local pendingPeer = {}      -- spawns requested by the peer, waiting for their actor
+local pendingPeer = {}      -- spawns requested by other players (from = slot), waiting for their actor
 local following = {}        -- own drops whose landing is streamed: { comp, id, untilT }
+-- The pending drop whose copy is being spawned right now (spawnForPeer). An
+-- actor that begins play inside that call is the copy and is tied to it
+-- (entry.pending, pending.bound). By item and place alone, with several players
+-- dropping the same material at one spot, a player's own drop was taken for
+-- the copy and the copy then sent on as a new drop of its own.
+local spawning
+local BOUND_TIMEOUT = 60
 
 local armed = false
 
@@ -125,6 +138,15 @@ local function onBeginPlay(ctx)
         module = true
     end
     local entry = { path = pathOf(actor), module = module }
+    if spawning then
+        -- The copy of another player's drop: never crafted, never an own drop,
+        -- and ocean.lua must not take it for new loot before it is linked.
+        entry.pending = spawning
+        spawning.bound = true
+        props.claimedPaths[entry.path] = true
+        queue[#queue + 1] = entry
+        return
+    end
     if now() - lastCrafting < 1.5 then
         entry.crafted = now()
         queue[#queue + 1] = entry
@@ -298,10 +320,16 @@ local function boatMoving(b)
     return v.X * v.X + v.Y * v.Y > MOVING_SPEED * MOVING_SPEED
 end
 
--- Returns true when the actor is the copy of a peer drop.
-local function claimForPeer(actor, item, loc)
+-- Returns true when the actor is the copy of another player's drop.
+-- bound: the pending drop this actor was spawned for (onBeginPlay saw it begin
+-- play inside the spawn call); only that one is taken then. Without it the copy
+-- is found by item and place as before, among the pendings no actor is tied to.
+local function claimForPeer(actor, item, loc, bound)
     for i, p in ipairs(pendingPeer) do
-        if (not item or p.item == pathOf(item)) and dist(loc, p.loc) < MATCH_RADIUS then
+        local hit
+        if bound then hit = p == bound
+        else hit = not p.bound and (not item or p.item == pathOf(item)) and dist(loc, p.loc) < MATCH_RADIUS end
+        if hit then
             table.remove(pendingPeer, i)
             local id, pc = saveId(actor)
             -- The boat sailed on between spawn and claim: placed where it was, the
@@ -312,8 +340,12 @@ local function claimForPeer(actor, item, loc)
             actor:K2_SetActorLocationAndRotation(p.loc, p.rot, false, {}, true)
             if id then props.alias(p.peerId, id, pc) end
             props.claimedPaths[pathOf(actor)] = true
-            -- This game moves the boat: the other froze its drop; this copy
+            -- This game moves the boat: the dropper froze its drop; this copy
             -- falls and is streamed back until it rests, then welded there.
+            -- With more than two players the games that neither dropped it nor
+            -- move the boat do what the dropper does (weld a frozen one, else
+            -- wait for the stream): the branches below ask only "do I move the
+            -- boat", which props.ownsPhysicsAt must answer yes to in one game.
             -- Ocean trash the host found is never the boat's: floating under the hull
             -- it was welded into it and threw the boat over (2026-11-19).
             local root = actor.RootComponent
@@ -336,8 +368,9 @@ local function claimForPeer(actor, item, loc)
                 pcall(function() root:SetSimulatePhysics(true) end)
                 props.watch(p.peerId, root)
             else
-                -- The sender streams it and its rest message puts it down (settle):
-                -- no physics until then, here or on a boat that only follows.
+                -- Whoever streams it (the dropper, or the game that moves the boat)
+                -- sends the rest message that puts it down (settle): no physics
+                -- until then, here or on a boat that only follows.
                 pcall(function() root:SetSimulatePhysics(false) end)
                 waiting[#waiting + 1] = { path = pathOf(actor), untilT = now() + WAIT_FOR_REST }
             end
@@ -350,7 +383,7 @@ local function claimForPeer(actor, item, loc)
                 local ok, err = pcall(function() inventoryOf(actor):AddItems({ [item] = p.count - have }, true, true, 0) end)
                 if not ok then log("släpp från andra: kunde inte fylla på antal: %s", tostring(err)) end
             end
-            log("släpp från andra: %s som %s (id %s = deras %s), antal %d av %d%s", p.item, actor:GetFullName(),
+            log("släpp från spelare %s: %s som %s (id %s = deras %s), antal %d av %d%s", tostring(p.from), p.item, actor:GetFullName(),
                 tostring(id), p.peerId, countOf(actor, item), p.count, p.machineOut and ", maskinutmatning" or "")
             pcall(props.claimed, p.peerId)
             return true
@@ -367,7 +400,12 @@ local EXAMINE_BUDGET = 0.004
 local machineSpots, machineSpotsAt = {}, -100
 
 local function farFromEverything(loc)
-    if #pendingPeer > 0 then return false end
+    -- Only a drop due near this place counts (it was: any drop due anywhere,
+    -- which with seven other players is most of the time), and only one whose
+    -- copy is still looked for by place.
+    for _, p in ipairs(pendingPeer) do
+        if not p.bound and dist(loc, p.loc) < MATCH_RADIUS then return false end
+    end
     local pawn = localPC().Pawn
     if not (pawn and pawn:IsValid()) then return false end
     if dist(loc, pawn:K2_GetActorLocation()) <= DROP_RADIUS then return false end
@@ -390,19 +428,27 @@ local function examine(entry)
         entry.crafted = nil
         entry.t = now()
     end
-    if props.dropQuietUntil and os.time() < props.dropQuietUntil then return end
     local actor = StaticFindObject(entry.path)
     entry.t = entry.t or now()
     if not (actor and actor:IsValid() and (entry.module or isDynamic(actor))) then return end
-    if not entry.frozen and farFromEverything(actor:K2_GetActorLocation()) then return end
+    if not entry.frozen and not entry.pending and farFromEverything(actor:K2_GetActorLocation()) then return end
     local item = itemOf(actor)
     -- An egg sack spawned for the host's never gets CurrentVisualizeItem, so
     -- it was never linked and the guest removed it as its own (2026-11-17).
     -- Without an item it is matched by place alone.
     if not item then
         if now() - entry.t < 1 then return "retry" end
-        if not claimForPeer(actor, nil, actor:K2_GetActorLocation()) then
+        if not claimForPeer(actor, nil, actor:K2_GetActorLocation(), entry.pending) then
             log("släpp utan föremål: %s", actor:GetFullName())
+        end
+        return
+    end
+    if entry.pending then
+        -- Spawned here for another player's drop: linked to exactly that one,
+        -- and never sent as a drop of this game (the dropper would get it back
+        -- as a second item, through every other game).
+        if not claimForPeer(actor, item, actor:K2_GetActorLocation(), entry.pending) then
+            log("släpp från andra: kopian %s hör inte till något väntande släpp längre", actor:GetFullName())
         end
         return
     end
@@ -426,8 +472,9 @@ local function examine(entry)
             entry.placed = true
         end
     end
+    -- (A pending whose copy is tied to it needs no guard: that copy never comes here.)
     for _, p in ipairs(pendingPeer) do
-        if dist(loc, p.loc) < MATCH_RADIUS then
+        if not p.bound and dist(loc, p.loc) < MATCH_RADIUS then
             log("okänd aktör vid väntande släpp, skickas inte: %s (%s)", actor:GetFullName(), pathOf(item))
             return
         end
@@ -440,6 +487,26 @@ local function examine(entry)
     local machine = M.machines and M.machines.nearMachine(loc, MACHINE_RADIUS)
     local mine = machine and M.machines.runsJob(machine)
     if d > DROP_RADIUS and not mine then return end
+    -- inv.lua lays the player's worn things on the ground at restore: not drops
+    -- for the other games. Only the sending is muted; the test stood at the top
+    -- and also threw away the copies of everything the others dropped while this
+    -- game loaded (replayed in exactly these seconds), which then stayed
+    -- unlinked for good.
+    if entry.quiet or (props.dropQuietUntil and os.time() < props.dropQuietUntil) then
+        entry.quiet = true
+        local qid = saveId(actor)
+        if not qid then
+            if now() - entry.t < 2 then return "retry" end
+            return
+        end
+        -- It exists in this game only. Its new save id is one the other games
+        -- hand out too: picked up, its bare id in "gone" removed whatever carries
+        -- that id in every other game. Marked as made here, and its removal is
+        -- not sent.
+        pcall(props.markOwn, qid)
+        pcall(props.suppressGone, qid)
+        return
+    end
     local id, ownPc = saveId(actor)
     if not id then
         -- The save id may be assigned a moment after BeginPlay.
@@ -471,7 +538,8 @@ local function examine(entry)
     map = okM and map or ""
     net.send("drop", id, pathOf(item), f1(loc.X), f1(loc.Y), f1(loc.Z), f1(RotP(r)), f1(r.Yaw), f1(r.Roll), countOf(actor, item),
         kind, bkey, rel and f1(rel.X) or "", rel and f1(rel.Y) or "", rel and f1(rel.Z) or "", hex, flags, map)
-    -- A frozen drop is not streamed: the host's copy lands and the guest's follows.
+    -- A frozen drop is not streamed: the copy in the game that moves the boat
+    -- lands and this one (and every other game's) follows.
     -- On a boat this game moves, it is watched like a let-go crate: streamed
     -- until it rests, then welded there in both games.
     -- A machine's output is not welded: welded into the hull at the outlet,
@@ -610,6 +678,11 @@ function M.tick()
         if not ok then log("släpp-fel: %s", tostring(res))
         elseif res == "retry" then queue[#queue + 1] = entry end
     end
+    -- With more than one other player every pose is passed on by the host to
+    -- each of them: a landing drop is then streamed every second tick (10 a
+    -- second; the poses carry the sender's time and are played back between).
+    -- With one other player every tick, as before.
+    local thin = M.peers ~= nil and M.peers.count() > 1
     for i = #following, 1, -1 do
         local f = following[i]
         if not f.comp:IsValid() then
@@ -617,7 +690,9 @@ function M.tick()
         else
             -- Relative to the boat with its key: in world coordinates the
             -- copy got physics back on a following boat and bounced.
-            props.sendProp(f.id, f.comp)
+            f.odd = not f.odd
+            local sent = not thin or f.odd
+            if sent then props.sendProp(f.id, f.comp) end
             local l = f.comp:K2_GetComponentLocation()
             if f.last and dist(l, f.last) < REST_MOVE then f.still = f.still + 1 else f.still = 0 end
             f.last = { X = l.X, Y = l.Y, Z = l.Z }
@@ -626,6 +701,8 @@ function M.tick()
             -- the copy stay exactly there.
             if f.still >= REST_TICKS or now() > f.untilT then
                 table.remove(following, i)
+                -- The copies rest at the last pose sent: that must be this one.
+                if not sent then props.sendProp(f.id, f.comp) end
                 net.send("rest", f.id)
             end
         end
@@ -635,8 +712,12 @@ function M.tick()
     local okO, errO = pcall(putDownOrphans)
     if not okO then log("släpp-fel (väntande): %s", tostring(errO)) end
     for i = #pendingPeer, 1, -1 do
-        if now() - pendingPeer[i].t > PENDING_TIMEOUT then
-            log("släpp från andra kom aldrig fram: %s (deras id %s)", pendingPeer[i].item, pendingPeer[i].peerId)
+        local p = pendingPeer[i]
+        -- One whose copy is tied to it waits until that copy has been examined
+        -- (the queue has a budget, and seven players' bursts fill it): given up
+        -- after 5 s, the copy came up unlinked. It stands in nobody's way.
+        if now() - p.t > (p.bound and BOUND_TIMEOUT or PENDING_TIMEOUT) then
+            log("släpp från spelare %s kom aldrig fram: %s (deras id %s)", tostring(p.from), p.item, p.peerId)
             table.remove(pendingPeer, i)
         end
     end
@@ -662,8 +743,11 @@ local function spawnForPeer(msg)
     end
     local rot = Rot(tonumber(msg[8]), tonumber(msg[9]), tonumber(msg[10]))
     local item = findItem(path)
-    if not item then log("släpp från andra: hittar inte föremålet %s", path) return end
-    pendingPeer[#pendingPeer + 1] = { peerId = peerId, item = path, loc = loc, rel = rel, boat = b, rot = rot, t = now(), count = tonumber(msg[11]) or 1, world = msg[12] == "w", frozen = msg[12] == "f" or msg[12] == "m", machineOut = msg[12] == "m", state = msg[17] or "", flags = msg[18] or "", map = msg[19] or "" }
+    if not item then log("släpp från spelare %s: hittar inte föremålet %s", tostring(msg.from), path) return end
+    -- from: who dropped it (for the log; the copy is found by the spawn itself
+    -- or by item and place, and peerId is that player's id for it, kept as sent).
+    local pending = { from = msg.from, peerId = peerId, item = path, loc = loc, rel = rel, boat = b, rot = rot, t = now(), count = tonumber(msg[11]) or 1, world = msg[12] == "w", frozen = msg[12] == "f" or msg[12] == "m", machineOut = msg[12] == "m", state = msg[17] or "", flags = msg[18] or "", map = msg[19] or "" }
+    pendingPeer[#pendingPeer + 1] = pending
     local transform = {
         Translation = loc,
         Rotation = { X = 0, Y = 0, Z = 0, W = 1 },
@@ -671,6 +755,8 @@ local function spawnForPeer(msg)
     }
     local items = {}
     items[item] = 1
+    -- What begins play inside the call is this drop's copy (onBeginPlay).
+    spawning = pending
     local ok, err = pcall(function()
         -- Without physics until claimForPeer decides: spawned with it inside the
         -- grinder (the drop often arrives seconds late), copies were shot out, bounced
@@ -678,7 +764,15 @@ local function spawnForPeer(msg)
         StaticFindObject(UTILS):SpawnActorsForItems(localPC():GetWorld(), transform, items,
             { bSimulatePhysics = false, bAwake = true }, 0)
     end)
-    log("släpp från andra: SpawnActorsForItems(%s) -> %s", path, ok and "ok" or tostring(err))
+    spawning = nil
+    -- Nothing was made: left waiting, it took an unrelated actor near the spot
+    -- for its copy, or kept an own drop there from being sent.
+    if not ok and not pending.bound then
+        for i = #pendingPeer, 1, -1 do
+            if pendingPeer[i] == pending then table.remove(pendingPeer, i) end
+        end
+    end
+    log("släpp från spelare %s: SpawnActorsForItems(%s) -> %s", tostring(msg.from), path, ok and "ok" or tostring(err))
 end
 
 function M.handle(msg)
@@ -692,6 +786,7 @@ function M.reset()
     loaded, held = false, false
     worldSince, lastCrafting, lastMachineDrop = nil, -100, -100
     queue, pendingPeer, following, waiting, machineQueue = {}, {}, {}, {}, {}
+    spawning = nil
 end
 
 return M

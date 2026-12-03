@@ -54,8 +54,19 @@ local function mousePos()
     return ok and p or nil
 end
 
+-- When the title menu was last seen by tick(). The click paths (the hooks and
+-- coopnet's mouse line) also run inside a world, where tick() does not: a
+-- click there on whatever was hovered last (Cancel, Play, Delete) was queued
+-- and ran by itself on the next visit to the title screen. A host loading
+-- another world now takes up to seven guests along, so such a click is dropped.
+local menuSeenAt = -100
+local MENU_STALE = 2
+-- Address of the LAN host this game last asked to join (see the LAN list).
+local lastLan = nil
+
 local function addClick(a, how)
     local t = os.clock()
+    if t - menuSeenAt > MENU_STALE then return end
     if lastClickAt[a] and t - lastClickAt[a] < 0.6 then log("menyklick via %s (redan taget)", how) return end
     lastClickAt[a] = t
     clicked[#clicked + 1] = a
@@ -83,11 +94,26 @@ local function buttonPanel(menu)
     return menu.ButtonRoot
 end
 
+-- The search walks every object, each tick on the title screen: once found
+-- the menu is looked up by its path (as pausemenu.lua does), and searched for
+-- again only when that one is gone or no longer shown.
+local menuPath
 local function findMenu()
+    if menuPath then
+        local okC, m = pcall(function()
+            local c = StaticFindObject(menuPath)
+            return c and c:IsValid() and c:IsInViewport() and c or nil
+        end)
+        if okC and m then return m end
+        menuPath = nil
+    end
     local ok, found = pcall(FindObjects, 0, "BP_VoyageMainMenu_C", "", 0, RF_CLASS_DEFAULT, true)
     for _, m in ipairs((ok and found) or {}) do
         local okV, inView = pcall(function() return m:IsValid() and m:IsInViewport() end)
-        if okV and inView then return m end
+        if okV and inView then
+            pcall(function() menuPath = m:GetFullName():match("%S+%s+(%S+)") end)
+            return m
+        end
     end
 end
 
@@ -108,6 +134,23 @@ local function friendText(e)
         t = t .. "  " .. T("other_version", e.version)
     end
     return t
+end
+
+-- A host of another version speaks another protocol (the eight-player
+-- transport is not the two-player one): joining it waited on "Joining…" for
+-- ever, so it is listed but not offered. A friend whose version is not known
+-- yet is offered as before.
+local function sameVersion(v)
+    return v == nil or v == "" or v == lobby.VERSION
+end
+
+-- One row of the list of players in the session (lobby's roster).
+local function playerRow(slot)
+    local name = lobby.nameOf(slot)
+    if not name or name == "" then name = T("player_n", slot) end
+    if slot == net.me then return T("player_you", name) end
+    if slot == net.HOST then return T("player_host", name) end
+    return name
 end
 
 local function boxWidget(menu)
@@ -184,6 +227,14 @@ local function entries()
     if lobby.isConnecting() then
         add(lobby.statusText() ~= "" and lobby.statusText() or T("joining"), false)
         if lobby.canCancel() then add(T("cancel"), function() lobby.cancelJoin() page = "mp" end) end
+        -- Who is in the session being joined, once the host's roster has come
+        -- (it names this game too). Below Cancel, so that stays in its place.
+        if net.me and lobby.players[net.me] then
+            add(T("players", lobby.playerCount(), net.max or lobby.MAX_PLAYERS), false)
+            for slot = 1, lobby.MAX_PLAYERS do
+                if lobby.players[slot] then add(playerRow(slot), false) end
+            end
+        end
         return e
     end
     local function openReport(which, back)
@@ -202,21 +253,38 @@ local function entries()
         for _, f in ipairs(friends.list()) do
             if f.state == "ok" and friends.online(f) and f.mode == "host" then
                 local id = f.id
-                add(T("join_server", f.world or "", f.name), function() lobby.join(id) end)
-                joins = joins + 1
+                if sameVersion(f.version) then
+                    add(T("join_server", f.world or "", f.name), function() lobby.join(id) end)
+                    joins = joins + 1
+                else
+                    add(T("host_version", f.world or "", f.name, f.version), false)
+                end
             end
         end
+        -- A LAN host goes on announcing itself when it is full, and one of the
+        -- two-player mod says no player count: both are listed, neither offered.
+        -- Except the full host this game joined last: a player who fell out
+        -- (crash, Cancel) still holds its slot there until the host times it
+        -- out, the count still says full, and coopnet lets it back in. If the
+        -- slot is gone after all, the join ends in the "full" status.
         for _, l in ipairs(lobby.lanList()) do
             local addr = l.addr
-            add(T("join_lan", l.world, l.name), function() lobby.join("lan:" .. addr) end)
-            joins = joins + 1
+            if l.version ~= lobby.VERSION or not (l.players and l.max) then
+                add(T("host_version", l.world, l.name, l.version ~= "" and l.version or "?"), false)
+            elseif l.players >= l.max and addr ~= lastLan then
+                add(T("lan_full", l.world, l.name, l.players, l.max), false)
+            else
+                add(T("join_lan_n", l.world, l.name, l.players, l.max), function() lastLan = addr lobby.join("lan:" .. addr) end)
+                joins = joins + 1
+            end
         end
     end
     local status = lobby.statusText()
     if friends.message then status = friends.message end
-    if status ~= "" or lobby.modWarning then
-        add((lobby.modWarning and T("mods_differ", lobby.modWarning) or status), false)
-    end
+    -- Two lines: the mod warning used to take the status line's place, which
+    -- hid "The server is full" (and "Deleted x", "Can't find x") behind it.
+    if status ~= "" then add(status, false) end
+    if lobby.modWarning then add(T("mods_differ", lobby.modWarning), false) end
     if page == "mp" then
         -- Just the name once one is typed; the label only while it is empty.
         local nameLabel = lobby.playerName ~= "" and lobby.playerName
@@ -307,7 +375,11 @@ local function entries()
         if not f then page = "friendlist" return entries() end
         local id = f.id
         if f.state == "ok" and friends.online(f) and f.mode == "host" then
-            add(T("join_server", f.world or "", f.name), function() lobby.join(id) end)
+            if sameVersion(f.version) then
+                add(T("join_server", f.world or "", f.name), function() lobby.join(id) end)
+            else
+                add(T("host_version", f.world or "", f.name, f.version), false)
+            end
             add(T("remove_friend", f.name), go("confirmfriend"))
             add(T("back"), go("friendlist"))
         else
@@ -560,6 +632,9 @@ end
 
 -- coopnet reports the left mouse button straight from Windows.
 function M.handle(msg)
+    -- Both kinds are the own coopnet's lines. net.lua drops them when they come
+    -- from another player; with seven others able to send, checked here too.
+    if msg.from then return false end
     if msg[1] == "update" then
         local what = msg[3]
         log("uppdatering: %s %s", tostring(what), tostring(msg[4]))
@@ -572,6 +647,10 @@ function M.handle(msg)
     end
     if msg[1] ~= "mouse" then return false end
     -- Clicks only: every press and release over a hovered button filled reports mid-game.
+    -- And only while the title menu is up: tick() does not run in a world, so
+    -- hoverWas and renderedFor keep their last values there and every left
+    -- click of a whole session wrote a line, in each of up to eight games.
+    if msg[3] ~= "1" or os.clock() - menuSeenAt > MENU_STALE then return true end
     if msg[3] == "1" and (hoverWas or renderedFor) then log("meny: mus %s, hover %s", tostring(msg[3]), tostring(hoverWas)) end
     if msg[3] == "1" and hoverWas and ours[hoverWas] then addClick(hoverWas, "coopnet") end
     return true
@@ -585,7 +664,17 @@ end
 function M.tick()
     local menu = findMenu()
     friends.setActive(menu ~= nil and (page == "mp" or page == "friendlist" or page == "friend"))
-    if not menu then renderedFor = nil return end
+    if not menu then
+        renderedFor = nil
+        clicked, hoverWas, pressedWas, stillPlace = {}, nil, {}, nil
+        return
+    end
+    -- Back on the title screen after a world: nothing hovered or clicked before
+    -- it counts (ours stays, so that render can take our old buttons out).
+    if os.clock() - menuSeenAt > MENU_STALE then
+        clicked, hoverWas, pressedWas, stillPlace = {}, nil, {}, nil
+    end
+    menuSeenAt = os.clock()
     hook()
     currentMenu = menu
     local q = clicked

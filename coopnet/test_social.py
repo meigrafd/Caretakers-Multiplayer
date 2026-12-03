@@ -16,8 +16,9 @@ def test_parse_id():
 
 
 def _social(peer=None):
+    """peer: the one player in a session that has no free slot left."""
     s = social.Social(version="0.3")
-    s.peer_fn = lambda: peer
+    s.full_fn = lambda asker: peer is not None and asker != peer
     return s
 
 

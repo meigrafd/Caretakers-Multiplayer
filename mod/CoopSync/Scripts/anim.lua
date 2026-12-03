@@ -22,8 +22,9 @@ local ASSETS = {
     -- The game's seated idle (jet ski); the puppet stood upright in the gyro seat (user 2026-12-01).
     seated = DIR .. "Manny/MM_Jetski_Idle.MM_Jetski_Idle",
 }
--- Set by main: true while the other player sits in a vehicle (not the boat).
-M.seated = function() return false end
+-- Set by main: the receiving state (M.newState) of the player in a slot, so
+-- "anim" and "amon" messages reach the right puppet.
+M.stateOf = function() return nil end
 -- The blueprint lays the crafting arms over the body by CraftWeight; one
 -- sequence at a time can only show them standing still.
 local CRAFT_WEIGHT, CRAFT_STILL = 0.3, 30
@@ -106,10 +107,25 @@ function M.send(pawn, now)
         string.format("%.0f", s.ladder))
 end
 
--- Receiving and playing.
-local want         -- latest received state
-local playing      -- asset key playing on the puppet
-local blend = { x = 0, y = 0 }
+-- Receiving and playing. One state per other player (peers.lua keeps it with
+-- the puppet): until 0.2.29 these were single variables for the one puppet.
+--   want           latest received state
+--   playing        asset key playing on the puppet
+--   blend          eased blend space position
+--   action         montage path waiting to be played on the puppet
+--   actionAt       when it arrived; played as late as the puppet is shown
+--   actionPlaying  montage playing, until the puppet stops
+--   stampedAt      when a state last came with a position (M.stamped)
+--   ratio          GroundSpeed per cm/s, learned (see learnRatio)
+function M.newState()
+    return {
+        want = nil, playing = nil, blend = { x = 0, y = 0 },
+        action = nil, actionAt = 0, actionPlaying = nil, stampedAt = -100,
+        ratio = 0.5, ratioLog = 0, lastRate = nil, lastBlendSet = nil,
+    }
+end
+
+-- Loaded assets are the same for every puppet.
 local cache = {}
 local lastLog = 0
 
@@ -139,41 +155,37 @@ function M.load()
     end
 end
 
-local action        -- montage path waiting to be played on the puppet
-local actionAt      -- when it arrived; played as late as the puppet is shown
-local actionPlaying -- montage playing, until the puppet stops
-local stampedAt = -100
-
 -- The state that came with the position the puppet is placed at this frame.
 -- While these arrive, the separate anim message (sent ahead of the shown
 -- body) is only for an older mod on the other side.
-function M.stamped(state)
-    want, stampedAt = state, os.clock()
+function M.stamped(st, state)
+    st.want, st.stampedAt = state, os.clock()
 end
 
 function M.handle(msg)
+    if msg[1] ~= "amon" and msg[1] ~= "anim" then return false end
+    local st = msg.from and M.stateOf(msg.from)
+    if not st then return true end
     if msg[1] == "amon" then
         if msg[3] and msg[3]:find("^/Game/") then
-            action, actionAt = msg[3], os.clock()
-            find(action, action)
+            st.action, st.actionAt = msg[3], os.clock()
+            find(st.action, st.action)
             M.load()
         end
         return true
     end
-    if msg[1] ~= "anim" then return false end
-    if os.clock() - stampedAt < 1 then return true end
-    want = {
+    if os.clock() - st.stampedAt < 1 then return true end
+    st.want = {
         fwd = tonumber(msg[3]) or 0, right = tonumber(msg[4]) or 0, up = tonumber(msg[5]) or 0,
         flags = msg[6] or "-", ladder = tonumber(msg[7]) or 0,
     }
     return true
 end
 
-local function has(flag) return want.flags:find(flag, 1, true) ~= nil end
-
 -- Which asset, and the blend position or play rate for it.
-local function choose(moved)
-    if M.seated() then return "seated" end
+local function choose(want, moved, seated)
+    local function has(flag) return want.flags:find(flag, 1, true) ~= nil end
+    if seated then return "seated" end
     if has("L") then
         local down = want.ladder < 0
         return down and "ladderDown" or "ladderUp", nil, math.min(1.5, math.abs(want.ladder) / LADDER_RATE_REF)
@@ -201,60 +213,61 @@ end
 local function montage(path) return find(path, path) end
 
 -- The puppet plays a montage whole body, once, then goes back to locomotion.
-local function applyAction(skc, delay)
-    if action and os.clock() - actionAt < delay then return actionPlaying ~= nil end
-    if action then
-        local m = montage(action)
+local function applyAction(st, skc, delay)
+    if st.action and os.clock() - st.actionAt < delay then return st.actionPlaying ~= nil end
+    if st.action then
+        local m = montage(st.action)
         if m then
             skc:PlayAnimation(m, false)
             pcall(function() skc:SetPlayRate(1) end)
-            actionPlaying, playing = action, nil
-            log("docka: %s", action:match("([^/.]+)$"))
+            st.actionPlaying, st.playing = st.action, nil
+            log("docka: %s", st.action:match("([^/.]+)$"))
         end
-        action = nil
-        return actionPlaying ~= nil
+        st.action = nil
+        return st.actionPlaying ~= nil
     end
-    if not actionPlaying then return false end
+    if not st.actionPlaying then return false end
     local ok, still = pcall(function() return skc:IsPlaying() end)
     if ok and still then return true end
-    actionPlaying = nil
+    st.actionPlaying = nil
     return false
 end
 
 -- The blend spaces take the anim blueprint's GroundSpeed values, not cm/s.
 -- Their ratio is learned from the stamped states against the puppet's own
 -- movement at the same moment (start: half, as measured 2026-11-18).
-local ratio, ratioLog = 0.5, 0
 local RATIO_MIN_SPEED = 100
 
-local function learnRatio(moved)
-    if not moved or os.clock() - stampedAt > 1 then return end
-    if has("W") or has("D") or has("L") or has("F") then return end
+local function learnRatio(st, moved)
+    local want = st.want
+    if not moved or os.clock() - st.stampedAt > 1 then return end
+    if want.flags:find("[WDLF]") then return end
     local shown = math.sqrt(moved.fwd ^ 2 + moved.right ^ 2)
     local sent = math.sqrt(want.fwd ^ 2 + want.right ^ 2)
     if shown < RATIO_MIN_SPEED or sent < RATIO_MIN_SPEED * 0.25 then return end
-    ratio = math.max(0.25, math.min(1, ratio * 0.98 + (sent / shown) * 0.02))
-    if os.clock() - ratioLog >= 5 then
-        ratioLog = os.clock()
-        log("docka: ben %.0f/%.0f sänt, %.0f/%.0f visat, kvot %.2f", want.fwd, want.right, moved.fwd * ratio, moved.right * ratio, ratio)
+    st.ratio = math.max(0.25, math.min(1, st.ratio * 0.98 + (sent / shown) * 0.02))
+    if os.clock() - st.ratioLog >= 5 then
+        st.ratioLog = os.clock()
+        log("docka: ben %.0f/%.0f sänt, %.0f/%.0f visat, kvot %.2f", want.fwd, want.right, moved.fwd * st.ratio, moved.right * st.ratio, st.ratio)
     end
 end
 
-local lastRate, lastBlendSet = nil, nil
-
--- Every frame. vel is the puppet's own movement in its own frame (cm/s,
--- fwd/right/up), delay how far behind the other player it is shown.
-function M.apply(skc, vel, delay, dt)
-    if applyAction(skc, delay or 0) then return true end
+-- Every frame, for one puppet. st is that player's state (M.newState), vel
+-- the puppet's own movement in its own frame (cm/s, fwd/right/up), delay how
+-- far behind the other player it is shown, seated whether the player sits in
+-- a vehicle (not the boat).
+function M.apply(st, skc, vel, delay, dt, seated)
+    if applyAction(st, skc, delay or 0) then return true end
+    local want = st.want
     if not want then return false end
-    if vel then learnRatio(vel) end
-    local moved = vel and { fwd = vel.fwd * ratio, right = vel.right * ratio }
-    local key, pos, rate = choose(moved)
-    if key ~= playing then
+    if vel then learnRatio(st, vel) end
+    local moved = vel and { fwd = vel.fwd * st.ratio, right = vel.right * st.ratio }
+    local key, pos, rate = choose(want, moved, seated)
+    if key ~= st.playing then
         local a = asset(key)
         if not a then return false end
         skc:PlayAnimation(a, true)
-        playing, lastRate, lastBlendSet = key, nil, nil
+        st.playing, st.lastRate, st.lastBlendSet = key, nil, nil
         if os.time() - lastLog >= 2 then
             lastLog = os.time()
             log("docka: %s (%s, fram %.0f höger %.0f)", key, want.flags, want.fwd, want.right)
@@ -263,24 +276,28 @@ function M.apply(skc, vel, delay, dt)
     if pos and BLEND[key] then
         -- The puppet's movement is already smoothed; sent values are eased.
         local k = moved and (key == "move" or key == "crouch") and 1 or (1 - math.exp(-(dt or 0.05) / 0.15))
+        local blend = st.blend
         blend.x = blend.x + (pos.x - blend.x) * k
         blend.y = blend.y + (pos.y - blend.y) * k
-        if not lastBlendSet or math.abs(blend.x - lastBlendSet.x) > 0.5 or math.abs(blend.y - lastBlendSet.y) > 0.5 then
+        local last = st.lastBlendSet
+        if not last or math.abs(blend.x - last.x) > 0.5 or math.abs(blend.y - last.y) > 0.5 then
             local ai = skc:GetAnimInstance()
             if ai and ai:IsValid() then ai:SetBlendSpacePosition({ X = blend.x, Y = blend.y, Z = 0 }) end
-            lastBlendSet = { x = blend.x, y = blend.y }
+            st.lastBlendSet = { x = blend.x, y = blend.y }
         end
     end
     rate = rate or 1
-    if rate ~= lastRate then
+    if rate ~= st.lastRate then
         pcall(function() skc:SetPlayRate(rate) end)
-        lastRate = rate
+        st.lastRate = rate
     end
     return true
 end
 
-function M.reset()
-    playing, actionPlaying, action, lastRate, lastBlendSet = nil, nil, nil, nil, nil
+-- A new puppet for this player (or a new world): nothing is playing on it.
+function M.reset(st)
+    if not st then return end
+    st.playing, st.actionPlaying, st.action, st.lastRate, st.lastBlendSet = nil, nil, nil, nil, nil
 end
 
 return M

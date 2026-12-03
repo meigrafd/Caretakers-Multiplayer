@@ -4,6 +4,7 @@
 -- stopped (MaxActive 0); the host sends its dynamic volumes and the guest
 -- mirrors them: volumes from the shared save have the same save id in both
 -- games, later ones are summoned. Exactness is not the goal, matching storms is.
+-- Every guest mirrors the host the same way; nothing here is kept per player.
 local M = {}
 
 local PERSIST_CLASS = "/Script/Voyage.VoyagePersistentActorComponent"
@@ -164,15 +165,29 @@ local function stopSpawners()
     end
 end
 
-local function localByKey(key)
+-- Is this volume the copy summoned for another of the host's keys?
+local function copyOfAnother(v, key)
+    local p = pathOf(v)
+    for k, path in pairs(mirrors) do
+        if path == p and k ~= key then return true end
+    end
+    return false
+end
+
+-- vols: the dynamic volumes when the caller already has them (finding them
+-- walks every object, and mirror asks for each of the host's volumes).
+local function localByKey(key, vols)
     local path = mirrors[key]
     if path then
         local a = StaticFindObject(path)
         if a and a:IsValid() then return a end
         mirrors[key] = nil
     end
-    for _, v in ipairs(dynamicVolumes()) do
-        if keyOf(v) == key then return v end
+    for _, v in ipairs(vols or dynamicVolumes()) do
+        -- A summoned copy has a save id of its own in this game, which can be
+        -- the key of another of the host's volumes (the games hand out new ids
+        -- in step, props.lua): it stands for the key it was made for only.
+        if keyOf(v) == key and not copyOfAnother(v, key) then return v end
     end
 end
 
@@ -245,9 +260,12 @@ local function mirror()
     stopSpawners()
     adoptSummon()
     if not hostListAt then return end
+    local vols = dynamicVolumes()
+    local wanted = {}
     for key, s in pairs(hostVolumes) do
-        local v = localByKey(key)
+        local v = localByKey(key, vols)
         if v then
+            wanted[v:GetAddress()] = true
             local ok, err = pcall(apply, v, s)
             if not ok then log("väder-fel %s: %s", key, tostring(err)) end
         elseif not pendingSummon then
@@ -260,12 +278,7 @@ local function mirror()
             log("väder: skapar kopia av värdens %s (%s)", key, className)
         end
     end
-    local wanted = {}
-    for key in pairs(hostVolumes) do
-        local v = localByKey(key)
-        if v then wanted[v:GetAddress()] = true end
-    end
-    for _, v in ipairs(dynamicVolumes()) do
+    for _, v in ipairs(vols) do
         if not wanted[v:GetAddress()] and not (pendingSummon and now() - pendingSummon.t < 1) then
             pcall(destroy, v, "finns inte hos värden")
         end
@@ -291,8 +304,13 @@ function M.tick()
     end
 end
 
+-- Weather and time are the host's word: a guest also gets what other guests
+-- send, and takes these kinds from the host only.
 function M.handle(msg)
     local kind = msg[1]
+    if kind == "wvol" or kind == "wvols" or kind == "wtime" then
+        if msg.from ~= net.HOST then return true end
+    end
     if kind == "wvol" then
         if isHost then return true end
         hostVolumes[msg[3]] = {

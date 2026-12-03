@@ -4,6 +4,10 @@
 -- loot the guest spawns anyway is removed; new loot in the host's game is sent
 -- as a drop, which the guest recreates and links by id like any dropped item.
 -- Loot from the shared save has the same save id in both games.
+-- With several guests nothing changes: only the host sends from here (world
+-- loot as a drop, the sacks' places), to every guest, and each guest removes
+-- what its own game spawns. A guest that joins later has the loot made before
+-- that in the save it is sent, so nothing is sent again for it.
 --
 -- Since 2026-11-16 the same goes for every loose item the game makes on its
 -- own away from the players: an egg sack or crate bursting, a recycler on
@@ -96,7 +100,7 @@ local function nearOwnPawn(a)
     return ok and near
 end
 
--- A copy made for the other player's drop is linked to their id.
+-- A copy made for another player's drop is linked to that player's id.
 local function isLinked(id) return props.isCopy(id) end
 
 local function stopAreas()
@@ -245,9 +249,10 @@ local function followSacks()
     end
 end
 
+-- The host's word only: a guest also gets what other guests send.
 function M.handle(msg)
     if msg[1] ~= "sackp" then return false end
-    if not isHost then pcall(receiveSacks, msg) end
+    if not isHost and msg.from == net.HOST then pcall(receiveSacks, msg) end
     return true
 end
 

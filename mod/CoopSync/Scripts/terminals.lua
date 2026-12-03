@@ -1,6 +1,10 @@
 -- Terminals: the screen style (StyleIndex, changed with InteractAction) is
--- read every second and sent when it changes; the other sets the same style
+-- read every second and sent when it changes; the others set the same style
 -- and runs OnStyleChanged as the game does. Focus and camera stay local.
+--
+-- Up to eight players: term goes to everyone and is applied whoever sent it.
+-- Two players switching the same terminal within the same second can end
+-- with each other's style, as two always could.
 local M = {}
 
 local CLASS = "^BP_Module_Terminal_C$"
@@ -56,7 +60,7 @@ function M.handle(msg)
     known[localId] = style
     a.StyleIndex = style
     local ok, err = pcall(function() a:OnStyleChanged(style) end)
-    log("terminal: %s stil %d från den andra: %s", localId, style, ok and "ok" or tostring(err))
+    log("terminal: %s stil %d från spelare %s: %s", localId, style, tostring(msg.from), ok and "ok" or tostring(err))
     return true
 end
 

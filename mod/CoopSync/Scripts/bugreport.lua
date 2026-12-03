@@ -1,6 +1,7 @@
 -- Bug reports. coopnet copies, cleans, packs and posts the logs (report.py);
 -- this sends the request and keeps the state the menus show. During a session
--- the other game is asked to send its own logs under the same id.
+-- other games are asked to send their own logs under the same id: a guest
+-- asks the host, the host asks every guest.
 local M = {}
 local T = require("text")
 local net = require("net")
@@ -11,27 +12,71 @@ local okRelease, RELEASE = pcall(require, "release")
 local log = function() end
 local state, detail = "", ""
 local sentAt = 0
+-- The report the menu filed here. coopnet's answers name their report, and
+-- one asked for by another player must not show in this player's menu.
+local ownId
 -- coopnet answers sent or failed; none means coopnet is not running.
 local ANSWER_WAIT = 90
+-- coopnet does not hold back reports asked for by another player (its 60 s
+-- between reports is for the own ones), and each is an upload of up to 10 MB:
+-- two per sender in this time (a report and its retry), by slot. A little under the 60 s the sender's
+-- own coopnet keeps, so its next report is not turned away here.
+local PEER_GAP = 45
+local askedAt = {}
+local leaveHooked = false
 local disabled = false
 M.pendingCrash = false   -- the last run crashed and its report is not sent
 M.pendingLast = false    -- the last run's logs are kept and not sent
 M.inWorld = false        -- a world was played this run: "now" holds its logs
 
-function M.init(logFn) log = logFn end
+function M.init(logFn)
+    log = logFn
+    -- The slot goes to the next player that joins.
+    if not leaveHooked and M.peers and M.peers.onLeave then
+        leaveHooked = true
+        M.peers.onLeave(function(slot) askedAt[slot] = nil end)
+    end
+end
 
 local function clean(s) return ((s or ""):gsub("[|\r\n,]", " ")) end
 
-local function peerConnected()
-    return lobby.role() ~= nil and lobby.peerName ~= nil and hostlost.since() < 15
+-- How many other players are in the session and reachable. A guest counts
+-- the roster while the host is heard; the host has the roster from coopnet
+-- (hostlost.since() is 0 there with a guest in it).
+local function othersConnected()
+    if lobby.role() == nil or hostlost.since() >= 15 then return 0 end
+    return lobby.guestCount()
 end
 
-local function sendAs(id, which, text)
-    if disabled then state = "disabled" return end
-    local header = string.format("version=%s role=%s link=%s peer=%s", okRelease and RELEASE or lobby.VERSION,
-        lobby.role() or "menu", lobby.hostMode or "-", peerConnected() and "connected" or "not connected")
-    net.send("report", "send", id, which, clean(lobby.playerName) .. "," .. clean(lobby.peerName), header, clean(text))
-    state, detail, sentAt = "sending", "", os.time()
+-- The own name and everyone's in the session, for coopnet to clean out of the logs.
+local function sessionNames()
+    local names = { clean(lobby.playerName) }
+    for id = 1, 8 do
+        local p = id ~= net.me and lobby.players[id]
+        if p and p.name and p.name ~= "" then names[#names + 1] = clean(p.name) end
+    end
+    return table.concat(names, ",")
+end
+
+-- quiet: asked for by another player. Nothing the menu shows changes then.
+local function sendAs(id, which, text, quiet)
+    if disabled then
+        if not quiet then state = "disabled" end
+        return
+    end
+    local others = othersConnected()
+    -- The role token names the upload (report-<id>-<role>.zip): with the slot,
+    -- several guests' uploads of one report can be told apart.
+    local role = lobby.role() or "menu"
+    if role == "guest" and net.me then role = role .. net.me end
+    local header = string.format("version=%s role=%s link=%s peer=%s players=%d/%d slot=%s", okRelease and RELEASE or lobby.VERSION,
+        role, lobby.hostMode or "-", others > 0 and "connected" or "not connected",
+        lobby.role() and others + 1 or 0, net.max or lobby.MAX_PLAYERS, tostring(net.me or "-"))
+    net.send("report", "send", id, which, sessionNames(), header, clean(text))
+    if not quiet then
+        ownId = id
+        state, detail, sentAt = "sending", "", os.time()
+    end
     log("felrapport %s (%s) begärd", id, which)
 end
 
@@ -42,7 +87,16 @@ function M.which() return M.inWorld and "now" or "last" end
 function M.send(which, text)
     local id = os.date("%Y%m%d-%H%M%S") .. string.format("-%04x", math.random(0, 0xffff))
     sendAs(id, which, text)
-    if which == "now" and peerConnected() and not disabled then net.send("bugreport", id, clean(text)) end
+    if which == "now" and othersConnected() > 0 and not disabled then
+        -- A guest asks the host only: the host's logs hold the session, and
+        -- seven games uploading for every report is too much. The host asks
+        -- all its guests.
+        if lobby.role() == "guest" then
+            net.sendHost("bugreport", id, clean(text))
+        else
+            net.send("bugreport", id, clean(text))
+        end
+    end
 end
 
 function M.dismiss()
@@ -50,34 +104,83 @@ function M.dismiss()
     M.pendingCrash, M.pendingLast = false, false
 end
 
--- Where hello, welcome and pname carry the other player's name. coopnet keeps
--- every name of the session to clean a "last" report sent after they left.
+-- Where hello, welcome and pname carry a player's name; the host's roster
+-- carries everyone's (a guest never sees another guest's hello). coopnet keeps
+-- every name of the session to clean a "last" report sent after they left, so
+-- each name is told once.
 local NAME_FIELD = { hello = 5, welcome = 5, pname = 3 }
-local namesSent
+local namesSeen, namesCount, namesOwn = {}, 0, nil
+local NAMES_MAX = 64     -- a player sending ever new names does not fill coopnet's list
+
+local function noteName(name)
+    name = clean(name)
+    local own = clean(lobby.playerName)
+    if own ~= namesOwn then namesOwn, namesSeen, namesCount = own, {}, 0 end
+    if name == "" or namesSeen[name] or namesCount >= NAMES_MAX then return end
+    namesSeen[name], namesCount = true, namesCount + 1
+    net.send("report", "names", own .. "," .. name)
+end
 
 function M.handle(msg)
-    local f = NAME_FIELD[msg[1]]
+    local kind = msg[1]
+    local f = NAME_FIELD[kind]
     if f and (msg[f] or "") ~= "" then
-        local names = clean(lobby.playerName) .. "," .. clean(msg[f])
-        if names ~= namesSent then
-            namesSent = names
-            net.send("report", "names", names)
+        noteName(msg[f])
+        return false
+    end
+    if kind == "roster" then
+        -- msg[3..]: slot, epoch, name for everyone (lobby.lua); only looked at here.
+        if msg.from == net.HOST then
+            for i = 3, #msg - 2, 3 do
+                local name = msg[i + 2]
+                if tonumber(msg[i]) ~= net.me and name ~= "-" then noteName(name) end
+            end
         end
         return false
     end
-    if msg[1] == "bugreport" then
-        sendAs(msg[3], "peer", "(from the other player) " .. (msg[4] or ""))
+    if kind == "steam" and msg[3] == "me" and not msg.from then
+        -- coopnet has started over and knows no names: they are told again
+        -- as they come by (pname, roster).
+        namesSeen, namesCount = {}, 0
+        return false
+    end
+    if kind == "bugreport" then
+        -- Since guests' lines are passed on, "it arrived" no longer says who
+        -- asked: a guest answers the host only, the host anyone in its session.
+        local from = msg.from
+        local role = lobby.role()
+        if not from or not role or (msg[3] or "") == "" then return true end
+        if role == "guest" and from ~= net.HOST then return true end
+        if role == "host" and not lobby.players[from] then return true end
+        local now = os.time()
+        -- The last two are kept: a report whose own upload failed is filed
+        -- again at once under a new id, and that retry must get our logs
+        -- too. Only a third within the gap is turned away.
+        local at = askedAt[from]
+        if at and at[1] and now - at[1] < PEER_GAP then
+            log("felrapport %s från spelare %d nekad: för tätt", tostring(msg[3]), from)
+            return true
+        end
+        askedAt[from] = { at and at[2], now }
+        local who = string.format("(from %s, player %d) ", clean(lobby.nameOf(from) or "?"), from)
+        sendAs(msg[3], "peer", who .. (msg[4] or ""), true)
         return true
     end
-    if msg[1] ~= "report" then return false end
-    if msg[2] ~= "0" then return true end
+    if kind ~= "report" then return false end
+    -- Only the own coopnet says these (net.lua drops them from other players).
+    if msg.from then return true end
     local what = msg[3]
+    -- sent and failed name their report (msg[4]); one sent for another player
+    -- changes neither the menu's state nor the waiting last-run report.
+    local mine = (msg[4] or "") == "" or msg[4] == ownId
     if what == "sent" then
-        state = "sent"
-        M.pendingCrash, M.pendingLast = false, false
+        if mine then
+            state = "sent"
+            M.pendingCrash, M.pendingLast = false, false
+        end
     elseif what == "failed" then
-        state, detail = "failed", msg[5] or ""
-        log("felrapport misslyckades: %s", detail)
+        if mine then state, detail = "failed", msg[5] or "" end
+        log("felrapport misslyckades: %s", msg[5] or "")
     elseif what == "disabled" then
         disabled = true
     elseif what == "pending" then

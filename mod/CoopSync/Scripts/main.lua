@@ -63,6 +63,7 @@ local mapicons = require("mapicons")
 local terminals = require("terminals")
 local peerinv = require("peerinv")
 local peerpower = require("peerpower")
+local peers = require("peers")
 local text = require("text")
 local bugreport = require("bugreport")
 -- Local additions on the developer's machine (not released): lokal\ next to Scripts.
@@ -87,7 +88,7 @@ local slot = arg(cmdline, "coopSlot")
 local join = arg(cmdline, "coopJoin")
 -- World names may contain spaces, so this one can be quoted.
 local hostWorld = cmdline:match('"%-coopHost=([^"]+)"') or cmdline:match('%-coopHost="([^"]+)"') or arg(cmdline, "coopHost")
-local ioName = cmdRole or arg(cmdline, "coopIo") or "main"
+local ioName = arg(cmdline, "coopIo") or cmdRole or "main"
 local role
 
 local logPath = "ue4ss/Mods/CoopSync/coopsync_" .. ioName .. ".log"
@@ -165,425 +166,13 @@ local function console(cmd)
     UEHelpers.GetKismetSystemLibrary():ExecuteConsoleCommand(localPC(), cmd, nil)
 end
 
--- The other player is shown as a puppet: the player character mesh on a
--- SkeletalMeshActor placed at the positions they send. It has no controller,
--- so no game systems react to it.
-local puppet, puppetPending, target, summonAt = nil, false, nil, 0
-local PUPPET_MESH = "/Game/Characters/Mechanical_Light_01_A/SKM_PlayerCharacter.SKM_PlayerCharacter"
--- The pawn location is the capsule centre and the mesh faces +Y.
-local PUPPET_Z_OFFSET, PUPPET_YAW_OFFSET = -102, -90
-local PUPPET_FILE = "ue4ss/Mods/CoopSync/io/" .. ioName .. "/puppet.txt"
-
--- Locomotion: the game's own sequences for the player skeleton (SK_Mannequin),
--- picked by how fast the other player moves. Speeds in cm/s.
-local ANIMS = {
-    idle = "/Game/Characters/Mannequins/Animations/Manny/MM_Idle.MM_Idle",
-    walk = "/Game/Animations/UTA/AnimSeq_Traversal_Movement_Walk_Forward.AnimSeq_Traversal_Movement_Walk_Forward",
-    run = "/Game/Animations/UTA/AnimSeq_Traversal_Movement_Run_Forward1.AnimSeq_Traversal_Movement_Run_Forward1",
-    sprint = "/Game/Animations/UTA/AnimSeq_Traversal_Movement_Sprint.AnimSeq_Traversal_Movement_Sprint",
-}
-local ANIM_SPEED = { walk = 160, run = 380, sprint = 600 }
-local speed, lastTarget, lastTargetT, lastSpeedLog = 0, nil, nil, 0
-local animState
-
-local function animAsset(name)
-    local path = ANIMS[name]
-    local a = StaticFindObject(path)
-    if a and a:IsValid() then return a end
-    local ok, loaded = pcall(LoadAsset, path)
-    if ok and loaded and loaded:IsValid() then return loaded end
-end
-
-local function stateFor(v)
-    if v < 40 then return "idle" end
-    if v < 270 then return "walk" end
-    if v < 500 then return "run" end
-    return "sprint"
-end
-
-local function trackSpeed(t)
-    -- Switching between world and boat coordinates is not movement.
-    if lastTarget and lastTarget.boat ~= t.boat then lastTarget = nil end
-    if lastTarget and lastTargetT and t.st > lastTargetT then
-        local dx, dy = t.x - lastTarget.x, t.y - lastTarget.y
-        local v = math.sqrt(dx * dx + dy * dy) / (t.st - lastTargetT)
-        if v < 3000 then speed = speed * 0.85 + v * 0.15 end
-    end
-    lastTarget, lastTargetT = t, t.st
-end
-
--- Positions carry the sender's time and the puppet is placed every frame,
--- interpolated PUPPET_DELAY behind (like boat.lua and npc.lua). Placed per
--- tick, halfway toward the newest position, it jumped 15 times a second and
--- trailed behind.
+-- The other players (up to seven) are shown as puppets: see peers.lua, which
+-- keeps one per player slot with its own positions, clock and animation.
+-- Own positions go out POS_INTERVAL apart, from the frame hook.
 local POS_INTERVAL = 1 / 30
--- 0.12 ran out when a position arrived 0.10-0.13 s after the last one (seen
--- in the docka log line) and the guest's puppet stopped for a moment.
--- Over Steam between two homes the arrival times vary more than on one computer, and
--- players "teleported from place to place" (player report 2026-11-22): the delay grows
--- with the jitter seen in the last seconds (how much later than the quickest a position
--- arrived), from PUPPET_DELAY up to PUPPET_DELAY_MAX.
-local PUPPET_DELAY = 0.16
-local PUPPET_DELAY_MAX = 0.5
-local JITTER_DECAY = 0.98   -- per position (30 a second): the peak fades over a few seconds
-local jitterPeak = 0
-local MAX_EXTRAPOLATE = 0.2
-local posBuf, posOffset, lastPosSent, posReady = {}, nil, -100, false
-local posRelaxedAt
--- How far behind the receiver's clock the puppet is shown (offset + delay),
--- eased toward its target: set at once, a grown delay put the puppet back
--- in one jump. Up at most 10 % of real time (it slows down), down 5 %.
-local playLag, playLagAt
-local LAG_UP, LAG_DOWN = 0.10, 0.05
-local puppetDelay = PUPPET_DELAY
+local lastPosSent, posReady = -100, false
 
--- Gaps over 0.1 s, for the log: in the arrival times (transport) and in the
--- sender's stamps (the sender itself was late).
-local posGap = { at = 0, n = 0, recvMax = 0, sendMax = 0, lastRecv = nil, lastSt = nil }
-
-local function notePosGap(st)
-    local r = realTime()
-    local g = posGap
-    if g.lastRecv then
-        local dr, ds = r - g.lastRecv, st - g.lastSt
-        if dr > 0.1 or ds > 0.1 then g.n = g.n + 1 end
-        g.recvMax, g.sendMax = math.max(g.recvMax, dr), math.max(g.sendMax, ds)
-    end
-    g.lastRecv, g.lastSt = r, st
-    if r - g.at >= 5 then
-        if g.n > 0 then log("docka: %d luckor över 0,1 s, längsta ankomst %.0f ms, längsta avsändning %.0f ms, jitter %.0f ms", g.n, g.recvMax * 1000, g.sendMax * 1000, jitterPeak * 1000) end
-        g.at, g.n, g.recvMax, g.sendMax = r, 0, 0, 0
-    end
-end
-
-local function addPosSample(t)
-    -- The other game loaded a world and its clock started over.
-    if #posBuf > 0 and t.st < posBuf[#posBuf].st - 1 then posBuf, posOffset, jitterPeak, playLag = {}, nil, 0, nil posGap.lastRecv = nil end
-    notePosGap(t.st)
-    local off = realTime() - t.st
-    -- The smallest offset is the one with the least delay; a much larger one
-    -- means the other game restarted and its clock with it.
-    if not posOffset or off < posOffset or off - posOffset > 1 then posOffset = off end
-    t.off = off
-    jitterPeak = math.max(jitterPeak * JITTER_DECAY, off - posOffset)
-    -- Positions go unreliable: one arriving after a newer one is dropped. Appended in
-    -- arrival order, it put the puppet back and forth.
-    if #posBuf > 0 and t.st <= posBuf[#posBuf].st and posBuf[#posBuf].boat == t.boat then return end
-    if #posBuf > 0 and posBuf[#posBuf].boat ~= t.boat then posBuf = {} end
-    posBuf[#posBuf + 1] = t
-    if #posBuf > 30 then table.remove(posBuf, 1) end
-end
-
-local function wrapYaw(a) return (a + 180) % 360 - 180 end
-
-local function puppetSample()
-    local n = #posBuf
-    if n == 0 or not posOffset then return target end
-    local t = realTime()
-    posOffset = boat.relaxOffset(posOffset, posBuf, t - (posRelaxedAt or t))
-    posRelaxedAt = t
-    local delay = math.min(PUPPET_DELAY_MAX, math.max(PUPPET_DELAY, jitterPeak + 0.06))
-    local want = posOffset + delay
-    local dt = playLagAt and math.max(0, t - playLagAt) or 0
-    playLagAt = t
-    if not playLag or math.abs(want - playLag) > 1 then
-        playLag = want
-    elseif want > playLag then
-        playLag = playLag + math.min(want - playLag, LAG_UP * dt)
-    else
-        playLag = playLag - math.min(playLag - want, LAG_DOWN * dt)
-    end
-    puppetDelay = playLag - posOffset
-    local renderT = t - playLag
-    for i = n - 1, 1, -1 do
-        local a, b = posBuf[i], posBuf[i + 1]
-        if a.st <= renderT and renderT <= b.st then
-            local k = (renderT - a.st) / math.max(b.st - a.st, 0.001)
-            return { x = a.x + (b.x - a.x) * k, y = a.y + (b.y - a.y) * k, z = a.z + (b.z - a.z) * k,
-                yaw = a.yaw + wrapYaw(b.yaw - a.yaw) * k, boat = b.boat, a = a.a }
-        end
-    end
-    local last = posBuf[n]
-    if n >= 2 and renderT > last.st then
-        local prev = posBuf[n - 1]
-        local k = math.min(renderT - last.st, MAX_EXTRAPOLATE) / math.max(last.st - prev.st, 0.001)
-        return { x = last.x + (last.x - prev.x) * k, y = last.y + (last.y - prev.y) * k, z = last.z + (last.z - prev.z) * k,
-            yaw = last.yaw, boat = last.boat, a = last.a }
-    end
-    return renderT < posBuf[1].st and posBuf[1] or last
-end
-
-local puppetVel                 -- the puppet's own movement, in its own frame (cm/s)
-local function animatePuppet(dt)
-    if anim.apply(puppet.SkeletalMeshComponent, puppetVel, puppetDelay, dt) then return end
-    local want = stateFor(speed)
-    local skc = puppet.SkeletalMeshComponent
-    if want ~= animState then
-        local a = animAsset(want)
-        if a then
-            skc:PlayAnimation(a, true)
-            animState = want
-        end
-    end
-    local ref = ANIM_SPEED[animState]
-    if ref then pcall(function() skc:SetPlayRate(math.max(0.6, math.min(1.6, speed / ref))) end) end
-    if os.time() - lastSpeedLog >= 5 and speed > 40 then
-        lastSpeedLog = os.time()
-        log("docka: fart %.0f cm/s, %s", speed, tostring(animState))
-    end
-end
-
--- A copy of the boat's map/HUD marker on the puppet, so the other player can
--- be found through walls.
-local LOCATOR_CLASS = "/Script/Voyage.VoyageLocatorComponent"
-local MARKER_INDICATOR = "/Game/Data/Indicator/DA_Indicator_Basic.DA_Indicator_Basic"
-local MARKER_RANGE = 30000
-local function addMarker(actor)
-    local ok, locs = pcall(FindObjects, 0, "VoyageLocatorComponent", "", 0, 0x10, false)
-    local src
-    for _, l in ipairs((ok and locs) or {}) do
-        local okN, name = pcall(function() return l.properties.Name:ToString() end)
-        if okN and name == "Mainboat" then
-            local owner = l:GetOwner()
-            if owner and owner:IsValid() then src = l break end
-        end
-    end
-    if not src then log("markör: hittar ingen förlaga") return end
-    local comp = actor:AddComponentByClass(StaticFindObject(LOCATOR_CLASS), false,
-        { Translation = { X = 0, Y = 0, Z = 190 }, Rotation = { X = 0, Y = 0, Z = 0, W = 1 }, Scale3D = { X = 1, Y = 1, Z = 1 } }, false)
-    comp.properties = src.properties
-    local name = lobby.peerName or "Kompis"
-    comp.properties.Name = "Kompis"
-    comp.properties.Group = "Kompis"
-    comp.properties.DisplayName = FText(name)
-    comp.LocationAsset = src.LocationAsset
-    -- The game's plain dot with the friend's name, shown through walls up to
-    -- 300 m, instead of the boat's own icon (user's choice 2026-11-18).
-    local okI, errI = pcall(function()
-        local ind = StaticFindObject(MARKER_INDICATOR)
-        if not (ind and ind:IsValid()) then ind = LoadAsset(MARKER_INDICATOR) end
-        if ind and ind:IsValid() then comp.OverrideIndicator = ind end
-        local p = comp.properties
-        p.bUseConfigAsset = false
-        local c = p.Config
-        c.VisibilityRange = { X = 0, Y = MARKER_RANGE }
-        -- EVoyageLocatorStateFlag: 0 always, 1 never (1 hid the dot at first).
-        c.Type = 1   -- EVoyageLocatorType::Player
-        c.ShowInHud, c.ShowIconInHud, c.ShowNameInHud, c.ShowDistanceInHud = 0, 0, 0, 0
-        c.ShowInMap, c.ShowIconInMap, c.ShowNameInMap = 0, 0, 0
-        c.ShowGroupInHud, c.ShowGroupInMap = 1, 1
-    end)
-    if not okI then log("markör: pricken gick inte att sätta: %s", tostring(errI)) end
-    comp:SetHashKey("CoopKompis")
-    comp:BPRegisterLocator()
-    log("markör på dockan")
-end
-
--- Players must not walk or spawn into each other (tested 2026-11-17): a
--- player-sized capsule on the puppet, query only and answering nothing but
--- Pawn, so the local player's movement is blocked and pushed out while the
--- boat, crates and the E trace pass through it. The actor stands at its feet.
-local function addBlocker(actor)
-    local cap = actor:AddComponentByClass(StaticFindObject("/Script/Engine.CapsuleComponent"), false,
-        { Translation = { X = 0, Y = 0, Z = 90 }, Rotation = { X = 0, Y = 0, Z = 0, W = 1 }, Scale3D = { X = 1, Y = 1, Z = 1 } }, false)
-    cap:SetCapsuleSize(34, 90, true)
-    cap:SetCollisionObjectType(2)
-    cap:SetCollisionResponseToAllChannels(0)
-    cap:SetCollisionResponseToChannel(2, 2)
-    cap:SetGenerateOverlapEvents(false)
-    cap:SetCollisionEnabled(1)
-    log("dockans kapsel: blockerar gubbar")
-end
-
--- Swarm creatures go for the nearest player (tested 2026-11-17): the puppet
--- gets a swarm attractor like the player's, so in each game the creatures are
--- drawn to whichever is nearer. Damage only lands in a player's own game.
-local function addSwarmAttractor(actor)
-    local cls = StaticFindObject("/Script/Voyage.VoyageSwarmAttractorComponent")
-    local src = localPC().Pawn:GetComponentByClass(cls)
-    if not (src and src:IsValid()) then return end
-    local dst = actor:AddComponentByClass(cls, false,
-        { Translation = { X = 0, Y = 0, Z = 90 }, Rotation = { X = 0, Y = 0, Z = 0, W = 1 }, Scale3D = { X = 1, Y = 1, Z = 1 } }, false)
-    for _, f in ipairs({ "Enabled", "Multiplier", "UseWeaponAbilityAgainst", "AttractorTypes", "AttractorTypeOverrides" }) do
-        pcall(function() dst[f] = src[f] end)
-    end
-    -- The attractor alone is never a target: the particles pick a spawner
-    -- volume, and the handler makes a target dummy only for an actor that has
-    -- one (the player, batteries; bench 2026-11-17).
-    local volCls = StaticFindObject("/Script/Voyage.VoyageSpawnerVolume")
-    local srcVol = localPC().Pawn:GetComponentByClass(volCls)
-    local vol = actor:AddComponentByClass(volCls, false,
-        { Translation = { X = 0, Y = 0, Z = 90 }, Rotation = { X = 0, Y = 0, Z = 0, W = 1 }, Scale3D = { X = 1, Y = 1, Z = 1 } }, false)
-    if srcVol and srcVol:IsValid() then
-        pcall(function() vol.Radius = srcVol.Radius vol.bEnabled = srcVol.bEnabled end)
-    end
-    log("dockan lockar svärmdjur")
-end
-
--- The summoned puppet is the SkeletalMeshActor without a mesh. It is found by
--- searching after the summon; a NotifyOnNewObject callback would enter Lua for
--- every such actor streamed in during loading, which has crashed UE4SS.
-local candidates = {}
-local function collectCandidates()
-    local ok, found = pcall(FindObjects, 0, "SkeletalMeshActor", "", 0, 0, true)
-    candidates = (ok and found) or {}
-end
-
-local function adoptPuppet()
-    for i = #candidates, 1, -1 do
-        local actor = candidates[i]
-        local ok, meshless = pcall(function()
-            if not actor:IsValid() then return false end
-            local m = actor.SkeletalMeshComponent:GetSkinnedAsset()
-            return not (m and m:IsValid())
-        end)
-        if ok and meshless then
-            local skc = actor.SkeletalMeshComponent
-            skc:SetSkeletalMeshAsset(StaticFindObject(PUPPET_MESH))
-            pcall(function() skc:SetCollisionEnabled(0) end)
-            local okS, errS = pcall(addSwarmAttractor, actor)
-            if not okS then log("dockans svärmlockare: %s", tostring(errS)) end
-            local okC, errC = pcall(addBlocker, actor)
-            if not okC then
-                log("dockans kapsel: %s", tostring(errC))
-                actor:SetActorEnableCollision(false)
-            end
-            puppet, puppetPending, candidates = actor, false, {}
-            animState = nil
-            anim.reset()
-            local okM, errM = pcall(addMarker, actor)
-            if not okM then log("markör-fel: %s", tostring(errM)) end
-            log("docka skapad: %s", actor:GetFullName())
-            local f = io.open(PUPPET_FILE, "w")
-            if f then
-                f:write(actor:GetFullName():match("%S+%s+(%S+)") or "")
-                f:close()
-            end
-            return
-        end
-    end
-end
-
--- A hot reload starts a fresh Lua state, so the previous puppet is found by
--- the name saved when it was adopted and removed.
-local function removeOldPuppet()
-    local f = io.open(PUPPET_FILE, "r")
-    if not f then return end
-    local path = f:read("*l")
-    f:close()
-    os.remove(PUPPET_FILE)
-    if not path or path == "" then return end
-    local old = StaticFindObject(path)
-    if old and old:IsValid() then
-        old:K2_DestroyActor()
-        log("gammal docka borttagen: %s", path)
-    end
-end
-
--- Every frame (boat.lua's frame hook) and every tick: the puppet where the
--- interpolated sample says, in the boat's frame when it is attached to one.
--- What it is attached to is decided in the tick (puppetOn: boat key or
--- false); a pose equal to the last one placed is not placed again.
-local puppetOn, puppetPlaced = false, nil
-
--- The legs follow the puppet's shown movement (sample to sample, in the frame
--- it is placed in), smoothed over VEL_TAU; a jump (respawn, new world) is not
--- movement.
-local VEL_TAU, VEL_MAX = 0.08, 3000
-local velPrev, velWorld = nil, { x = 0, y = 0, z = 0 }
-
-local function trackPuppetVel(s)
-    local t = realTime()
-    local p = velPrev
-    if p and p.boat == (s.boat or false) then
-        local dt = t - p.t
-        if dt < 0.002 then return end
-        local vx, vy, vz = (s.x - p.x) / dt, (s.y - p.y) / dt, (s.z - p.z) / dt
-        if vx * vx + vy * vy > VEL_MAX * VEL_MAX then
-            velWorld = { x = 0, y = 0, z = 0 }
-        else
-            local k = 1 - math.exp(-dt / VEL_TAU)
-            velWorld = { x = velWorld.x + (vx - velWorld.x) * k, y = velWorld.y + (vy - velWorld.y) * k, z = velWorld.z + (vz - velWorld.z) * k }
-        end
-    else
-        velWorld = { x = 0, y = 0, z = 0 }
-    end
-    velPrev = { x = s.x, y = s.y, z = s.z, t = t, boat = s.boat or false }
-    local r = math.rad(s.yaw)
-    local c, sn = math.cos(r), math.sin(r)
-    puppetVel = { fwd = velWorld.x * c + velWorld.y * sn, right = -velWorld.x * sn + velWorld.y * c, up = velWorld.z }
-end
-
-local function placePuppet()
-    if not (puppet and puppet:IsValid()) or (Coop and Coop.freezePuppet) then return end
-    local s = puppetSample()
-    if not s or (s.boat or false) ~= puppetOn then return end
-    trackPuppetVel(s)
-    if s.a then anim.stamped(s.a) end
-    -- A player standing on a bobbing boat sends positions that wobble by
-    -- hundredths of a centimetre; placing (about 85 µs) is skipped for those.
-    local q = puppetPlaced
-    if q and math.abs(q.x - s.x) < 0.3 and math.abs(q.y - s.y) < 0.3 and math.abs(q.z - s.z) < 0.3
-        and math.abs(wrapYaw(q.yaw - s.yaw)) < 0.3 then return end
-    puppetPlaced = s
-    local rot = Rot(0, s.yaw + PUPPET_YAW_OFFSET, 0)
-    local loc = { X = s.x, Y = s.y, Z = s.z + PUPPET_Z_OFFSET }
-    if s.boat then
-        -- Placed in the world from the boat's pose (the attachment stays): the
-        -- relative setter has a hit result out parameter that leaks in UE4SS.
-        local b = boat.find(s.boat)
-        if not b then return end
-        local kml = UEHelpers.GetKismetMathLibrary()
-        loc = kml:TransformLocation(b:GetTransform(), loc)
-        rot = kml:ComposeRotators(rot, b:K2_GetActorRotation())
-    end
-    boat.moveActor(puppet, loc, rot)
-end
-
-local lastAnimAt = -100
-local function animateFrame()
-    if not (puppet and puppet:IsValid()) or (Coop and Coop.freezePuppet) then return end
-    local t = realTime()
-    local dt = math.min(0.25, t - lastAnimAt)
-    lastAnimAt = t
-    local okA, errA = pcall(animatePuppet, dt)
-    if not okA then log("anim-fel: %s", tostring(errA)) end
-end
-
-local function updatePuppet()
-    if not target or (Coop and Coop.freezePuppet) then return end
-    if not (puppet and puppet:IsValid()) then
-        puppet = nil
-        if puppetPending then collectCandidates() adoptPuppet() end
-        -- A summon sent while the world is still loading is lost, so retry.
-        if not puppet and (not puppetPending or os.time() - summonAt >= 5) then
-            puppetPending, candidates, summonAt = true, {}, os.time()
-            console("summon SkeletalMeshActor")
-        end
-        return
-    end
-    -- On a boat the puppet is attached to it and placed in the boat's frame,
-    -- so it moves with the boat every frame and only deck movement animates.
-    local deck = target.boat and boat.find(target.boat)
-    local root = puppet.RootComponent
-    local parent = root:GetAttachParent()
-    local attachedTo = parent and parent:IsValid() and parent:GetOwner()
-    if deck then
-        if not (attachedTo and attachedTo:IsValid() and attachedTo:GetAddress() == deck:GetAddress()) then
-            puppet:K2_AttachToActor(deck, FName("None"), 1, 1, 1, false)
-            log("docka fäst på båten %s", target.boat)
-        end
-    elseif attachedTo and attachedTo:IsValid() then
-        puppet:K2_DetachFromActor(1, 1, 1)
-        log("docka lossad från båten")
-    end
-    local on = deck and target.boat or false
-    if on ~= puppetOn then puppetOn, puppetPlaced = on, nil end
-    placePuppet()
-    if realTime() - lastAnimAt > 0.2 then animateFrame() end
-end
-
-local lastPosSeq, lastPosLog = 0, 0
+local lastPosLog = 0
 local lastBaseName, lastStanding
 local BOAT_HALF = { X = 2500, Y = 1200 }   -- measured on first use from the boat's bounds
 local boatHalfMeasured = false
@@ -806,13 +395,15 @@ local function sendOwnPosition()
         if not okN then log("anim-sändfel: %s", tostring(errN)) end
     end
     zap.frame()
-    local okDf, errDf = pcall(drone.frame, puppet)
-    if not okDf then log("drönare-fel: %s", tostring(errDf)) end
     local now = os.time()
     if now - lastPosLog >= 5 then
         lastPosLog = now
-        local p = puppet and puppet:IsValid() and puppet:K2_GetActorLocation()
-        log("jag %.0f %.0f %.0f | docka %s", l.X, l.Y, l.Z, p and string.format("%.0f %.0f %.0f", p.X, p.Y, p.Z) or "-")
+        local parts = {}
+        peers.each(function(id, actor)
+            local q = actor:K2_GetActorLocation()
+            parts[#parts + 1] = string.format("%d: %.0f %.0f %.0f", id, q.X, q.Y, q.Z)
+        end)
+        log("jag %.0f %.0f %.0f | dockor %s", l.X, l.Y, l.Z, #parts > 0 and table.concat(parts, ", ") or "-")
     end
 end
 
@@ -827,6 +418,44 @@ local worldSince
 -- just made (LAN, 2026-11-17). Positions are dropped, the rest is replayed.
 local early = {}
 local EARLY_MAX = 20000
+-- Only what is always sent again is not kept: with seven other players the
+-- streams filled EARLY_MAX and pushed out the one-off events.
+local EARLY_SKIP = {
+    pos = true, boat = true, bctl = true, npc = true, npcs = true, dron = true,
+    anim = true, amon = true, swp = true, wvol = true, wvols = true, wtime = true, zap = true, fx = true, wfx = true,
+    ping = true, pong = true,
+}
+-- A crate's, vehicle's or door's last pose goes out once, at the end of the
+-- movement: these are kept, but only the newest per sender and object. The
+-- older line is blanked (false) and the new one goes to the end, so it stays
+-- behind any letgo/rest/weld that came between the two.
+local EARLY_LATEST = { prop = true, veh = true, doorpos = true }
+-- A crate's movement is over with these: a later carry must not take away
+-- the pose its rest stands on.
+local EARLY_ENDS = { rest = true, letgo = true, weld = true }
+local earlyLast = {}
+local earlyFullLogged = false
+
+local function keepEarly(msg)
+    local kind = msg[1]
+    if EARLY_SKIP[kind] then return end
+    if #early >= EARLY_MAX then
+        if not earlyFullLogged then
+            earlyFullLogged = true
+            log("gäst: bufferten under laddningen är full (%d), senare meddelanden tappas", EARLY_MAX)
+        end
+        return
+    end
+    local key = msg[3] and (tostring(msg.from) .. "|" .. kind .. "|" .. msg[3])
+    if key and EARLY_LATEST[kind] then
+        local old = earlyLast[key]
+        if old then early[old] = false end
+        earlyLast[key] = #early + 1
+    elseif EARLY_ENDS[kind] and msg[3] then
+        earlyLast[tostring(msg.from) .. "|prop|" .. msg[3]] = nil
+    end
+    early[#early + 1] = msg
+end
 -- The world counts as settled once it has run calmly: at least SETTLE_MIN s in,
 -- the own pawn there, and no tick later than HITCH for CALM_SECONDS (a world
 -- still streaming in stalls the game). Never later than SETTLE_MAX, the fixed
@@ -855,41 +484,30 @@ end
 
 local function handle(msg)
     if msg[1] == "mouse" then pcall(death.mouse, msg) pcall(pausemenu.mouse, msg) end
-    -- coopnet's own lines carry sequence 0; anything else came from the other game.
-    if msg[2] ~= "0" then hostlost.heard() end
-    if msg[1] == "hostbye" then hostlost.hostBye() return end
+    -- coopnet's own lines have no sender. Only the host's own lines show that
+    -- the host is alive: its coopnet goes on passing the other guests' lines
+    -- while its game hangs.
+    if msg.from == net.HOST then hostlost.heard() end
+    if msg[1] == "hostbye" then
+        if msg.from == net.HOST and role == "guest" then hostlost.hostBye() end
+        pcall(lobby.handle, msg)
+        return
+    end
+    -- coopnet never hands a game its own lines; one that claims to be from
+    -- this game's slot is dropped before any module sees it.
+    if msg.from and msg.from == net.me then return end
     if bugreport.handle(msg) or menu.handle(msg) or friends.handle(msg) or lobby.handle(msg) then return end
     if not role then return end
     if role == "guest" and not guestSettled() then
-        if msg[1] ~= "pos" and #early < EARLY_MAX then early[#early + 1] = msg end
+        keepEarly(msg)
         return
     end
-    if doors.handle(msg) or ladders.handle(msg) or swarms.handle(msg) or props.handle(msg) or drops.handle(msg) or paint.handle(msg) or gear.handle(msg) or zap.handle(msg, puppet) or drone.handle(msg) or power.handle(msg) or prog.handle(msg) or build.handle(msg) or boat.handle(msg) or weather.handle(msg) or npc.handle(msg) or boxes.handle(msg) or machines.handle(msg) or repair.handle(msg) or vehicles.handle(msg) or lamp.handle(msg) or phone.handle(msg) or mapicons.handle(msg) or terminals.handle(msg) or peerinv.handle(msg) or peerpower.handle(msg) or anim.handle(msg) or ocean.handle(msg) then return end
+    if doors.handle(msg) or ladders.handle(msg) or swarms.handle(msg) or props.handle(msg) or drops.handle(msg) or paint.handle(msg) or gear.handle(msg) or zap.handle(msg) or drone.handle(msg) or power.handle(msg) or prog.handle(msg) or build.handle(msg) or boat.handle(msg) or weather.handle(msg) or npc.handle(msg) or boxes.handle(msg) or machines.handle(msg) or repair.handle(msg) or vehicles.handle(msg) or lamp.handle(msg) or phone.handle(msg) or mapicons.handle(msg) or terminals.handle(msg) or peerinv.handle(msg) or peerpower.handle(msg) or anim.handle(msg) or ocean.handle(msg) then return end
     local kind = msg[1]
     if kind == "pos" then
-        local s = tonumber(msg[2])
-        if s and s > lastPosSeq or (s and s < lastPosSeq - 50) then
-            lastPosSeq = s
-            local st = tonumber(msg[3])
-            local t = { x = tonumber(msg[4]), y = tonumber(msg[5]), z = tonumber(msg[6]), yaw = tonumber(msg[7]) }
-            local rel = { x = tonumber(msg[9]), y = tonumber(msg[10]), z = tonumber(msg[11]), yaw = tonumber(msg[12]) }
-            if msg[8] and msg[8] ~= "" and rel.x and rel.y and rel.z and rel.yaw and boat.find(msg[8]) then
-                rel.boat = msg[8]
-                t = rel
-            end
-            if st and t.x and t.y and t.z and t.yaw then
-                t.st = st
-                if msg[16] and msg[16] ~= "" then
-                    t.a = { fwd = tonumber(msg[13]) or 0, right = tonumber(msg[14]) or 0, up = tonumber(msg[15]) or 0,
-                        flags = msg[16], ladder = tonumber(msg[17]) or 0 }
-                end
-                target = t
-                addPosSample(t)
-                trackSpeed(target)
-            end
-        end
-    elseif kind == "ping" and role == "guest" then
-        net.send("pong", msg[3], msg[4])
+        peers.onPos(msg)
+    elseif kind == "ping" and role == "guest" and msg.from == net.HOST then
+        net.sendHost("pong", msg[3], msg[4])
     elseif kind == "pong" and role == "host" then
         local rtt = (realTime() - tonumber(msg[4])) * 1000
         pongs = pongs + 1
@@ -920,7 +538,9 @@ end
 -- is stuck, flush will never finish" (a drop of unloaded loot). There only
 -- the timing-critical kinds are handled; the rest wait for the tick, which
 -- UE4SS runs at the top of the engine tick.
-local FRAME_KINDS = { pos = true, prop = true, boat = true, bctl = true, npc = true, doorpos = true, veh = true, ping = true, pong = true }
+-- doorstate goes with doorpos (in wire order); dron only stores numbers. Not
+-- dronm: its handler loads assets.
+local FRAME_KINDS = { pos = true, prop = true, boat = true, bctl = true, npc = true, doorpos = true, doorstate = true, veh = true, dron = true, ping = true, pong = true }
 local backlog = {}
 local NET_BUDGET = 6
 
@@ -1032,21 +652,21 @@ local function tick()
     if levelName() == "Empty" and worldSince then
         -- Left a world (the guest follows the host to a reload or another world):
         -- nothing of the old world carries over into the next one.
-        early = {}
+        early, earlyLast, earlyFullLogged = {}, {}, false
         props.reset() power.reset() drops.reset() doors.reset() ladders.reset() prog.reset()
     end
     if levelName() == "Empty" then settledAt, calmSince, lastTickAt = nil, nil, nil end
     -- GetRealTimeSeconds starts over with each world: with the old stamps kept, no own
     -- position was sent and the other's new ones were dropped as older (user 2026-11-27).
-    if levelName() == "Empty" then lastPosSent, posOffset, jitterPeak, posRelaxedAt = -100, nil, 0, nil posGap.lastRecv, posGap.lastSt = nil, nil end
-    if levelName() == "Empty" then worldSince = nil posReady, posBuf = false, {} death.reset() inv.reset() build.reset() boat.reset() weather.reset() ocean.reset() swarms.reset() npc.reset() loading.reset() boxes.reset() machines.reset() repair.reset() vehicles.reset() lamp.reset() phone.reset() paint.reset() gear.reset() zap.reset() drone.reset() mapicons.reset() terminals.reset() peerinv.reset() peerpower.reset() hostlost.reset() return end
+    if levelName() == "Empty" then lastPosSent = -100 peers.worldLeft() end
+    if levelName() == "Empty" then worldSince = nil posReady = false death.reset() inv.reset() build.reset() boat.reset() weather.reset() ocean.reset() swarms.reset() npc.reset() loading.reset() boxes.reset() machines.reset() repair.reset() vehicles.reset() lamp.reset() phone.reset() paint.reset() gear.reset() zap.reset() drone.reset() mapicons.reset() terminals.reset() peerinv.reset() peerpower.reset() hostlost.reset() return end
     worldSince = worldSince or realTime()
     updateSettle()
     if role == "guest" and levelName() == "VoyageWorld2" then
         local since = realTime() - worldSince
         local p = localPC().Pawn
         -- Six seconds after settling (was a fixed 36 s), with the host's position in.
-        local ready = (settledAt ~= nil and realTime() - settledAt >= 6 and target ~= nil and p ~= nil and p:IsValid()) or since >= 120
+        local ready = (settledAt ~= nil and realTime() - settledAt >= 6 and peers.hostSeen() and p ~= nil and p:IsValid()) or since >= 120
         local okL, errL = timed("laddvy", loading.tick, realTime(), ready)
         if not okL then log("laddvy-fel: %s", tostring(errL)) end
     end
@@ -1054,8 +674,10 @@ local function tick()
     timed("värdkoll", hostlost.tick, true)
     if #early > 0 then
         log("gäst: %d meddelanden från laddningen hanteras nu", #early)
-        for _, msg in ipairs(early) do backlog[#backlog + 1] = msg end
-        early = {}
+        for _, msg in ipairs(early) do
+            if msg then backlog[#backlog + 1] = msg end
+        end
+        early, earlyLast = {}, {}
     end
     props.arm()
     boat.arm()
@@ -1075,7 +697,7 @@ local function tick()
     local okPower, errPower = true, nil
     if levelName() == "VoyageWorld2" then okPower, errPower = timed("power", power.tick) end
     if not okPower then log("power-fel: %s", tostring(errPower)) end
-    timed("docka", updatePuppet)
+    timed("docka", peers.tick)
     if levelName() == "VoyageWorld2" then
         -- The world modules run in turn, as many as fit in WORLD_BUDGET ms
         -- this tick, starting where the last tick stopped. All in one tick,
@@ -1106,6 +728,15 @@ local function tick()
 end
 
 net.init(ioName)
+peers.init(log, localPC, realTime, console, ioName)
+-- What "the other player's puppet" was while there was one: any one puppet
+-- (the lowest slot). Modules reach every player through their .peers field.
+local function anyPuppet() return (peers.any()) end
+for _, m in ipairs({ doors, ladders, props, drops, power, lobby, friends, hostlost, menu, death, pausemenu, prog, inv, build, boat,
+    weather, ocean, swarms, npc, loading, boxes, machines, repair, vehicles, lamp, phone, paint, gear, zap, drone, anim, mapicons,
+    terminals, peerinv, peerpower, bugreport }) do
+    m.peers = peers
+end
 log("laddad (%s), roll %s, sparplats %s, ansluter %s", ioName, tostring(cmdRole), tostring(slot), tostring(join))
 doors.init(net, log)
 ladders.init(net, log)
@@ -1117,17 +748,18 @@ local function setRole(r)
     grafik.enter()
     bugreport.inWorld = true
     props.isHost = r == "host"
-    power.init(net, log, localPC, realTime, props, console, r == "host", function() return puppet end)
+    power.init(net, log, localPC, realTime, props, console, r == "host", anyPuppet)
     boat.init(net, log, localPC, realTime, r == "host")
     vehicles.init(net, log, localPC, realTime, boat)
     if not npcFrameAdded then npcFrameAdded = true boat.addFrame(function() timed("nät", pumpNet, true) end) boat.addFrame(function()
         if posReady and realTime() - lastPosSent >= POS_INTERVAL then timed("pos", sendOwnPosition) end
-        placePuppet()
-        animateFrame()
+        peers.frame()
+        local okDf, errDf = pcall(drone.frame)
+        if not okDf then log("drönare-fel: %s", tostring(errDf)) end
     end) boat.addFrame(npc.frame) boat.addFrame(props.frame) boat.addFrame(vehicles.frame) end
     weather.init(net, log, localPC, realTime, props, console, r == "host")
     ocean.init(net, log, localPC, realTime, props, r == "host")
-    swarms.init(net, log, localPC, realTime, r == "host", function() return puppet end)
+    swarms.init(net, log, localPC, realTime, r == "host", anyPuppet)
     npc.init(net, log, localPC, realTime, console, r == "host")
     boxes.init(net, log, localPC, realTime, props, r == "host")
     machines.init(net, log, localPC, realTime, props, boxes, r == "host")
@@ -1141,29 +773,55 @@ grafik.init(log, cmdline)
 lobby.init(net, log, levelName, setRole, ioName)
 -- Back on the title screen after a session: the sync stops (a guest role left
 -- on would, among other things, stop the swarm spawners in a singleplayer world).
-lobby.onLeave = function() role = nil grafik.leave() end
+lobby.onLeave = function() role = nil peers.clear() grafik.leave() end
+-- The session's players as lobby learns of them (the host from coopnet, a
+-- guest from the host's roster).
+lobby.onPlayer = function(id, name) peers.ensure(id) peers.setName(id, name) end
+-- What a player who has gone still has waiting here (a guest loading the
+-- world, or the tick's backlog) is dropped before the modules forget it:
+-- replayed afterwards it built that player's state up again, for an empty
+-- slot or for the next one in it. The host's word that a crate is on that
+-- player's back goes too.
+local function fromLeaver(m, id)
+    return m and (m.from == id or (m[1] == "onback" and m.from == net.HOST and tonumber(m[4]) == id))
+end
+lobby.onPlayerLeft = function(id)
+    id = tonumber(id)
+    if id then
+        for i, m in ipairs(early) do
+            if fromLeaver(m, id) then early[i] = false end
+        end
+        local keep = {}
+        for _, m in ipairs(backlog) do
+            if not fromLeaver(m, id) then keep[#keep + 1] = m end
+        end
+        backlog = keep
+    end
+    peers.remove(id)
+end
+lobby.onDropped = function() hostlost.hostBye() end
 friends.init(net, log, lobby, ioName)
 hostlost.init(log, localPC, lobby)
 menu.init(lobby, log, localPC, friends)
-death.init(log, localPC, function() return puppet end)
+death.init(log, localPC, anyPuppet)
 pausemenu.init(log, localPC, lobby)
 bugreport.init(log)
 prog.init(net, log, localPC, realTime)
 inv.init(log, localPC, lobby, ioName, props)
 build.init(net, log, realTime, props, console, localPC)
-build.peerLocation = function() return puppet and puppet:IsValid() and puppet:K2_GetActorLocation() or nil end
-npc.peer = function() return puppet end
+npc.peer = anyPuppet
 loading.init(log, localPC, console)
 mapicons.init(net, log, realTime)
-peerinv.init(net, log, localPC, realTime, boxes, console, function() return puppet end)
+peerinv.init(net, log, localPC, realTime, boxes, console, anyPuppet)
 boxes.skip = peerinv.isPuppetBox
-peerpower.init(net, log, localPC, realTime, function() return puppet end, peerinv, text, console)
-lamp.init(net, log, localPC, realTime, console, function() return puppet end)
+peerpower.init(net, log, localPC, realTime, anyPuppet, peerinv, text, console)
+lamp.init(net, log, localPC, realTime, console, anyPuppet)
 phone.init(net, log, realTime, function() return role == "host" end)
 anim.init(net, log)
-anim.seated = function() return vehicles.peerSeated() end
+anim.stateOf = function(id) local q = peers.find(id) return q and q.anim end
+peers.seated = function(id) return vehicles.peerSeated(id) end
 paint.init(net, log, realTime, function() return role == "host" end)
-gear.init(net, log, localPC, realTime, function() return puppet end)
+gear.init(net, log, localPC, realTime, anyPuppet)
 -- The character even while driving: from the boat pawn the paint and gear came out
 -- empty and the list was sent anew at every turn at the helm (pcall log 2026-11-19).
 gear.body = function()
@@ -1176,15 +834,15 @@ end
 zap.init(net, log, localPC, realTime)
 drone.init(net, log, localPC, realTime)
 power.setPuppetSocket(peerpower.socketPath)
-ExecuteInGameThread(function() pcall(removeOldPuppet) end)
+ExecuteInGameThread(function() pcall(peers.removeOld) end)
 
 -- Test bench hook: Mods/CoopSync/test_<role>.lua runs once per (re)load on the
 -- game thread with access to the helpers below.
 Coop = {
     log = log, net = net, localPC = localPC, console = console,
-    puppet = function() return puppet end,
+    puppet = anyPuppet, peers = peers,
     -- For timing tests (testbank/motor/mikro.lua).
-    sendOwnPosition = sendOwnPosition, placePuppet = placePuppet, refreshDeck = refreshDeck,
+    sendOwnPosition = sendOwnPosition, placePuppet = peers.frame, refreshDeck = refreshDeck,
     spy = spy,
     props = props,
     drops = drops,

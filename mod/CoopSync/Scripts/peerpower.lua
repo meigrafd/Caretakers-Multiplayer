@@ -2,14 +2,37 @@
 -- giver takes the power out of its own battery and sends it (pwr); the
 -- receiver adds what fits and sends back what did not (pwrback). J/K at the
 -- puppet's head were removed (2026-11-24, not wanted).
+--
+-- Up to eight players: every other player's puppet has a chest socket of its
+-- own (bodies[slot]), and a cable joins exactly two players. pwr, pwrpull and
+-- pwrback go to the one partner (net.sendTo) and are answered to msg.from;
+-- sent to everybody, the same power would be added in every game. pwrlvl and
+-- pwrmode go to everyone: a level is kept per sender, and pwrmode names the
+-- partner so that a game watching two others can turn its copy of their cable.
 local M = {}
 
 local STEP = 0.5
 local RESERVE = 0.05        -- the giver keeps 5 % of its battery
 local ELECTRICITY = 0
+-- A level older than this is not balanced against (pwrlvl comes every 2 s): a
+-- partner that left, hangs or is loading takes nothing, and what was sent to
+-- it was lost while the giver went on down to its reserve.
+local LEVEL_FRESH = 6
+-- How long power sent to a player may still come back (pwrback).
+local GIVEN_SECONDS = 60
 
 local net, log, localPC, now, puppetFn, peerinv, T, console
-local peerLevel, peerMax = nil, nil
+-- slot -> { level, max, rate, at }: that player's own battery, as it last said.
+local levels = {}
+-- "from:to" -> { from, to, mode, till }: a mode two other players set on their
+-- cable before its copy was here. Kept apart from the bodies: a newcomer is
+-- told the modes when it settles, before it has made the two puppets, and its
+-- copy of the cable comes later still (the host's power snapshot).
+local spect = {}
+local SPECT_SECONDS = 60
+-- slot -> { sum, at }: power sent to that player lately; pwrback is taken from
+-- it and no further, so a pwrback this game never gave rise to adds nothing.
+local given = {}
 local lastLevel = -100
 
 local function battery()
@@ -40,16 +63,21 @@ local SOCKET_UP = 12           -- cm above PowerSocket
 local SOCKET_TILT = 15         -- degrees the socket's face is tilted down
 local CHEST_BONE = "PowerSocket"
 local function pathOf(a) return a:GetFullName():match("%S+%s+(%S+)") end
-local body = {}                -- batPath, puppetAddr
+-- slot -> that player's chest socket: batPath, puppetAddr, the cable between
+-- it and the local body (cablePath, bodyIsA, modeSeen) and the flow shown.
+local bodies = {}
 local flowLog = { sent = 0, got = 0, at = 0 }
 -- Power is decided in 0.5 s steps but moved a little every frame: added or
 -- taken 25 units at a time, the game's charge rate swung between -120 and
 -- -400 all the time (2026-11-24).
 local pending = { inn = 0, out = 0 }
 local lastFrame
-local lastBody = -100
+-- All bodies take their 0.5 s step in the same tick, so one look through the
+-- world's cables serves them all; a body that could not be made is tried
+-- again after 5 s (body.lastMake).
+local lastStep = -100
 
-local function socketOf(bat)
+local function socketOf(body, bat)
     local s = body.sockComp and StaticFindObject(body.sockComp)
     if s and s:IsValid() then return s end
     for _, c in ipairs(FindObjects(0, "ModuleSocketComponent", "", 0, 0, false) or {}) do
@@ -90,7 +118,7 @@ local function turnBody(bat, puppet)
     bat:K2_SetActorRotation(rot, true)
 end
 
-local function placeBody(bat, puppet)
+local function placeBody(body, bat, puppet)
     -- Placed from the actor, not the PowerSocket bone: the bone moves with
     -- the animation, and the socket jumped a few cm sideways when the idle
     -- pose set in after a second of standing still (2026-11-16).
@@ -99,7 +127,7 @@ local function placeBody(bat, puppet)
     local chest = { X = l.X + f.X * SOCKET_FORWARD + u.X * h, Y = l.Y + f.Y * SOCKET_FORWARD + u.Y * h, Z = l.Z + f.Z * SOCKET_FORWARD + u.Z * h }
     -- The socket is moved onto the chest, not the battery: the battery's own
     -- origin is not where its socket sits.
-    local sock = socketMesh(bat) or socketOf(bat)
+    local sock = socketMesh(bat) or socketOf(body, bat)
     local at = bat:K2_GetActorLocation()
     if sock then
         local s = sock:K2_GetComponentLocation()
@@ -110,7 +138,7 @@ local function placeBody(bat, puppet)
     bat:K2_SetActorLocation(at, false, {}, true)
 end
 
-local function makeBody(puppet)
+local function makeBody(id, body, puppet)
     local cls = StaticFindObject(BAT_CLASS)
     if not (cls and cls:IsValid()) then pcall(LoadAsset, (BAT_CLASS:gsub("_C$", ""))) cls = StaticFindObject(BAT_CLASS) end
     if not (cls and cls:IsValid()) then log("kroppsuttag: batteriklassen saknas") return end
@@ -151,7 +179,7 @@ local function makeBody(puppet)
     end
     local okT, errT = pcall(turnBody, bat, puppet)
     if not okT then log("kroppsuttag: vridning misslyckades: %s", tostring(errT)) end
-    placeBody(bat, puppet)
+    placeBody(body, bat, puppet)
     -- On the chest bone, so the socket moves with the body: on the actor it
     -- stayed put while the body leaned and swayed in the walk and run blend
     -- spaces, and seemed to trail behind (2026-11-18). Placed once, keeping
@@ -167,18 +195,23 @@ local function makeBody(puppet)
     pcall(function() parent = bat:GetAttachParentActor() end)
     body.attached = okA and parent and parent:IsValid() and parent:GetAddress() == puppet:GetAddress()
     body.batPath, body.puppetAddr, body.made = pathOf(bat), puppet:GetAddress(), now()
-    log("kroppsuttag: batteri %s vid dockans bröst, fäst %s", body.batPath, tostring(body.attached))
+    log("kroppsuttag: batteri %s vid bröstet på docka %d, fäst %s", body.batPath, id, tostring(body.attached))
 end
 
-local function removeBody()
+-- The battery is an actor of its own: it does not go with the puppet it is
+-- fastened to, so it is destroyed here (the puppet changed, or its player left).
+local function removeBody(id)
+    local body = bodies[id]
+    if not body then return end
     local a = body.batPath and StaticFindObject(body.batPath)
     if a and a:IsValid() then pcall(function() a:K2_DestroyActor() end) end
-    body = {}
+    bodies[id] = nil
 end
 
 -- Player to player cable. The hidden battery shows the LOCAL player's own
--- level, so the game sees equal levels at both ends and moves nothing; the
--- host then balances the two real batteries itself while the cable is in.
+-- level, so the game sees equal levels at both ends and moves nothing; one of
+-- the two players (the lower slot: the host when it is one of them) then
+-- balances the two real batteries itself while the cable is in.
 -- Letting the game's cable move power between a player and a battery that
 -- mirrored the other player made power appear, vanish and swing between plus
 -- and minus whatever was counted (2026-11-17, five attempts).
@@ -187,7 +220,7 @@ end
 -- Each player's own rate is learnt from their body socket whenever the game charges
 -- them, and the receiving player's rate is used.
 local DEFAULT_RATE = 70
-local ownRate, peerRate = DEFAULT_RATE, nil
+local ownRate = DEFAULT_RATE
 local bodySocketPath
 local function learnRate()
     local s = bodySocketPath and StaticFindObject(bodySocketPath)
@@ -214,33 +247,59 @@ local function ownLevel(cap)
     return math.max(0, math.min(cap, have / max * cap))
 end
 
--- The cable between the local body and the hidden battery, when that is the
--- battery's only cable: returns the cable and whether the body is its A end.
-local function myCable(bat)
-    local pawn = localPC().Pawn
-    local found, bodyIsA, other = nil, nil, false
+-- The world's cables with the address of the actor at each end. Looked up once
+-- for all bodies of a step (with seven puppets, a search per body and step was
+-- seven walks over every cable each half second) and never kept beyond the
+-- call that asked: whoever uses it clears `scan` before and after.
+local scan
+local function cables()
+    if scan then return scan end
+    scan = {}
     for _, c in ipairs(FindObjects(0, "ModulesConnectCable", "", 0, 0x10, false) or {}) do
         pcall(function()
             if not c:IsValid() then return end
             local a, b = c:GetSocket(c.ConnectorMeshA), c:GetSocket(c.ConnectorMeshB)
             local oa = a and a:IsValid() and a:GetOwner()
             local ob = b and b:IsValid() and b:GetOwner()
-            local function is(o, x) return o and o:IsValid() and x and o:GetAddress() == x:GetAddress() end
-            if is(oa, bat) and is(ob, pawn) then found, bodyIsA = c, false
-            elseif is(ob, bat) and is(oa, pawn) then found, bodyIsA = c, true
-            elseif is(oa, bat) or is(ob, bat) then other = true end
+            scan[#scan + 1] = { c = c, a = (oa and oa:IsValid()) and oa:GetAddress() or nil,
+                b = (ob and ob:IsValid()) and ob:GetAddress() or nil }
         end)
     end
+    return scan
+end
+
+-- The cable between the local body and the hidden battery, when that is the
+-- battery's only cable: returns the cable and whether the body is its A end.
+local function myCable(bat)
+    local pawn = localPC().Pawn
+    local pawnAddr = pawn and pawn:IsValid() and pawn:GetAddress() or nil
+    local batAddr = bat:GetAddress()
+    local found, bodyIsA, other = nil, nil, false
+    for _, e in ipairs(cables()) do
+        if e.a == batAddr and pawnAddr and e.b == pawnAddr then found, bodyIsA = e.c, false
+        elseif e.b == batAddr and pawnAddr and e.a == pawnAddr then found, bodyIsA = e.c, true
+        elseif e.a == batAddr or e.b == batAddr then other = true end
+    end
     if found and not other then return found, bodyIsA end
+end
+
+-- A game watching two others: the copy of their cable runs between their two
+-- hidden batteries. Returns it and whether the first battery is its A end.
+local function cableBetween(batA, batB)
+    local a, b = batA:GetAddress(), batB:GetAddress()
+    for _, e in ipairs(cables()) do
+        if e.a == a and e.b == b then return e.c, true end
+        if e.a == b and e.b == a then return e.c, false end
+    end
 end
 
 -- Cable mode is the cable's DirectionA/DirectionB (one per end: 0 balance,
 -- 1 in, 2 out; found by diffing a switch, 2026-11-17). It is read where it
 -- was set and sent as "give"/"take"/"balance" from the sender's side; the
 -- other side turns it round and sets its copy the same way.
+-- Kept per cable in body.modeSeen: my side's mode as last read, sent or
+-- applied. The player who balances the pair moves power by it (give: I give).
 local MODE_OF = { give = 1, take = -1, balance = 0 }
-local modeSeen = nil         -- my side's mode as last read, sent or applied
-local hostDir = 0            -- host: 1 host gives, -1 guest gives, 0 balance
 
 local function readMode(c, bodyIsA)
     local bodyDir = bodyIsA and c.DirectionA or c.DirectionB
@@ -263,37 +322,64 @@ local function writeMode(c, bodyIsA, mode)
     if c.DirectionA ~= da or c.DirectionB ~= db then c.DirectionA, c.DirectionB = da, db end
 end
 
-local function setHostDir(mode, fromHostSide)
-    local d = MODE_OF[mode] or 0
-    hostDir = fromHostSide and d or -d
-end
-
-local function syncMode(c, bodyIsA)
+-- To everyone, with the partner's slot: the partner turns the mode round for
+-- its end, any other game only turns its copy of the cable (no cdir goes out
+-- for a cable in a player, power.lua).
+local function syncMode(id, body, c, bodyIsA)
     local mode = readMode(c, bodyIsA)
-    if mode == modeSeen then return end
-    modeSeen = mode
-    net.send("pwrmode", mode)
-    setHostDir(mode, Coop.props.isHost)
-    log("kroppsuttag: kabelläge %s (ställt här)", mode)
+    if mode == body.modeSeen then return end
+    body.modeSeen = mode
+    net.send("pwrmode", mode, id)
+    log("kroppsuttag: kabelläge %s mot spelare %d (ställt här)", mode, id)
 end
 
-local function applyPeerMode(mode)
+-- The partner (slot id) set the cable between it and me.
+local function applyPeerMode(id, mode)
+    local body = bodies[id]
+    if not body then return end
     local mine = mode == "give" and "take" or mode == "take" and "give" or "balance"
-    modeSeen = mine
-    setHostDir(mode, not Coop.props.isHost)
+    body.modeSeen = mine
     local bat = body.batPath and StaticFindObject(body.batPath)
     local c, bodyIsA
+    scan = nil
     if bat and bat:IsValid() then c, bodyIsA = myCable(bat) end
+    scan = nil
     if c then pcall(writeMode, c, bodyIsA, mine) end
-    log("kroppsuttag: kabelläge %s (från kompisen)", mine)
+    log("kroppsuttag: kabelläge %s (från spelare %d)", mine, id)
+end
+
+-- Two other players' cable, seen from player `from`: the copy here, between
+-- their two hidden batteries, is turned the same way. Only for show: no power
+-- moves in this game. Returns false while the copy is not here yet.
+local function showOthersMode(from, to, mode)
+    local a, b = bodies[from], bodies[to]
+    local batA = a and a.batPath and StaticFindObject(a.batPath)
+    local batB = b and b.batPath and StaticFindObject(b.batPath)
+    if not (batA and batA:IsValid() and batB and batB:IsValid()) then return false end
+    local c, fromIsA = cableBetween(batA, batB)
+    if not c then return false end
+    pcall(writeMode, c, fromIsA, mode)
+    return true
 end
 
 -- The cable's flow animation: the game sets FlowStrength from real flow
 -- every frame, so while the mod moves power it is set again each frame
 -- (frame hook). fromBody: power leaves the local body.
-local function markFlow(fromBody)
-    if not body.cablePath then return end
+local function markFlow(body, fromBody)
+    if not (body and body.cablePath) then return end
     body.flowUntil, body.flowFromBody = now() + 0.8, fromBody
+end
+
+-- Power on its way to one player. What was sent is remembered for a while:
+-- only that much may come back from that player (pwrback).
+local function sendPower(id, amount)
+    local g = given[id]
+    if not g or now() - g.at > GIVEN_SECONDS then
+        g = { sum = 0, at = now() }
+        given[id] = g
+    end
+    g.sum, g.at = g.sum + amount, now()
+    net.sendTo(id, "pwr", string.format("%.2f", amount))
 end
 
 local frameHooked = false
@@ -317,24 +403,20 @@ end
 -- A cable from a battery or other module into the puppet: the body battery is closed
 -- to cable flow, so it never moved for the one watching while the other player
 -- charged (2026-11-30). It flows while their battery rises.
+-- With several players that module can be another player's hidden battery: the
+-- copy of a cable between two others, which shows flow the same way.
 local function extCable(bat)
     local pawn = localPC().Pawn
-    for _, c in ipairs(FindObjects(0, "ModulesConnectCable", "", 0, 0x10, false) or {}) do
-        local ok, found, bodyIsA = pcall(function()
-            if not c:IsValid() then return end
-            local a, b = c:GetSocket(c.ConnectorMeshA), c:GetSocket(c.ConnectorMeshB)
-            local oa = a and a:IsValid() and a:GetOwner()
-            local ob = b and b:IsValid() and b:GetOwner()
-            local function is(o, x) return o and o:IsValid() and x and o:GetAddress() == x:GetAddress() end
-            local function module(o) return o and o:IsValid() and not is(o, pawn) and not is(o, bat) end
-            if is(oa, bat) and module(ob) then return c, true end
-            if is(ob, bat) and module(oa) then return c, false end
-        end)
-        if ok and found then return found, bodyIsA end
+    local pawnAddr = pawn and pawn:IsValid() and pawn:GetAddress() or nil
+    local batAddr = bat:GetAddress()
+    local function module(o) return o and o ~= pawnAddr and o ~= batAddr end
+    for _, e in ipairs(cables()) do
+        if e.a == batAddr and module(e.b) then return e.c, true end
+        if e.b == batAddr and module(e.a) then return e.c, false end
     end
 end
 
-local function extFlowFrame()
+local function extFlowFrame(body)
     if not (body.extUntil and now() < body.extUntil and body.extPath) then return end
     local c = StaticFindObject(body.extPath)
     if not (c and c:IsValid()) then body.extPath = nil return end
@@ -342,9 +424,7 @@ local function extFlowFrame()
     c.FlowDirection = body.extBodyIsA and 1 or -1
 end
 
-local function flowFrame()
-    pcall(spread)
-    pcall(extFlowFrame)
+local function cableFlowFrame(body)
     if not (body.flowUntil and now() < body.flowUntil and body.cablePath) then return end
     local c = StaticFindObject(body.cablePath)
     if not (c and c:IsValid()) then body.cablePath = nil return end
@@ -354,58 +434,77 @@ local function flowFrame()
     c.FlowDirection = fromA and -1 or 1
 end
 
--- Host: while the players are cabled together, move power the way the cable
--- is set; balancing goes from the fuller battery (as a fraction) to the
+-- Every frame. The own battery is one, however many cables there are; the
+-- flow shown is per body (two time checks each while nothing flows).
+local function flowFrame()
+    pcall(spread)
+    for _, body in pairs(bodies) do
+        pcall(extFlowFrame, body)
+        pcall(cableFlowFrame, body)
+    end
+end
+
+-- While two players are cabled together, one of them moves power the way the
+-- cable is set; balancing goes from the fuller battery (as a fraction) to the
 -- emptier one until they match. pwr adds what fits and returns the rest
--- (pwrback); pwrpull asks the guest to give.
+-- (pwrback); pwrpull asks the other one to give.
 local function hookFrame()
     if frameHooked then return end
     frameHooked = true
     pcall(function() require("boat").addFrame(flowFrame) end)
 end
 
-local function balance(bat)
+local function balance(id, body, bat)
     local c, bodyIsA = myCable(bat)
-    if not c then modeSeen, body.cablePath = nil, nil return end
+    if not c then body.modeSeen, body.cablePath = nil, nil return end
     body.cablePath, body.bodyIsA = c:GetFullName():match("%S+%s+(%S+)"), bodyIsA
     hookFrame()
-    local okM, errM = pcall(syncMode, c, bodyIsA)
+    local okM, errM = pcall(syncMode, id, body, c, bodyIsA)
     if not okM then log("kroppsuttag-läge: %s", tostring(errM)) end
-    if not Coop.props.isHost then return end
-    if not (peerLevel and peerMax and peerMax > 0) then return end
+    -- One of the two moves the power, the same one in both games: the lower
+    -- slot. That is the host whenever it is one of the two (as it always was
+    -- with two players); between two guests it is the lower guest.
+    if not (net.me and net.me < id) then return end
+    local lv = levels[id]
+    if not (lv and lv.level and lv.max and lv.max > 0) then return end
+    if now() - lv.at > LEVEL_FRESH then return end
+    local peerLevel, peerMax = lv.level, lv.max
     local pm, have, max = battery()
     have = have + pending.inn - pending.out
     if not (max and max > 0) then return end
-    local amount, hostGives
-    local toPeer, toMe = (peerRate or DEFAULT_RATE) * STEP, ownRate * STEP
-    if hostDir == 0 then
+    local amount, iGive
+    local toPeer, toMe = (lv.rate or DEFAULT_RATE) * STEP, ownRate * STEP
+    -- My side's mode of this cable: 1 I give, -1 the other gives, 0 balance.
+    local dir = MODE_OF[body.modeSeen] or 0
+    if dir == 0 then
         local mine, theirs = have / max, peerLevel / peerMax
         if math.abs(mine - theirs) < 0.01 then return end
         -- Half the gap in units, so both end at the same fraction.
         local gap = math.abs(mine - theirs) / (1 / max + 1 / peerMax) / 2
-        hostGives = mine > theirs
-        amount = math.min(hostGives and toPeer or toMe, gap)
-    elseif hostDir > 0 then
-        amount, hostGives = math.min(toPeer, have - max * RESERVE, peerMax - peerLevel), true
+        iGive = mine > theirs
+        amount = math.min(iGive and toPeer or toMe, gap)
+    elseif dir > 0 then
+        amount, iGive = math.min(toPeer, have - max * RESERVE, peerMax - peerLevel), true
     else
-        amount, hostGives = math.min(toMe, peerLevel - peerMax * RESERVE, max - have), false
+        amount, iGive = math.min(toMe, peerLevel - peerMax * RESERVE, max - have), false
     end
     if amount < 0.5 then return end
-    if hostGives then
+    if iGive then
         pending.out = pending.out + amount
-        net.send("pwr", string.format("%.2f", amount))
+        sendPower(id, amount)
         flowLog.sent = flowLog.sent + amount
-        markFlow(true)
+        markFlow(body, true)
     else
-        net.send("pwrpull", string.format("%.2f", amount))
+        net.sendTo(id, "pwrpull", string.format("%.2f", amount))
         flowLog.got = flowLog.got + amount
-        markFlow(false)
+        markFlow(body, false)
     end
 end
 
-local function bodyStep()
+local function bodyStep(id, body, puppet)
     local bat = body.batPath and StaticFindObject(body.batPath)
-    if not (bat and bat:IsValid()) then body = {} return end
+    -- Gone (the world took it): a new one is made, no sooner than the retry time.
+    if not (bat and bat:IsValid()) then bodies[id] = { lastMake = body.lastMake } return end
     -- Not saved: the save component goes once the module has registered
     -- (it needs the save id for that).
     if body.made and now() - body.made > 3 then
@@ -415,10 +514,9 @@ local function bodyStep()
     end
     -- The puppet's mesh turns a little against its actor after the battery
     -- is attached (23 degrees, 6 cm off to the side), so it is set again.
-    local puppet = puppetFn()
     if puppet and puppet:IsValid() and not body.onBone then
         pcall(turnBody, bat, puppet)
-        pcall(placeBody, bat, puppet)
+        pcall(placeBody, body, bat, puppet)
     end
     local module = bat:GetComponentByClass(StaticFindObject(MODULE_CLASS))
     local cur, cap = module:GetResourceAmount(ELECTRICITY), module:GetMaxResourceAmount(ELECTRICITY)
@@ -432,12 +530,12 @@ local function bodyStep()
             module:SetReceiveResourcesState(false)
         end)
         body.closed = true
-        log("kroppsuttag: dockans batteri stängt för kabelflöde: %s", tostring(okC))
+        log("kroppsuttag: batteriet på docka %d stängt för kabelflöde: %s", id, tostring(okC))
     end
     -- AddResource moves exactly and at once (RemoveResource took less).
     local want = ownLevel(cap)
     if math.abs(want - cur) > 0.01 then module:AddResource(ELECTRICITY, want - cur) end
-    local okB, errB = pcall(balance, bat)
+    local okB, errB = pcall(balance, id, body, bat)
     if not okB then log("kroppsuttag-utjämning: %s", tostring(errB)) end
     if body.extUntil and now() < body.extUntil then
         local c, bodyIsA = extCable(bat)
@@ -446,14 +544,17 @@ local function bodyStep()
         body.extPath, body.extBodyIsA = path, bodyIsA
         if path then hookFrame() end
     end
-    if now() - flowLog.at >= 5 then
-        if flowLog.sent ~= 0 or flowLog.got ~= 0 then
-            local okL, _, have = pcall(battery)
-            log("kroppsuttag: utjämning gav %.1f, bad om %.1f, mitt batteri %s", flowLog.sent, flowLog.got,
-                okL and string.format("%.1f", have) or "?")
-        end
-        flowLog.sent, flowLog.got, flowLog.at = 0, 0, now()
+end
+
+-- All cables together (a player balances at most a few): a line every 5 s.
+local function logFlow()
+    if now() - flowLog.at < 5 then return end
+    if flowLog.sent ~= 0 or flowLog.got ~= 0 then
+        local okL, _, have = pcall(battery)
+        log("kroppsuttag: utjämning gav %.1f, bad om %.1f, mitt batteri %s", flowLog.sent, flowLog.got,
+            okL and string.format("%.1f", have) or "?")
     end
+    flowLog.sent, flowLog.got, flowLog.at = 0, 0, now()
 end
 
 -- Fastened to the bone in whatever pose the puppet had when it was made: made
@@ -464,7 +565,7 @@ local REANCHOR_CHECK = 2
 local REANCHOR_OFF = 6         -- cm
 local REANCHOR_FACE = 0.95     -- dot product with the wanted face direction
 
-local function reanchor(puppet)
+local function reanchor(body, puppet)
     local bat = StaticFindObject(body.batPath)
     local sock = bat and bat:IsValid() and socketMesh(bat)
     if not sock then return end
@@ -484,56 +585,145 @@ local function reanchor(puppet)
     if off <= REANCHOR_OFF and face >= REANCHOR_FACE then return end
     bat:K2_DetachFromActor(1, 1, 1)
     turnBody(bat, puppet)
-    placeBody(bat, puppet)
+    placeBody(body, bat, puppet)
     bat:K2_AttachToComponent(puppet.SkeletalMeshComponent, FName(CHEST_BONE), 1, 1, 1, false)
     log("kroppsuttag: fäst om, satt %.0f cm fel och yta %.2f", off, face)
 end
 
-local function bodyTick(puppet)
-    if body.puppetAddr and body.puppetAddr ~= puppet:GetAddress() then removeBody() end
+-- One player's body: made, kept in place. Returns true when it tried to make
+-- the battery (the spawn is slow: one a tick is enough).
+local function bodyTick(id, puppet)
+    local body = bodies[id]
+    if body and body.puppetAddr and body.puppetAddr ~= puppet:GetAddress() then
+        removeBody(id)
+        body = nil
+    end
+    if not body then
+        body = {}
+        bodies[id] = body
+    end
     if not body.batPath then
-        if now() - lastBody >= 5 then
-            lastBody = now()
-            local ok, err = pcall(makeBody, puppet)
+        if now() - (body.lastMake or -100) >= 5 then
+            body.lastMake = now()
+            local ok, err = pcall(makeBody, id, body, puppet)
             if not ok then log("kroppsuttag-fel: %s", tostring(err)) end
+            return true
         end
-        return
+        return false
     end
     if not body.attached then
         local bat = StaticFindObject(body.batPath)
-        if bat and bat:IsValid() then pcall(placeBody, bat, puppet) end
+        if bat and bat:IsValid() then pcall(placeBody, body, bat, puppet) end
     elseif now() - (body.checked or 0) >= REANCHOR_CHECK then
         body.checked = now()
-        local ok, err = pcall(reanchor, puppet)
+        local ok, err = pcall(reanchor, body, puppet)
         if not ok then log("kroppsuttag-omfästning: %s", tostring(err)) end
     end
-    if now() - lastBody >= STEP then
-        lastBody = now()
-        local ok, err = pcall(bodyStep)
-        if not ok then log("kroppsuttag-fel: %s", tostring(err)) end
+    return false
+end
+
+-- A player left: its socket goes with it (the battery is an actor of its own
+-- and would stay floating), and so does what was known about its battery.
+-- Power sent to it that it never took is lost with it.
+local function peerLeft(id)
+    pcall(removeBody, id)
+    bodies[id], levels[id], given[id] = nil, nil, nil
+    for key, sp in pairs(spect) do
+        if sp.from == id or sp.to == id then spect[key] = nil end
     end
 end
+
+-- A player's puppet stands in the world (it joined, or a new world): it never
+-- heard how the cables here are set, so each cable's mode is said once more,
+-- to that player only.
+local function puppetMade(id)
+    for other, body in pairs(bodies) do
+        if other ~= id and body.cablePath and body.modeSeen then
+            net.sendTo(id, "pwrmode", body.modeSeen, other)
+        end
+    end
+end
+
+local listening = false
 
 function M.init(netModule, logFn, localPCFn, nowFn, puppetFunction, peerinvModule, textFn, consoleFn)
     net, log, localPC, now, puppetFn, peerinv, T, console = netModule, logFn, localPCFn, nowFn, puppetFunction, peerinvModule, textFn, consoleFn
+    -- init runs again for every session; the listeners are added once.
+    if not listening and M.peers then
+        listening = true
+        M.peers.onLeave(function(id) peerLeft(id) end)
+        M.peers.onPuppet(function(id) pcall(puppetMade, id) end)
+    end
 end
 
-function M.socketPath() return body.batPath end
+-- The hidden battery on a player's puppet (power.lua plugs cables into it).
+-- Without a slot: the lowest slot that has one, which is "the other player"
+-- as long as there is only one.
+function M.socketPath(id)
+    if id ~= nil then
+        local body = bodies[tonumber(id) or -1]
+        return body and body.batPath or nil
+    end
+    local low
+    for slot, body in pairs(bodies) do
+        if body.batPath and (not low or slot < low) then low = slot end
+    end
+    return low and bodies[low].batPath or nil
+end
+
+-- Whose puppet a hidden battery sits on (by its object path), or nil.
+function M.playerOfSocket(path)
+    if not path then return nil end
+    for slot, body in pairs(bodies) do
+        if body.batPath == path then return slot end
+    end
+    return nil
+end
 
 function M.reset()
-    peerLevel, peerMax, peerRate, bodySocketPath = nil, nil, nil, nil
+    bodySocketPath = nil
     pending.inn, pending.out, lastFrame = 0, 0, nil
-    body, lastBody = {}, -100
+    -- The batteries went with the world.
+    bodies, levels, given, spect, lastStep, scan = {}, {}, {}, {}, -100, nil
 end
 
 function M.tick()
-    local puppet = puppetFn()
-    if not (puppet and puppet:IsValid()) then
-        if body.batPath then pcall(removeBody) end
-        return
+    local peers = M.peers
+    if not peers then return end
+    -- Every puppet standing in the world has a body; a body whose puppet is
+    -- gone is taken away.
+    local standing, made = {}, false
+    peers.each(function(id, puppet)
+        standing[id] = puppet
+        -- One battery a tick: the others' retry time has not started, so they
+        -- follow in the next ticks.
+        local body = bodies[id]
+        if made and not (body and body.batPath) then return end
+        if bodyTick(id, puppet) then made = true end
+    end)
+    for id in pairs(bodies) do
+        if not standing[id] then pcall(removeBody, id) end
     end
-    bodyTick(puppet)
-    if now() - lastLevel >= 2 then
+    if now() - lastStep >= STEP then
+        lastStep = now()
+        scan = nil
+        for id, body in pairs(bodies) do
+            if body.batPath and now() - (body.made or -100) >= STEP then
+                local ok, err = pcall(bodyStep, id, body, standing[id])
+                if not ok then log("kroppsuttag-fel: %s", tostring(err)) end
+            end
+        end
+        -- Modes two other players set before their cable's copy was here.
+        for key, sp in pairs(spect) do
+            local okS, done = pcall(showOthersMode, sp.from, sp.to, sp.mode)
+            if (okS and done) or now() >= sp.till then spect[key] = nil end
+        end
+        scan = nil
+        logFlow()
+    end
+    -- The own level, also while no puppet stands here: the others balance
+    -- against it, and stop when it is no longer said (LEVEL_FRESH).
+    if now() - lastLevel >= 2 and peers.count() > 0 then
         lastLevel = now()
         pcall(learnRate)
         local ok, _, have, max = pcall(battery)
@@ -541,44 +731,80 @@ function M.tick()
     end
 end
 
+-- pwr, pwrpull and pwrback come from the one partner (they are sent to one
+-- player); msg.from says who, and the answer goes back there.
 function M.handle(msg)
     local kind = msg[1]
+    local from = msg.from
     if kind == "pwr" then
+        if not from then return true end
         local amount = tonumber(msg[3]) or 0
         local ok, err = pcall(function()
             local _, have, max = battery()
             local fits = math.max(0, math.min(amount, max - have - pending.inn))
-            if fits > 0 then pending.inn = pending.inn + fits markFlow(false) end
-            if fits < amount then net.send("pwrback", string.format("%.2f", amount - fits)) end
+            if fits > 0 then pending.inn = pending.inn + fits markFlow(bodies[from], false) end
+            if fits < amount then net.sendTo(from, "pwrback", string.format("%.2f", amount - fits)) end
         end)
         if not ok then log("ström-fel: %s", tostring(err)) end
         return true
     elseif kind == "pwrmode" then
-        local ok, err = pcall(applyPeerMode, msg[3])
+        if not from then return true end
+        -- msg[4]: the sender's partner. Without it (or when it is me) the
+        -- cable is mine; else it joins two other players and only its copy
+        -- here is turned, now or when the copy has come (spect).
+        local to = tonumber(msg[4])
+        local ok, err
+        if to == nil or to == net.me then
+            ok, err = pcall(applyPeerMode, from, msg[3])
+        else
+            ok, err = pcall(function()
+                scan = nil
+                local done = showOthersMode(from, to, msg[3])
+                scan = nil
+                spect[from .. ":" .. to] = (not done) and { from = from, to = to, mode = msg[3], till = now() + SPECT_SECONDS } or nil
+            end)
+        end
         if not ok then log("kroppsuttag-läge: %s", tostring(err)) end
         return true
     elseif kind == "pwrpull" then
-        -- The host balancing a player-to-player cable asks for this much.
+        -- The player balancing the cable between us asks for this much. That
+        -- is the lower slot of the two: nobody else may ask.
+        if not (from and net.me and from < net.me) then return true end
         local amount = tonumber(msg[3]) or 0
         local ok, err = pcall(function()
             local _, have = battery()
             local give = math.min(amount, have - pending.out)
             if give > 0 then
                 pending.out = pending.out + give
-                net.send("pwr", string.format("%.2f", give))
-                markFlow(true)
+                sendPower(from, give)
+                markFlow(bodies[from], true)
             end
         end)
         if not ok then log("ström-fel (utjämning): %s", tostring(err)) end
         return true
     elseif kind == "pwrback" then
+        -- Always taken, cable or not: the power left this battery before it
+        -- was known whether it fits, and this is its only way back. No more
+        -- than was sent to that player lately.
         local amount = tonumber(msg[3]) or 0
-        pending.inn = pending.inn + amount
+        local g = from and given[from]
+        if g and now() - g.at <= GIVEN_SECONDS and amount > 0 then
+            local back = math.min(amount, g.sum)
+            g.sum = g.sum - back
+            pending.inn = pending.inn + back
+        end
         return true
     elseif kind == "pwrlvl" then
-        local before = peerLevel
-        peerLevel, peerMax, peerRate = tonumber(msg[3]), tonumber(msg[4]), tonumber(msg[5])
-        if before and peerLevel and peerLevel > before + 1 then body.extUntil = now() + 2.5 end
+        if not from then return true end
+        local lv = levels[from]
+        if not lv then
+            lv = {}
+            levels[from] = lv
+        end
+        local before = lv.level
+        lv.level, lv.max, lv.rate, lv.at = tonumber(msg[3]), tonumber(msg[4]), tonumber(msg[5]), now()
+        local body = bodies[from]
+        if body and before and lv.level and lv.level > before + 1 then body.extUntil = now() + 2.5 end
         return true
     end
     return false

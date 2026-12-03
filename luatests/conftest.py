@@ -1,0 +1,62 @@
+"""Runs the mod's Lua in a real Lua 5.4 (lupa), outside the game.
+
+Only the parts that need no game objects: the link to coopnet (net.lua), the
+player registry (peers.lua) and other plain-Lua logic. `pip install lupa`.
+"""
+import os
+import pathlib
+
+import pytest
+
+lupa = pytest.importorskip("lupa.lua54")
+
+SCRIPTS = pathlib.Path(__file__).resolve().parent.parent / "mod" / "CoopSync" / "Scripts"
+
+
+class Game:
+    """A Lua state whose working directory looks like the game's Win64 folder."""
+
+    def __init__(self, root, io_name="main"):
+        self.root = pathlib.Path(root)
+        self.io = self.root / "ue4ss" / "Mods" / "CoopSync" / "io" / io_name
+        self.io.mkdir(parents=True, exist_ok=True)
+        self.lua = lupa.LuaRuntime(unpack_returned_tuples=True)
+        path = str(SCRIPTS).replace("\\", "/")
+        self.lua.execute(f'package.path = "{path}/?.lua;" .. package.path')
+        self.clock = 100.0
+        g = self.lua.globals()
+        # The mod reads wall time through os.clock; tests move it by hand.
+        g.os.clock = lambda: self.clock
+
+    def require(self, name):
+        # In parentheses: Lua 5.4's require also returns where it found the module.
+        return self.lua.eval(f'(require("{name}"))')
+
+    def eval(self, src):
+        return self.lua.eval(src)
+
+    def run(self, src):
+        return self.lua.execute(src)
+
+    def write_in(self, text, name="in.log"):
+        with open(self.io / name, "ab") as f:
+            f.write(text.encode("utf-8"))
+
+    def out_lines(self):
+        p = self.io / "out.log"
+        return p.read_text(encoding="utf-8").splitlines() if p.exists() else []
+
+
+@pytest.fixture
+def game(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    return Game(tmp_path)
+
+
+def table(t):
+    """A Lua array as a Python list (1-based, until the first nil)."""
+    out, i = [], 1
+    while t[i] is not None:
+        out.append(t[i])
+        i += 1
+    return out

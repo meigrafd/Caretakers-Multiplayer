@@ -3,6 +3,9 @@
 -- watched; when one's durability rises the new value is sent (rep) and the
 -- other game repairs its module up to it with the game's own Repair.
 -- Durability lost over time is left to each game.
+--
+-- Up to eight players: rep goes to everyone and only ever raises, so the
+-- same repair arriving from any player, or twice, does no harm.
 local M = {}
 
 local MODULE_CLASS = "/Script/Voyage.VoyageModuleComponent"
@@ -14,7 +17,19 @@ local RISE = 0.5            -- durability units counted as a repair
 local net, log, localPC, now, props, boxes
 local near = {}             -- module component path -> last durability seen
 local lastScan, lastPoll = -100, -100
-local echo = {}             -- module component path -> durability set from the other game
+-- module component path -> { v = durability set from another game, t = when }.
+-- Honoured for a few seconds only: kept for ever, a later repair done here
+-- that ended near the same value (typically full) was taken for the echo and
+-- never sent, and the module stayed broken in the other games.
+local echo = {}
+local ECHO_SECONDS = 3
+
+local function isEcho(path, d)
+    local e = echo[path]
+    if not e then return false end
+    if now() - e.t > ECHO_SECONDS then echo[path] = nil return false end
+    return math.abs(e.v - d) < RISE
+end
 
 local function pathOf(obj)
     return obj:GetFullName():match("%S+%s+(%S+)")
@@ -52,7 +67,7 @@ local function poll()
         if c and c:IsValid() then
             local ok, d = pcall(function() return c:GetDurability() end)
             if ok and d then
-                if d > last + RISE and not (echo[path] and math.abs(echo[path] - d) < RISE) then
+                if d > last + RISE and not isEcho(path, d) then
                     local id = boxes.idOfActor(c:GetOwner())
                     if id then
                         net.send("rep", props.wire(id), string.format("%.2f", d))
@@ -68,7 +83,7 @@ local function poll()
     end
 end
 
-local function apply(id, target)
+local function apply(id, target, from)
     local pc = props.findById(id)
     local owner = pc and pc:IsValid() and pc:GetOwner()
     if not (owner and owner:IsValid()) then log("lagning: modul %s finns inte här", tostring(id)) return end
@@ -77,7 +92,7 @@ local function apply(id, target)
     local before = c:GetDurability()
     if before >= target - 0.1 then return end
     local path = pathOf(c)
-    echo[path] = target
+    echo[path] = { v = target, t = now() }
     local ok, err = pcall(function() c:Repair(target - before) end)
     local after = c:GetDurability()
     -- Repair may take a share instead of units; then the rest goes in once more.
@@ -86,8 +101,8 @@ local function apply(id, target)
         after = c:GetDurability()
     end
     if near[path] then near[path] = after end
-    log("lagning: %s %.1f -> %.1f (mål %.1f, trasig %s): %s", owner:GetFName():ToString(), before, after, target,
-        tostring(c:IsBroken()), ok and "ok" or tostring(err))
+    log("lagning: %s %.1f -> %.1f (mål %.1f från spelare %s, trasig %s): %s", owner:GetFName():ToString(), before, after, target,
+        tostring(from), tostring(c:IsBroken()), ok and "ok" or tostring(err))
 end
 
 function M.init(netModule, logFn, localPCFn, nowFn, propsModule, boxesModule)
@@ -103,7 +118,7 @@ end
 
 function M.handle(msg)
     if msg[1] ~= "rep" then return false end
-    apply(msg[3], tonumber(msg[4]) or 0)
+    apply(msg[3], tonumber(msg[4]) or 0, msg.from)
     return true
 end
 

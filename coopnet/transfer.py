@@ -26,7 +26,15 @@ def parse(line):
     parts = line.split(b"|", 6)
     if len(parts) != 7 or parts[0] != b"file":
         return None
-    return parts[1].decode(), int(parts[2]), int(parts[3])
+    # From another computer: a malformed line is dropped, never raised (an
+    # exception here ended coopnet's loop, and the session for everyone).
+    try:
+        tid, i, n = parts[1].decode(), int(parts[2]), int(parts[3])
+    except ValueError:
+        return None
+    if not 0 <= i < n:
+        return None
+    return tid, i, n
 
 
 class Receiver:

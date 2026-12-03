@@ -14,11 +14,21 @@ local REMOTE_TIMEOUT = 1.5
 
 local net, log, localPC, now
 local held, heldId = nil, nil
-local hiddenOnBack = {}   -- wired id -> true: the other player carries it on the back
+local hiddenOnBack = {}   -- wired id -> slot of the player who carries it on the back
 local HELD_INTERVAL = 1 / 30
 local lastHeldSent = -100
 local weldSent = false
-local remote = {}   -- id -> { comp, lastUpdate, from, to, span, boatKey }
+-- id -> { comp, lastUpdate, prev, to, span, boatKey, buf,
+--   src = slot of the player whose poses are followed (nil: nobody's yet),
+--   hand = that player carries it (not a watch after a release),
+--   released = the carrier let go: the next stream, rest or weld is anyone's,
+--   waitUntil = no timeout before this time, waited = it has had its extra wait }
+local remote = {}
+-- With several players two of them can stream the same object for a moment (two
+-- grabs at once, or the physics owner's watch still running when someone
+-- grabs). While both streams are live a carrier beats a watch and otherwise
+-- the lower slot wins, the same in every game.
+local SRC_LIVE = 0.3
 local boxQuiet = {}  -- box root address -> until time: placed by a message, not moved here
 local current, place, loosen
 -- Crates the guest lets go of are settled by the host. On the guest's boat,
@@ -86,13 +96,47 @@ local aliased = {}          -- peer id -> our component
 local pairedLocal = {}      -- our ids that are copies of a peer object
 
 -- Things made during the session carry their maker on the wire: "h<id>" was
--- made by the host, "g<id>" by the guest. Both games hand out the same new
+-- made by the host, "g<slot>x<n>_<id>" by a guest. Both games hand out the same new
 -- ids in step, so a bare new id named one thing here and another there: the
 -- host's rubber and the guest's cloth shared one, and poses moved the wrong
 -- copy (2026-11-19); a flamethrower the guest dropped vanished when the host
 -- picked it up (2026-11-20). Ids from the save stay bare, the same in both.
 local ownNew = {}           -- our ids made here this session
-local function myTag() return M.isHost and "h" or "g" end
+-- A guest's tag names its slot and a number drawn anew for every world it
+-- loads: with a plain "g" two guests' new things shared their names, and a
+-- slot is given to the next player while the others still know the things of
+-- the one who left under it (that player starts from the save and hands out
+-- the same ids again). Only this file reads the tag.
+local guestTag
+local function myTag()
+    if M.isHost then return "h" end
+    if not guestTag then
+        guestTag = string.format("g%dx%d_", net and net.me or 0, (math.random(0, 999999) + os.time()) % 1000000)
+    end
+    return guestTag
+end
+local function splitTag(id)
+    local tag, rest = id:match("^(h)(%-?%d+)$")
+    if not tag then tag, rest = id:match("^(g%d+x%d+_)(%-?%d+)$") end
+    return tag, rest
+end
+
+-- A player who joins later starts from the host's save. What was made during
+-- the session is in that save under the host's own save id, while everyone
+-- else names it by its maker's tagged id; the joiner could not find it and
+-- the others could not find what the joiner named. The host tells the joiner
+-- which of its save ids go by which name (idmap, to that guest only).
+local saved, savedLocal = {}, {}    -- wire id -> our save id, and back
+local madeAt = {}           -- our id -> when it was made or linked here (host: is it in a joiner's save?)
+local firstSeen, saveAt = {}, {}    -- slot -> when the player came / when its save was asked for
+local sendQueue = {}        -- host: lines for a joiner, a few a tick: { slot, kind, f = fields }
+local IDMAP_PAIRS, QUEUE_PER_TICK = 30, 4
+-- Guest: the map changes what wire() answers for things already in its world,
+-- some seconds after the world settled. The host ends the map with a marker;
+-- modules that keep state under wire ids wait for it (M.idsReady), or for
+-- IDS_WAIT after the world settled if it never comes.
+local idsDone, idsFrom = false, nil
+local IDS_WAIT = 20
 
 local function findLocal(id)
     local hit = byId[id]
@@ -138,15 +182,18 @@ end
 
 local function findById(id)
     -- Save ids are mostly large negative numbers.
-    local tag, rest = id:match("^([hg])(%-?%d+)$")
+    local tag, rest = splitTag(id)
     if tag then
         if tag == myTag() then return findLocal(rest) end
         local paired = aliased[id]
         if paired and paired:IsValid() then return paired end
+        -- Made before this game joined: in the save under the host's id.
+        if saved[id] then return findLocal(saved[id]) end
         return nil
     end
     local paired = aliased[id]
     if paired and paired:IsValid() then return paired end
+    if saved[id] then return findLocal(saved[id]) end
     -- Our copy of some other peer object that happens to carry this id. Checked
     -- before the index too: there the peer's pose for its own new item moved our
     -- unrelated copy, and the two games removed each other's items (2026-11-19).
@@ -175,7 +222,23 @@ end
 
 M.wire = wire
 -- Something made here this session (a drop, a module, a cable, ocean loot).
-function M.markOwn(id) if id then ownNew[tostring(id)] = true end end
+local function noteMade(id)
+    if not madeAt[id] then madeAt[id] = now and now() or 0 end
+end
+-- A name from the host's id map turned out to belong to something made or
+-- linked here since: the live link is right.
+local function forgetSaved(localId)
+    local w = savedLocal[localId]
+    if not w then return end
+    savedLocal[localId], saved[w] = nil, nil
+    if toPeer[localId] == w then toPeer[localId], pairedLocal[localId] = nil, nil end
+end
+function M.markOwn(id)
+    if not id then return end
+    id = tostring(id)
+    noteMade(id)
+    ownNew[id] = true
+end
 -- Our copy of something the peer made.
 function M.isCopy(id) return toPeer[id] ~= nil end
 function M.suppressGone(localId) removedByPeer[localId] = true end
@@ -189,6 +252,8 @@ M.findById = function(id) return findById(id) end
 -- other game's poses for it came first: "saknas här", and the grinder's output hung
 -- at the outlet in this game (2026-11-19).
 function M.registerOwn(id, pc)
+    forgetSaved(id)
+    noteMade(id)
     ownNew[id] = true
     byId[id] = pc
     local ok, addr, raw = pcall(function() return pc:GetAddress(), pc.PersistentUniqueId end)
@@ -196,6 +261,10 @@ function M.registerOwn(id, pc)
 end
 
 function M.alias(peerId, localId, pc)
+    forgetSaved(localId)
+    if saved[peerId] then forgetSaved(saved[peerId]) end
+    -- Linked now: later than any save a waiting joiner may already have.
+    madeAt[localId] = now and now() or 0
     toPeer[localId] = peerId
     aliased[peerId] = pc
     if localId ~= peerId then pairedLocal[localId] = true end
@@ -228,8 +297,22 @@ local function onEndPlay(ctx, reason)
     log("borta: %s (id %s)", actor:GetFullName(), id)
 end
 
+local playerLeft
+local leaveHooked = false
 function M.init(netModule, logFn, localPCFn, nowFn)
     net, log, localPC, now = netModule, logFn, localPCFn, nowFn
+    -- main sets M.peers before any init; the listener is registered once.
+    if not leaveHooked and M.peers then
+        leaveHooked = true
+        M.peers.onLeave(function(slot) playerLeft(slot) end)
+    end
+end
+
+-- How many other players there are. With one, nobody else can take over
+-- what that one stops doing, so nothing waits for a third game.
+local function others()
+    local ok, n = pcall(function() return M.peers.count() end)
+    return ok and n or 1
 end
 
 -- Guest: bumping a welded crate on the boat unwelds it (the game detaches
@@ -246,10 +329,17 @@ local detached = {}   -- { child = path, parent = path }, queued by the hook
 -- own objects to the other game.
 -- pause holds until the world is left (reset): main arms every tick, and
 -- re-armed before the teardown ran, the host still sent its own pawn as gone.
-local armed, live, held = false, false, false
-function M.pause() live, held = false, true end
+-- (The flag was named held like the carried component above and was the same
+-- variable: the tick cleared it within a second and the hold was lost. Now
+-- every other player would remove what a leaving game tears down.)
+-- A hold that outlives PAUSE_MAX was for a world change that never came.
+local PAUSE_MAX = 120
+local armed, live, paused, pausedAt = false, false, false, 0
+function M.pause() live, paused, pausedAt = false, true, os.time() end
 function M.arm()
-    if not held then live = true end
+    if paused and os.time() - pausedAt > PAUSE_MAX then paused = false end
+    if not paused then live = true end
+    if live and not idsFrom then idsFrom = os.time() end
     if armed then return end
     armed = true
     local ok, err = pcall(RegisterEndPlayPreHook, function(ctx, reason)
@@ -435,10 +525,27 @@ function M.ownsPhysicsAt(l)
     return M.isHost
 end
 
+-- A boat this game cannot find is not its to simulate: falling back to the
+-- host there, the host took over crates on a boat another game moves, next
+-- to that game's own stream.
 local function ownsPhysicsForKey(key)
-    local b = key and require("boat").find(key)
-    if b then return ownsBoatPhysics(b) end
+    if key then
+        local b = require("boat").find(key)
+        if b then return ownsBoatPhysics(b) end
+        return false
+    end
     return M.isHost
+end
+
+-- Whether this game simulates what its player lets go of there. On a boat
+-- the game that moves the boat does. Off a boat the one who let go does, and
+-- streams it to its rest: handed to the host as before, nobody simulated a
+-- crate let go where the host is not (the area is not loaded there, so the
+-- host has no copy), and every game near it fell back on its own.
+local function simulatesRelease(l)
+    local b = boatAt(l)
+    if b then return ownsBoatPhysics(b) end
+    return true
 end
 
 -- The game welds crates to the boat's VehicleMesh.
@@ -496,18 +603,22 @@ M.physState = physState
 -- Positions are sent relative to the boat the crate is on: the boats are a
 -- little apart in the two games, and moving, world positions put the crate
 -- inside the hull.
-local function sendProp(id, comp)
+-- inHand: the own player carries it (a last field "1"); without it the pose
+-- is a watch or a move. The others tell a carrier's stream from a leftover
+-- watch by it, and two carriers of one crate settle who keeps it.
+local function sendProp(id, comp, inHand)
     local l = comp:K2_GetComponentLocation()
     local b = boatAt(l)
+    local hand = inHand and "1" or nil
     if b then
         local kml = StaticFindObject(KML)
         local rel = kml:MakeRelativeTransform(comp:K2_GetComponentToWorld(), b:GetTransform())
         local t, r = rel.Translation, kml:Quat_Rotator(rel.Rotation)
         net.send("prop", id, f1(t.X), f1(t.Y), f1(t.Z), f1(RotP(r)), f1(r.Yaw), f1(r.Roll), require("boat").keyOf(b),
-            string.format("%.3f", now()))
+            string.format("%.3f", now()), hand)
     else
         local r = comp:K2_GetComponentRotation()
-        net.send("prop", id, f1(l.X), f1(l.Y), f1(l.Z), f1(RotP(r)), f1(r.Yaw), f1(r.Roll), "", string.format("%.3f", now()))
+        net.send("prop", id, f1(l.X), f1(l.Y), f1(l.Z), f1(RotP(r)), f1(r.Yaw), f1(r.Roll), "", string.format("%.3f", now()), hand)
     end
 end
 M.sendProp = sendProp
@@ -645,6 +756,27 @@ local function supported(comp)
     return not ok or hit == true
 end
 
+-- A watched crate came over a boat another game moves: let go on the quay and
+-- thrown or dropped onto the deck, or the boat changed hands. Here it would
+-- land on a boat the mod places every frame (see FREEZE_GRACE above). It is
+-- handed to that game the way a release on that boat is: frozen here, a
+-- letgo with its speed and the boat, and this copy follows that game's stream.
+-- The others take the letgo because this game's watch is the stream they follow.
+local function handOver(id, comp, b)
+    watching[id] = nil
+    local root = comp
+    pcall(function() root = comp:GetOwner().RootComponent end)
+    local okV, v = pcall(function() return comp:GetPhysicsLinearVelocity(FName("None")) end)
+    v = okV and v or { X = 0, Y = 0, Z = 0 }
+    pcall(function() root:SetSimulatePhysics(false) end)
+    pcall(function() comp:GetOwner():SetActorEnableCollision(false) end)
+    local okK, key = pcall(function() return require("boat").keyOf(b) end)
+    key = okK and key or nil
+    remote[id] = { comp = root, lastUpdate = now() + FREEZE_GRACE, boatKey = key, released = true, waited = true }
+    net.send("letgo", id, f1(v.X), f1(v.Y), f1(v.Z), key or "")
+    log("låda %s kom in över en båt som en annan spelare kör, lämnas över: %s", id, where(root))
+end
+
 local function watchTick(id, w)
     local comp = w.comp
     local okO, gone = pcall(function()
@@ -665,6 +797,8 @@ local function watchTick(id, w)
     end
     local l = comp:K2_GetComponentLocation()
     local b = boatAt(l)
+    -- The pose just sent was this game's last for it (see handOver).
+    if b and not ownsBoatPhysics(b) then handOver(id, comp, b) return end
     local p = b and StaticFindObject(KML):InverseTransformLocation(b:GetTransform(), l) or l
     local moved = 1e9
     if w.last then
@@ -720,10 +854,13 @@ end
 
 -- The other player stopped carrying. On the host, a crate the guest let go
 -- of is set down; otherwise physics comes back on.
-function M.takeOver(id)
+-- asOwner: the caller knows whether this game simulates it (the letgo names
+-- the boat it was let go on); without it the last pose's boat decides.
+function M.takeOver(id, asOwner)
     local rem = remote[id]
     if not rem then return end
     remote[id] = nil
+    if asOwner == nil then asOwner = ownsPhysicsForKey(rem.boatKey) end
     -- The game merges piles of the same material; the merged-away one stays
     -- valid without an owner at the origin and was welded into the hull.
     local okR, alive = pcall(function()
@@ -732,8 +869,8 @@ function M.takeOver(id)
     end)
     if not (okR and alive) then log("låda %s finns inte längre här, tas inte över", id) return end
     -- Shown RENDER_DELAY late; physics takes over from the newest pose.
-    if rem.to then pcall(function() rem.buf, rem.from = nil, nil place(rem, now()) end) end
-    if ownsPhysicsForKey(rem.boatKey) then
+    if rem.to then pcall(function() rem.buf, rem.prev = nil, nil place(rem, now()) end) end
+    if asOwner then
         loosen(rem.comp)
         pcall(function() rem.comp:GetOwner():SetActorEnableCollision(true) end)
         pcall(function() rem.comp:SetSimulatePhysics(true) end)
@@ -772,7 +909,7 @@ function M.settle(id)
     if not rem then return end
     remote[id] = nil
     pcall(function() boxQuiet[rem.comp:GetAddress()] = now() + 2 end)
-    pcall(function() rem.buf, rem.from = nil, nil place(rem, now()) end)
+    pcall(function() rem.buf, rem.prev = nil, nil place(rem, now()) end)
     pcall(function() rem.comp:GetOwner():SetActorEnableCollision(true) end)
     local b = rem.boatKey and require("boat").find(rem.boatKey)
     if b then
@@ -875,6 +1012,35 @@ local function onMyBody(comp)
     local att = owner and owner:IsValid() and owner:GetAttachParentActor()
     local pawn = localPC().Pawn
     return att and att:IsValid() and pawn and pawn:IsValid() and att:GetAddress() == pawn:GetAddress()
+end
+
+-- In the own hand or on the own back: what another game says about its place
+-- (a pose, a rest, a weld, "on my back") is old news or a grab at the same
+-- moment, and applied it took the crate out of the hand with collision off.
+local function inMyHands(id)
+    return (heldId ~= nil and wire(heldId) == id) or onBack[id] ~= nil
+end
+
+-- Two players grabbed the same crate before either saw the other's first
+-- pose: the lower slot keeps it, in every game. The other lets go (the
+-- game's own release, as death.lua does) and follows; done in the tick, not
+-- in the frame hook where the pose arrives.
+local yieldId
+local function yieldGrab()
+    local pawn = localPC().Pawn
+    local g = pawn and pawn:IsValid() and pawn:GetComponentByClass(StaticFindObject(GRAB_CLASS))
+    if g and g:IsValid() and g:IsGrabbing() then g:GrabRelease() end
+end
+
+-- A word about an object's place from a player whose stream is no longer the
+-- one followed: prop is handled in the frame hook and rest, weld and letgo
+-- wait for the tick, so the last carrier's rest often comes after the next
+-- carrier's first poses, and welded the crate while it was being carried.
+-- Only while the followed stream is live: once it has stopped, the word is
+-- from the game that took the crate over.
+local function staleWord(rem, from)
+    return rem ~= nil and rem.src ~= nil and from ~= nil and rem.src ~= from and not rem.released
+        and now() - rem.lastUpdate < SRC_LIVE
 end
 
 -- Taken off the back and put down, a crate is never in the hand, and the
@@ -991,10 +1157,25 @@ local function catchFallingBoxes()
     end
 end
 
+local housekeeping
+
 function M.tick()
+    local okHk, errHk = pcall(housekeeping)
+    if not okHk then log("props-städfel: %s", tostring(errHk)) end
     local okBx, errBx = pcall(pollBoxes)
     if not okBx then log("låd-fel: %s", tostring(errBx)) end
     local comp, id = grabbed()
+    if yieldId then
+        local y = yieldId
+        yieldId = nil
+        if comp and id and wire(id) == y then
+            local okY, errY = pcall(yieldGrab)
+            log("låda %s: en spelare med lägre plats tog den samtidigt, jag släpper (%s)", tostring(id), okY and "ok" or tostring(errY))
+            -- Not a release of mine: nothing is sent, the next pose makes it theirs.
+            held, heldId, releasedAt, weldSent = nil, nil, nil, false
+            comp, id = nil, nil
+        end
+    end
     if comp then releasedAt = nil end
     -- Stowed straight from the ground it was never in the hand, and the other
     -- game's copy stayed where it lay. The game's own stowed slot is read.
@@ -1032,6 +1213,18 @@ function M.tick()
                 log("låda %s tagen från ryggen till handen", tostring(id))
             end
             held, heldId, weldSent = comp, id, false
+            -- In the hand it is nobody else's: a watch of it here (let go a
+            -- moment ago, or taken over from another player) welded it into
+            -- the hull while carried, and a copy still following someone was
+            -- taken over in the hand when their stream ran out.
+            if id then
+                local w = wire(id)
+                watching[w] = nil
+                if remote[w] then
+                    remote[w] = nil
+                    pcall(function() comp:GetOwner():SetActorEnableCollision(true) end)
+                end
+            end
             -- A crate the mod welded keeps the welded collision when grabbed
             -- (the game's grab restores what it saw at its own weld) and
             -- would pass through the hull in the hand.
@@ -1042,9 +1235,10 @@ function M.tick()
             log("håller %s (id %s), %s", comp:GetOwner():GetFullName(), tostring(id), physState(comp))
         end
     elseif held and not (function()
-        local ok, mine = pcall(function() return M.ownsPhysicsAt(held:K2_GetComponentLocation()) end)
+        local ok, mine = pcall(function() return simulatesRelease(held:K2_GetComponentLocation()) end)
         return ok and mine
     end)() then
+        -- Only on a boat another game moves (see simulatesRelease).
         -- Hung on a wall: the game welded it to what it touched when let go.
         -- Handed over loose, it fell in the other game and only the small box
         -- seemed to stay on a wall (2026-11-24); the weld is sent instead.
@@ -1064,8 +1258,17 @@ function M.tick()
             v = okV and v or { X = 0, Y = 0, Z = 0 }
             pcall(function() root:SetSimulatePhysics(false) end)
             pcall(function() held:GetOwner():SetActorEnableCollision(false) end)
-            remote[wire(heldId)] = { comp = root, lastUpdate = now() + FREEZE_GRACE }
-            net.send("letgo", wire(heldId), f1(v.X), f1(v.Y), f1(v.Z))
+            -- The boat it was let go on goes along and stays with the frozen
+            -- copy: every game, also one that never got a pose, knows whose
+            -- crate this is now, and without an answer this copy is fastened
+            -- to that boat instead of getting physics on it.
+            local okK, key = pcall(function()
+                local b = boatAt(held:K2_GetComponentLocation())
+                return b and require("boat").keyOf(b) or nil
+            end)
+            key = okK and key or nil
+            remote[wire(heldId)] = { comp = root, lastUpdate = now() + FREEZE_GRACE, boatKey = key, released = true, waited = true }
+            net.send("letgo", wire(heldId), f1(v.X), f1(v.Y), f1(v.Z), key or "")
             sendLevels(held, wire(heldId))
             log("släpper id %s: %s", tostring(heldId), where(root))
         end
@@ -1092,7 +1295,7 @@ function M.tick()
     -- Sent from the frame hook (M.frame); here only when that has stopped.
     if held and heldId and held:IsValid() and now() - lastHeldSent > 0.1 then
         lastHeldSent = now()
-        sendProp(wire(heldId), held)
+        sendProp(wire(heldId), held, true)
     end
 
     if #detached > 0 then
@@ -1105,8 +1308,18 @@ function M.tick()
     end
 
     for id, rem in pairs(remote) do
-        if now() - rem.lastUpdate > REMOTE_TIMEOUT then
-            M.takeOver(id)
+        if now() - rem.lastUpdate > REMOTE_TIMEOUT and now() > (rem.waitUntil or 0) then
+            -- The stream ran out without a word (a hitch at the carrier, or it
+            -- left). Every game notices at the same moment: the one that
+            -- simulates the place takes over and streams; the others give it
+            -- FREEZE_GRACE first, or each set the crate down on its own just
+            -- before that stream arrived. With one other player nobody else
+            -- can take over, as before.
+            if rem.waited or others() <= 1 or ownsPhysicsForKey(rem.boatKey) then
+                M.takeOver(id)
+            else
+                rem.waited, rem.released, rem.waitUntil = true, true, now() + FREEZE_GRACE
+            end
         end
     end
     for id, w in pairs(watching) do
@@ -1121,8 +1334,9 @@ end
 -- moved that (2026-11-16).
 local goneAt = {}
 
-local function handleGone(id)
-    goneAt[id] = now()
+local goneFrom = {}         -- id -> slot that said it was gone (for a replay later)
+local function handleGone(id, from)
+    goneAt[id], goneFrom[id] = now(), from
     local pc = findById(id)
     local owner = pc and pc:GetOwner()
     if not (owner and owner:IsValid()) then
@@ -1140,14 +1354,15 @@ local function handleGone(id)
         if M.heldGoneHook then pcall(M.heldGoneHook, owner) end
         return
     end
-    if M.goneHook and M.goneHook(owner, id) then return end
+    -- The sender too: a cable's refund goes to the player who removed it.
+    if M.goneHook and M.goneHook(owner, id, from) then return end
     -- The bench world lost its boat on 2026-11-15 without a known cause.
     if owner:GetClass():GetFName():ToString():find("Boat", 1, true) then
         log("borta-meddelande för båten %s (id %s) ignoreras", owner:GetFullName(), id)
         return
     end
     removedByPeer[idOf(pc) or id] = true
-    remote[id] = nil
+    remote[id], watching[id], hiddenOnBack[id] = nil, nil, nil
     log("tar bort %s (id %s)", owner:GetFullName(), id)
     owner:K2_DestroyActor()
 end
@@ -1164,6 +1379,11 @@ end
 
 local function handleWeld(msg)
     local id, pid, compName = msg[3], msg[4], msg[5]
+    if inMyHands(id) then log("svetsning %s ignoreras, jag bär den", id) return end
+    if staleWord(remote[id], msg.from) then
+        log("svetsning %s från spelare %s ignoreras, spelare %s bär den nu", id, tostring(msg.from), tostring(remote[id].src))
+        return
+    end
     local pc = findById(id)
     local owner = pc and pc:GetOwner()
     local root = owner and owner:IsValid() and owner.RootComponent
@@ -1181,7 +1401,8 @@ local function handleWeld(msg)
         log("svetsning %s på %s/%s: hittar inte %s", id, pid, compName, root and "föräldern" or "föremålet")
         return
     end
-    remote[id] = nil
+    -- A watch still running here would see the weld and send it once more.
+    remote[id], watching[id] = nil, nil
     local kml = StaticFindObject(KML)
     local loc = { X = tonumber(msg[6]), Y = tonumber(msg[7]), Z = tonumber(msg[8]) }
     local rot = Rot(tonumber(msg[9]), tonumber(msg[10]), tonumber(msg[11]))
@@ -1200,7 +1421,7 @@ local function lerpAngle(a, b, k) return a + ((b - a + 180) % 360 - 180) * k end
 
 -- The pose to show at time t, in the boat's frame when it is on one.
 current = function(rem, t)
-    local to, from = rem.to, rem.from
+    local to, from = rem.to, rem.prev
     if not from then return to end
     local k = math.max(math.min((t - rem.lastUpdate) / rem.span, 1), 0)
     return {
@@ -1214,13 +1435,17 @@ end
 -- arrival jitter of the file queue and the network never shows. Messages
 -- without a stamp (tests, drops.lua) use the eased pose above.
 local RENDER_DELAY, MAX_EXTRAPOLATE = 0.12, 0.2
-local stampOffset
+-- Every player's game has its own clock: one offset per sender (0: a message
+-- without one). With one for all it jumped to whoever sent last, and the other
+-- carriers' crates stood still or ran ahead.
+local stampOffset = {}
 
 local function stamped(rem, t)
     local buf = rem.buf
     local n = buf and #buf or 0
-    if n == 0 or not stampOffset then return nil end
-    local renderT = t - stampOffset - RENDER_DELAY
+    local offset = stampOffset[rem.src or 0]
+    if n == 0 or not offset then return nil end
+    local renderT = t - offset - RENDER_DELAY
     for i = n - 1, 1, -1 do
         local a, b = buf[i], buf[i + 1]
         if a.st <= renderT and renderT <= b.st then
@@ -1265,7 +1490,7 @@ function M.frame()
     catchFallingBoxes()
     if held and heldId and t - lastHeldSent >= HELD_INTERVAL then
         lastHeldSent = t
-        pcall(function() if held:IsValid() then sendProp(wire(heldId), held) end end)
+        pcall(function() if held:IsValid() then sendProp(wire(heldId), held, true) end end)
     end
     for id, rem in pairs(remote) do
         if rem.to and t >= (rem.lastUpdate or 0) then
@@ -1301,18 +1526,213 @@ function M.claimed(id)
     if e.weld then handleWeld(e.weld) elseif e.rest then M.settle(id) end
 end
 
+-- Host: the names of what was made this session and is in the save a player
+-- is loading (see saved above), and what hangs on somebody's back and so lies
+-- hidden here. Only what was made before that player's save: the host and the
+-- joiner hand out the same ids after it, and a later id of the host's names
+-- something else at the joiner. Sent a few lines a tick.
+local function queueForJoiner(slot)
+    local cutoff = saveAt[slot] or firstSeen[slot]
+    -- No names to give, but the joiner still waits for the end of the map.
+    if not cutoff then net.sendTo(slot, "idmap", "end") return end
+    for i = #sendQueue, 1, -1 do
+        if sendQueue[i].slot == slot then table.remove(sendQueue, i) end
+    end
+    local line, pairsSent = {}, 0
+    local function add(w, l)
+        w, l = tostring(w), tostring(l)
+        if w == l or w:find("|", 1, true) or l:find("|", 1, true) then return end
+        line[#line + 1], line[#line + 2] = w, l
+        pairsSent = pairsSent + 1
+        if #line >= 2 * IDMAP_PAIRS then
+            sendQueue[#sendQueue + 1] = { slot = slot, kind = "idmap", f = line }
+            line = {}
+        end
+    end
+    for id in pairs(ownNew) do
+        if not toPeer[id] and (madeAt[id] or math.huge) < cutoff then add(myTag() .. id, id) end
+    end
+    for l, w in pairs(toPeer) do
+        if (madeAt[l] or math.huge) < cutoff then add(w, l) end
+    end
+    if #line > 0 then sendQueue[#sendQueue + 1] = { slot = slot, kind = "idmap", f = line } end
+    -- The end of the map (one field; a line of names has pairs): see M.idsReady.
+    sendQueue[#sendQueue + 1] = { slot = slot, kind = "idmap", f = { "end" } }
+    -- After the names, so the joiner can find them. The carrier's slot goes
+    -- along: the line comes from the host, not from the carrier.
+    local backs = 0
+    for id, who in pairs(hiddenOnBack) do
+        if who ~= slot then
+            sendQueue[#sendQueue + 1] = { slot = slot, kind = "onback", f = { id, tostring(who) } }
+            backs = backs + 1
+        end
+    end
+    for w in pairs(onBack) do
+        sendQueue[#sendQueue + 1] = { slot = slot, kind = "onback", f = { w } }
+        backs = backs + 1
+    end
+    log("spelare %d är redo: %d namn på sessionens föremål och %d på ryggar skickas", slot, pairsSent, backs)
+end
+
+-- Guest: one name from the host's id map.
+local function importId(w, l)
+    if not w or not l or w == "" or l == "" or w == l then return end
+    local a = aliased[w]
+    -- Made or linked here since the world loaded: the live link is right.
+    if (a and a:IsValid()) or toPeer[l] or ownNew[l] or saved[w] then return end
+    saved[w], savedLocal[l] = l, w
+    toPeer[l] = w
+    pairedLocal[l] = true
+    -- What was said about it before its name was known here.
+    if goneAt[w] then
+        handleGone(w, goneFrom[w])
+    elseif early[w] then
+        M.claimed(w)
+    end
+    missing[w] = nil
+end
+
+local GONE_KEEP, lastPrune = 120, 0
+housekeeping = function()
+    local peers = M.peers
+    if peers then
+        for slot in pairs(peers.list) do
+            if not firstSeen[slot] then firstSeen[slot] = now() end
+        end
+    end
+    for _ = 1, QUEUE_PER_TICK do
+        local e = table.remove(sendQueue, 1)
+        if not e then break end
+        net.sendTo(e.slot, e.kind, table.unpack(e.f))
+    end
+    if os.time() - lastPrune >= 30 then
+        lastPrune = os.time()
+        for id, t in pairs(goneAt) do
+            if now() - t > GONE_KEEP then goneAt[id], goneFrom[id] = nil, nil end
+        end
+    end
+end
+
+-- Lay on the back of a player who left: the copy is shown again where it
+-- lies, and the game that simulates that place lets it fall and streams it;
+-- the others follow that, or set it down themselves if no stream comes.
+local function offLeaversBack(id)
+    local pc = findById(id)
+    local owner = pc and pc:GetOwner()
+    local root = owner and owner:IsValid() and owner.RootComponent
+    if not (root and root:IsValid()) then return end
+    owner:SetActorHiddenInGame(false)
+    local key
+    pcall(function()
+        local b = boatAt(root:K2_GetComponentLocation())
+        key = b and require("boat").keyOf(b) or nil
+    end)
+    remote[id] = { comp = root, lastUpdate = now(), boatKey = key, released = true, waited = true }
+    if ownsPhysicsForKey(key) then M.takeOver(id, true) end
+    log("låda %s låg på ryggen hos en spelare som lämnade, kopian syns igen", id)
+end
+
+-- peers.onLeave: what is kept per player goes; the slot may be the next player's.
+playerLeft = function(slot)
+    stampOffset[slot], firstSeen[slot], saveAt[slot] = nil, nil, nil
+    for i = #sendQueue, 1, -1 do
+        if sendQueue[i].slot == slot then table.remove(sendQueue, i) end
+    end
+    -- What it carried: its stream is over, so the next word about the crate
+    -- is anyone's, and the timeout in the tick hands it on.
+    for _, rem in pairs(remote) do
+        if rem.src == slot then rem.src, rem.hand, rem.released = nil, nil, true end
+    end
+    local back = {}
+    for id, who in pairs(hiddenOnBack) do
+        if who == slot then back[#back + 1] = id end
+    end
+    for _, id in ipairs(back) do
+        hiddenOnBack[id] = nil
+        local ok, err = pcall(offLeaversBack, id)
+        if not ok then log("låda %s från ryggen: %s", id, tostring(err)) end
+    end
+end
+
+-- Whether wire() gives the names it will keep for what was in the world when
+-- it loaded. Always on the host; on a guest once the host's id map has come
+-- (see idsDone). For modules that key what they remember by wire id: taken
+-- before that, a host-made cable from the save changed its key under
+-- power.lua's poll and looked newly laid.
+function M.idsReady()
+    if M.isHost or idsDone then return true end
+    return idsFrom ~= nil and os.time() - idsFrom > IDS_WAIT
+end
+
+-- lobby.lua may call this when it asks for the save a joining player gets:
+-- the exact moment for the id map. Without it the moment the player came counts.
+function M.noteSave(slot)
+    slot = tonumber(slot)
+    if slot and now then saveAt[slot] = now() end
+end
+
 function M.handle(msg)
-    if msg[1] == "gone" then handleGone(msg[3]) return true end
+    if msg[1] == "gone" then handleGone(msg[3], msg.from) return true end
     if msg[1] == "weld" then handleWeld(msg) return true end
+    if msg[1] == "ready" then
+        -- A guest's world has settled (power.lua sends it, others read it too).
+        if M.isHost and msg.from and msg.from ~= net.HOST then
+            local ok, err = pcall(queueForJoiner, msg.from)
+            if not ok then log("id-karta: %s", tostring(err)) end
+        end
+        return false
+    end
+    if msg[1] == "idmap" then
+        -- Only the host's word, and only for a guest.
+        if not M.isHost and msg.from == net.HOST then
+            if msg[3] == "end" and msg[4] == nil then
+                idsDone = true
+                log("id-karta från värden: klar")
+                return true
+            end
+            local n = 0
+            for i = 3, #msg - 1, 2 do
+                local ok, err = pcall(importId, msg[i], msg[i + 1])
+                if not ok then log("id-karta %s: %s", tostring(msg[i]), tostring(err)) end
+                n = n + 1
+            end
+            log("id-karta från värden: %d namn", n)
+        end
+        return true
+    end
     if msg[1] == "rest" then
-        if not remote[msg[3]] and not findById(msg[3]) then noteEarly(msg[3], "rest", true) end
-        M.settle(msg[3])
+        local id = msg[3]
+        if inMyHands(id) then return true end
+        local rem = remote[id]
+        if staleWord(rem, msg.from) then return true end
+        -- Two watches of one object: as for their poses (see prop below) the
+        -- lower slot's goes on, and its rest is the one that counts. Dropped
+        -- here, this game's crate kept physics that nobody streamed.
+        if watching[id] and msg.from and net.me and msg.from > net.me then return true end
+        watching[id] = nil
+        if not rem and not findById(id) then noteEarly(id, "rest", true) end
+        M.settle(id)
         return true
     end
     if msg[1] == "letgo" then
-        local rem = remote[msg[3]]
-        if rem then rem.throw = { X = tonumber(msg[4]) or 0, Y = tonumber(msg[5]) or 0, Z = tonumber(msg[6]) or 0 } end
-        M.takeOver(msg[3])
+        local id = msg[3]
+        local rem = remote[id]
+        if not rem or staleWord(rem, msg.from) then return true end
+        -- msg[7]: the boat it was let go on ("" off a boat); older lines
+        -- lack it and the last pose's boat decides.
+        local key = msg[7]
+        if key == nil then key = rem.boatKey elseif key == "" then key = nil end
+        local owner = ownsPhysicsForKey(key)
+        if owner or others() <= 1 then
+            rem.throw = { X = tonumber(msg[4]) or 0, Y = tonumber(msg[5]) or 0, Z = tonumber(msg[6]) or 0 }
+            if owner then M.takeOver(id, true) else M.takeOver(id) end
+        else
+            -- Everyone gets the letgo, but only the game that simulates the
+            -- boat sets the crate down. A third game keeps its copy where it
+            -- is, as the one who let go does, and follows that game's stream.
+            rem.src, rem.hand, rem.released = nil, nil, true
+            rem.waited, rem.waitUntil = true, now() + FREEZE_GRACE + REMOTE_TIMEOUT
+        end
         return true
     end
     if msg[1] == "lvl" then
@@ -1332,29 +1752,69 @@ function M.handle(msg)
         return true
     end
     if msg[1] == "onback" then
-        local pc = findById(msg[3])
+        local id = msg[3]
+        if inMyHands(id) then return true end
+        -- Whose back: the sender's, or the one the host names for a player
+        -- who joined while it hung there (queueForJoiner).
+        local who = msg.from
+        if msg[4] and msg.from == net.HOST then who = tonumber(msg[4]) or who end
+        if who ~= nil and who == net.me then return true end
+        local pc = findById(id)
         local owner = pc and pc:GetOwner()
         if owner and owner:IsValid() then
-            remote[msg[3]] = nil
+            -- A watch here would keep streaming it off that player's back.
+            remote[id], watching[id] = nil, nil
             pcall(function() owner.RootComponent:SetSimulatePhysics(false) end)
             pcall(function() owner:SetActorEnableCollision(false) end)
             pcall(function() owner:SetActorHiddenInGame(true) end)
-            hiddenOnBack[msg[3]] = true
-            log("låda %s på den andras rygg, kopian dold", msg[3])
+            hiddenOnBack[id] = who or true
+            log("låda %s på ryggen hos spelare %s, kopian dold", id, tostring(who))
         end
         return true
     end
     if msg[1] ~= "prop" then return false end
-    local id = msg[3]
-    if hiddenOnBack[id] then
+    local id, from = msg[3], msg.from
+    local hand = msg[12] == "1"
+    if inMyHands(id) then
+        -- I carry it. Another carrier's pose (not a leftover watch) from a
+        -- lower slot means that player keeps it; the tick lets go.
+        if hand and from and net.me and from < net.me and heldId and wire(heldId) == id then yieldId = id end
+        return true
+    end
+    local key = msg[10] ~= "" and msg[10] or nil
+    -- On a boat not known here (yet) the pose means nothing: placed as a
+    -- world position it put the copy near the world's origin.
+    if key and not require("boat").find(key) then return true end
+    local carrier = hiddenOnBack[id]
+    if carrier then
+        -- Shown again by its carrier's own pose (taken off the back), not by
+        -- another game's leftover stream; unless the carrier is no longer here.
+        if carrier ~= true and from and from ~= carrier and M.peers and M.peers.find(carrier) then return true end
         hiddenOnBack[id] = nil
         pcall(function()
             local owner = findById(id):GetOwner()
             owner:SetActorHiddenInGame(false)
         end)
-        log("låda %s av den andras rygg, kopian syns igen", id)
+        log("låda %s av ryggen hos spelare %s, kopian syns igen", id, tostring(carrier))
+    end
+    if watching[id] and from then
+        -- Someone else streams what this game is watching to its rest. A
+        -- carrier always takes it; of two watches the lower slot goes on.
+        if not hand and net.me and from > net.me then return true end
+        watching[id] = nil
     end
     local rem = remote[id]
+    if rem and from and rem.src ~= from then
+        -- Two streams for one object (see SRC_LIVE).
+        if rem.src and now() - rem.lastUpdate < SRC_LIVE and ((rem.hand and not hand) or (rem.hand == hand and from > rem.src)) then
+            return true
+        end
+        -- Another sender's samples are stamped with another game's clock. Also
+        -- when nobody was followed (after a letgo, or the carrier left): kept,
+        -- the old carrier's samples sat under the new sender's offset and the
+        -- copy jumped back to where the old carrier held it.
+        rem.buf, rem.prev, rem.to = nil, nil, nil
+    end
     if not rem and goneAt[id] and now() - goneAt[id] < 10 then return true end
     if not rem then
         local pc = findById(id)
@@ -1378,16 +1838,23 @@ function M.handle(msg)
         remote[id] = rem
         log("tar emot föremål %s: %s", id, owner:GetFullName())
     end
+    -- Whose stream this is now; a word about it from anyone else is stale.
+    -- A pose taken means nothing is let go or waited for any more: left set
+    -- after a carrier's hitch, a late rest or weld from someone else was
+    -- applied while that carrier walked on, and the next stall got no wait.
+    rem.released, rem.waited, rem.waitUntil = nil, nil, nil
+    rem.src, rem.hand = from, hand
     local t = now()
     local loc = { X = tonumber(msg[4]), Y = tonumber(msg[5]), Z = tonumber(msg[6]) }
     local rot = Rot(tonumber(msg[7]), tonumber(msg[8]), tonumber(msg[9]))
-    local key = msg[10] ~= "" and msg[10] or nil
     local st = tonumber(msg[11])
     if st then
         local off = t - st
+        local sender = from or 0
+        local known = stampOffset[sender]
         -- The smallest offset has the least delay; a much larger one means
-        -- the other game restarted.
-        if not stampOffset or off < stampOffset or off - stampOffset > 1 then stampOffset = off end
+        -- that game restarted.
+        if not known or off < known or off - known > 1 then stampOffset[sender] = off end
         if not rem.buf or rem.boatKey ~= key then rem.buf = {} end
         rem.buf[#rem.buf + 1] = { st = st, loc = loc, rot = rot }
         if #rem.buf > 20 then table.remove(rem.buf, 1) end
@@ -1396,7 +1863,7 @@ function M.handle(msg)
     end
     -- Eased from where it is shown now towards the new pose over the time
     -- between the last two updates.
-    rem.from = rem.to and rem.boatKey == key and current(rem, t) or nil
+    rem.prev = rem.to and rem.boatKey == key and current(rem, t) or nil
     rem.span = math.min(math.max(t - (rem.lastUpdate or t), 0.02), 0.2)
     rem.to, rem.boatKey, rem.lastUpdate = { loc = loc, rot = rot }, key, t
     place(rem, t)
@@ -1408,15 +1875,18 @@ end
 -- must not carry over. A freed address with the same save id kept pointing at
 -- the old, invalid component, and old pairings sent our ids as the peer's.
 function M.reset()
-    held, heldId, releasedAt, weldSent, lastHeldSent = nil, nil, nil, false, -100
+    held, heldId, releasedAt, weldSent, lastHeldSent, yieldId = nil, nil, nil, false, -100, nil
     hiddenOnBack, remote, missing, early = {}, {}, {}, {}
+    -- A guest loads a world anew: its things get a new tag (see myTag).
+    guestTag, saved, savedLocal, madeAt, firstSeen, saveAt, sendQueue = nil, {}, {}, {}, {}, {}, {}
     M.sentDrops, M.claimedPaths = {}, {}
     persistComps, byId, indexed, lastScan = {}, {}, {}, -100
     aliased, pairedLocal, ownNew, toPeer, removedByPeer = {}, {}, {}, {}, {}
     detached, boundsCache, watching, lastReweld, onBack, goneAt = {}, {}, {}, {}, {}, {}
-    muteUntil, stampOffset = 0, nil
+    muteUntil, stampOffset = 0, {}
     boxes, boxListAt, boxPollAt, boxSeen, boxQuiet = {}, -100, -100, {}, {}
-    live, held = false, false
+    live, paused = false, false
+    idsDone, idsFrom = false, nil
 end
 
 return M

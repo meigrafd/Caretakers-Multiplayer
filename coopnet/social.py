@@ -33,7 +33,8 @@ class Social:
         self.version = version
         self.mode, self.world = "menu", ""
         self.approved = set()
-        self.peer_fn = lambda: None
+        # Whether a hosted session has no room for this asker (coopnet sets it).
+        self.full_fn = lambda asker: False
 
     def command(self, args):
         """Lua commands; returns (packets [(to_id, bytes)], lines for Lua)."""
@@ -57,8 +58,7 @@ class Social:
 
     def _state(self, asker):
         mode = self.mode
-        peer = self.peer_fn()
-        if mode == "host" and peer is not None and str(peer) != asker:
+        if mode == "host" and self.full_fn(asker):
             mode = "full"
         return f"state|{mode}|{_clean(self.world)}|{_clean(self.version)}".encode("utf-8")
 

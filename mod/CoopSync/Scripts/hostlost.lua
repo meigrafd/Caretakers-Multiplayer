@@ -1,5 +1,7 @@
 -- The guest notices when the host is gone (quit, lost its network): nothing
--- from it for LOST_SECONDS, or a "hostbye" when it leaves on purpose. The
+-- from it for LOST_SECONDS, or a "hostbye" when it leaves on purpose. Guests
+-- that go are not this module's business: the host's coopnet reports them
+-- (lobby: peerleft) and the host passes it on in its roster. The
 -- game's own yes/no dialog then asks: wait for the host or quit. Waiting goes
 -- to the title screen and joins again from there until the host answers:
 -- loading the host's world again inside the old one crashed the guest
@@ -15,29 +17,46 @@ local YES, NO = 1, 2
 
 local log, localPC, lobby
 local lastHeard = os.time()
+-- The host said it leaves (hostbye), or no longer knows this game (coopnet's
+-- "dropped"). Kept until the title screen: with several players the host's
+-- last position lines, still on their way, arrived after its hostbye, counted
+-- as a sign of life and closed the dialog again.
+local gone = false
 local shownPath                -- the dialog while it is up
 local answer                   -- set by the hook, acted on in tick
-local waiting = false          -- the guest chose to wait
 local hooked = false
 
 function M.init(logFn, localPCFn, lobbyModule)
     log, localPC, lobby = logFn, localPCFn, lobbyModule
 end
 
--- Every message from the other game counts as a sign of life.
-function M.heard()
+-- A message of the host's own game is a sign of life. Only those: the host's
+-- coopnet goes on passing the other guests' lines while its game hangs, so
+-- main.lua calls this for the host's slot alone (from, when given, is
+-- checked here too).
+function M.heard(from)
+    if from and from ~= 1 then return end
     lastHeard = os.time()
 end
 
-function M.since() return os.time() - lastHeard end
+-- Seconds since the host was heard (bugreport: is anyone connected). The host
+-- itself hears no host; there coopnet tells who is in the session (lobby's
+-- roster), so it is 0 with a guest in it and "never" without.
+function M.since()
+    if lobby and lobby.role() == "host" then
+        return (lobby.guestCount and lobby.guestCount() > 0) and 0 or math.huge
+    end
+    if gone then return math.huge end
+    return os.time() - lastHeard
+end
 
--- The host left on purpose.
+-- The host left on purpose, or has dropped this game.
 function M.hostBye()
-    lastHeard = 0
+    gone = true
 end
 
 function M.reset()
-    lastHeard, answer, waiting = os.time(), nil, false
+    lastHeard, answer, gone = os.time(), nil, false
     shownPath = nil
 end
 
@@ -70,7 +89,8 @@ local function show()
     local d = gi:ShowCommonDialog(pc, data)
     if not (d and d:IsValid()) then log("värden borta: ingen dialog") return end
     pcall(function() d.TitleTB:SetText(FText(T("host_lost_title"))) end)
-    local body = FText(T("host_lost_body", lobby.peerName or "?"))
+    -- The host by name: "the other player" may be any of seven now.
+    local body = FText(T("host_lost_body", lobby.hostName() or lobby.peerName or "?"))
     pcall(function() d.BodyTB:SetText(body) end)
     pcall(function() d.BodyRTB:SetText(body) end)
     pcall(function() d:SetDialogButtonText(FText(T("host_lost_wait")), YES) end)
@@ -88,29 +108,31 @@ end
 -- settled: the guest's world has been running long enough for the sync.
 function M.tick(settled)
     if lobby.role() ~= "guest" or not settled then return end
-    local silent = os.time() - lastHeard >= LOST_SECONDS
+    local silent = gone or os.time() - lastHeard >= LOST_SECONDS
     if answer then
         local a = answer
         answer, shownPath = nil, nil
         if a == NO then
             log("värden borta: gästen avslutar")
+            -- What the teardown removes is not news for the others.
+            pcall(function() require("props").pause() require("drops").pause() end)
             pcall(function() require("UEHelpers").GetGameInstance():GotoInitialState() end)
             return
         end
         log("värden borta: gästen väntar, till titelskärmen och ansluter därifrån")
         lobby.rejoinFromTitle()
+        pcall(function() require("props").pause() require("drops").pause() end)
         pcall(function() require("UEHelpers").GetGameInstance():GotoInitialState() end)
         return
     end
     if not silent then
-        if shownPath or waiting then
+        if shownPath then
             log("värden är tillbaka")
             close()
-            waiting = false
         end
         return
     end
-    if not shownPath and not waiting then
+    if not shownPath then
         local ok, err = pcall(show)
         if not ok then log("värden borta: dialogfel %s", tostring(err)) end
     end

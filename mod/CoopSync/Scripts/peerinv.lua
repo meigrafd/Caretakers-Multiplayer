@@ -7,6 +7,15 @@
 -- Item state (ItemData: charge, fill level, durability) travels beside the counts
 -- as a list per item name in slot order; a battery handed over this way came full
 -- or empty (todo 24/11).
+--
+-- Up to seven other players: one box per player (slot), on that player's
+-- puppet, with its own baseline. pinv goes to everyone (each game keeps a box
+-- of each other player); pinvd goes only to the owner of the box that was
+-- changed (sent to all, every other player would have taken the items out of
+-- its own backpack). The owner decides what a change came to: what it could not
+-- take out (two players took the same item) goes back to the sender as pinvr,
+-- which takes it out of its own backpack again. pinvq asks one player for its
+-- backpack (a box just made, nothing received yet).
 local M = {}
 
 local BOX_CLASS = "/Game/Blueprints/Interactives/Containers/BP_Inventory_PlayerBox_Small.BP_Inventory_PlayerBox_Small_C"
@@ -19,12 +28,28 @@ local MAX_STATE_BYTES = 4096
 -- At the head: looking there shows the box's name (peerpower.lua's choices).
 local OFFSET = { X = 0, Y = 0, Z = 155 }   -- the puppet actor stands at its feet; head bone at 160
 
-local net, log, localPC, now, boxes, console, puppetFn
-local boxPath, lastSummon = nil, -100
+local net, log, localPC, now, boxes, console
 local own = { fp = nil, counts = {} }          -- our backpack as last sent
-local peer = { fp = nil, counts = nil }         -- the box as last set from the peer
-local pendingPeer = nil                         -- contents received before the box existed
+-- Per other player (slot): its box and the box as last set from that player.
+--   boxPath, lastSummon   the box actor and when it was last asked for
+--   fp, counts, states    the baseline: what the local player changes is the
+--                         difference to it (nil until contents have been set)
+--   last                  { counts, states, raw }: the newest backpack received,
+--                         also before the box existed or after it was lost
+--   setRaw                the payload the box was last set from
+--   name                  the name on the box
+local mirror = {}
+local boxOwner = {}                             -- box actor path -> slot
 local lastPoll = -100
+
+local function mirrorOf(id)
+    local m = mirror[id]
+    if not m then
+        m = { lastSummon = -100, lastAsked = -100, lastAttach = -100 }
+        mirror[id] = m
+    end
+    return m
+end
 
 local function pathOf(obj)
     return obj:GetFullName():match("%S+%s+(%S+)")
@@ -37,8 +62,9 @@ end
 
 local function fingerprint(inv) return inv:GetTotalNumItems() .. ":" .. inv:GetNumOccupiedSlots() end
 
-local function box()
-    local a = boxPath and StaticFindObject(boxPath)
+local function box(id)
+    local m = mirror[id]
+    local a = m and m.boxPath and StaticFindObject(m.boxPath)
     if a and a:IsValid() then return a, a:GetComponentByClass(StaticFindObject(INV_CLASS)) end
 end
 
@@ -57,30 +83,58 @@ end
 -- The box's name is what the game shows when the player looks at it. Defined
 -- above makeBox: below it, makeBox called a nil and the name was never set
 -- on a new box (pcall log 2026-11-19).
-local wantedName
-local function applyName()
-    local a, inv = box()
-    if not (a and inv and inv:IsValid() and wantedName) then return end
+-- With several puppets the name is what tells whose backpack it is: the
+-- player's name (peers.lua), unless M.setName gave another. Set again only
+-- when it changes.
+local nameForAll
+local function applyName(id)
+    local m = mirror[id]
+    local want = m and (m.name or nameForAll or (M.peers and M.peers.name(id)))
+    if not want or want == "" or m.nameSet == want then return end
+    local a, inv = box(id)
+    if not (a and inv and inv:IsValid()) then return end
     pcall(function() a.MaxNameLength = 200 end)
-    inv:SetInventoryName(FText(wantedName))
+    inv:SetInventoryName(FText(want))
+    m.nameSet = want
 end
 
-local function makeBox(puppet)
-    if now() - lastSummon < SUMMON_AGAIN then return end
-    lastSummon = now()
+local function attach(made, puppet)
+    pcall(function() made:K2_AttachToActor(puppet, FName("None"), 1, 1, 1, false) end)
+    pcall(function() made.RootComponent:K2_SetRelativeLocationAndRotation(OFFSET, Rot(0, 0, 0), false, {}, true) end)
+end
+
+-- A puppet is made again when its actor is lost (peers.lua); the box was
+-- fastened once and stayed, hidden and still openable, where the old puppet had
+-- stood. It is put on the puppet standing now.
+local function keepOnPuppet(id, a, puppet)
+    local m = mirror[id]
+    local parent = a.RootComponent:GetAttachParent()
+    local owner = parent and parent:IsValid() and parent:GetOwner()
+    if owner and owner:IsValid() and owner:GetAddress() == puppet:GetAddress() then return end
+    if now() - m.lastAttach < SUMMON_AGAIN then return end
+    m.lastAttach = now()
+    attach(a, puppet)
+    log("kompisens ryggsäck: spelare %d:s låda satt inte på dockan, fäst igen", id)
+end
+
+-- Returns true when a box was asked for (one summon per tick: the scan before
+-- and after must see exactly one new box).
+local function makeBox(id, puppet)
+    local m = mirrorOf(id)
+    if now() - m.lastSummon < SUMMON_AGAIN then return false end
+    m.lastSummon = now()
     local cls = StaticFindObject(BOX_CLASS)
     if not (cls and cls:IsValid()) then pcall(LoadAsset, BOX_CLASS:match("^(.-)%.")) end
     local before = boxesNow()
     console("summon BP_Inventory_PlayerBox_Small_C")
     local made
     for addr, o in pairs(boxesNow()) do if not before[addr] then made = o end end
-    if not made then log("kompisens ryggsäck: lådan kunde inte skapas") return end
+    if not made then log("kompisens ryggsäck: lådan för spelare %d kunde inte skapas", id) return true end
     -- Never saved into the world, never pushed around.
     local pc = made:GetComponentByClass(StaticFindObject(PERSIST_CLASS))
     if pc and pc:IsValid() then pcall(function() pc:K2_DestroyComponent(made) end) end
     pcall(function() made.RootComponent:SetSimulatePhysics(false) end)
-    pcall(function() made:K2_AttachToActor(puppet, FName("None"), 1, 1, 1, false) end)
-    pcall(function() made.RootComponent:K2_SetRelativeLocationAndRotation(OFFSET, Rot(0, 0, 0), false, {}, true) end)
+    attach(made, puppet)
     pcall(function() made:SetActorHiddenInGame(true) end)
     -- Query only, like peerpower's battery: with full collision the hidden box,
     -- teleported with the puppet into the deck and the recycler, shoved the
@@ -109,10 +163,25 @@ local function makeBox(puppet)
     -- reports 29/11). Off, the game's nearby count leaves the box out (bench:
     -- 131 iron near the fabricator with it, 93 without, 38 in the box).
     pcall(function() made:GetComponentByClass(StaticFindObject(INV_CLASS)):SetAllowNearbyQueries(false) end)
-    boxPath = pathOf(made)
-    peer.fp, peer.counts = nil, nil
-    pcall(applyName)
-    log("kompisens ryggsäck: låda %s på dockan", boxPath)
+    if m.boxPath then boxOwner[m.boxPath] = nil end
+    m.boxPath = pathOf(made)
+    boxOwner[m.boxPath] = id
+    m.fp, m.counts, m.states, m.setRaw, m.nameSet = nil, nil, nil, nil, nil
+    -- Nothing received from that player yet: the box can be opened all the
+    -- same, so it gets what it holds now (nothing) as its baseline. Without
+    -- one, what the local player put in before the first pinv was never sent
+    -- to the owner and the first setBox took it out again: gone in every game.
+    if not m.last then
+        pcall(function()
+            local inv = made:GetComponentByClass(StaticFindObject(INV_CLASS))
+            local c, fp = boxes.counts(inv), fingerprint(inv)
+            m.counts, m.states, m.fp = c, {}, fp
+        end)
+    end
+    m.lastAttach = now()
+    pcall(applyName, id)
+    log("kompisens ryggsäck: låda %s på spelare %d:s docka", m.boxPath, id)
+    return true
 end
 
 -- name -> { "hex/flags/map", ... } for the slots that carry state, in slot order
@@ -187,7 +256,7 @@ end
 -- Comp0), over what was written at once: the fuel was lost (bench 2026-11-25). The
 -- state is written again after LATE_WRITE.
 local LATE_WRITE = 1
-local lateWrites = {}       -- { inv = function, states, only, at }
+local lateWrites = {}       -- { inv = function, states, only, at, slot (a box's owner) }
 
 local function slotKeys(inv)
     local set = {}
@@ -223,75 +292,143 @@ local function addedStates(before, now_)
     return out
 end
 
-local function setBox(target, states)
-    local a, inv = box()
-    if not (a and inv and inv:IsValid()) then pendingPeer = { counts = target, states = states } return end
+-- Sets player id's box to that player's backpack. Without a box nothing
+-- happens: the contents wait in mirror[id].last until the box is made.
+local function setBox(id, target, states, raw)
+    local m = mirrorOf(id)
+    local a, inv = box(id)
+    if not (a and inv and inv:IsValid()) then return end
     local d, any = boxes.diff(boxes.counts(inv), target)
     if any then
         local short = boxes.apply(inv, d)
-        if short > 0 then log("kompisens ryggsäck: %d fick inte plats i lådan", short) end
+        if short > 0 then log("kompisens ryggsäck: %d fick inte plats i spelare %d:s låda", short, id) end
     end
     if states then
         pcall(writeStates, inv, states, nil)
-        lateWrites[#lateWrites + 1] = { inv = function() local _, i = box() return i end, states = states, at = now() + LATE_WRITE }
+        lateWrites[#lateWrites + 1] = { inv = function() local _, i = box(id) return i end, states = states,
+            at = now() + LATE_WRITE, slot = id }
     end
-    peer.counts, peer.fp = boxes.counts(inv), fingerprint(inv)
+    m.counts, m.fp, m.setRaw = boxes.counts(inv), fingerprint(inv), raw
     local okS, st = pcall(slotStates, inv)
-    peer.states = okS and st or {}
+    m.states = okS and st or {}
 end
 
--- Sent again now and then: the first one can arrive while the other still
--- loads (and resets this module).
+-- Checked again now and then: a change of state alone (charge, fuel) does not
+-- show in the fingerprint. Sent again unchanged only now and then: a box
+-- that has nothing yet asks for it (pinvq), so the blind resend is only a
+-- safety net. With one other player it stays at 10 s as before; with more,
+-- every backpack every 10 s to everyone was traffic for nothing.
 local RESEND_EVERY = 10
-local lastOwnSent = -100
+local RESEND_BLIND_MANY = 60
+local lastOwnSent, lastOwnCheck = -100, -100
+
+-- to: one player (the answer to its pinvq), or nil for everyone.
+local function sendOwn(inv, to)
+    own.counts = boxes.counts(inv)
+    local okS, st = pcall(slotStates, inv)
+    local c, s = boxes.encode(own.counts), okS and encodeStates(st) or ""
+    if to then
+        net.sendTo(to, "pinv", c, s)
+        return
+    end
+    local blind = (M.peers and M.peers.count() > 1) and RESEND_BLIND_MANY or RESEND_EVERY
+    local fp = fingerprint(inv)
+    if fp == own.fp and c == own.sentCounts and s == own.sentStates and now() - lastOwnSent < blind then return end
+    own.fp, own.sentCounts, own.sentStates, lastOwnSent = fp, c, s, now()
+    net.send("pinv", c, s)
+end
 
 local function pollOwn()
     local inv = backpack()
     if not inv then return end
-    local fp = fingerprint(inv)
-    if fp == own.fp and now() - lastOwnSent < RESEND_EVERY then return end
-    own.fp, lastOwnSent = fp, now()
-    own.counts = boxes.counts(inv)
-    local okS, st = pcall(slotStates, inv)
-    net.send("pinv", boxes.encode(own.counts), okS and encodeStates(st) or "")
+    if fingerprint(inv) == own.fp and now() - lastOwnCheck < RESEND_EVERY then return end
+    lastOwnCheck = now()
+    sendOwn(inv, nil)
 end
 
-local function pollBox()
-    local a, inv = box()
-    if not (a and inv and inv:IsValid()) or not peer.counts then return end
+local function pollBox(id)
+    local m = mirror[id]
+    local a, inv = box(id)
+    if not (m and a and inv and inv:IsValid()) or not m.counts then return end
     local fp = fingerprint(inv)
-    if fp == peer.fp then return end
+    if fp == m.fp then return end
     local c = boxes.counts(inv)
-    local d, any = boxes.diff(peer.counts, c)
+    local d, any = boxes.diff(m.counts, c)
     local okS, st = pcall(slotStates, inv)
     st = okS and st or {}
-    local added = encodeStates(addedStates(peer.states or {}, st))
-    peer.counts, peer.fp, peer.states = c, fp, st
+    local added = encodeStates(addedStates(m.states or {}, st))
+    m.counts, m.fp, m.states = c, fp, st
+    -- The box is no longer what it was set from: the owner's next pinv must be
+    -- applied even when it is the same payload again (the owner had no room
+    -- for the item, or no longer had what was taken: its answer is what puts
+    -- the box right).
+    m.setRaw = nil
     if any then
-        net.send("pinvd", boxes.encode(d), added)
-        log("kompisens ryggsäck: jag ändrade %s%s", boxes.encode(d), added ~= "" and (", tillstånd " .. added) or "")
+        -- Only to the owner of this box; its slot goes along so that a line
+        -- that reached someone else is not applied to that player's backpack.
+        net.sendTo(id, "pinvd", boxes.encode(d), added, id)
+        log("kompisens ryggsäck: jag ändrade spelare %d:s: %s%s", id, boxes.encode(d), added ~= "" and (", tillstånd " .. added) or "")
     end
 end
 
-function M.setName(text)
-    wantedName = text
-    pcall(applyName)
+-- The name on the box of one player (slot), or without a slot on all of them
+-- in place of the players' names.
+function M.setName(text, slot)
+    if slot then
+        mirrorOf(slot).name = text
+        pcall(applyName, slot)
+        return
+    end
+    nameForAll = text
+    for id in pairs(mirror) do pcall(applyName, id) end
 end
 
--- The puppet's box is not a world container (boxes.lua leaves it alone).
+-- A puppet's box (any player's) is not a world container (boxes.lua leaves it alone).
 function M.isPuppetBox(actor)
-    return boxPath ~= nil and pathOf(actor) == boxPath
+    if next(boxOwner) == nil then return false end
+    return boxOwner[pathOf(actor)] ~= nil
 end
 
+-- A player has gone: its box goes with it (left in the world, the others could
+-- empty a backpack its owner still has), and the next player in that slot must
+-- not inherit the baseline or the contents.
+local function playerLeft(id)
+    local a, inv = box(id)
+    if a then
+        -- Emptied first, in case the game lets a destroyed box spill what it
+        -- holds: loose copies of that backpack next to the local player would
+        -- be sent to everyone as drops.
+        pcall(function() inv:ClearItems(true) end)
+        pcall(function() a:K2_DestroyActor() end)
+        log("kompisens ryggsäck: spelare %d är borta, lådan tas bort", id)
+    end
+    local m = mirror[id]
+    if m and m.boxPath then boxOwner[m.boxPath] = nil end
+    mirror[id] = nil
+    for i = #lateWrites, 1, -1 do
+        if lateWrites[i].slot == id then table.remove(lateWrites, i) end
+    end
+end
+
+local leaveHooked = false
+
+-- puppetFunction (one puppet, whichever) is no longer used: every player's
+-- puppet comes from M.peers, set by main.lua before this.
 function M.init(netModule, logFn, localPCFn, nowFn, boxesModule, consoleFn, puppetFunction)
-    net, log, localPC, now, boxes, console, puppetFn = netModule, logFn, localPCFn, nowFn, boxesModule, consoleFn, puppetFunction
+    net, log, localPC, now, boxes, console = netModule, logFn, localPCFn, nowFn, boxesModule, consoleFn
+    if not leaveHooked and M.peers then
+        leaveHooked = true
+        M.peers.onLeave(function(id) playerLeft(id) end)
+    end
 end
 
 local wornSeen = {}         -- worn item actor address -> time to check it, or true when done
 
 function M.reset()
     wornSeen = {}
-    boxPath, lastSummon, own, peer, pendingPeer, lastPoll = nil, -100, { counts = {} }, {}, nil, -100
+    -- The boxes went with the world.
+    mirror, boxOwner, own, lastPoll = {}, {}, { counts = {} }, -100
+    lastOwnSent, lastOwnCheck = -100, -100
     lateWrites = {}
 end
 
@@ -378,38 +515,142 @@ function M.tick()
     local okF, errF = pcall(fillWorn)
     if not okF and not M.fillErrLogged then M.fillErrLogged = true log("utrustningsfyllning: %s", tostring(errF)) end
     pollOwn()
-    local puppet = puppetFn()
-    if not (puppet and puppet:IsValid()) then return end
-    if not box() then
-        makeBox(puppet)
-        if box() and pendingPeer then setBox(pendingPeer.counts, pendingPeer.states) pendingPeer = nil end
-        return
+    if not M.peers then return end
+    -- Every player whose puppet stands in the world, in slot order. One
+    -- player's error must not keep the others' boxes from being looked at.
+    local summoned = false
+    M.peers.each(function(id, puppet)
+        local ok, err = pcall(function()
+            local m = mirrorOf(id)
+            local a = box(id)
+            if not a then
+                if summoned then return end
+                summoned = makeBox(id, puppet)
+                -- What that player sent before its box existed (or before it was lost).
+                if box(id) and m.last then setBox(id, m.last.counts, m.last.states, m.last.raw) end
+                return
+            end
+            -- Neither may keep the box from being read.
+            pcall(keepOnPuppet, id, a, puppet)
+            pcall(applyName, id)
+            pollBox(id)
+            -- A box with nothing received for it yet (this game or that player
+            -- loaded later than the other sent): its owner is asked.
+            if not m.last and now() - m.lastAsked >= SUMMON_AGAIN then
+                m.lastAsked = now()
+                net.sendTo(id, "pinvq")
+            end
+        end)
+        if not ok then
+            local m = mirrorOf(id)
+            if not m.errLogged then m.errLogged = true log("kompisens ryggsäck: spelare %d: %s", id, tostring(err)) end
+        end
+    end)
+end
+
+-- What of the removals in d did not happen in an inventory that held `before`
+-- and now holds `after`: per item the part that is missing (negative).
+-- Only removals: an item put in may leave the backpack at once (the game puts
+-- equipment on), so a count that did not rise does not mean it was refused.
+local function notRemoved(d, before, after)
+    local out, any = {}, false
+    for p, n in pairs(d) do
+        if n < 0 then
+            local rest = math.max(n, math.min(0, n - ((after[p] or 0) - (before[p] or 0))))
+            if rest ~= 0 then out[p] = rest any = true end
+        end
     end
-    pollBox()
+    return out, any
+end
+
+-- For me? The slot the sender meant is the last field (pinvd, pinvr).
+local function meant(slot)
+    slot = tonumber(slot)
+    return slot == nil or net.me == nil or slot == net.me
 end
 
 function M.handle(msg)
     if msg[1] == "pinv" then
-        setBox(boxes.decode(msg[3]), msg[4] and decodeStates(msg[4]) or nil)
+        -- The backpack of the player who sent it, into that player's box.
+        local id = msg.from
+        -- Not from someone who has left: its late line would stay for the next
+        -- player in that slot.
+        if not (id and M.peers and M.peers.find(id)) then return true end
+        local m = mirrorOf(id)
+        -- What the local player just moved in that box is sent first: set over
+        -- it, the box was put back and the change never reached the owner (the
+        -- taker kept the item and so did the owner).
+        local okP, errP = pcall(pollBox, id)
+        if not okP then log("kompisens ryggsäck: spelare %d: %s", id, tostring(errP)) end
+        local raw = (msg[3] or "") .. "|" .. (msg[4] or "")
+        m.last = { counts = boxes.decode(msg[3]), states = msg[4] and decodeStates(msg[4]) or nil, raw = raw }
+        -- The same contents again (the blind resend) for a box nobody touched:
+        -- nothing to count, compare and write.
+        local a, inv = box(id)
+        if a and inv and inv:IsValid() and m.counts and m.setRaw == raw then
+            local okF, fp = pcall(fingerprint, inv)
+            if okF and fp == m.fp then return true end
+        end
+        setBox(id, m.last.counts, m.last.states, raw)
+        return true
+    elseif msg[1] == "pinvq" then
+        -- Someone made its box of me and has nothing in it: only that player is answered.
+        local inv = msg.from and backpack()
+        if inv then pcall(sendOwn, inv, msg.from) end
         return true
     elseif msg[1] == "pinvd" then
+        -- What another player moved in its box of MY backpack. Sent to its owner
+        -- only; anything that says another slot is not for this backpack.
+        if not msg.from or not meant(msg[5]) then return true end
+        local d = boxes.decode(msg[3])
         local inv = backpack()
+        local before, after, short, written = {}, {}, 0, 0
         if inv then
-            local okB, before = pcall(slotKeys, inv)
-            local short = boxes.apply(inv, boxes.decode(msg[3]))
-            local written = 0
+            local okC, c = pcall(boxes.counts, inv)
+            local okB, keys = pcall(slotKeys, inv)
+            short = boxes.apply(inv, d)
             if msg[4] and msg[4] ~= "" and okB then
-                local okA, after = pcall(slotKeys, inv)
+                local okA, keysAfter = pcall(slotKeys, inv)
                 local fresh = {}
-                for k in pairs(okA and after or {}) do if not before[k] then fresh[k] = true end end
+                for k in pairs(okA and keysAfter or {}) do if not keys[k] then fresh[k] = true end end
                 local st = decodeStates(msg[4])
                 local okW, n = pcall(writeStates, inv, st, fresh)
                 written = okW and n or 0
                 lateWrites[#lateWrites + 1] = { inv = backpack, states = st, only = fresh, at = now() + LATE_WRITE }
             end
-            log("kompisens ryggsäck: den andra ändrade min: %s%s, %d tillstånd", msg[3] or "", short > 0 and (" (" .. short .. " gick inte)") or "", written)
-            -- Send the result even if nothing changed, so the other box is corrected.
-            own.fp = nil
+            local okD, c2 = pcall(boxes.counts, inv)
+            -- Counts that could not be read say nothing: no undo is asked for then.
+            if okC and okD then before, after = c, c2 else before, after = nil, nil end
+        end
+        log("kompisens ryggsäck: spelare %d ändrade min: %s%s, %d tillstånd", msg.from, msg[3] or "", short > 0 and (" (" .. short .. " gick inte)") or "", written)
+        -- With several players two can take the same item before the box of
+        -- either shows it gone, or the owner used it meanwhile. The owner's
+        -- backpack decides: what could not be taken out here is sent back and
+        -- the sender takes it out of its own backpack again (it had an item this
+        -- player never lost). Without a backpack here, every taken item goes
+        -- back. Put-in items that found no room are only logged, as before.
+        if before then
+            local rest, any = notRemoved(d, before, after)
+            if any then
+                net.sendTo(msg.from, "pinvr", boxes.encode(rest), msg.from)
+                log("kompisens ryggsäck: gick inte hos mig, spelare %d får ta tillbaka: %s", msg.from, boxes.encode(rest))
+            end
+        end
+        -- Send the result even if nothing changed, so the other box is corrected.
+        own.fp = nil
+        return true
+    elseif msg[1] == "pinvr" then
+        -- The owner of a box no longer had what this player took out of it
+        -- (someone else was first): those items are taken out here again.
+        -- Removals only, whatever the line says.
+        if not msg.from or not meant(msg[4]) then return true end
+        local inv = backpack()
+        if inv then
+            local undo = {}
+            for p, n in pairs(boxes.decode(msg[3])) do if n < 0 then undo[p] = n end end
+            local short = boxes.apply(inv, undo)
+            log("kompisens ryggsäck: spelare %d kunde inte ta emot min ändring, ångrad hos mig: %s%s", msg.from, msg[3] or "",
+                short > 0 and (" (" .. short .. " gick inte)") or "")
         end
         return true
     end

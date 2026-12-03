@@ -2,9 +2,11 @@
 -- which writes singleplayer slots, and Load from file loads a singleplayer
 -- world; both are hidden. The host gets Save…, a page with the ten multiplayer
 -- slots to save into (user 2026-11-30), and Load world…, the slots and the
--- autosaves. The guest saves nothing: the host's world is the one that counts.
+-- autosaves. A guest saves nothing: the host's world is the one that counts.
+-- Everyone gets Players, the list of who is in the session (lobby's roster).
 local M = {}
 local T = require("text")
+local net = require("net")
 local bugreport = require("bugreport")
 
 local BTN_CLASS = "/Game/UI/Focusable/BP_FocusableButton.BP_FocusableButton_C"
@@ -17,6 +19,14 @@ local log, localPC, lobby
 local doneFor            -- address of the menu we changed
 local ours = {}          -- address -> action
 local hoverWas, pending
+-- When tick() last saw the menu open, and when the pending click was made.
+-- tick() only runs in a settled world, the mouse line always: a click on the
+-- title screen or during a load was kept (the button hovered last, Load world
+-- for instance) and ran in the next world, which now sends up to seven guests
+-- through the title screen once more. Nothing older than STALE seconds counts.
+local seenAt, pendingAt = -100, -100
+local STALE = 3
+local shown = {}         -- address -> the label a button of ours shows
 local resultWas, resultAt = nil, 0
 local RESULT_SECONDS = 5
 -- Load world… opens a page in the same panel listing the multiplayer worlds
@@ -125,6 +135,15 @@ local function labelOf(action)
     if into then return T("slot", into, slotTime(into) or T("empty")) end
     if action == "back" then return T("back") end
     if action == "report" then return T("report_bug") end
+    if action == "players" then return T("players", lobby.playerCount(), net.max or lobby.MAX_PLAYERS) end
+    local slot = tonumber(action:match("^p:(%d+)$"))
+    if slot then
+        local name = lobby.nameOf(slot)
+        if not name or name == "" then name = T("player_n", slot) end
+        if slot == net.me then return T("player_you", name) end
+        if slot == net.HOST then return T("player_host", name) end
+        return name
+    end
     if action == "send" then return bugreport.status() ~= "" and bugreport.status() or T("send") end
     local empty = tonumber(action:match("^e:(%d+)$"))
     if empty then return T("slot", empty, T("empty")) end
@@ -143,7 +162,7 @@ local function removeMade(panel)
     for _, w in ipairs(children(panel)) do
         if made[w:GetAddress()] then panel:RemoveChild(w) end
     end
-    made, ours, boxAddr, focusBox = {}, {}, nil, false
+    made, ours, shown, boxAddr, focusBox = {}, {}, {}, nil, false
 end
 
 local function restoreHidden(panel)
@@ -159,10 +178,12 @@ local function addButton(menu, panel, action, slot)
     if not (btn and btn:IsValid()) then return end
     require("menu").copyLook(menu.SaveBtn, btn)
     applySlot(panel:AddChild(btn), slot)
-    btn:SetText(FText(labelOf(action)), 0)
+    local label = labelOf(action)
+    btn:SetText(FText(label), 0)
     btn:SetVisibility(VISIBLE)
     made[btn:GetAddress()] = true
     ours[btn:GetAddress()] = action
+    shown[btn:GetAddress()] = label
 end
 
 -- Our buttons take the place of Save: the buttons from Save down are taken
@@ -175,7 +196,7 @@ local function change(menu)
     page = "main"
     save:SetVisibility(COLLAPSED)
     pcall(function() menu.LoadFromFileBtn:SetVisibility(COLLAPSED) end)
-    local actions = lobby.role() == "host" and { "save", "load", "report" } or { "report" }
+    local actions = lobby.role() == "host" and { "save", "load", "players", "report" } or { "players", "report" }
     local tail, moving = {}, false
     for _, w in ipairs(children(panel)) do
         if w:GetAddress() == save:GetAddress() then moving = true end
@@ -215,7 +236,17 @@ local function saveList()
     return out
 end
 
-local LISTS = { list = worldList, autos = autoList, save = saveList }
+-- Who is in the session, by slot (the host first): a row each, this game's
+-- own too. The rows do nothing when clicked.
+local function playerList()
+    local out = {}
+    for slot = 1, lobby.MAX_PLAYERS do
+        if lobby.players[slot] then out[#out + 1] = "p:" .. slot end
+    end
+    return out
+end
+
+local LISTS = { list = worldList, autos = autoList, save = saveList, players = playerList }
 
 local function hideAll(panel)
     for _, w in ipairs(children(panel)) do
@@ -241,7 +272,8 @@ local function showList(menu, which)
     page = which
 end
 
--- A text box and Send: the report covers this session from both games.
+-- A text box and Send: the report covers this session (which games' logs go
+-- into it is bugreport.lua's matter).
 local function showReport(menu)
     local panel = menu.SaveBtn:GetParent()
     local slot = slotOf(menu.ContinueBtn)
@@ -272,23 +304,49 @@ local function typedReport(menu)
     return ok and text or ""
 end
 
+local lastAllLabels = 0
 local function pollHover(menu)
     local hovered
+    -- Once a second every label is written anyway: the game may put a
+    -- button's own text back when the menu reopens without tick() having
+    -- seen it closed, and nothing here would notice.
+    local all = os.clock() - lastAllLabels > 1
+    if all then lastAllLabels = os.clock() end
     for _, w in ipairs(children(menu.SaveBtn:GetParent())) do
         local a = w:GetAddress()
         if ours[a] then
             if w:IsHovered() then hovered = a end
-            pcall(function() w:SetText(FText(labelOf(ours[a])), 0) end)
+            -- Only a label that changed is written (a name, the player count,
+            -- Saving…): with a row per player that is up to a dozen buttons.
+            local label = labelOf(ours[a])
+            if (all or shown[a] ~= label) and pcall(function() w:SetText(FText(label), 0) end) then shown[a] = label end
         end
     end
     hoverWas = hovered
 end
 
+-- coopnet's own line (the left mouse button, straight from Windows); net.lua
+-- drops one that another player sent, and it is checked here too.
 function M.mouse(msg)
-    if msg[3] == "1" and doneFor then
-        log("pausmeny: klick, över %s", hoverWas and tostring(ours[hoverWas]) or "-")
-    end
-    if msg[3] == "1" and hoverWas and ours[hoverWas] then pending = ours[hoverWas] end
+    if msg.from or msg[3] ~= "1" or not doneFor then return end
+    if os.clock() - seenAt > STALE then return end
+    -- What is hovered is asked now: tick() takes turns with the other world
+    -- modules, which get slower with more players, and its last look could be
+    -- a second old (the mouse moved from a slot to Back meanwhile, and the
+    -- slot was saved over or loaded for everyone). This runs on the game thread.
+    local okM, menu = pcall(findMenu)
+    if not (okM and menu) then return end
+    if not pcall(pollHover, menu) then return end
+    log("pausmeny: klick, över %s", hoverWas and tostring(ours[hoverWas]) or "-")
+    if hoverWas and ours[hoverWas] then pending, pendingAt = ours[hoverWas], os.clock() end
+end
+
+-- Leaving the world or the session: nothing hovered or clicked carries over
+-- (what tick() does when the menu is closed; made and hidden stay, they are
+-- needed to put a menu that is still there back in order).
+function M.reset()
+    doneFor, ours, hoverWas, pending, boxAddr, focusBox = nil, {}, nil, nil, nil, false
+    seenAt = -100
 end
 
 -- Keys typed into the report box must not also work as the mod's key binds.
@@ -350,6 +408,7 @@ function M.tick()
     pcall(blockSlotLists)
     local menu = findMenu()
     if not menu then doneFor, ours, hoverWas, pending, boxAddr, focusBox = nil, {}, nil, nil, nil, false return end
+    seenAt = os.clock()
     local a = menu:GetAddress()
     if doneFor ~= a then
         doneFor = a
@@ -364,10 +423,14 @@ function M.tick()
     end)
     local act = pending
     pending = nil
+    if act and os.clock() - pendingAt > STALE then act = nil end
     if act == "save" or act == "load" or act == "autos" then
         lobby.refresh()
         local which = act == "save" and "save" or act == "load" and "list" or "autos"
         local ok, err = pcall(showList, menu, which)
+        if not ok then log("pausmeny-lista-fel: %s", tostring(err)) end
+    elseif act == "players" then
+        local ok, err = pcall(showList, menu, "players")
         if not ok then log("pausmeny-lista-fel: %s", tostring(err)) end
     elseif act and act:sub(1, 2) == "s:" then
         lobby.saveNow("Slot" .. act:sub(3))

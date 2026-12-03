@@ -5,7 +5,10 @@
 local M = {}
 local T = require("text")
 
-M.VERSION = "0.4"
+M.VERSION = "0.5-mp8"
+-- Up to eight players: the host and seven guests (coopnet/session.py gives
+-- every game a slot, the host 1 and guests 2..8).
+M.MAX_PLAYERS = 8
 -- The game autosaves after 5 min without a save (AutoSaveInterval, into the
 -- singleplayer slot). Saving every 4 min to stay ahead stalled the game too often
 -- (user 2026-11-27): every 10 min now, with the game's interval set to 15 in memory
@@ -34,8 +37,26 @@ local firstSave = false          -- a new world: its first save fills its own sl
 local saveWatch                  -- the save asked for last, until the game has written it
 local inWorldSince, lastSave = nil, 0
 local hostSaved = false          -- guest: the host saved (hsaved), save too
-local guestWaiting, sendState = false, nil   -- host: nil | "saving" | "sending"
-local saveRequestedAt = 0
+-- Host: guests waiting for the world, by slot, and the one save being made or
+-- sent for them. Several guests that say hello together share one save; a
+-- hello during a transfer is kept for the next one (until 0.2.29 there was
+-- one flag for the one guest, and a second guest waited for ever).
+--   sendJob = { state = "saving" | "sending", name = <save>, at = <os.time>, targets = { [slot] = true } }
+local waiting, sendJob = {}, nil
+local SAVE_JOB_LIMIT = 60        -- s for the save before the guests are put back to waiting
+-- Guest: the host has let us in (welcome) and a world file is on its way; a
+-- "savefile" at any other time is not loaded.
+local expectWorld = false
+-- Everyone in the session by slot: { name, link, epoch, mods }. The host fills
+-- it from coopnet (steam|0|peer / peerleft) and sends it to the guests
+-- (roster); epoch tells a new player in a reused slot from the one before.
+M.players = {}
+local joinCount = 0
+local rosterDirty, lastRoster, lastHostCmd = false, 0, 0
+local ROSTER_EVERY, HOSTCMD_EVERY = 10, 3
+-- Set by main.lua: a player is (still) in the session / has gone / the host
+-- no longer knows this game.
+M.onPlayer, M.onPlayerLeft, M.onDropped = nil, nil, nil
 local joining, lastHello, joinPeer = false, 0, nil
 local hostWorld              -- the host's world name, sent before the world file
 local pendingLoad                -- slot name to load once on the title screen
@@ -47,6 +68,8 @@ M.worlds, M.spSlots = {}, {}
 -- the multiplayer session ended (back on the title screen).
 M.onJoinedHost, M.onJoinRequest, M.onLeave = nil, nil, nil
 -- The player's own name (menu, hello/welcome, LAN) and the other player's.
+-- M.peerName is the host's name on a guest and the first guest's on the host
+-- (what the one "other player" was); M.nameOf(slot) is anyone's.
 M.playerName, M.peerName = "", nil
 -- "online" (Steam) or "lan" while hosting.
 M.hostMode = nil
@@ -62,6 +85,11 @@ local wasInMp, onTitleSince = false, nil
 local moveSent = false          -- host: told the guest about this departure
 local followHost = false        -- guest: the host left, follow once settled
 local FOLLOW_AFTER = 10         -- s in the world before the guest leaves it
+-- Guest: the host left its world while this game was receiving or loading the
+-- world file, which is then a save of the world the host has left. Once in
+-- it the guest follows like one that was playing there.
+local staleWorld = false
+local progressTotal          -- size of the file M.progress is about: another size is another file
 -- A world being loaded from the title screen: the title shows ("Empty") for
 -- the whole load, and the session must not count as over meanwhile.
 local travelingSince
@@ -88,7 +116,7 @@ M.status, M.me, M.code, M.modWarning = "", nil, nil, nil
 -- One-off messages ("Deleted x", "Invite copied") fade after a few seconds;
 -- progress messages stay until something replaces them.
 local STATUS_SECONDS = 6
-local STICKY = { disk_full = true, joining = true, reconnecting = true, waiting = true, receiving = true, loading = true, loading_host = true, creating = true }
+local STICKY = { full = true, disk_full = true, joining = true, reconnecting = true, waiting = true, receiving = true, loading = true, loading_host = true, creating = true }
 local statusAt, statusSticky = 0, false
 
 local function status(key, ...)
@@ -193,8 +221,90 @@ local function compareMods(theirs, theirVersion)
     for e in pairs(other) do if not mine[e] then diff[#diff + 1] = T("only_there", e) end end
     if theirVersion ~= M.VERSION then diff[#diff + 1] = T("version", M.VERSION, tostring(theirVersion)) end
     table.sort(diff)
-    M.modWarning = #diff > 0 and table.concat(diff, "; ") or nil
-    if M.modWarning then log("moddar skiljer sig: %s", M.modWarning) end
+    local text = #diff > 0 and table.concat(diff, "; ") or nil
+    if text then log("moddar skiljer sig: %s", text) end
+    return text
+end
+
+function M.nameOf(id)
+    local p = M.players[tonumber(id) or -1]
+    return p and p.name or nil
+end
+function M.hostName() return M.nameOf(1) end
+function M.playerCount()
+    local n = 0
+    for _ in pairs(M.players) do n = n + 1 end
+    return n
+end
+function M.guestCount()
+    local n = 0
+    for id in pairs(M.players) do if id ~= net.me then n = n + 1 end end
+    return n
+end
+
+-- The warning line of the menu: on the host one part per guest that differs.
+local function rebuildWarning()
+    local parts = {}
+    for id, p in pairs(M.players) do
+        if p.mods then parts[#parts + 1] = (role == "host" and ((p.name or ("#" .. id)) .. ": ") or "") .. p.mods end
+    end
+    table.sort(parts)
+    M.modWarning = #parts > 0 and table.concat(parts, " | ") or nil
+end
+
+local function refreshPeerName()
+    if role == "guest" then
+        M.peerName = M.nameOf(1)
+        return
+    end
+    M.peerName = nil
+    for id = 2, 8 do
+        if M.players[id] and M.players[id].name then M.peerName = M.players[id].name break end
+    end
+end
+
+local function setPlayer(id, name, link, epoch)
+    local p = M.players[id]
+    if p and epoch and p.epoch ~= epoch then
+        -- Another player in a slot that became free: nothing of the last one stays.
+        if M.onPlayerLeft then pcall(M.onPlayerLeft, id) end
+        p = nil
+    end
+    if not p then
+        p = { epoch = epoch or 0 }
+        M.players[id] = p
+    end
+    if name and name ~= "" then p.name = name end
+    if link then p.link = link end
+    refreshPeerName()
+    if id ~= net.me and M.onPlayer then pcall(M.onPlayer, id, p.name, p.epoch) end
+    return p
+end
+
+local function dropPlayer(id)
+    if not M.players[id] then return end
+    M.players[id] = nil
+    waiting[id] = nil
+    if sendJob then sendJob.targets[id] = nil end
+    refreshPeerName()
+    rebuildWarning()
+    if M.onPlayerLeft then pcall(M.onPlayerLeft, id) end
+end
+
+-- Host: who is here, to every guest. Guests hear nothing from coopnet about
+-- each other, so this is how they learn of a player that came or went.
+local function sendRoster()
+    lastRoster, rosterDirty = os.time(), false
+    local f = { 1, 0, M.playerName ~= "" and M.playerName or "-" }
+    for id = 2, 8 do
+        local p = M.players[id]
+        if p then
+            f[#f + 1] = id
+            f[#f + 1] = p.epoch
+            f[#f + 1] = (p.name and p.name ~= "") and p.name or "-"
+        end
+    end
+    net.send("roster", table.unpack(f))
 end
 
 local function loadSlot(slot)
@@ -229,7 +339,19 @@ local function askGuard()
 end
 
 local function becomeRole(r, w)
+    local was = role
     role = r
+    if r == "host" then
+        -- Slot 1 at once: coopnet says so too (steam|0|slot), but not again
+        -- when it is already hosting.
+        net.me, lastHostCmd = net.HOST, 0
+        -- A new world from the Esc menu goes through here mid-session: the
+        -- guests and the ones waiting for the world stay (coopnet keeps them).
+        if was ~= "host" then
+            M.players, waiting, sendJob = {}, {}, nil
+            M.players[1] = { name = M.playerName, epoch = 0 }
+        end
+    end
     setWorld(w)
     firstSave, saveWatch = false, nil
     setRole(r)
@@ -338,10 +460,13 @@ function M.fromCommandLine(cmdRole, cmdSlot, cmdJoin, cmdHost)
     elseif cmdRole == "host" and cmdSlot then
         becomeRole("host", cmdSlot:match("^Coop/(.+)$") or cmdSlot)
         pendingLoad = cmdSlot
-    elseif cmdRole then
-        role = cmdRole
-        setRole(cmdRole)
+    elseif cmdRole == "host" then
+        becomeRole("host", "testbank")
         pendingLoad = cmdSlot
+    elseif cmdRole then
+        -- The bench's guest: through the same hello as any other (its coopnet
+        -- knows the host as --peer).
+        M.join("udp")
     end
 end
 
@@ -351,9 +476,21 @@ function M.refresh()
     net.send("save", "splist")
 end
 
+-- Tells coopnet to host, again every few seconds while hosting: coopnet may
+-- have started (or started over) after the first time, and without a session
+-- it passes nothing on. On the LAN the announcement carries the world played now.
+local function hostCommand()
+    lastHostCmd = os.time()
+    if M.hostMode == "lan" then
+        net.send("steam", "lanhost", home or world or "", M.playerName, M.VERSION, M.MAX_PLAYERS)
+    else
+        net.send("steam", "host", M.MAX_PLAYERS, M.VERSION)
+    end
+end
+
 local function startHosting(name, mode)
     M.hostMode = mode or "online"
-    if M.hostMode == "lan" then net.send("steam", "lanhost", name, M.playerName, M.VERSION) end
+    hostCommand()
 end
 
 function M.host(name, mode)
@@ -543,6 +680,11 @@ function M.join(peer)
     end
     -- On the test bench a friend's id is udp:<port>; the link is fixed there.
     if tostring(peer):match("^udp") then peer = "udp" end
+    -- The slot of a session hosted before is not ours any more: with it left
+    -- at 1 the hello (to the host only) was never written.
+    net.reset()
+    M.players, waiting, sendJob, expectWorld = {}, {}, nil, false
+    staleWorld, M.progress = false, nil
     role = "guest"
     setWorld(CLIENT)
     setRole("guest")
@@ -550,13 +692,23 @@ function M.join(peer)
     status("joining")
 end
 
-local sendName                   -- the save made for the guest
+-- The save made for the waiting guests goes to each of them, and to nobody
+-- else: a guest already playing that got the file would load it mid-game.
 local function hostSend()
-    local path = coopDir() .. sendName .. ".sav"
-    net.send("worldname", home)
-    net.send("sendfile", path, CLIENT .. ".sav")
-    sendState = "sending"
-    log("skickar världen %s till gästen", path)
+    local path = coopDir() .. sendJob.name .. ".sav"
+    local n = 0
+    for id in pairs(sendJob.targets) do
+        if M.players[id] then
+            net.sendTo(id, "worldname", home)
+            net.sendTo(id, "sendfile", path, CLIENT .. ".sav")
+            n = n + 1
+        else
+            sendJob.targets[id] = nil
+        end
+    end
+    sendJob.state, sendJob.at = "sending", os.time()
+    log("skickar världen %s till %d gäst(er)", path, n)
+    if n == 0 then sendJob = nil end
 end
 
 -- Back on the title screen after a multiplayer world: the session is over.
@@ -569,6 +721,8 @@ local function userSettings()
     end
 end
 local function holdAutosave(on)
+    -- Asked every tick in a world: the object walk only when there is work.
+    if (on and autosaveWas) or (not on and not autosaveWas) then return end
     pcall(function()
         local gus = userSettings()
         if not gus then return end
@@ -590,10 +744,17 @@ local function leave()
     if role == "host" then net.send("hostbye") end
     net.send("save", "guard", "off")
     net.send("steam", "leave")
+    net.reset()
+    local gone = {}
+    for id in pairs(M.players) do gone[#gone + 1] = id end
+    M.players, waiting, sendJob, expectWorld, M.modWarning = {}, {}, nil, false, nil
+    for _, id in ipairs(gone) do
+        if M.onPlayerLeft then pcall(M.onPlayerLeft, id) end
+    end
     role, world, home, hostWorld, joinPeer, M.peerName, M.hostMode = nil, nil, nil, nil, nil, nil, nil
     firstSave, saveWatch, M.saveResult = false, nil, nil
-    guestWaiting, sendState, wasInMp, onTitleSince, sentName = false, nil, false, nil, nil
-    followHost = false
+    wasInMp, onTitleSince, sentName = false, nil, nil
+    followHost, staleWorld = false, false
     if M.onLeave then M.onLeave() end
     if rejoinPeer then
         local p = rejoinPeer
@@ -620,6 +781,29 @@ local function skipWelcome()
     log("titel: PRESS ANY KEY förbi medan vi ansluter: %s", ok and "ok" or tostring(err))
 end
 
+-- Guest, let in and waiting on the title for the world file, when the host
+-- ends its session (hostbye) or no longer knows this game (dropped): no file
+-- will come, and the host-lost dialog only exists inside a world. Back to
+-- saying hello, as after a host that went away; a host that starts again lets
+-- us in, and Cancel still ends it. Returns true when that was the case.
+local function hostGoneOnTitle(why)
+    if role ~= "guest" or joining or not expectWorld or levelName() == MAP then return false end
+    log("värden %s medan vi väntade på världen: ansluter igen", why)
+    joining, lastHello, expectWorld, M.progress = true, 0, false, nil
+    -- The roster goes too, as in leave(): slots are handed out anew in hello
+    -- order, and a record kept here could be another player's in the slot we
+    -- get next. Not net.reset(): coopnet does not repeat steam|slot for the
+    -- same slot (welcome carries it).
+    local gone = {}
+    for id in pairs(M.players) do gone[#gone + 1] = id end
+    M.players, M.modWarning = {}, nil
+    for _, id in ipairs(gone) do
+        if M.onPlayerLeft then pcall(M.onPlayerLeft, id) end
+    end
+    status("reconnecting")
+    return true
+end
+
 -- The guest stops waiting for a host (menu): the session ends here.
 function M.cancelJoin()
     if not M.canCancel() then return end
@@ -631,9 +815,28 @@ end
 
 function M.tick()
     local level = levelName()
-    if role and M.playerName ~= "" and (M.playerName ~= sentName or os.time() - lastNameSent >= 30) then
+    -- Not while joining: the hello carries the name, and a line ahead of the
+    -- hello makes the host's coopnet turn the whole frame away.
+    if role and not joining and M.playerName ~= "" and (M.playerName ~= sentName or os.time() - lastNameSent >= 30) then
         sentName, lastNameSent = M.playerName, os.time()
         net.send("pname", M.playerName)
+        if role == "host" then
+            if M.players[1] then M.players[1].name = M.playerName end
+            rosterDirty = true
+        end
+    end
+    if role == "host" then
+        if os.time() - lastHostCmd >= HOSTCMD_EVERY then hostCommand() end
+        if rosterDirty or (M.guestCount() > 0 and os.time() - lastRoster >= ROSTER_EVERY) then sendRoster() end
+        -- A save that never came, or the host left the world before it was
+        -- written: the guests go back to waiting and get the next one (a
+        -- save of the world just left is not sent, and the session can end:
+        -- a job left standing held it open for ever).
+        if sendJob and sendJob.state == "saving" and (level ~= MAP or os.time() - sendJob.at > SAVE_JOB_LIMIT) then
+            log("sparningen inför överföring kom aldrig: gästerna väntar på nästa")
+            for id in pairs(sendJob.targets) do waiting[id] = true end
+            sendJob = nil
+        end
     end
     if level ~= lastLevel then
         log("nivå: %s -> %s", tostring(lastLevel), tostring(level))
@@ -658,6 +861,8 @@ function M.tick()
         net.send("hostmove")
         log("värden lämnar världen: gästen följer med")
     end
+    if followHost and role == "guest" and level ~= MAP then followHost = false end
+    if staleWorld and role == "guest" and level == MAP then staleWorld, followHost = false, true end
     if followHost and role == "guest" and level == MAP and inWorldSince and os.time() - inWorldSince > FOLLOW_AFTER then
         followHost = false
         log("följer värden: till titelskärmen och ansluter igen")
@@ -666,7 +871,7 @@ function M.tick()
         pcall(function() require("props").pause() require("drops").pause() end)
         pcall(function() UEHelpers.GetGameInstance():GotoInitialState() end)
     end
-    if wasInMp and level == "Empty" and not pendingLoad and not pendingNew and not joining and not sendState and not traveling then
+    if wasInMp and level == "Empty" and not pendingLoad and not pendingNew and not joining and not sendJob and not traveling then
         onTitleSince = onTitleSince or os.time()
         if os.time() - onTitleSince >= LEAVE_SECONDS then leave() end
     else
@@ -700,8 +905,9 @@ function M.tick()
     if joining and os.time() - lastHello >= HELLO_EVERY then
         lastHello = os.time()
         -- Repeated with every hello: coopnet may have started after the first one.
-        if joinPeer ~= "udp" then net.send("steam", "join", joinPeer) end
-        net.send("hello", M.VERSION, readModList(), M.playerName)
+        net.send("steam", "join", joinPeer)
+        -- To the host only: the others have no use for our mod list.
+        net.sendHost("hello", M.VERSION, readModList(), M.playerName)
     end
 
     if not (role and inWorldSince and os.time() - inWorldSince > 10) then return end
@@ -713,13 +919,14 @@ function M.tick()
     holdAutosave(true)
     checkSave(sub)
 
-    if role == "host" and guestWaiting and not sendState then
-        guestWaiting = false
-        sendState, saveRequestedAt = "saving", os.time()
+    if role == "host" and next(waiting) and not sendJob then
+        -- Everyone waiting now shares this save.
+        sendJob = { state = "saving", name = nextSaveName(), at = os.time(), targets = waiting }
+        waiting = {}
+        for id in pairs(sendJob.targets) do pcall(function() require("props").noteSave(id) end) end
         lastSave = os.time()
-        sendName = nextSaveName()
-        requestSave(sub, sendName, " inför överföring")
-    elseif sendState == "saving" and os.time() - saveRequestedAt >= 1 and not sub:HasPendingSaveGame() then
+        requestSave(sub, sendJob.name, " inför överföring")
+    elseif sendJob and sendJob.state == "saving" and os.time() - sendJob.at >= 1 and not sub:HasPendingSaveGame() then
         hostSend()
     end
 
@@ -751,48 +958,119 @@ end
 
 function M.handle(msg)
     local kind = msg[1]
+    local from = msg.from
+    -- What only the host may say: since guests' lines are passed on by the
+    -- host, "it arrived, so the host sent it" no longer holds.
+    local fromHost = from == net.HOST
     if kind == "hsaved" then
-        hostSaved = true
+        if fromHost then hostSaved = true end
         return true
     elseif kind == "hello" then
-        if role == "host" then
-            compareMods(msg[4], msg[3])
-            M.peerName = msg[5] ~= "" and msg[5] or nil
-            net.send("welcome", M.VERSION, readModList(), M.playerName)
-            if not sendState then guestWaiting = true end
+        if role == "host" and from and from ~= net.HOST then
+            local p = setPlayer(from, msg[5], nil, nil)
+            p.mods = compareMods(msg[4], msg[3])
+            rebuildWarning()
+            -- Only to the one who asked: any welcome ends a guest's hello.
+            net.sendTo(from, "welcome", M.VERSION, readModList(), M.playerName, from, M.MAX_PLAYERS)
+            -- Always remembered, also during a transfer to someone else.
+            if not (sendJob and sendJob.targets[from]) then waiting[from] = true end
+            rosterDirty = true
         end
         return true
     elseif kind == "welcome" then
-        if joining then
-            joining = false
-            M.peerName = msg[5] ~= "" and msg[5] or nil
+        if joining and fromHost then
+            joining, expectWorld = false, true
+            net.me = tonumber(msg[6]) or net.me
+            setPlayer(1, msg[5], nil, 0)
             if joinPeer:match("^%d+$") and M.onJoinedHost then M.onJoinedHost(joinPeer) end
-            compareMods(msg[4], msg[3])
+            M.players[1].mods = compareMods(msg[4], msg[3])
+            rebuildWarning()
             status("waiting")
         end
         return true
-    elseif kind == "hostmove" then
-        -- Only a guest playing in a world follows; one still joining gets the
-        -- host's next world over the join it is already in.
-        if role == "guest" and not joining then
-            followHost = true
-            log("värden byter värld")
+    elseif kind == "roster" then
+        -- msg[3..]: slot, epoch, name for everyone in the session.
+        -- Not before the own slot is known (a roster left unread from before a
+        -- rejoin): the own row would be made as another player's.
+        if role == "guest" and fromHost and net.me then
+            local seen = {}
+            for i = 3, #msg - 2, 3 do
+                local id, epoch = tonumber(msg[i]), tonumber(msg[i + 1])
+                local name = msg[i + 2] ~= "-" and msg[i + 2] or nil
+                if id and id >= 1 and id <= 8 then
+                    seen[id] = true
+                    if id == net.me then
+                        -- A record of another epoch is the player that had
+                        -- this slot before us: nothing of it stays.
+                        local p = M.players[id]
+                        if p and p.epoch ~= epoch then
+                            if M.onPlayerLeft then pcall(M.onPlayerLeft, id) end
+                            p = nil
+                        end
+                        M.players[id] = p or { name = M.playerName, epoch = epoch }
+                    else
+                        setPlayer(id, name, nil, epoch or 0)
+                    end
+                end
+            end
+            local gone = {}
+            for id in pairs(M.players) do
+                if not seen[id] then gone[#gone + 1] = id end
+            end
+            for _, id in ipairs(gone) do dropPlayer(id) end
         end
         return true
+    elseif kind == "hostmove" then
+        -- A guest playing in a world follows; one still joining (or waiting
+        -- on the title for a world file not yet begun) gets the host's next
+        -- world over the join it is already in.
+        if role == "guest" and fromHost and not joining then
+            if levelName() == MAP then
+                followHost = true
+                log("värden byter värld")
+            elseif not expectWorld or M.progress then
+                -- The file being received or loaded was saved in the world
+                -- the host has now left (one not yet started is made in the
+                -- host's next world).
+                staleWorld = true
+                log("värden byter värld medan vi laddar den förra: följer efter ankomst")
+            end
+        end
+        return true
+    elseif kind == "hostbye" then
+        -- Inside a world this is hostlost's (main.lua); here for the guest
+        -- still waiting for the world on the title.
+        if fromHost then hostGoneOnTitle("avslutade sessionen") end
+        return true
     elseif kind == "pname" then
-        M.peerName = msg[3] ~= "" and msg[3] or M.peerName
+        if from and M.players[from] and (msg[3] or "") ~= "" then
+            local was = M.players[from].name
+            setPlayer(from, msg[3])
+            -- Every player repeats its name every 30 s: the roster goes out
+            -- again only for a name that changed.
+            if role == "host" and was ~= msg[3] then rosterDirty = true end
+        end
         return true
     elseif kind == "worldname" then
-        hostWorld = msg[3]
+        if fromHost then hostWorld = msg[3] end
         return true
     elseif kind == "fileprogress" then
-        M.progress = math.floor(100 * tonumber(msg[3]) / tonumber(msg[4]))
+        local pct = math.floor(100 * tonumber(msg[3]) / tonumber(msg[4]))
+        -- A transfer that starts (over) is a new file: M.progress stays set
+        -- after one that broke. Begun after the hostmove it can only be a save
+        -- of the host's next world (the host sends from inside the map only,
+        -- hostmove goes out on leaving it), so nothing stale is on its way.
+        if not M.progress or pct < M.progress or msg[4] ~= progressTotal then staleWorld = false end
+        M.progress, progressTotal = pct, msg[4]
         status("receiving", M.progress)
         return true
     elseif kind == "savefile" then
         log("världen mottagen: %s", msg[3])
         M.progress = nil
-        if role == "guest" then
+        -- Only the world the host said it would send (welcome): never one
+        -- that turns up while playing.
+        if role == "guest" and expectWorld then
+            expectWorld, followHost = false, false
             askGuard()
             status("loading_host")
             pendingLoad = "Coop/" .. CLIENT
@@ -804,12 +1082,29 @@ function M.handle(msg)
         end
         return true
     elseif kind == "filesent" then
-        log("världen skickad: %s", msg[3])
-        sendState = nil
+        -- msg[4]: the slot it went to.
+        log("världen skickad: %s till spelare %s", msg[3], tostring(msg[4]))
+        local id = tonumber(msg[4])
+        if sendJob and id then
+            sendJob.targets[id] = nil
+            if not next(sendJob.targets) then sendJob = nil end
+        end
         return true
     elseif kind == "fileerror" then
-        log("filfel: %s", msg[3])
-        sendState = nil
+        log("filfel: %s (spelare %s)", msg[3], tostring(msg[4]))
+        local id = tonumber(msg[4])
+        if sendJob and id then
+            -- Still here: the guest has stopped saying hello and waits, so it
+            -- gets the next save. Gone: coopnet's peerleft has removed it.
+            if sendJob.targets[id] and M.players[id] then waiting[id] = true end
+            sendJob.targets[id] = nil
+            if not next(sendJob.targets) then sendJob = nil end
+        elseif sendJob and not id then
+            -- coopnet is not hosting (it started over): everyone waits again.
+            for t in pairs(sendJob.targets) do waiting[t] = true end
+            sendJob = nil
+            lastHostCmd = 0
+        end
         return true
     elseif kind == "save" then
         local what = msg[3]
@@ -846,11 +1141,44 @@ function M.handle(msg)
         elseif what == "clipcode" then M.join(msg[4])
         elseif what == "clipbad" then status("no_invite")
         elseif what == "lanserver" then
-            M.lanServers[msg[4]] = { addr = msg[4], world = msg[5] or "", name = msg[6] or "", version = msg[7] or "", t = os.time() }
+            -- players/max are nil for a two-player host of the older mod.
+            M.lanServers[msg[4]] = { addr = msg[4], world = msg[5] or "", name = msg[6] or "", version = msg[7] or "",
+                players = tonumber(msg[8]), max = tonumber(msg[9]), t = os.time() }
         elseif what == "joinrequest" then
             log("Steam: gå med i %s", tostring(msg[4]))
             if M.onJoinRequest then M.onJoinRequest(msg[4]) end
-        elseif what == "peer" then log("ansluten till %s", tostring(msg[4]))
+        elseif what == "slot" then
+            -- net.lua has taken the slot; here only the log.
+            log("plats %s av %s", tostring(msg[4]), tostring(msg[5]))
+        elseif what == "peer" then
+            -- Host: coopnet has let a player in (msg[4] slot, msg[5] its address).
+            local id = tonumber(msg[4])
+            if role == "host" and id then
+                joinCount = joinCount + 1
+                dropPlayer(id)
+                setPlayer(id, nil, msg[5], joinCount)
+                rosterDirty = true
+                log("spelare %d ansluten (%s)", id, tostring(msg[5]))
+            end
+        elseif what == "peerleft" then
+            local id = tonumber(msg[4])
+            if role == "host" and id then
+                log("spelare %d borta (%s)", id, tostring(msg[5]))
+                dropPlayer(id)
+                rosterDirty = true
+            end
+        elseif what == "joinfull" then
+            if joining then
+                log("anslutning: värden har inga lediga platser")
+                joining, rejoinPeer = false, nil
+                leave()
+                status("full")
+            end
+        elseif what == "dropped" then
+            -- The host no longer knows us (it timed us out or hosts anew): the
+            -- way back in is over the title, like a lost host.
+            log("värden känner inte längre igen oss")
+            if role == "guest" and not joining and not hostGoneOnTitle("släppte oss") and M.onDropped then pcall(M.onDropped) end
         elseif what == "joinfail" then
             log("anslutning: hittar inte %s", tostring(msg[4]))
             joining = false

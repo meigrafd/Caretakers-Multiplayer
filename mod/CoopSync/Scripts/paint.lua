@@ -4,6 +4,10 @@
 -- 2026-11-18). Each game polls its boats and sends a changed set of slots; the
 -- other puts the same items in the same slots. On first sight the host sends
 -- its paint, so the guest's boat starts out like the host's.
+--
+-- Up to eight players: a change goes to every other player and is applied
+-- whoever sent it (nothing here is kept per player). A guest that has just
+-- come in is sent the host's paint alone (askers), not everyone once more.
 local M = {}
 local net, log, now, isHost
 
@@ -12,6 +16,7 @@ local POLL_SECONDS = 1
 local lastPoll = -100
 local seen = {}          -- boat key -> slot state last seen or applied
 local waiting = {}       -- boat key -> state received before the boat was here
+local askers = {}        -- host: slot -> true, guests that said "ready" and get every boat's paint
 
 local function pathOf(o) return o:GetFullName():match("%S+%s+(%S+)") end
 
@@ -58,20 +63,31 @@ local function apply(key, inv, st)
                 if item then added = inv:AddToSlot(item, i, { ItemCount = 1 }, true) end
             end
             log("färg %s: plats %d %s -> %s%s", key, i, curPath:match("[^.]+$"), path:match("[^.]+$"),
-                (path ~= "-" and added < 1) and " (gick inte)" or "")
+                (path ~= "-" and type(added) == "number" and added < 1) and " (gick inte)" or "")
         end
     end
     seen[key] = stateOf(inv)
 end
 
+local listening = false
+
 function M.init(netModule, logFn, nowFn, hostFn)
     net, log, now, isHost = netModule, logFn, nowFn, hostFn
+    -- init runs again for every session; the listener is added once. A slot
+    -- is given to the next player: an answer still owed must not go to it.
+    if not listening and M.peers then
+        listening = true
+        M.peers.onLeave(function(id) askers[id] = nil end)
+    end
 end
 
 function M.tick()
     if now() - lastPoll < POLL_SECONDS then return end
     lastPoll = now()
     local boat = require("boat")
+    -- Answered in this poll; dropped only once it ran through without error.
+    local asked = {}
+    for slot in pairs(askers) do asked[slot] = true end
     for key, b in pairs(boat.list()) do
         if key:sub(1, 2) == "id" and b:IsValid() then
             local inv = invOf(b)
@@ -89,14 +105,22 @@ function M.tick()
                     net.send("paint", key, st)
                     log("färg %s: ändrad här, skickad (%s)", key, (st:gsub("/Game/Data/Assets/Items/Paints/", "")))
                 end
+                -- The paint as it is here, to each guest that has just come in.
+                for slot in pairs(asked) do net.sendTo(slot, "paint", key, st) end
             end
         end
     end
+    for slot in pairs(asked) do askers[slot] = nil end
 end
 
 function M.handle(msg)
     if msg[1] == "ready" then
-        if isHost() then M.resend() end
+        -- Every game hears a guest's "ready"; only the host answers, and only
+        -- to the one that asked (the next poll sends it every boat). Not
+        -- consumed: power.lua answers it too.
+        if isHost() then
+            if msg.from then askers[msg.from] = true else M.resend() end
+        end
         return false
     end
     if msg[1] ~= "paint" then return false end
@@ -107,13 +131,13 @@ function M.handle(msg)
     return true
 end
 
--- A guest that (re)joins gets the host's paint again.
+-- Every guest gets the host's paint again (all boats, to everyone).
 function M.resend()
     for key in pairs(seen) do seen[key] = nil end
 end
 
 function M.reset()
-    seen, waiting, lastPoll = {}, {}, -100
+    seen, waiting, askers, lastPoll = {}, {}, {}, -100
 end
 
 return M

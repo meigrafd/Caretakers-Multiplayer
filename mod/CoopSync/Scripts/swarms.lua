@@ -22,6 +22,14 @@
 -- KillParticle from the mod drops no loot.
 -- SpawnParticle only works for a template the handler has registered (the
 -- game does it when something spawns that kind); until then a copy waits.
+--
+-- Up to eight players: the host lists the particles around every player and
+-- every guest gets them all (swn, swd, swp go to everyone). A guest makes a
+-- copy only of what lies within its own spheres, which are around every
+-- player too; the rest it remembers and makes when it comes within reach.
+-- What a guest asks of the host (swg, swk, swe) goes to the host alone, and
+-- the answer to a swg (swa) to the guest that asked: the key in it is that
+-- guest's own and means another particle in every other game.
 local M = {}
 
 local SCAN_SECONDS = 0.5
@@ -39,6 +47,21 @@ local POS_BATCH = 40
 local POS_PER_SCAN = 100
 local posTurn = 0
 local CAUSED_RADIUS = 1000    -- a guest's own new particle this near it was its doing
+-- Two guests near the same thing may each get a particle of their own for it,
+-- and each sent as its doing became one more real creature at the host. The
+-- host takes two of a kind SAME_RADIUS apart within SAME_SECONDS from two
+-- guests as one. The guests do not sort it out among themselves: a guest
+-- cannot know whether the other game has a particle for it at all, and one
+-- held back here for a nearer guest that had none existed in no game.
+local SAME_RADIUS, SAME_SECONDS = 500, 1.5
+-- A copy is made only this near one of the players: inside the spheres the
+-- guest's scan looks in (GUEST_RADIUS), with room for the players moving
+-- until the next scan. A copy outside them lost its link at the next scan,
+-- lived on unseen and was made again every REMAKE_GAP s.
+local REACH = GUEST_RADIUS - 500
+-- A guest that has just joined gets the particles already sent to the others,
+-- this many a scan (reading a particle costs, see POS_PER_SCAN).
+local SNAPSHOT_PER_SCAN = 60
 -- A stopped spawner still refills when one of its creatures dies (not on
 -- tick): the guest's refill counted as its doing, the host made a real one
 -- each time, and robots kept coming at a nest for minutes (tested 2026-11-17).
@@ -56,7 +79,10 @@ local function hostOnly(path) return breeds(path) or (path and path:find("Night"
 
 local net, log, localPC, now, isHost, puppetFn
 local lastScan, startedAt = -100, nil
-local known = {}              -- host: key -> true (sent or adopted)
+local known = {}              -- host: key -> true (sent to every guest, or adopted from one)
+local joiners = {}            -- host: slot -> { key -> true }: a new guest and what it has been sent
+local adopted = {}            -- host: the last particles made for guests { tpl, loc, t, key, from }
+local eggHitAt = {}           -- host: sack path -> { t, from } of the last hit a guest sent
 local copies = {}             -- guest: host key -> local key
 local hostOf = {}             -- guest: local key -> host key
 local pending = {}            -- guest: host key -> { tpl, loc, vel, rot, sleeping, t }
@@ -79,10 +105,15 @@ local spawnerPlaces = {}      -- guest: locations of the stopped spawners
 -- The handler placed in the world. FindFirstOf gave the class default object
 -- (no particles) while the world's had 85 around the host (2026-11-17).
 local handlerPath
+local handlerTry = -100
 local function handler()
     local h = handlerPath and StaticFindObject(handlerPath)
     if h and h:IsValid() then return h end
     handlerPath = nil
+    -- Not there (yet): the search walks every object, and every swarm message
+    -- asks for the handler.
+    if now() - handlerTry < 2 then return nil end
+    handlerTry = now()
     for _, x in ipairs(FindObjects(0, "VoyageSwarmHandler", "", 0, 0, false) or {}) do
         local ok, path = pcall(function() return x:GetFullName():match("%S+%s+(%S+)") end)
         if ok and path and path:find(":PersistentLevel.", 1, true) and not path:find("Default__", 1, true) then
@@ -103,15 +134,38 @@ local function myPlace()
     if ok then return l end
 end
 
+-- This player and every other one. The host and the guests must look around
+-- the same players: what the host sends from around a player a guest does not
+-- look around is never seen by that guest's scan.
 local function centres()
     local list = {}
     local l = myPlace()
     if l then list[#list + 1] = l end
-    pcall(function()
-        local p = puppetFn()
-        if p and p:IsValid() then list[#list + 1] = p:K2_GetActorLocation() end
-    end)
+    if M.peers then
+        M.peers.each(function(_, actor)
+            pcall(function() list[#list + 1] = actor:K2_GetActorLocation() end)
+        end)
+    elseif puppetFn then
+        pcall(function()
+            local p = puppetFn()
+            if p and p:IsValid() then list[#list + 1] = p:K2_GetActorLocation() end
+        end)
+    end
     return list
+end
+
+-- Guest: is a place near enough to a player for a copy to be made there? The
+-- players' places are read at most ten times a second: swn and swp come in bursts.
+local reach, reachAt = nil, -100
+local function withinReach(loc)
+    if not reach or now() - reachAt > 0.1 then
+        reach, reachAt = {}, now()
+        for i, c in ipairs(centres()) do reach[i] = { X = c.X, Y = c.Y, Z = c.Z } end
+    end
+    for _, c in ipairs(reach) do
+        if (c.X - loc.X) ^ 2 + (c.Y - loc.Y) ^ 2 + (c.Z - loc.Z) ^ 2 <= REACH ^ 2 then return true end
+    end
+    return false
 end
 
 local function keysAround(h, places, radius)
@@ -170,6 +224,7 @@ local function hostScan(h)
     for k in pairs(near) do
         if not known[k] then
             known[k] = true
+            for _, sent in pairs(joiners) do sent[k] = true end
             local ok, fields = pcall(particleFields, h, k)
             if ok and fields then net.send("swn", tostring(k), table.unpack(fields)) end
         end
@@ -179,6 +234,22 @@ local function hostScan(h)
             known[k] = nil
             net.send("swd", tostring(k))
         end
+    end
+    -- known is what has been sent to the guests that were there: a guest that
+    -- joined since gets those particles now, and only that guest. Read here,
+    -- from the keys this scan found alive (GetParticle on a dead key, see lastAround).
+    for slot, sent in pairs(joiners) do
+        local count, more = 0, false
+        for k in pairs(near) do
+            if not sent[k] then
+                if count >= SNAPSHOT_PER_SCAN then more = true break end
+                sent[k] = true
+                count = count + 1
+                local ok, fields = pcall(particleFields, h, k)
+                if ok and fields then net.sendTo(slot, "swn", tostring(k), table.unpack(fields)) end
+            end
+        end
+        if not more then joiners[slot] = nil end
     end
     -- Reading every particle each scan made 30-40 ms stalls among large swarms
     -- (2026-11-24): over POS_PER_SCAN they take turns.
@@ -263,17 +334,48 @@ end
 -- goes to the host's sack (same level path), whose hatchlings come back as copies.
 local EGG_CLASSES = { "BP_EggSack01", "BP_EggSack02", "BP_EggSack02_Child" }
 local eggHooked, eggHits, eggTry = {}, {}, -100
+
+-- A hit by another creature's controller lands on the sack in every game:
+-- sent by each guest, the host's sack took it once per guest. Only a
+-- controller that is not this player's is left out; whatever else hit the
+-- sack is sent as before.
+local function byAnotherController(instigator)
+    local other = false
+    pcall(function()
+        local o = instigator and instigator:get()
+        if not (o and o:IsValid()) then return end
+        local cls = StaticFindObject("/Script/Engine.Controller")
+        if not (cls and cls:IsValid() and o:IsA(cls)) then return end
+        other = o:GetAddress() ~= localPC():GetAddress()
+    end)
+    return other
+end
+-- Did this player hit it (its controller or its pawn as the instigator)?
+local function byMe(instigator)
+    local mine = false
+    pcall(function()
+        local o = instigator and instigator:get()
+        if not (o and o:IsValid()) then return end
+        local pc = localPC()
+        mine = o:GetAddress() == pc:GetAddress() or (pc.Pawn and o:GetAddress() == pc.Pawn:GetAddress()) or false
+    end)
+    return mine
+end
 local function hookEggs()
     if #eggHooked == #EGG_CLASSES or now() - eggTry < 5 then return end
     eggTry = now()
     for _, n in ipairs(EGG_CLASSES) do
         local target = string.format("/Game/Blueprints/AI/Characters/%s.%s_C:ReceiveAnyDamage", n, n)
         if not eggHooked[n] and StaticFindObject(target) then
-            local ok, err = pcall(RegisterHook, target, function(ctx, dmg)
+            local ok, err = pcall(RegisterHook, target, function(ctx, dmg, _, instigator)
                 pcall(function()
+                    if byAnotherController(instigator) then return end
                     local path = pathOf(ctx:get())
-                    for _, e in ipairs(eggHits) do if e[1] == path then return end end
-                    eggHits[#eggHits + 1] = { path, dmg:get() }
+                    local mine = byMe(instigator)
+                    for _, e in ipairs(eggHits) do
+                        if e[1] == path then e[3] = e[3] or mine return end
+                    end
+                    eggHits[#eggHits + 1] = { path, dmg:get(), mine }
                 end)
             end)
             eggHooked[n] = true
@@ -301,8 +403,14 @@ local function guestScan(h)
     for hk, p in pairs(pending) do
         tries = tries + 1
         if tries > 10 then break end
-        local k = spawn(h, p)
-        if k then
+        -- Out of reach by now: left to swp, which makes it when it is near a player.
+        -- Made meanwhile (the same key comes twice to a guest that just
+        -- joined: sent to everyone during its load, and in its snapshot): a
+        -- second copy would be one nothing ever removes.
+        local k = not copies[hk] and withinReach(p.loc) and spawn(h, p)
+        if copies[hk] then
+            pending[hk] = nil
+        elseif k then
             pending[hk], copies[hk], hostOf[k] = nil, k, hk
         elseif now() - p.t > PENDING_SECONDS then
             pending[hk] = nil
@@ -315,7 +423,8 @@ local function guestScan(h)
     hookDeath()
     hookEggs()
     for _, e in ipairs(eggHits) do
-        net.send("swe", e[1], string.format("%.1f", e[2] or 0))
+        -- The last field: "1" this player's own hit, "0" something else hit the sack here.
+        net.sendHost("swe", e[1], string.format("%.1f", e[2] or 0), e[3] and "1" or "0")
         log("svärm: slog äggsäck %s (%.1f), till värden", e[1]:match("[^.]+$"), e[2] or 0)
     end
     eggHits = {}
@@ -323,7 +432,7 @@ local function guestScan(h)
         local k = copies[hk]
         if k then hostOf[k] = nil end
         copies[hk], meta[hk], killedAt[hk] = nil, nil, now()
-        net.send("swk", hk)
+        net.sendHost("swk", hk)
     end
     myKills = {}
     -- Copies that vanished without a kill are made again from the host's
@@ -341,11 +450,13 @@ local function guestScan(h)
             if not baseline and ok and fields and not hostOnly(fields[1]) and me then
                 local x, y, z = tonumber(fields[2]), tonumber(fields[3]), tonumber(fields[4])
                 local d = math.sqrt((x - me.X) ^ 2 + (y - me.Y) ^ 2 + (z - me.Z) ^ 2)
+                -- Another guest nearer to it does not matter: the host sorts
+                -- out one thing sent by two guests (SAME_RADIUS).
                 caused = d <= CAUSED_RADIUS and not nearSpawner(x, y, z)
             end
             if caused then
                 sentOwn[k] = now()
-                net.send("swg", tostring(k), table.unpack(fields))
+                net.sendHost("swg", tostring(k), table.unpack(fields))
                 log("svärm: eget djur %s (%s) till värden", tostring(k), tostring(fields[1]):match("([^/.]+)$"))
             else
                 killLocal(h, k)
@@ -353,12 +464,33 @@ local function guestScan(h)
         end
     end
     for k, t in pairs(sentOwn) do
-        if hostOf[k] or now() - t > 10 then sentOwn[k] = nil end
+        if hostOf[k] then
+            sentOwn[k] = nil
+        elseif now() - t > 10 then
+            -- No answer: the particle goes. Forgotten only, a late answer was
+            -- ignored, the host's creature came as a copy (swn) beside this
+            -- one, and this one was sent again as one more real creature.
+            sentOwn[k] = nil
+            if around[k] then killLocal(h, k) end
+        end
     end
 end
 
+local leaveHooked = false
+
+-- puppetFunction (any one puppet) is only used when main.lua has not set M.peers.
 function M.init(netModule, logFn, localPCFn, nowFn, host, puppetFunction)
     net, log, localPC, now, isHost, puppetFn = netModule, logFn, localPCFn, nowFn, host, puppetFunction
+    -- init runs again for every session; the listener is added once. The slot
+    -- of a player that left goes to the next one to join.
+    if M.peers and not leaveHooked then
+        leaveHooked = true
+        M.peers.onLeave(function(slot)
+            joiners[slot] = nil
+            for _, e in ipairs(adopted) do if e.from == slot then e.from = nil end end
+            for _, e in pairs(eggHitAt) do if e.from == slot then e.from = nil end end
+        end)
+    end
 end
 
 function M.reset()
@@ -367,6 +499,7 @@ function M.reset()
     eggHits = {}
     spawnerPlaces = {}
     meta, killedAt, remadeAt, lastAround = {}, {}, {}, {}
+    joiners, adopted, eggHitAt, reach, handlerTry = {}, {}, {}, nil, -100
 end
 
 function M.tick()
@@ -378,20 +511,32 @@ function M.tick()
     if isHost then hostScan(h) else guestScan(h) end
 end
 
+-- A guest also gets what other guests send: swn, swd, swp and swa are the
+-- host's word and count only from the host. The host takes swg, swk and swe
+-- from the guest in msg.from.
 function M.handle(msg)
     local kind = msg[1]
-    if kind == "swn" then
-        if isHost then return true end
+    if kind == "ready" then
+        -- A guest's world has settled (power.lua sends and answers this): it
+        -- gets the particles the others already have, from the next scans on.
+        if isHost and msg.from then joiners[msg.from] = {} end
+        return false
+    elseif kind == "swn" then
+        if isHost or msg.from ~= net.HOST then return true end
         local hk = msg[3]
         if copies[hk] then return true end
         local p = parseParticle(msg, 4)
+        meta[hk] = p
+        -- The host lists the particles around every player; one out of reach of
+        -- this game's spheres is only remembered (swp makes it when it is near).
+        if not withinReach(p.loc) then return true end
         local h = handler()
         local k = h and spawn(h, p)
-        meta[hk] = p
-        if k then copies[hk], hostOf[k] = k, hk else pending[hk] = p end
+        -- pending is cleared too: the key may have waited from an earlier swn.
+        if k then copies[hk], hostOf[k], pending[hk] = k, hk, nil else pending[hk] = p end
         return true
     elseif kind == "swd" then
-        if isHost then return true end
+        if isHost or msg.from ~= net.HOST then return true end
         local hk = msg[3]
         pending[hk], meta[hk] = nil, nil
         local k = copies[hk]
@@ -402,7 +547,7 @@ function M.handle(msg)
         end
         return true
     elseif kind == "swp" then
-        if isHost then return true end
+        if isHost or msg.from ~= net.HOST then return true end
         local h = handler()
         if not h then return true end
         local remade = 0
@@ -422,7 +567,9 @@ function M.handle(msg)
                         off = math.sqrt((l.X - want.X) ^ 2 + (l.Y - want.Y) ^ 2 + (l.Z - want.Z) ^ 2)
                     end)
                 end
-                if off > DRIFT and now() - (remadeAt[hk] or -100) > REMAKE_GAP then
+                -- Only within reach of this game's spheres (see REACH): the
+                -- particles around a player far from here are not made here.
+                if off > DRIFT and now() - (remadeAt[hk] or -100) > REMAKE_GAP and withinReach(want) then
                     remadeAt[hk] = now()
                     if k then
                         killLocal(h, k)
@@ -436,38 +583,78 @@ function M.handle(msg)
         end
         return true
     elseif kind == "swg" then
-        -- The guest caused this one: made here for real, answered with its key.
+        -- A guest caused this one: made here for real, answered with its key.
         if not isHost then return true end
         if hostOnly(msg[4]) then return true end
+        local p = parseParticle(msg, 4)
+        -- Another guest sent the same kind at the same place a moment ago: one
+        -- thing seen in two games. This guest is given the key already made.
+        local t = now()
+        for i = #adopted, 1, -1 do
+            if t - adopted[i].t > SAME_SECONDS then table.remove(adopted, i) end
+        end
+        for _, e in ipairs(adopted) do
+            if e.from ~= msg.from and e.tpl == p.tpl and known[e.key]
+                and (e.loc.X - p.loc.X) ^ 2 + (e.loc.Y - p.loc.Y) ^ 2 + (e.loc.Z - p.loc.Z) ^ 2 <= SAME_RADIUS ^ 2 then
+                net.sendTo(msg.from, "swa", msg[3], tostring(e.key))
+                log("svärm: djur %s från spelare %s är samma som %d", msg[3], tostring(msg.from), e.key)
+                return true
+            end
+        end
         local h = handler()
-        local k = h and spawn(h, parseParticle(msg, 4))
+        local k = h and spawn(h, p)
         if k then
             known[k] = true
-            net.send("swa", msg[3], tostring(k))
+            for _, sent in pairs(joiners) do sent[k] = true end
+            adopted[#adopted + 1] = { tpl = p.tpl, loc = p.loc, t = t, key = k, from = msg.from }
+            -- The answer to the asker alone: the key in it is that game's own.
+            -- Every other guest gets the new creature as a swn; the asker gets
+            -- that line too, after the answer, and drops it (it has the key by then).
+            net.sendTo(msg.from, "swa", msg[3], tostring(k))
+            net.send("swn", tostring(k), table.unpack(msg, 4, 15))
         else
-            log("svärm: gästens djur %s gick inte att skapa här (%s)", msg[3], tostring(msg[4]))
+            log("svärm: djur %s från spelare %s gick inte att skapa här (%s)", msg[3], tostring(msg.from), tostring(msg[4]))
         end
         return true
     elseif kind == "swa" then
-        if isHost then return true end
+        if isHost or msg.from ~= net.HOST then return true end
         local k, hk = tonumber(msg[3]), msg[4]
-        if k then
-            copies[hk], hostOf[k], sentOwn[k] = k, hk, nil
-            local h = handler()
-            if h and lastAround[k] then pcall(function()
-                local q = h:GetParticle(k)
-                meta[hk] = { tpl = pathOf(q.SwarmTemplate), vel = { X = 0, Y = 0, Z = 0 },
-                    rot = { X = q.Rotation.X, Y = q.Rotation.Y, Z = q.Rotation.Z, W = q.Rotation.W }, sleeping = q.bSleeping, t = now() }
-            end) end
+        -- Only for a particle this game asked about: the key is a local one.
+        if not (k and hk and sentOwn[k]) then return true end
+        sentOwn[k] = nil
+        local h = handler()
+        if copies[hk] and copies[hk] ~= k then
+            -- The host took it for one it already had, and its copy stands
+            -- here: the own particle goes.
+            if h and lastAround[k] then killLocal(h, k) end
+            return true
         end
+        pending[hk] = nil
+        copies[hk], hostOf[k] = k, hk
+        if h and lastAround[k] then pcall(function()
+            local q = h:GetParticle(k)
+            meta[hk] = { tpl = pathOf(q.SwarmTemplate), vel = { X = 0, Y = 0, Z = 0 },
+                rot = { X = q.Rotation.X, Y = q.Rotation.Y, Z = q.Rotation.Z, W = q.Rotation.W }, sleeping = q.bSleeping, t = now() }
+        end) end
         return true
     elseif kind == "swe" then
         if not isHost then return true end
+        -- The same sack from two guests at the same moment is one hit that
+        -- landed in both their games: taken once. Not when either guest says
+        -- the hit was its own (msg[5] "1", or no field): two players hitting
+        -- one sack are two hits.
+        local own = msg[5] ~= "0"
+        local was = eggHitAt[msg[3]]
+        if was and not own and not was.own and was.from ~= msg.from and now() - was.t < 0.3 then return true end
+        for path, e in pairs(eggHitAt) do
+            if now() - e.t > 1 then eggHitAt[path] = nil end
+        end
+        eggHitAt[msg[3]] = { t = now(), from = msg.from, own = own }
         local egg = StaticFindObject(msg[3])
         if egg and egg:IsValid() then
             local pc = localPC()
             local ok, err = pcall(function() egg:ReceiveAnyDamage(tonumber(msg[4]) or 1, nil, pc, pc.Pawn) end)
-            log("svärm: den andra slog äggsäck %s: %s", msg[3]:match("[^.]+$"), ok and "ok" or tostring(err))
+            log("svärm: spelare %s slog äggsäck %s: %s", tostring(msg.from), msg[3]:match("[^.]+$"), ok and "ok" or tostring(err))
         else
             log("svärm: äggsäck %s finns inte här", tostring(msg[3]))
         end
@@ -476,10 +663,14 @@ function M.handle(msg)
         if not isHost then return true end
         local k = tonumber(msg[3])
         local h = handler()
-        if k and h then
+        -- Only one the host still has (a second guest's kill of the same copy,
+        -- or a late one, would hit a key that is free or another creature's by
+        -- now), and the other guests are told: their copies must go too.
+        if k and h and known[k] then
             known[k] = nil
             pcall(function() h:KillParticle(k) end)
-            log("svärm: djur %d dödat av den andra", k)
+            net.send("swd", tostring(k))
+            log("svärm: djur %d dödat av spelare %s", k, tostring(msg.from))
         end
         return true
     end

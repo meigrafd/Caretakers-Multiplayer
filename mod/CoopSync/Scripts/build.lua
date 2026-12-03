@@ -1,10 +1,14 @@
 -- Building. A blueprint (BP_Location_Fabricator_C) is real only in the game of
--- whoever placed it; the other game shows a ghost: the module itself, summoned
+-- whoever placed it; the other games show a ghost: the module itself, summoned
 -- without collision and without its persistent component (so it is never saved
 -- as a free module). When the blueprint is built the ghost (or the same
 -- blueprint, when it came with the save) is removed and the module is summoned
 -- in its place with the ids paired. A blueprint is never created by the mod:
 -- summon and deferred spawn both left it half set up and crashed the game.
+--
+-- Up to eight players: bp, bplook, bpgone and built go to everyone; materials
+-- are asked of ONE player at a time (needmat to that player, givemat back to
+-- the asker), or every player near would give the full amount.
 local M = {}
 
 local FAB = "BP_Location_Fabricator_C"
@@ -15,7 +19,21 @@ local NEAR = 400            -- cm: a new module this close to a vanished bluepri
 local net, log, now, props, console, localPC
 local lastPoll = 0
 local fabs                  -- path -> { key, item, loc, rot, near } for blueprints in this game
-local ghosts = {}           -- key -> path of a ghost module shown for the peer's blueprint
+local ghosts = {}           -- key -> path of a ghost module shown for another player's blueprint
+local ghostOwner = {}       -- key -> slot of the player whose blueprint the ghost stands for
+-- key -> slot of another player that announced a blueprint with this key. A
+-- key of an own blueprint must never be in here: when it is, two games made
+-- the same key (props' maker tags) and a bpgone/built for it is about theirs.
+local placers = {}
+
+-- The own slot (net.me; the host is always 1).
+local function mySlot()
+    return net.me or (props.isHost and net.HOST) or nil
+end
+
+local function who(slot)
+    return slot and ("spelare " .. tostring(slot)) or "den andra"
+end
 local classOf = {}          -- item path -> module class path, learnt from finished builds
 
 local function pathOf(obj)
@@ -67,8 +85,9 @@ local notModule -- defined further down, next to learn
 local function describe(fab)
     local item = fab.FabricationItemOrPattern
     local v, r = fab:K2_GetActorLocation(), fab:K2_GetActorRotation()
+    local raw = idOf(fab)
     return {
-        key = props.wire(idOf(fab) or ""), item = (item and item:IsValid()) and pathOf(item) or nil,
+        raw = raw, key = props.wire(raw or ""), item =(item and item:IsValid()) and pathOf(item) or nil,
         loc = { X = v.X, Y = v.Y, Z = v.Z }, rot = Rot(RotP(r) or 0, r.Yaw or 0, r.Roll or 0),
         near = actorsNear(v), mount = { mountOf(fab) },
     }
@@ -86,7 +105,8 @@ end
 local function summon(classPath)
     local cls = StaticFindObject(classPath)
     if not (cls and cls:IsValid()) then
-        pcall(LoadAsset, classPath:gsub("_C$", ""))
+        -- In parentheses: gsub's count would go along as a second argument.
+        pcall(LoadAsset, (classPath:gsub("_C$", "")))
         pcall(LoadAsset, classPath:match("^(.-)%.") or classPath)
     end
     local name = classPath:match("%.([^%.]+)$") or classPath
@@ -276,7 +296,7 @@ local function sendLooks()
     end
 end
 
--- A real blueprint for the peer's, owned by the boat: owned by a player it
+-- A real blueprint for another player's, owned by the boat: owned by a player it
 -- would take that player's materials and build by itself, owned by the boat
 -- it waits, like one loaded from the save. The player here can remove it
 -- (bpgone goes back) or build it by interacting (built goes back); a ghost
@@ -291,11 +311,11 @@ local function hullOf(b)
     end
 end
 
-local function realCopy(key, itemPath, loc, rot, m)
+local function realCopy(key, itemPath, loc, rot, m, from)
     local item = StaticFindObject(itemPath)
     if not (item and item:IsValid()) then pcall(LoadAsset, itemPath:match("^(.-)%.") or itemPath) item = StaticFindObject(itemPath) end
     local factory = StaticFindObject(FACTORY)
-    if not (factory and factory:IsValid()) then pcall(LoadAsset, FACTORY:gsub("_C$", "")) factory = StaticFindObject(FACTORY) end
+    if not (factory and factory:IsValid()) then pcall(LoadAsset, (FACTORY:gsub("_C$", ""))) factory = StaticFindObject(FACTORY) end
     local sub = FindFirstOf("VoyageEffectSubsystem")
     local mount = m[9] and m[9] ~= "-" and resolveMount(m[9])
     local owner, hull = mount, nil
@@ -313,8 +333,6 @@ local function realCopy(key, itemPath, loc, rot, m)
     local half = math.rad(rot.Yaw or 0) / 2
     local transform = { Translation = { X = wl.X, Y = wl.Y, Z = wl.Z }, Rotation = { X = 0, Y = 0, Z = math.sin(half), W = math.cos(half) },
         Scale3D = { X = 1, Y = 1, Z = 1 } }
-    local before = {}
-    for _, a in ipairs(listOf(FAB)) do before[pathOf(a)] = true end
     local ok, fab = pcall(function() return sub:Fabricate(owner, item, transform, hull, factory) end)
     if not (ok and fab and fab:IsValid()) then
         log("bygge: riktig kopia av %s misslyckades: %s", key, tostring(fab))
@@ -329,18 +347,43 @@ local function realCopy(key, itemPath, loc, rot, m)
     fabs = fabs or {}
     local okD, f = pcall(describe, fab)
     f = okD and f or { loc = wl, near = {}, mount = { "-", "0", "0", "0", "0", "0", "0" } }
-    f.key, f.item, f.copy = key, itemPath, true
+    f.key, f.item, f.copy, f.owner = key, itemPath, true, from
     fabs[path] = f
-    log("bygge: riktig kopia %s av den andras blueprint %s (%s)", path, key, itemPath)
+    -- The copy is a saved actor with a save id of its own that no other game
+    -- knows. When the player here builds or removes it the game destroys it,
+    -- and props would send that bare id as gone: with three games or more
+    -- each of them removed whatever carries that id there. bpgone/built say
+    -- it already, under the placer's key, so its removal is never sent.
+    local tries = 0
+    local function mute()
+        tries = tries + 1
+        local c = StaticFindObject(path)
+        if not (c and c:IsValid()) then return end
+        local id = idOf(c)
+        if id then
+            props.suppressGone(id)
+        elseif tries < 20 then
+            ExecuteInGameThreadWithDelay(1000, mute)
+        end
+    end
+    pcall(mute)
+    log("bygge: riktig kopia %s av blueprint %s från %s (%s)", path, key, who(from), itemPath)
     return true
 end
 
-local function showGhost(key, itemPath, loc, rot, m)
+local function showGhost(key, itemPath, loc, rot, m, from)
     if ghosts[key] then return end
     for _, f in pairs(fabs or {}) do
-        if f.key == key then return end      -- this game has it too (came with the save, or a real copy)
+        if f.key == key then
+            -- This game has it too (came with the save, or a real copy). An
+            -- own blueprint under the same key is two games making one key.
+            if not f.copy and not f.fromSave then
+                log("bygge: %s har en blueprint med min nyckel %s, visas inte här", who(from), key)
+            end
+            return
+        end
     end
-    local okR, made = pcall(realCopy, key, itemPath, loc, rot, m)
+    local okR, made = pcall(realCopy, key, itemPath, loc, rot, m, from)
     if okR and made then return end
     if not okR then log("bygge-fel (riktig kopia): %s", tostring(made)) end
     local cls = moduleClass(itemPath)
@@ -365,20 +408,31 @@ local function showGhost(key, itemPath, loc, rot, m)
         end
     end)
     if not okM then log("bygge: spökets material: %s", tostring(errM)) end
-    ghosts[key] = pathOf(a)
-    log("bygge: spöke %s för den andras blueprint %s (%s)", pathOf(a), key, itemPath)
+    ghosts[key], ghostOwner[key] = pathOf(a), from
+    log("bygge: spöke %s för blueprint %s från %s (%s)", pathOf(a), key, who(from), itemPath)
+end
+
+local function removeGhost(key)
+    local a = ghosts[key] and StaticFindObject(ghosts[key])
+    if a and a:IsValid() then a:K2_DestroyActor() end
+    ghosts[key], ghostOwner[key] = nil, nil
 end
 
 local function removeRemote(key, why)
-    if ghosts[key] then
-        local a = StaticFindObject(ghosts[key])
-        if a and a:IsValid() then a:K2_DestroyActor() end
-        ghosts[key] = nil
-    end
+    if ghosts[key] then removeGhost(key) end
     for path, f in pairs(fabs or {}) do
         if f.key == key then
-            destroyLocal(path)
-            fabs[path] = nil
+            if not f.copy and not f.fromSave and placers[key] then
+                -- An own blueprint is removed by a message only when a holder
+                -- of its copy built or removed that copy. Here another player
+                -- has a blueprint of its own under the same key, and the
+                -- message is about that one: removing mine deleted work that
+                -- nobody had touched.
+                log("bygge: min blueprint %s lämnas kvar, %s har en egen med samma nyckel", key, who(placers[key]))
+            else
+                destroyLocal(path)
+                fabs[path] = nil
+            end
         end
     end
     log("bygge: blueprint %s borta här (%s)", key, why)
@@ -416,7 +470,7 @@ local function fastenOnBoat(a)
     return true
 end
 
--- Modules this game made for the other player's builds, so drops.lua does not take
+-- Modules this game made for other players' builds, so drops.lua does not take
 -- them for a module the player put down from the inventory.
 local recentRemote = {}     -- { loc, t }
 
@@ -438,8 +492,11 @@ function M.claimedNear(loc)
     return false
 end
 
-local function buildRemote(key, classPath, loc, rot, peerModuleId, itemPath, m)
-    removeRemote(key, "byggd hos den andra")
+-- Two games finishing the same blueprint at once (the placer's own and a
+-- copy, or two copies) each send built, and every game ends with both modules:
+-- the same in all games, as it was with two players.
+local function buildRemote(key, classPath, loc, rot, peerModuleId, itemPath, m, from)
+    removeRemote(key, "byggd hos " .. who(from))
     recentRemote[#recentRemote + 1] = { loc = loc, t = now() }
     if M.notModule(classPath) then log("bygge: %s är ingen modul, skapas inte", classPath) return end
     if itemPath and itemPath ~= "" then M.learn(itemPath, classPath) end
@@ -605,6 +662,20 @@ local function poll()
         end
     end
     M.firstDone = true
+    -- A blueprint placed this session before this game joined is in the save
+    -- under the host's bare id, and the others name it by its placer's key.
+    -- The host's id map (props) arrives after the first poll, a few lines a
+    -- tick, so the key of a save blueprint is looked up again each poll: with
+    -- the bare id kept, needmat, bpgone and built for it never matched here.
+    for _, f in pairs(fabs) do
+        if f.fromSave and f.raw then
+            local key = props.wire(f.raw)
+            if key ~= f.key then
+                log("bygge: blueprint %s från sparfilen heter %s hos de andra", f.key, key)
+                f.key = key
+            end
+        end
+    end
     for path, w in pairs(waitingId) do
         local a = spawnedBy[path] and StaticFindObject(spawnedBy[path])
         local id = a and a:IsValid() and idOf(a)
@@ -666,10 +737,14 @@ end
 -- Runs in the world once it has settled.
 -- Materials ------------------------------------------------------------------
 -- The game builds a blueprint by itself once the placer's inventory holds what
--- it needs. What the placer lacks is asked of the other player, who gives it if
--- they stand near the blueprint (their ghost of it): parts first, raw materials
--- in a later round if they have none of the parts. The given items go into the
+-- it needs. What the placer lacks is asked of a player standing near the
+-- blueprint (their ghost of it), who gives it: parts first, raw materials in a
+-- later round if they have none of the parts. The given items go into the
 -- placer's inventory, where the game picks them up.
+--
+-- With several players near, one is asked per round, in turn (needmat goes to
+-- that player only): asked all at once, each gave the full amount. The answer
+-- (givemat) goes to the asker only: sent to everyone, everyone got the items.
 local NEED_SECONDS = 2
 local GIVE_RANGE = 1500     -- cm from the blueprint
 local PLAYER_INVENTORY = 1  -- EVoyageInventoryType::PlayerInventory
@@ -677,10 +752,20 @@ local quietUntil = {}       -- key -> time; a give is on its way, do not ask aga
 local lastNeed = 0
 -- When both players had a blueprint needing the same parts, each gave its
 -- parts to the other's and asked them back, every few seconds, for ever
--- (2026-11-15). The host gives nothing while it is asking for its own; the
--- guest still gives, so the host's blueprint is finished first.
+-- (2026-11-15). A player that is asking for its own gives nothing to a player
+-- in a higher slot and still gives to a lower one, so of any two the lower
+-- slot's blueprint is finished first (host before guest, as it was with two).
 local lastAsk = -100
 local ASKING_SECONDS = NEED_SECONDS * 3
+local askTurn = {}          -- key -> rounds asked, picks whose turn it is to be asked
+-- A blueprint from the save is in every game and the host asks for it. Guests
+-- standing at one that the host does not have loaded would wait for ever, so
+-- the lowest slot among them asks instead, once the host has been silent
+-- about that blueprint for a while. Never with two players: the only one who
+-- could give is the host.
+local hostAsked = {}        -- key -> time the host last asked this game for it
+local HOST_ASKS_SECONDS = 30
+local ELECT_WAIT = 10       -- s at the blueprint before a guest asks: the host's turn comes round first
 
 -- A requirement map as a list of { item, count } (UE4SS hands it over as a
 -- Lua table of wrapped keys and values).
@@ -738,26 +823,63 @@ local function missingFor(fab)
     return short(res.ItemsRequired), short(res.MaterialsRequired)
 end
 
+-- May this guest ask for a blueprint that came with the save? givers: slots
+-- within range of it, lowest first.
+local function guestAsksSaved(f, at, givers)
+    local me = mySlot()
+    -- The host asks one player per round, and a round in which that player
+    -- gives takes some 6 s: with many players at the blueprint the host's turn
+    -- to ask this one comes round less often than HOST_ASKS_SECONDS.
+    local silent = math.max(HOST_ASKS_SECONDS, 8 * (#givers + 1))
+    local ok = me ~= nil and givers[1] > me     -- neither the host nor a lower guest is there
+        and now() - (hostAsked[f.key] or -100) > silent
+    if ok then
+        local okP, d = pcall(function() return dist(localPC().Pawn:K2_GetActorLocation(), at) end)
+        ok = okP and d <= GIVE_RANGE
+    end
+    if not ok then f.electSince = nil return false end
+    f.electSince = f.electSince or now()
+    return now() - f.electSince >= ELECT_WAIT
+end
+
 local function askForMaterials()
     if now() - lastNeed < NEED_SECONDS then return end
     lastNeed = now()
+    -- Where the other players are, read once per round, in slot order.
+    local others = {}
+    if M.peers then
+        M.peers.each(function(slot, actor)
+            local okL, l = pcall(function() return actor:K2_GetActorLocation() end)
+            if okL and l then others[#others + 1] = { slot = slot, loc = l } end
+        end)
+    end
+    if #others == 0 then return end
     for path, f in pairs(fabs) do
-        -- A blueprint from the save is in both games: only the host asks, or
-        -- each would ask the other for the same materials.
-        if (quietUntil[f.key] or 0) <= now() and not f.copy and (props.isHost or not f.fromSave) then
+        if (quietUntil[f.key] or 0) <= now() and not f.copy then
             local fab = StaticFindObject(path)
-            -- The other player gives only from within GIVE_RANGE, and the
-            -- requirement query has an out parameter that UE4SS never frees
-            -- (see boat.moveActor): asked only while they are that close.
-            local okN, near = pcall(function()
-                local p = M.peerLocation and M.peerLocation()
-                return p and dist(p, fab:K2_GetActorLocation()) <= GIVE_RANGE
-            end)
-            if fab and fab:IsValid() and okN and near then
+            -- A player gives only from within GIVE_RANGE, and the requirement
+            -- query has an out parameter that UE4SS never frees (see
+            -- boat.moveActor): asked only while someone is that close.
+            local givers = {}
+            local okN, at = pcall(function() return fab:K2_GetActorLocation() end)
+            if fab and fab:IsValid() and okN and at then
+                for _, o in ipairs(others) do
+                    if dist(o.loc, at) <= GIVE_RANGE then givers[#givers + 1] = o.slot end
+                end
+            end
+            -- Nobody there: the wait before a guest asks starts anew when
+            -- someone comes (guestAsksSaved is not reached without givers).
+            if #givers == 0 then f.electSince = nil end
+            -- A blueprint from the save is in every game: one game asks (the
+            -- host, see guestAsksSaved), or each would ask the others for the
+            -- same materials.
+            if #givers > 0 and (props.isHost or not f.fromSave or guestAsksSaved(f, at, givers)) then
                 local ok, parts, raw = pcall(missingFor, fab)
                 if ok and (#parts > 0 or #raw > 0) then
                     lastAsk = now()
-                    net.send("needmat", f.key, encodeItems(parts), encodeItems(raw))
+                    askTurn[f.key] = (askTurn[f.key] or 0) + 1
+                    local to = givers[(askTurn[f.key] - 1) % #givers + 1]
+                    net.sendTo(to, "needmat", f.key, encodeItems(parts), encodeItems(raw))
                 elseif not ok and not M.needReported then
                     M.needReported = true
                     log("bygge-fel (behov): %s", tostring(parts))
@@ -773,7 +895,10 @@ function M.playerInventory()
 end
 local playerInventory = M.playerInventory
 
-local function giveMaterials(key, partsText, rawText)
+local function giveMaterials(key, partsText, rawText, from)
+    -- The items go back to the asker alone; without a sender they would be lost.
+    if not from then return end
+    if from == net.HOST then hostAsked[key] = now() end
     if (quietUntil[key] or 0) > now() then return end
     local function skip(why)
         M.skipLogged = M.skipLogged or {}
@@ -782,8 +907,8 @@ local function giveMaterials(key, partsText, rawText)
             log("bygge: ger inget till %s: %s", key, why)
         end
     end
-    -- The peer's blueprint is shown here as a ghost, or, when it came with the
-    -- save, this game has the blueprint itself.
+    -- The asker's blueprint is shown here as a ghost or a copy, or, when it
+    -- came with the save, this game has the blueprint itself.
     local ghost = ghosts[key] and StaticFindObject(ghosts[key])
     if not (ghost and ghost:IsValid()) then
         ghost = nil
@@ -792,7 +917,12 @@ local function giveMaterials(key, partsText, rawText)
         end
     end
     if not (ghost and ghost:IsValid()) then return skip("inget spöke eller egen kopia här") end
-    if props.isHost and now() - lastAsk < ASKING_SECONDS then return skip("saknar själv material till en egen ritning") end
+    -- Asking myself: nothing for a higher slot (see lastAsk). Without a slot
+    -- of my own the old rule: the host yields nothing, a guest gives.
+    local me = mySlot()
+    local keep = props.isHost
+    if me then keep = from > me end
+    if keep and now() - lastAsk < ASKING_SECONDS then return skip("saknar själv material till en egen ritning") end
     local pawn = localPC().Pawn
     if not (pawn and pawn:IsValid()) then return skip("ingen spelare") end
     local d = dist(pawn:K2_GetActorLocation(), ghost:K2_GetActorLocation())
@@ -816,13 +946,21 @@ local function giveMaterials(key, partsText, rawText)
     if #given == 0 then given = take(decodeItems(rawText)) end
     if #given == 0 then return skip("har inget av det som behövs") end
     quietUntil[key] = now() + 4
-    net.send("givemat", key, encodeItems(given))
-    log("bygge: gav %s till den andras blueprint %s", encodeItems(given), key)
+    net.sendTo(from, "givemat", key, encodeItems(given))
+    log("bygge: gav %s till blueprint %s hos %s", encodeItems(given), key, who(from))
 end
 
-local function receiveMaterials(key, text)
+-- givemat is sent to the asker only, so what arrives is for this player. The
+-- giver has already taken the items out of its inventory: they are taken in
+-- even when the blueprint has gone meanwhile, or they would be lost.
+local function receiveMaterials(key, text, from)
     local inv = playerInventory()
     if not inv then log("bygge: hittar inte mitt inventarie för givet material") return end
+    local mine = false
+    for _, f in pairs(fabs or {}) do
+        if f.key == key and not f.copy then mine = true end
+    end
+    if not mine then log("bygge: material från %s till %s, som inte är min blueprint (tas emot ändå)", who(from), key) end
     quietUntil[key] = now() + 4
     for _, e in ipairs(decodeItems(text)) do
         local item = StaticFindObject(e.path)
@@ -831,10 +969,39 @@ local function receiveMaterials(key, text)
             if not ok then log("bygge: kunde inte ta emot %s: %s", e.path, tostring(err)) end
         end
     end
-    log("bygge: fick %s till blueprint %s", text, key)
+    log("bygge: fick %s till blueprint %s från %s", text, key, who(from))
+end
+
+-- A player has left: its ghosts can be neither built nor removed here, so
+-- they go. Real copies stay (they are in the save and can be built), and so
+-- does everything else: the slot's next player starts with nothing here.
+local function peerLeft(slot)
+    for key, owner in pairs(ghostOwner) do
+        if owner == slot then
+            pcall(removeGhost, key)
+            log("bygge: spöke %s borta, spelare %d har lämnat", key, slot)
+        end
+    end
+    for key, owner in pairs(placers) do
+        if owner == slot then placers[key] = nil end
+    end
+    for _, f in pairs(fabs or {}) do
+        if f.owner == slot then f.owner = nil end
+    end
+end
+
+local listening = false
+local function listen()
+    if listening or not M.peers then return end
+    listening = true
+    M.peers.onLeave(peerLeft)
+    -- A player whose puppet has just been made (joined, or loaded the world
+    -- again) has not seen the looks sent before: they are sent again.
+    M.peers.onPuppet(function() sentLook = {} end)
 end
 
 function M.tick()
+    listen()    -- once: tick runs again for every session
     local okL, errL = pcall(sendLooks)
     if not okL and not M.lookReported then M.lookReported = true log("bygge-fel (färg): %s", tostring(errL)) end
     if now() - lastPoll < POLL_SECONDS then return end
@@ -846,8 +1013,11 @@ end
 
 function M.reset()
     fabs, ghosts, M.firstDone = nil, {}, false
+    ghostOwner, placers = {}, {}
     sentLook = {}
     spawnedBy, waitingId = {}, {}
+    describeTried, recentRemote = {}, {}
+    quietUntil, askTurn, hostAsked, lastAsk = {}, {}, {}, -100
 end
 
 local function num(s) return tonumber(s) or 0 end
@@ -855,8 +1025,9 @@ local function num(s) return tonumber(s) or 0 end
 function M.handle(msg)
     local kind = msg[1]
     if kind == "bp" then
+        if msg.from and msg[3] then placers[msg[3]] = msg.from end
         local ok, err = pcall(showGhost, msg[3], msg[4], { X = num(msg[5]), Y = num(msg[6]), Z = num(msg[7]) },
-            Rot(0, num(msg[8]), 0), msg)
+            Rot(0, num(msg[8]), 0), msg, msg.from)
         if not ok then log("bygge-fel (spöke): %s", tostring(err)) end
         return true
     elseif kind == "bplook" then
@@ -864,20 +1035,20 @@ function M.handle(msg)
         if not ok then log("bygge-fel (färg): %s", tostring(err)) end
         return true
     elseif kind == "bpgone" then
-        local ok, err = pcall(removeRemote, msg[3], "borttagen hos den andra")
+        local ok, err = pcall(removeRemote, msg[3], "borttagen hos " .. who(msg.from))
         if not ok then log("bygge-fel: %s", tostring(err)) end
         return true
     elseif kind == "needmat" then
-        local ok, err = pcall(giveMaterials, msg[3], msg[4], msg[5])
+        local ok, err = pcall(giveMaterials, msg[3], msg[4], msg[5], msg.from)
         if not ok then log("bygge-fel (ge): %s", tostring(err)) end
         return true
     elseif kind == "givemat" then
-        local ok, err = pcall(receiveMaterials, msg[3], msg[4])
+        local ok, err = pcall(receiveMaterials, msg[3], msg[4], msg.from)
         if not ok then log("bygge-fel (ta emot): %s", tostring(err)) end
         return true
     elseif kind == "built" then
         local ok, err = pcall(buildRemote, msg[3], msg[4], { X = num(msg[5]), Y = num(msg[6]), Z = num(msg[7]) },
-            Rot(num(msg[8]), num(msg[9]), num(msg[10])), msg[11], msg[12], msg)
+            Rot(num(msg[8]), num(msg[9]), num(msg[10])), msg[11], msg[12], msg, msg.from)
         if not ok then log("bygge-fel (modul): %s", tostring(err)) end
         return true
     end

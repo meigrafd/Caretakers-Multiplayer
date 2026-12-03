@@ -2,9 +2,16 @@
 -- VoyageVehiclePawn (the crane too if it is one). The one who handles owns
 -- (arkiv.md pattern 4): whoever drives a vehicle owns it, its physics run in
 -- their game and the position is sent (veh) every frame while driving and
--- until it comes to rest. The other game turns its copy's physics off and
--- places it where the owner's is, 0.1 s late and eased. A vehicle nobody has
+-- until it comes to rest. The other games turn their copy's physics off and
+-- place it where the owner's is, 0.1 s late and eased. A vehicle nobody has
 -- driven is left to each game.
+--
+-- With up to eight players a veh line says who sent it (msg.from), and the
+-- owner of a vehicle is a player slot. Every game decides alike whose lines
+-- to follow (M.handle): the owner's; a player who sits down in it takes it
+-- from an owner who does not; of two who sit in it at once the lower slot.
+-- Lines from anyone else are dropped: a late line of the one who drove before
+-- must not take the vehicle back from the one who drives now.
 local M = {}
 
 local VEHICLE_CLASS = "/Script/Voyage.VoyageVehiclePawn"
@@ -16,16 +23,34 @@ local SEND_EVERY = 0.05
 local REST_SPEED = 5        -- cm/s
 local REST_SECONDS = 2
 local DELAY = 0.1
+-- A driver sends 20 times a second. Silent this long it has gone (crashed:
+-- the host hears of that only after 20 s) and the seat is free again.
+local SEAT_TIMEOUT = 3
+-- A copy that has reached the owner's last place is not placed every frame;
+-- it is put there again this often in case the actor was made anew.
+local SETTLED_RECHECK = 2
+local PHYSICS_RECHECK = 2
 
 local net, log, localPC, now, boat
 local vehicles = {}         -- key -> path
-local owner = {}            -- key -> "me" | "peer"
+local owner = {}            -- key -> "me" | slot of the player who owns it
 local sent = {}             -- key -> { t, l, still }
-local remote = {}           -- key -> { buf = { {t, l, r} } }
-local physicsOff = {}       -- key -> true while this game's copy follows
+-- key -> { from = slot, buf = { {st, l, r} }, offset, settled }: the samples of
+-- the owner (one sender, one clock); made anew when the owner changes.
+local remote = {}
+-- key -> address of the copy whose physics this game turned off. Per actor:
+-- a copy made anew (streamed out and in) simulates again.
+local physicsOff = {}
+local physicsChecked = {}   -- key -> when the copy was last checked for simulating again
 local lastScan = -100
 local driving               -- key of the vehicle this player drives
-local peerDrives = {}       -- key -> time of the last veh saying the other player drives it
+-- key -> { id = slot, at = time }: the owner sits in it, by its last veh.
+local peerDrives = {}
+-- key -> address of the copy marked taken (IsPossessed, no interaction).
+local taken = {}
+-- slot -> time of that player's last veh saying it sits in a vehicle.
+local seatedAt = {}
+local leaveHooked = false
 
 local function pathOf(obj)
     return obj:GetFullName():match("%S+%s+(%S+)")
@@ -35,6 +60,11 @@ local function keyOf(a)
     local pc = a:GetComponentByClass(StaticFindObject(PERSIST_CLASS))
     local id = pc and pc:IsValid() and pc.PersistentUniqueId
     if id and id ~= 0 then return "v" .. tostring(id) end
+end
+
+local function isA(a, className)
+    local cls = StaticFindObject(className)
+    return cls ~= nil and cls:IsValid() and a:IsA(cls)
 end
 
 local function scan()
@@ -74,11 +104,42 @@ local function setPhysics(key, a, on)
             pcall(function() root:WakeAllRigidBodies() end)
             physicsOff[key] = nil
         end
-    elseif not physicsOff[key] then
+        return
+    end
+    local addr = a:GetAddress()
+    local t = now()
+    if physicsOff[key] ~= addr then
         local okS, sim = pcall(function() return root:IsSimulatingPhysics(FName("None")) end)
         if okS and sim then pcall(function() root:SetSimulatePhysics(false) end) end
-        physicsOff[key] = true
+        physicsOff[key], physicsChecked[key] = addr, t
+    elseif t - (physicsChecked[key] or 0) >= PHYSICS_RECHECK then
+        -- Simulating again although this game follows the owner: the copy
+        -- would fall away from where it is placed every frame.
+        physicsChecked[key] = t
+        local okS, sim = pcall(function() return root:IsSimulatingPhysics(FName("None")) end)
+        if okS and sim then pcall(function() root:SetSimulatePhysics(false) end) end
     end
+end
+
+-- One pilot: the copy of a vehicle another player sits in is marked taken
+-- here, so this player cannot get into the same seat (user 2026-12-01).
+-- IsPossessed alone did not stop the second player (user 2026-12-01): the
+-- copy's own interaction (enter) is switched off as well.
+-- Remembered per actor: the first line of a ride may come before the vehicle
+-- is known here, and a copy made anew has to be marked again.
+local function markTaken(key, a, drives, who)
+    if drives then
+        local addr = a:GetAddress()
+        if taken[key] == addr then return end
+        taken[key] = addr
+    else
+        if not taken[key] then return end
+        taken[key] = nil
+    end
+    pcall(function() a.IsPossessed = drives end)
+    local okI, errI = pcall(function() a.InteractiveObject:SetInteractiveState(not drives) end)
+    log("fordon %s: spelare %s %s, kopian upptagen %s, insteg %s", key, tostring(who), drives and "sitter i" or "klev ur", tostring(a.IsPossessed),
+        okI and (drives and "av" or "på") or tostring(errI))
 end
 
 local function f1(v) return string.format("%.1f", v or 0) end
@@ -102,12 +163,15 @@ local function wrap(a) return (a + 180) % 360 - 180 end
 
 local function lerp(a, b, k) return a + (b - a) * k end
 
--- Every frame: copies of vehicles the other player owns.
+-- Every frame: copies of vehicles another player owns.
 function M.frame()
     local t = now()
     for key, rem in pairs(remote) do
-        local a = owner[key] == "peer" and actorOf(key)
-        if a and #rem.buf > 0 then
+        -- With several vehicles followed, one standing where its owner left
+        -- it is not looked up and placed again every frame.
+        if rem.settled and t - rem.settled >= SETTLED_RECHECK then rem.settled = nil end
+        local a = not rem.settled and #rem.buf > 0 and owner[key] == rem.from and actorOf(key)
+        if a then
             local show = t - (rem.offset or 0) - DELAY
             local p0, p1 = rem.buf[1], rem.buf[#rem.buf]
             for i = 1, #rem.buf - 1 do
@@ -117,23 +181,61 @@ function M.frame()
             local loc = { X = lerp(p0.l.X, p1.l.X, k), Y = lerp(p0.l.Y, p1.l.Y, k), Z = lerp(p0.l.Z, p1.l.Z, k) }
             local rot = Rot(RotP(p0.r) + wrap(RotP(p1.r) - RotP(p0.r)) * k, p0.r.Yaw + wrap(p1.r.Yaw - p0.r.Yaw) * k, p0.r.Roll + wrap(p1.r.Roll - p0.r.Roll) * k)
             pcall(boat.moveActor, a, loc, rot)
+            if show >= rem.buf[#rem.buf].st then rem.settled = t end
         end
     end
 end
 
--- The other player sits in a vehicle (a veh with driving set in the last second).
-function M.peerSeated()
+-- Does the player in this slot sit in a vehicle (a veh of its own with driving
+-- set in the last second)? Without a slot: does anyone.
+function M.peerSeated(id)
     local t = now()
-    for _, at in pairs(peerDrives) do if at and t - at < 1 then return true end end
+    if id ~= nil then
+        local at = seatedAt[tonumber(id) or id]
+        return at ~= nil and t - at < 1
+    end
+    for _, at in pairs(seatedAt) do if t - at < 1 then return true end end
     return false
+end
+
+-- A player has gone. What it owned is nobody's again: each game lets its
+-- copy's physics run as for a vehicle never driven, and the host takes it over
+-- and sends where it comes to rest, so all end with it in the same place.
+-- (Before this, the copies of a driver who left stayed taken, without
+-- interaction and without physics until the world was left.)
+local function playerLeft(slot)
+    seatedAt[slot] = nil
+    for key, who in pairs(owner) do
+        if who == slot then
+            local a = actorOf(key)
+            if a then
+                markTaken(key, a, false, slot)
+                setPhysics(key, a, true)
+            end
+            taken[key], physicsOff[key], peerDrives[key], remote[key], sent[key] = nil, nil, nil, nil, nil
+            if net.isHost() and a then
+                owner[key] = "me"
+                log("fordon %s: spelare %d har gått, värden tar över", key, slot)
+            else
+                owner[key] = nil
+                log("fordon %s: spelare %d har gått, ingen äger", key, slot)
+            end
+        end
+    end
 end
 
 function M.init(netModule, logFn, localPCFn, nowFn, boatModule)
     net, log, localPC, now, boat = netModule, logFn, localPCFn, nowFn, boatModule
+    -- init runs again for every session; the listener is added once.
+    if not leaveHooked and M.peers then
+        leaveHooked = true
+        M.peers.onLeave(playerLeft)
+    end
 end
 
 function M.reset()
     vehicles, owner, sent, remote, physicsOff, lastScan, driving, peerDrives = {}, {}, {}, {}, {}, -100, nil, {}
+    physicsChecked, taken, seatedAt = {}, {}, {}
 end
 
 function M.tick()
@@ -141,18 +243,30 @@ function M.tick()
     local pawn = localPC().Pawn
     local mine
     if pawn and pawn:IsValid() then
-        local vc = StaticFindObject(VEHICLE_CLASS)
-        if vc and vc:IsValid() and pawn:IsA(vc) then mine = keyOf(pawn) end
+        -- The boat and the camera drone are vehicle pawns too, and are not
+        -- this module's (scan leaves them out): at the helm or flying the
+        -- drone a veh went out for them, and the puppet sat as in a vehicle.
+        if isA(pawn, VEHICLE_CLASS) and not isA(pawn, BOAT_CLASS) and not isA(pawn, DRONE_CLASS) then mine = keyOf(pawn) end
         if mine and not vehicles[mine] then vehicles[mine] = pathOf(pawn) end
     end
+    local t = now()
     if mine ~= driving then
         log("fordon: %s", mine and ("jag kör " .. mine) or ("lämnade " .. tostring(driving)))
-        if mine and peerDrives[mine] and now() - peerDrives[mine] < 2 then log("fordon %s: jag satte mig fast den andra sitter i den", mine) end
+        local d = mine and peerDrives[mine]
+        if d and t - d.at < 2 then log("fordon %s: jag satte mig fast spelare %d sitter i den", mine, d.id) end
+        -- Left a vehicle whose copy was marked taken when this player got in
+        -- anyway: no line of the other pilot is taken while this game owns
+        -- it without driving, so the mark is lifted here. If the other still
+        -- sits in it, its next line takes the vehicle and marks it again.
+        if driving and taken[driving] then
+            local a = actorOf(driving)
+            if a then markTaken(driving, a, false, "?") else taken[driving] = nil end
+        end
         driving = mine
     end
     if mine and owner[mine] ~= "me" then
         owner[mine] = "me"
-        remote[mine] = nil
+        remote[mine], peerDrives[mine] = nil, nil
         local a = actorOf(mine)
         if a then setPhysics(mine, a, true) end
         log("fordon %s: jag kör, jag äger", mine)
@@ -166,41 +280,97 @@ function M.tick()
             end
         end
     end
+    -- A driver that fell silent without leaving its seat (its game crashed or
+    -- hangs): the seat is given free. Its next line, if it comes, takes it again.
+    for key, d in pairs(peerDrives) do
+        if t - d.at > SEAT_TIMEOUT then
+            peerDrives[key] = nil
+            local a = actorOf(key)
+            if a then markTaken(key, a, false, d.id) else taken[key] = nil end
+            log("fordon %s: spelare %d har varit tyst i %d s, sätet fritt", key, d.id, SEAT_TIMEOUT)
+        end
+    end
+end
+
+-- Whose lines for a vehicle this game follows. The same rule in every game,
+-- so all follow the same player:
+--   the owner's own lines always;
+--   nobody owns it: whoever sends;
+--   this game owns it without driving: only a player who sits in it takes it
+--     (a late line of the one who drove before would leave it with nobody);
+--   another player owns it: one who sits in it takes it, unless the owner
+--     sits in it too and has the lower slot (two got in at the same moment:
+--     the lower slot is the pilot everywhere); one who does not sit in it
+--     only if the owner is no longer in the session.
+local function accepts(key, from, drives, t)
+    local cur = owner[key]
+    if cur == from or cur == nil then return true end
+    if cur == "me" then return drives end
+    if drives then
+        local d = peerDrives[key]
+        local curDrives = d ~= nil and d.id == cur and t - d.at < 1
+        return not curDrives or from < cur
+    end
+    return M.peers ~= nil and M.peers.find(cur) == nil
 end
 
 function M.handle(msg)
     if msg[1] ~= "veh" then return false end
+    local from = msg.from
+    if not from then return true end
+    -- A late line of a player who has left (a joining game handles what came
+    -- while it loaded only afterwards) must not make it the owner, nor count
+    -- it as seated: no leave would come to release the vehicle again.
+    if M.peers and not M.peers.find(from) then return true end
     local key = msg[3]
-    if key == driving then return true end      -- the driver keeps it
+    if not key or key == "" then return true end
+    local drives = msg[10] == "1"
+    local t = now()
+    -- About the sender's own body, whoever owns the vehicle.
+    if drives then seatedAt[from] = t end
+    -- The driver keeps it. Two players who sat down in the same vehicle at the
+    -- same moment both go on driving their own; the others follow the lower slot.
+    if key == driving then return true end
     local l = { X = tonumber(msg[4]), Y = tonumber(msg[5]), Z = tonumber(msg[6]) }
     local r = Rot(tonumber(msg[7]) or 0, tonumber(msg[8]) or 0, tonumber(msg[9]) or 0)
     if not (l.X and l.Y and l.Z) then return true end
-    if owner[key] ~= "peer" then
-        owner[key] = "peer"
-        sent[key] = nil
-        log("fordon %s: den andra %s, den andra äger", key, msg[10] == "1" and "kör" or "flyttar")
+    if not accepts(key, from, drives, t) then return true end
+    if owner[key] ~= from then
+        owner[key] = from
+        -- Another sender, another clock: its samples start a new buffer.
+        sent[key], remote[key], peerDrives[key] = nil, nil, nil
+        log("fordon %s: spelare %d %s och äger", key, from, drives and "kör" or "flyttar")
     end
     local a = actorOf(key)
-    if a then setPhysics(key, a, false) end
-    -- One pilot: the copy of a vehicle the other player sits in is marked taken
-    -- here, so this player cannot get into the same seat (user 2026-12-01).
-    -- IsPossessed alone did not stop the second player (user 2026-12-01): the
-    -- copy's own interaction (enter) is switched off as well.
-    local drives = msg[10] == "1"
-    if a and drives ~= (peerDrives[key] ~= nil) then
-        pcall(function() a.IsPossessed = drives end)
-        local okI, errI = pcall(function() a.InteractiveObject:SetInteractiveState(not drives) end)
-        log("fordon %s: den andra %s, kopian upptagen %s, insteg %s", key, drives and "sitter i" or "klev ur", tostring(a.IsPossessed),
-            okI and (drives and "av" or "på") or tostring(errI))
+    if a then
+        setPhysics(key, a, false)
+        markTaken(key, a, drives, from)
     end
-    peerDrives[key] = drives and now() or nil
-    local st = tonumber(msg[11]) or now()
-    local rem = remote[key] or { buf = {} }
-    local off = now() - st
+    if drives then
+        local d = peerDrives[key]
+        if d then d.id, d.at = from, t else peerDrives[key] = { id = from, at = t } end
+    else
+        peerDrives[key] = nil
+    end
+    local st = tonumber(msg[11]) or t
+    local rem = remote[key]
+    if not rem then
+        rem = { from = from, buf = {} }
+        remote[key] = rem
+    end
+    local n = #rem.buf
+    -- The sender loaded a world and its clock started over.
+    if n > 0 and st < rem.buf[n].st - 1 then
+        rem.buf, rem.offset, n = {}, nil, 0
+    end
+    -- A sample older than the newest (it cannot happen while the lines come in
+    -- order; it would put the copy back and forth) is not shown.
+    if n > 0 and st <= rem.buf[n].st then return true end
+    local off = t - st
     if not rem.offset or off < rem.offset then rem.offset = off end
-    rem.buf[#rem.buf + 1] = { st = st, l = l, r = r }
+    rem.buf[n + 1] = { st = st, l = l, r = r }
     while #rem.buf > 20 do table.remove(rem.buf, 1) end
-    remote[key] = rem
+    rem.settled = nil
     return true
 end
 

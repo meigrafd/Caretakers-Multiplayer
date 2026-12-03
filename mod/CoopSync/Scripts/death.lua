@@ -1,6 +1,7 @@
 -- Death in multiplayer: nothing is reloaded. The death screen's own buttons
 -- (continue from last save, load game) are swapped for "respawn on the boat"
--- and "respawn at your friend", and the dead character is brought back.
+-- and "respawn at your friend" (one button per other player when there are
+-- several), and the dead character is brought back.
 --
 -- Dying turns the character into a ragdoll: the mesh simulates physics and the
 -- capsule gets NoCollision with every channel ignored. Restoring only the
@@ -10,6 +11,7 @@
 -- attributes are set one by one instead.
 local M = {}
 local T = require("text")
+local net = require("net")
 
 local SURV = "/Script/Voyage.VoyageSurvivalComponent"
 local BTN_CLASS = "/Game/UI/Focusable/BP_FocusableButton.BP_FocusableButton_C"
@@ -24,11 +26,11 @@ local alive              -- captured body state of the living pawn
 local aliveFor           -- address of the pawn it belongs to
 local startPos           -- where the player stood when the world loaded
 local dead = false
-local buttons = {}       -- address -> action
+local buttons = {}       -- address -> action: "boat", "friend" or "friend:<slot>"
 local hoverWas
 local pending
 local hudAddr            -- the death screen we changed
-local builtWithFriend
+local builtFor           -- which players the buttons were made for (friendsKey)
 
 local function pawn()
     local p = localPC().Pawn
@@ -93,8 +95,34 @@ local function boat()
     end
 end
 
-local function friend()
-    local d = puppetFn()
+-- The other players standing in the world, in slot order: { id, actor, name }.
+-- Without the player list (M.peers, set by main) the one puppet main's getter
+-- gives, as before there were several.
+local function friends()
+    local list = {}
+    if M.peers then
+        M.peers.each(function(id, actor) list[#list + 1] = { id = id, actor = actor, name = M.peers.name(id) } end)
+    elseif puppetFn then
+        local d = puppetFn()
+        if d and d:IsValid() then list[1] = { actor = d } end
+    end
+    return list
+end
+
+-- Slots are handed on to the next player to join, so the name is part of it.
+local function friendsKey(list)
+    local parts = {}
+    for _, f in ipairs(list) do parts[#parts + 1] = tostring(f.id) .. "=" .. tostring(f.name) end
+    return table.concat(parts, "|")
+end
+
+-- The puppet an action means, looked up when the respawn happens: the player
+-- may have left since the button was made. "friend" alone is the nearest one.
+local function friendFor(where, p)
+    local id = tonumber(where:match("^friend:(%d+)$"))
+    if id then return M.peers and M.peers.puppet(id) or nil end
+    if M.peers then return (M.peers.nearest(p:K2_GetActorLocation())) end
+    local d = puppetFn and puppetFn()
     if d and d:IsValid() then return d end
 end
 
@@ -210,6 +238,23 @@ local function respawn(where)
     local p = pawn()
     if not p then return end
     local dest
+    if where:sub(1, 6) == "friend" then
+        local d = friendFor(where, p)
+        if d then
+            local v = d:K2_GetActorLocation()
+            -- With several players two may respawn at the same friend: each
+            -- lands on its own side of it (by own slot). With one other player
+            -- the place is the one it always was.
+            local ang = 0
+            if M.peers and M.peers.count() > 1 then ang = ((net.me or 1) - 1) * math.pi / 4 end
+            dest = { X = v.X + 80 * math.cos(ang), Y = v.Y + 80 * math.sin(ang), Z = v.Z + 120 }
+        else
+            -- The friend left while the death screen was open: revived at the
+            -- place of death the player could die again at once.
+            log("död: kompisen (%s) finns inte längre, båten i stället", where)
+            where = "boat"
+        end
+    end
     if where == "boat" then
         local b = boat()
         if b then
@@ -217,12 +262,6 @@ local function respawn(where)
             dest = { X = v.X, Y = v.Y, Z = v.Z + 400 }
         else
             dest = startPos
-        end
-    elseif where == "friend" then
-        local d = friend()
-        if d then
-            local v = d:K2_GetActorLocation()
-            dest = { X = v.X + 80, Y = v.Y, Z = v.Z + 120 }
         end
     end
     local hud = deathHud()
@@ -253,8 +292,17 @@ local function addButtons(hud)
     pcall(function() hud.ContinueFromLast:SetVisibility(COLLAPSED) end)
     local cls, wbl, pc = StaticFindObject(BTN_CLASS), StaticFindObject(WBL), localPC()
     local list = { { boat() and T("respawn_boat") or T("respawn_start"), "boat" } }
-    builtWithFriend = friend() ~= nil
-    if builtWithFriend then list[#list + 1] = { T("respawn_friend"), "friend" } end
+    local fr = friends()
+    builtFor = friendsKey(fr)
+    -- One button per other player, in slot order. With one other player it is
+    -- the plain "at your friend" as before; with several each carries the name.
+    for _, f in ipairs(fr) do
+        if #fr == 1 then
+            list[#list + 1] = { T("respawn_friend"), f.id and ("friend:" .. f.id) or "friend" }
+        else
+            list[#list + 1] = { T("respawn_friend") .. " (" .. (f.name or ("Player " .. tostring(f.id))) .. ")", "friend:" .. f.id }
+        end
+    end
     for _, x in ipairs(list) do
         local btn = wbl:Create(hud, cls, pc)
         if btn and btn:IsValid() then
@@ -286,8 +334,9 @@ function M.mouse(msg)
     if dead and msg[3] == "1" and hoverWas and buttons[hoverWas] then pending = buttons[hoverWas] end
 end
 
--- Test bench: pick an option as if its button had been clicked.
-function M.choose(where) if dead then pending = where end end
+-- Test bench: pick an option as if its button had been clicked: "boat",
+-- "friend" (the nearest player) or "friend:<slot>".
+function M.choose(where) if dead then pending = tostring(where) end end
 
 function M.init(logFn, localPCFn, puppetFnArg)
     log, localPC, puppetFn = logFn, localPCFn, puppetFnArg
@@ -295,6 +344,7 @@ end
 
 function M.reset()
     alive, aliveFor, startPos, dead, buttons, hoverWas, pending, hudAddr = nil, nil, nil, false, {}, nil, nil, nil
+    builtFor = nil
 end
 
 -- Runs while in the world.
@@ -327,8 +377,10 @@ function M.tick()
     end
     local hud = deathHud()
     if not hud then return end
-    -- The friend may show up (or leave) while the death screen is open.
-    if next(buttons) ~= nil and (friend() ~= nil) ~= builtWithFriend then
+    -- A friend may show up (or leave) while the death screen is open: the
+    -- buttons are made anew whenever the players in the world are not the
+    -- ones they were made for.
+    if next(buttons) ~= nil and friendsKey(friends()) ~= builtFor then
         local okC, arr = pcall(function() return hud.LoadGame:GetParent():GetAllChildren() end)
         for _, c in ipairs((okC and arr) or {}) do
             local okW, w = pcall(function() return c:get() end)

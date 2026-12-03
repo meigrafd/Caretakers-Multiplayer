@@ -98,8 +98,6 @@ class SteamLink:
         dll.SteamAPI_ISteamNetworkingUtils_InitRelayNetworkAccess(c_void_p(dll.SteamAPI_SteamNetworkingUtils_SteamAPI_v004()))
         self.me = dll.SteamAPI_ISteamUser_GetSteamID(self.user)
         self.my_id = str(self.me)
-        self.peer = None
-        self.peer_heard = 0.0
         self.events = []
         self.q = []
         self.names_wanted = set()
@@ -156,8 +154,8 @@ class SteamLink:
         name = (d.SteamAPI_ISteamFriends_GetFriendPersonaName(self.friends_if, sid) or b"?").decode("utf-8", "replace")
         return name, d.SteamAPI_ISteamFriends_GetFriendPersonaState(self.friends_if, sid) != PERSONA_OFFLINE
 
-    def peer_id(self):
-        return None if self.peer is None else str(self.peer)
+    def addr_id(self, addr):
+        return str(addr)
 
     def name(self, sid):
         """Steam's name for an id now; for a stranger Steam is asked and the
@@ -205,31 +203,30 @@ class SteamLink:
     def invite(self, friend_id, connect):
         return self.dll.SteamAPI_ISteamFriends_InviteUserToGame(self.friends_if, int(friend_id), connect.encode())
 
-    def send(self, data, reliable=True):
-        if not self.peer:
+    def send_to(self, addr, data, reliable=True):
+        """Game traffic (channel 0) to one Steam id. Steam resends and orders
+        reliable messages itself; who may take part is the session's call."""
+        if not addr:
             return
         flags = (SEND_RELIABLE if reliable else SEND_UNRELIABLE | SEND_NO_NAGLE) | SEND_AUTO_RESTART
-        ident = Identity.of(self.peer)
+        ident = Identity.of(int(addr))
         self.dll.SteamAPI_ISteamNetworkingMessages_SendMessageToUser(self.msgs, ctypes.byref(ident), data, len(data), flags, 0)
 
+    def send_raw(self, addr, data):
+        self.send_to(addr, data, True)
+
+    def pending(self, addr):
+        return 0
+
     def receive(self):
+        """[(steam id, frame)] from anyone: the session picks its players."""
         out = []
         buf = (ctypes.POINTER(NetMessage) * 64)()
         while True:
             n = self.dll.SteamAPI_ISteamNetworkingMessages_ReceiveMessagesOnChannel(self.msgs, 0, buf, 64)
             for i in range(n):
                 m = buf[i].contents
-                data = ctypes.string_at(m.data, m.size)
-                sender, now = m.peer.steam_id, time.monotonic()
-                # The first guest becomes the peer; a new one saying hello
-                # replaces a guest that has gone quiet (it restarted its game).
-                if self.peer is None or (sender != self.peer and data.startswith(b"hello|")
-                                         and now - self.peer_heard > PEER_QUIET):
-                    self.peer = sender
-                    self.events.append(f"steam|0|peer|{self.peer}".encode())
-                if sender == self.peer:
-                    self.peer_heard = now
-                    out.append(data)
+                out.append((m.peer.steam_id, ctypes.string_at(m.data, m.size)))
                 self.dll.SteamAPI_SteamNetworkingMessage_t_Release(buf[i])
             if n < 64:
                 return out
@@ -242,8 +239,8 @@ class SteamLink:
             try:
                 if msg.callback == CB_SESSION_REQUEST:
                     # Accepted from anyone: friend-list traffic (channel 1)
-                    # comes from many. Only game traffic (channel 0, see
-                    # receive) picks the peer, one guest at a time.
+                    # comes from many. Game traffic (channel 0) only counts
+                    # from players the session has let in (session.py).
                     d.SteamAPI_ISteamNetworkingMessages_AcceptSessionWithUser(self.msgs, msg.param)
                 elif msg.callback == CB_PERSONA_CHANGE:
                     sid = PersonaChange.from_address(msg.param).steam_id
@@ -258,9 +255,6 @@ class SteamLink:
                         self.events.append(f"steam|0|joinrequest|{connect.split('=', 1)[1].strip()}".encode())
             finally:
                 d.SteamAPI_ManualDispatch_FreeLastCallback(self.pipe)
-
-    def join(self, steam_id):
-        self.peer = int(steam_id)
 
     def take_events(self):
         ev, self.events = self.events, []

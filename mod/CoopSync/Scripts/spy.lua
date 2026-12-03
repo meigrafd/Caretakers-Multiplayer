@@ -8,7 +8,7 @@ local BASELINE_SECONDS = 20
 local log
 local phase = "av"
 local baseline, counts, hooked, pending = {}, {}, {}, {}
-local startedAt = 0
+local startedAt, lastRetry = 0, 0
 
 local function short(path)
     return (path:gsub("^/Script/Voyage%.", ""):gsub("^/Game/.-%.", ""))
@@ -67,7 +67,11 @@ function M.tick()
         phase = "spanar"
         log("SPY: baslinje klar (%d funktioner körs i vila), spanar nu", n)
     end
-    if os.time() % 10 == 0 and #pending > 0 then retryPending() end
+    -- Once every ten seconds (it ran on every tick of the tenth second).
+    if #pending > 0 and os.time() - lastRetry >= 10 then
+        lastRetry = os.time()
+        retryPending()
+    end
 end
 
 function M.mark(text)

@@ -1,8 +1,10 @@
 -- The photo drone. Flying it possesses the drone pawn while the character
 -- stands where it was (main.lua keeps sending the character). The flier sends
 -- the drone's meshes once (relative to the drone) and its place every frame;
--- the other game draws the same meshes on the puppet, placed in world space,
--- and takes them away when the drone has been silent a while.
+-- the other games draw the same meshes on that player's puppet, placed in
+-- world space, and take them away when the drone has been silent a while.
+-- Several players may fly at once: everything received is kept per sender
+-- (msg.from) and drawn on that sender's puppet.
 local M = {}
 local net, log, localPC, now
 
@@ -10,7 +12,11 @@ local MESH_CLASS = "/Script/Engine.MeshComponent"
 local SKEL_CLASS = "/Script/Engine.SkeletalMeshComponent"
 local STATIC_CLASS = "/Script/Engine.StaticMeshComponent"
 local KML = "/Script/Engine.Default__KismetMathLibrary"
-local LIST_KEEPALIVE, SILENT_SECONDS = 3, 0.6
+-- Silent this long, a drone is taken away. 0.6 s until there were more than
+-- two players: the places wait in main's message backlog, and with seven
+-- players' traffic a wait above the limit took the meshes away and built them
+-- again at the next place.
+local LIST_KEEPALIVE, SILENT_SECONDS = 3, 1.5
 
 local function pathOf(o) return o:GetFullName():match("%S+%s+(%S+)") end
 local function f1(v) return string.format("%.1f", v or 0) end
@@ -18,8 +24,15 @@ local function f1(v) return string.format("%.1f", v or 0) end
 local function pitchOf(r) return r.pitch or r.Pitch or 0 end
 local function rot(p, y, r) return { pitch = p, Pitch = p, Yaw = y, Roll = r } end
 
+local leaveHooked = false
+local playerLeft
+
 function M.init(netModule, logFn, localPCFn, nowFn)
     net, log, localPC, now = netModule, logFn, localPCFn, nowFn
+    if not leaveHooked and M.peers then
+        leaveHooked = true
+        M.peers.onLeave(function(slot) playerLeft(slot) end)
+    end
 end
 
 function M.isDrone(pawn)
@@ -73,16 +86,32 @@ function M.stopped()
     if listFor then listFor, listSentAt = nil, -100 end
 end
 
--- Drawing at the other game.
-local wanted, shown, shownFor = nil, {}, nil  -- shown: list of { path, rel loc, rel rot }
-local target, heardAt = nil, -100
+-- Drawing at the other games. slot -> what that player's drone is:
+--   wanted    the mesh list last received
+--   shown     the components made for it: list of { path, rel loc, rel rot }
+--   shownFor  address of the puppet they were made on
+--   missing   a part could not be built: its mesh was not loaded
+--   target    the place last received, heardAt when
+local drones = {}
 local cache = {}
 
-local function load(path)
+local function droneOf(slot)
+    local d = drones[slot]
+    if not d then
+        d = { wanted = nil, shown = {}, shownFor = nil, target = nil, heardAt = -100 }
+        drones[slot] = d
+    end
+    return d
+end
+
+-- canLoad: only from the tick (a mesh list being handled). The meshes are
+-- built from the frame hook, where LoadAsset flushes async loading and has
+-- crashed the game (anim.lua); there a mesh is only looked up.
+local function load(path, canLoad)
     local o = cache[path]
     if o and o:IsValid() then return o end
     o = StaticFindObject(path)
-    if not (o and o:IsValid()) then
+    if not (o and o:IsValid()) and canLoad then
         local ok, l = pcall(LoadAsset, path)
         o = ok and l or nil
     end
@@ -91,24 +120,37 @@ end
 
 local IDENTITY = { Translation = { X = 0, Y = 0, Z = 0 }, Rotation = { X = 0, Y = 0, Z = 0, W = 1 }, Scale3D = { X = 1, Y = 1, Z = 1 } }
 
-local function clear()
-    for _, s in ipairs(shown) do
+local function clear(d)
+    for _, s in ipairs(d.shown) do
         local c = StaticFindObject(s.path)
         if c and c:IsValid() then pcall(function() c:K2_DestroyComponent(c) end) end
     end
-    shown = {}
+    d.shown = {}
 end
 
-local function build(puppet)
-    clear()
-    shownFor = puppet:GetAddress()
-    for entry in (wanted or ""):gmatch("[^;]+") do
+-- The player has gone (before its puppet is destroyed); the slot may be the
+-- next player's.
+playerLeft = function(slot)
+    local d = drones[slot]
+    if not d then return end
+    pcall(clear, d)
+    drones[slot] = nil
+end
+
+local function build(slot, d, puppet)
+    clear(d)
+    d.missing = nil
+    d.shownFor = puppet:GetAddress()
+    local shown = d.shown
+    for entry in (d.wanted or ""):gmatch("[^;]+") do
         local ok, err = pcall(function()
             local kind, asset, lx, ly, lz, rp, ry, rr, sx, sy, sz = entry:match(
                 "^(%a),([^,]+),([^,]+),([^,]+),([^,]+),([^,]+),([^,]+),([^,]+),([^,]+),([^,]+),([^,]+)$")
             if not kind then return end
-            local mesh = load(asset)
-            if not mesh then log("drönare: hittar inte %s", asset) return end
+            local mesh = load(asset, false)
+            -- Not loaded (any more): the next mesh list loads it and has
+            -- the drone built again (M.handle).
+            if not mesh then d.missing = true log("drönare: hittar inte %s", asset) return end
             local c = puppet:AddComponentByClass(StaticFindObject(kind == "K" and SKEL_CLASS or STATIC_CLASS), true, IDENTITY, false)
             if kind == "K" then c:SetSkeletalMeshAsset(mesh) else c:SetStaticMesh(mesh) end
             pcall(function() c:SetCollisionEnabled(0) end)
@@ -119,44 +161,82 @@ local function build(puppet)
         end)
         if not ok then log("drönare-fel: %s", tostring(err)) end
     end
-    log("drönare: %d delar på dockan", #shown)
+    log("drönare: %d delar på dockan för spelare %d", #shown, slot)
 end
 
 function M.handle(msg)
+    if msg[1] ~= "dronm" and msg[1] ~= "dron" then return false end
+    local slot = msg.from
+    -- Only a player of the session has a puppet to draw on.
+    if not slot or (M.peers and not M.peers.find(slot)) then return true end
     if msg[1] == "dronm" then
-        if msg[3] ~= wanted then wanted, shownFor = msg[3], nil end
+        local d = droneOf(slot)
+        local changed = msg[3] ~= d.wanted
+        if changed then d.wanted, d.shownFor = msg[3], nil end
+        -- The meshes are loaded here, in the tick, for build to find. Also for
+        -- a list already known while parts are not shown: when the drone was
+        -- taken away nothing held its meshes any more and the engine may have
+        -- unloaded them, or a load failed the first time. The list comes
+        -- again every few seconds, so this is the retry.
+        if changed or d.missing or #d.shown == 0 then
+            local all = true
+            for entry in (msg[3] or ""):gmatch("[^;]+") do
+                local asset = entry:match("^%a,([^,]+),")
+                if asset and not load(asset, true) then
+                    all = false
+                    -- Said once per list, not with every repeat of it.
+                    if changed then log("drönare: kan inte ladda %s", asset) end
+                end
+            end
+            -- Built without some part: built again now that all are loaded
+            -- (not while one still fails: that built it anew every list).
+            if d.missing and all then d.missing, d.shownFor = nil, nil end
+        end
         return true
     end
-    if msg[1] ~= "dron" then return false end
+    local d = droneOf(slot)
     local n = {}
     for i = 3, 8 do n[#n + 1] = tonumber(msg[i]) or 0 end
-    target = { loc = { X = n[1], Y = n[2], Z = n[3] }, rot = rot(n[4], n[5], n[6]) }
-    heardAt = now()
+    d.target = { loc = { X = n[1], Y = n[2], Z = n[3] }, rot = rot(n[4], n[5], n[6]) }
+    d.heardAt = now()
     return true
 end
 
--- Called every frame with the puppet.
-function M.frame(puppet)
-    if #shown > 0 and now() - heardAt > SILENT_SECONDS then
-        clear()
-        shownFor = nil
+local function frameOne(slot, d, t)
+    if t - d.heardAt > SILENT_SECONDS then
+        if #d.shown > 0 then
+            clear(d)
+            d.shownFor = nil
+        end
         return
     end
-    if not (target and wanted and puppet and puppet:IsValid()) or now() - heardAt > SILENT_SECONDS then return end
-    if shownFor ~= puppet:GetAddress() then build(puppet) end
+    if not (d.target and d.wanted) then return end
+    local puppet = M.peers and M.peers.puppet(slot)
+    if not puppet then return end
+    if d.shownFor ~= puppet:GetAddress() then build(slot, d, puppet) end
     local kml = StaticFindObject(KML)
-    local t = kml:MakeTransform(target.loc, target.rot, { X = 1, Y = 1, Z = 1 })
-    for _, s in ipairs(shown) do
+    local tr = kml:MakeTransform(d.target.loc, d.target.rot, { X = 1, Y = 1, Z = 1 })
+    for _, s in ipairs(d.shown) do
         local c = StaticFindObject(s.path)
         if c and c:IsValid() then
-            c:K2_SetWorldLocationAndRotation(kml:TransformLocation(t, s.loc), kml:TransformRotation(t, s.rot), false, {}, true)
+            c:K2_SetWorldLocationAndRotation(kml:TransformLocation(tr, s.loc), kml:TransformRotation(tr, s.rot), false, {}, true)
         end
     end
 end
 
+-- Called with every own position sent (30 a second): each flying player's
+-- drone on that player's puppet. One player's error does not stop the others.
+function M.frame()
+    local t = now()
+    for slot, d in pairs(drones) do
+        local ok, err = pcall(frameOne, slot, d, t)
+        if not ok then log("drönare-fel (spelare %s): %s", tostring(slot), tostring(err)) end
+    end
+end
+
 function M.reset()
-    clear()
-    wanted, shownFor, target, heardAt = nil, nil, nil, -100
+    for _, d in pairs(drones) do pcall(clear, d) end
+    drones = {}
     listFor, list, listSentAt = nil, nil, -100
 end
 

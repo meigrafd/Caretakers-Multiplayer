@@ -67,11 +67,18 @@ py -3.13 -m pytest -q coopnet
 py -3.13 package.py 0.0.0
 ```
 
+The Lua side has tests of its own for the parts that need no game (the link to coopnet, joining with several guests). They run the mod's scripts in a real Lua 5.4:
+
+```
+py -3.13 -m pip install lupa
+py -3.13 -m pytest -q luatests
+```
+
 The files end up in `dist\`.
 
 ## Known issues
 
-- Only 2 players.
+- Up to 8 players (a host and seven guests), but so far only played with 2: with more, expect bugs.
 - Join from the main menu, not from inside a running world.
 - Item charge and wear are not synced.
 

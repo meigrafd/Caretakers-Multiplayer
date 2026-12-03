@@ -257,7 +257,11 @@ local function restore(path, clear)
     end
     f:close()
     if #wornItems > 0 then
-        -- Our own things laid down here are not drops for the other game.
+        -- Our own things laid down here are not drops for the other games.
+        -- drops.lua mutes only its own sending for these seconds (the copies of
+        -- what the up to seven others drop meanwhile are still made), and marks
+        -- what it kept quiet as made here, so that picking one up does not
+        -- remove the object with the same new save id in the other games.
         props.dropQuietUntil = os.time() + 5
         local okD, errD = pcall(function()
             local pawn = localPC().Pawn

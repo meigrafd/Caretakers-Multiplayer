@@ -2,6 +2,9 @@
 -- key), so the own lamp's SpotLight is polled and its state sent (lamp); the
 -- other game shows a spot light on the puppet's head, with the lamp's own
 -- intensity, cone, reach and colour.
+--
+-- Up to eight players: the state goes to every other player, and each sender
+-- has its own light on its own puppet (shown[msg.from]).
 local M = {}
 
 local POLL_EVERY = 0.25
@@ -14,7 +17,15 @@ local HEAD_UP, HEAD_AHEAD, PITCH = 160, 20, -10
 local net, log, localPC, now, console, puppetFn
 local lampPath, lastFind, lastPoll = nil, -100, -100
 local sentState
-local shown = { path = nil, pending = nil, on = false, params = nil }
+-- What was last sent, to say it again to a player who comes later.
+local sentOn, sentParams = false, {}
+-- slot -> { path, on, params, dirty, puppetAddr }: that player's lamp as it
+-- last said, and the SpotLight actor that shows it here.
+local shown = {}
+-- The one summon under way: { id, before, t }. "summon" gives no handle on
+-- what it made, so the new light is the SpotLight that was not there before;
+-- with two asked for at once, both players would take the same one.
+local summoning
 
 local function pathOf(obj)
     return obj:GetFullName():match("%S+%s+(%S+)")
@@ -74,13 +85,21 @@ local function poll()
     end
     local state = on and ("1|" .. table.concat(params, "|")) or "0"
     if state ~= sentState then
-        sentState = state
+        sentState, sentOn, sentParams = state, on, params
         if on then net.send("lamp", "1", table.unpack(params)) else net.send("lamp", "0") end
         log("lampa: %s", on and "på" or "av")
     end
 end
 
--- The other player's lamp ----------------------------------------------------
+-- The state is only sent when it changes, so a player who comes later (or
+-- whose world was loaded anew) is told once, alone. A lamp that is off needs
+-- no telling: that is what a player without a lamp message shows.
+local function resendTo(id)
+    if not id or sentState == nil or not sentOn then return end
+    net.sendTo(id, "lamp", "1", table.unpack(sentParams))
+end
+
+-- The other players' lamps ---------------------------------------------------
 
 local function listSpots()
     local set = {}
@@ -89,23 +108,28 @@ local function listSpots()
     return set
 end
 
-local function applyShown()
-    local puppet = puppetFn()
-    if not (puppet and puppet:IsValid()) then return end
-    local a = shown.path and StaticFindObject(shown.path)
+-- The SpotLight that the summon under way has made, if it is there yet.
+local function summoned()
+    for addr, s in pairs(listSpots()) do
+        if not summoning.before[addr] and not s:GetFullName():find("Default__", 1, true) then return s end
+    end
+end
+
+local function applyShown(id, s)
+    local puppet = M.peers and M.peers.puppet(id)
+    if not puppet then return end
+    local a = s.path and StaticFindObject(s.path)
     if not (a and a:IsValid()) then
-        if not shown.on then return end
-        if shown.pending and now() - shown.pending.t < 3 then
-            for addr, s in pairs(listSpots()) do
-                if not shown.pending.before[addr] and not s:GetFullName():find("Default__", 1, true) then
-                    shown.path, shown.pending = pathOf(s), nil
-                    a = s
-                    break
-                end
-            end
+        s.path = nil
+        if not s.on then s.dirty = false return end
+        if summoning and now() - summoning.t < 3 then
+            -- One summon at a time: another player's light is on its way.
+            if summoning.id ~= id then return end
+            a = summoned()
             if not a then return end
+            s.path, summoning = pathOf(a), nil
         else
-            shown.pending = { before = listSpots(), t = now() }
+            summoning = { id = id, before = listSpots(), t = now() }
             console("summon SpotLight")
             return
         end
@@ -121,9 +145,10 @@ local function applyShown()
         -- The puppet's character looks along the actor's right vector.
         a.RootComponent:K2_SetRelativeLocationAndRotation({ X = 0, Y = HEAD_AHEAD, Z = HEAD_UP },
             Rot(PITCH, 90, 0), false, {}, true)
-        log("lampa: kompisens lampa fäst vid dockan")
+        log("lampa: lampan för spelare %d fäst vid dockan", id)
     end
-    local p = shown.params
+    s.puppetAddr = puppet:GetAddress()
+    local p = s.params
     if p then
         pcall(function() l:SetIntensity(p[1]) end)
         pcall(function() l:SetOuterConeAngle(p[2]) end)
@@ -131,35 +156,95 @@ local function applyShown()
         pcall(function() l:SetAttenuationRadius(p[4]) end)
         pcall(function() l:SetLightColor({ R = p[5] / 255, G = p[6] / 255, B = p[7] / 255, A = 1 }, true) end)
     end
-    pcall(function() l:SetVisibility(shown.on, false) end)
-    shown.dirty = false
+    pcall(function() l:SetVisibility(s.on, false) end)
+    s.dirty = false
 end
+
+-- A player left: its light is an actor of its own and would stay hanging in
+-- the air where the puppet stood, so it is destroyed here.
+local function peerLeft(id)
+    local s = shown[id]
+    shown[id] = nil
+    if not s then return end
+    local a = s.path and StaticFindObject(s.path)
+    if a and a:IsValid() then pcall(function() a:K2_DestroyActor() end) end
+    -- Its light may still be on its way (summoning.id): M.tick takes it away.
+end
+
+local listening = false
 
 function M.init(netModule, logFn, localPCFn, nowFn, consoleFn, puppetFunction)
     net, log, localPC, now, console, puppetFn = netModule, logFn, localPCFn, nowFn, consoleFn, puppetFunction
+    -- init runs again for every session; the listeners are added once.
+    if not listening and M.peers then
+        listening = true
+        M.peers.onLeave(function(id) peerLeft(id) end)
+        -- A puppet has been made: that player is in the world and listening.
+        M.peers.onPuppet(function(id) resendTo(id) end)
+    end
 end
 
 function M.reset()
     lampPath, lastFind, lastPoll, sentState = nil, -100, -100, nil
-    shown = { path = nil, pending = nil, on = false, params = nil }
+    sentOn, sentParams, summoning = false, {}, nil
+    -- The lights went with the world. What the others said stands (they say
+    -- it again only if their world was loaded anew too); those who leave are
+    -- dropped in peerLeft.
+    for _, s in pairs(shown) do
+        s.path, s.puppetAddr, s.dirty = nil, nil, true
+    end
 end
 
 function M.tick()
     if now() - lastPoll >= POLL_EVERY then poll() end
-    if shown.dirty or shown.pending or (shown.on and not shown.path) then
-        local ok, err = pcall(applyShown)
-        if not ok then log("lampa-fel: %s", tostring(err)) shown.dirty = false end
+    -- A light summoned for a player who then left or switched the lamp off
+    -- belongs to nobody: taken away when it shows up.
+    if summoning then
+        local s = shown[summoning.id]
+        if not (s and s.on) then
+            local ok, a = pcall(summoned)
+            if ok and a then
+                pcall(function() a:K2_DestroyActor() end)
+                summoning = nil
+            elseif now() - summoning.t >= 3 then
+                summoning = nil
+            end
+        end
+    end
+    for id, s in pairs(shown) do
+        -- A new puppet for the same player (after a world load): the light
+        -- is fastened to it without waiting for the next lamp message.
+        if s.path and not s.dirty then
+            local puppet = M.peers and M.peers.puppet(id)
+            if puppet and puppet:GetAddress() ~= s.puppetAddr then s.dirty = true end
+        end
+        if s.dirty or (s.on and not s.path) then
+            local ok, err = pcall(applyShown, id, s)
+            if not ok then log("lampa-fel: %s", tostring(err)) s.dirty = false end
+        end
     end
 end
 
 function M.handle(msg)
-    if msg[1] ~= "lamp" then return false end
-    shown.on = msg[3] == "1"
-    if shown.on then
-        shown.params = {}
-        for i = 4, 10 do shown.params[#shown.params + 1] = tonumber(msg[i]) or 0 end
+    if msg[1] == "ready" then
+        -- A guest's world has settled (power.lua answers it; not consumed here).
+        pcall(resendTo, msg.from)
+        return false
     end
-    shown.dirty = true
+    if msg[1] ~= "lamp" then return false end
+    local id = msg.from
+    if not id then return true end
+    local s = shown[id]
+    if not s then
+        s = { path = nil, on = false, params = nil }
+        shown[id] = s
+    end
+    s.on = msg[3] == "1"
+    if s.on then
+        s.params = {}
+        for i = 4, 10 do s.params[#s.params + 1] = tonumber(msg[i]) or 0 end
+    end
+    s.dirty = true
     return true
 end
 
