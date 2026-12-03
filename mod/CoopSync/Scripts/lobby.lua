@@ -670,9 +670,18 @@ local function checkSave(sub)
     if w.menu then M.saveResult = "failed" end
 end
 
-function M.import(index)
+-- With target (an empty coop slot such as Slot3, picked in the menu) the
+-- singleplayer save goes straight into that slot; without, under a dated name
+-- in Other worlds. Returns false (and says why) when the slot is taken.
+function M.import(index, target)
+    if target then
+        target = cleanName(target)
+        if not target then return false end
+        if worldExists(target) then status("name_taken", target) return false end
+    end
     status("importing", index)
-    net.send("save", "import", index)
+    if target then net.send("save", "import", index, target) else net.send("save", "import", index) end
+    return true
 end
 
 function M.copyInvite() net.send("steam", "clip") end

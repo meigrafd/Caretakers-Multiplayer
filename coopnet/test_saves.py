@@ -82,6 +82,24 @@ def test_import_twice_same_minute_gets_new_name(tmp_path):
     assert s.import_slot(5) != s.import_slot(5)
 
 
+def test_import_into_named_slot(tmp_path):
+    # The menu's empty slot -> "use a singleplayer save" (0.3.1): straight into Slot3.
+    s = _tree(tmp_path)
+    assert s.import_slot(5, "Slot3") == "Slot3"
+    assert (tmp_path / saves.STORE / "Slot3.sav").read_bytes() == b"sp5"
+    assert (tmp_path / "SaveGames" / SID / f"{SID}_5.sav").read_bytes() == b"sp5"
+
+
+def test_import_into_named_slot_refuses_taken_and_bad_names(tmp_path):
+    import pytest
+    s = _tree(tmp_path)
+    for target in ("a", "../x", "_klient", "sub/b"):
+        with pytest.raises((ValueError, FileExistsError)):
+            s.import_slot(5, target)
+    assert (tmp_path / saves.STORE / "a.sav").read_bytes() == b"a"
+    assert sorted(n for n, _ in s.worlds()) == ["a"]
+
+
 def test_guard_restores_autosave_and_backups(tmp_path):
     s = _tree(tmp_path)
     s.guard_on()

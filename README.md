@@ -86,9 +86,9 @@ In a session, open the pause menu and click **Host settings…**. The host click
 - **Debug messages (console):** echo the mod's log to the UE4SS console (the log file is always written).
 - **Desync hints:** show a row in the pause menu when the worlds drift apart.
 - **Kick at ping over:** off, 500, 1000 or 2000 ms, held for 20 s.
-- **Kick when silent for:** off, 30, 60 or 120 s without an answer.
+- **Kick after no response for:** off, 30, 60 or 120 s without an answer.
 - **Max players (next joins):** 2 to 8; who is in stays.
-- **Paused after errors / Retry paused modules:** parts of the mod that kept failing, and a button to run them again.
+- **Modules paused after errors / Retry paused modules:** parts of the mod that kept failing, and a button to run them again.
 
 To kick a player by hand, open **Players** in the pause menu and click the player's row twice within 5 s.
 

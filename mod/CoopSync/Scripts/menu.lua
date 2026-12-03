@@ -375,7 +375,9 @@ local function entries()
         end
         -- The newest autosaves of all worlds (user 2026-11-30).
         if #lobby.autosaves() > 0 then add(T("autosaves"), go("autos")) end
-        if others > 0 then add(T("other_worlds"), go("archive")) end
+        -- Also with no other world yet: the import of a singleplayer world
+        -- lives there (before 0.3.1 it could not be reached at first).
+        if others > 0 or #lobby.spSlots > 0 then add(T("other_worlds"), go("archive")) end
         add(inviteLabel(), copyInvite())
         add(T("back"), go("mp"))
     elseif page == "autos" then
@@ -388,7 +390,17 @@ local function entries()
         local name = selected
         add(T("host_online"), function() if lobby.newWorld(name, "online") then page = "host" end end)
         add(T("host_lan"), function() if lobby.newWorld(name, "lan") then page = "host" end end)
+        -- An existing singleplayer world into this slot (user 2026-12-03: a
+        -- host could not pick the save to play).
+        if #lobby.spSlots > 0 then add(T("from_sp"), go("spslot")) end
         add(T("back"), go("host"))
+    elseif page == "spslot" then
+        local name = selected
+        for _, s in ipairs(lobby.spSlots) do
+            local index = s.index
+            add(T("slot", index, stamp(s.time)), function() if lobby.import(index, name) then page = "host" end end)
+        end
+        add(T("back"), go("newslot"))
     elseif page == "friendlist" then
         for _, r in ipairs(friends.requests()) do
             local id = r.id

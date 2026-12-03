@@ -428,3 +428,18 @@ def test_leaving_clears_slot_and_players(game):
     lobby.join("76561190000000002")
     game.run("pump()")
     assert _sent(game, "hello")
+
+
+def test_import_singleplayer_save_into_an_empty_slot(game):
+    # Empty slot -> "use a singleplayer save" (0.3.1): coopnet copies it under the slot's name.
+    lobby, net = _lobby(game)
+    game.write_in("save|0|world|Slot1|1\n")
+    game.run("pump()")
+    imp = 'require("lobby").import(%s)'
+    assert game.eval(imp % '5, "Slot2"')
+    assert not game.eval(imp % '5, "Slot1"')                    # taken: refused
+    assert not game.eval(imp % '5, "a/b"')                      # not a file name
+    assert game.eval(imp % '3')                                 # the old way: a dated name
+    sent = [l.split("|", 2)[2] for l in _sent(game, "save")]
+    assert "import|5|Slot2" in sent and "import|3" in sent
+    assert not any(s.startswith("import|5|Slot1") or s.startswith("import|5|a") for s in sent)

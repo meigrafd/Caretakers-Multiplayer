@@ -364,6 +364,7 @@ def test_save_commands(tmp_path):
     b = coopnet.Bridge(str(d), coopnet.UdpLink(47121, "127.0.0.1:47122"), str(root / "Coop"))
     _lua(b, "save|1|splist")
     _lua(b, "save|2|import|5")
+    _lua(b, "save|3|import|5|Slot4")
     _lua(b, "save|3|list")
     _lua(b, "save|4|guard|on")
     _lua(b, "save|6|delete|finns-inte")
@@ -373,6 +374,7 @@ def test_save_commands(tmp_path):
     assert "save|0|error|" in out
     name = out.split("save|0|imported|")[1].split("\n")[0]
     assert f"save|0|world|{name}|" in out and "save|0|listdone" in out
+    assert "save|0|imported|Slot4" in out and "save|0|world|Slot4|" in out
     (root / sid / f"{sid}_AutoSave_0.sav").write_bytes(b"autosparning i coop")
     b.last_guard = 0
     b.step()

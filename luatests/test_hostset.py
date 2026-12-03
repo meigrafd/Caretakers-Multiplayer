@@ -207,7 +207,7 @@ def test_labels_and_rows(game):
     hs.cycle("ping")
     assert hs.label("ping") == "Kick at ping over: 500 ms for %d s" % hs.LAG_SECONDS
     assert hs.label("hints") == "Desync hints: on"
-    assert hs.label("parked") == "Paused after errors: none"
+    assert hs.label("parked") == "Modules paused after errors: none"
     rows = table(hs.rows(True))
     assert rows[0] != "ro" and "retry" in rows and "parked" in rows
     assert table(hs.rows(False))[0] == "ro"

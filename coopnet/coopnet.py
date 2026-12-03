@@ -486,7 +486,8 @@ class Bridge:
             return [f"save|0|sp|{n}|{int(t)}" for n, t in self.saves.sp_slots()] + ["save|0|spdone"]
         if cmd == "import":
             try:
-                return [f"save|0|imported|{self.saves.import_slot(int(args[1]))}"]
+                target = args[2] if len(args) > 2 and args[2] else None
+                return [f"save|0|imported|{self.saves.import_slot(int(args[1]), target)}"]
             except (OSError, ValueError) as e:
                 return [f"save|0|error|{e}"]
         if cmd == "delete":

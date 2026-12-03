@@ -96,10 +96,19 @@ class Saves:
                     out.append((int(m.group(1)), os.path.getmtime(os.path.join(self.root, sid, f))))
         return sorted(out)
 
-    def import_slot(self, index):
+    def import_slot(self, index, target=None):
+        """Copies singleplayer slot `index` into the coop worlds. With `target`
+        (a coop slot such as Slot3, picked in the menu) under that name, which
+        must not exist yet; otherwise under a dated name."""
         for sid in self._ids():
             src = os.path.join(self.root, sid, f"{sid}_{index}.sav")
             if os.path.isfile(src):
+                if target:
+                    dst = self._path(target.strip())
+                    if os.path.exists(dst):
+                        raise FileExistsError(f"{target.strip()} finns redan")
+                    shutil.copy2(src, dst)
+                    return target.strip()
                 base = time.strftime("%Y-%m-%d_%H%M") + "_import"
                 name, n = base, 2
                 while os.path.exists(os.path.join(self.cur(), name + ".sav")):
