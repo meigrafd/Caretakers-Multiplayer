@@ -13,6 +13,10 @@ Sessions can now hold a host and up to seven guests. Not yet tested in the game,
 - A player can no longer pass something off as coming from the host or from the mod's own helper, and only a guest takes a world file, only from its host
 - The helper's log to the game no longer grows without end during long sessions
 - Fixed: after a guest vanished while the world was being sent, the host's session could never end
+- The player lists in the title and pause menus show each player's ping, marked when it lags; bug reports carry every player's ping
+- Joining gives up after 30 s without an answer from the host and says so, instead of showing "Joining…" for ever
+- Containers with several players: an item taken by two players at once is no longer doubled, and a change the host could not make (someone else was quicker) is undone in your backpack
+- Bug reports after a hard crash name the last thing the mod was doing (a small crash trace file), and list which parts of the mod failed; a part that keeps failing is paused for a while instead of filling the log
 - Includes everything from 0.2.30 and 0.2.31 below
 
 ## 0.2.31 — 2026-12-02
