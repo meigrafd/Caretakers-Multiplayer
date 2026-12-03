@@ -15,6 +15,7 @@ local CLASS = "BP_Ladder_Extendable_C"
 local CHECK_EVERY = 1
 local LIST_EVERY = 15
 
+local dlog = require("dbg").log
 local net, log
 local ladders = {}          -- path -> last seen IsExtended
 local lastCheck, lastList = -100, -100
@@ -42,7 +43,11 @@ local function relist(t)
             if extended[p] and not now then
                 -- Extended in another game while it was not loaded here.
                 local ok, err = pcall(function() l:Extend() end)
-                log("stege fälld av en annan spelare medan den saknades här: %s %s", p:match("[^.]+$"), ok and "ok" or tostring(err))
+                if ok then
+                    dlog("stege fälld av en annan spelare medan den saknades här: %s %s", p:match("[^.]+$"), "ok")
+                else
+                    log("stege fälld av en annan spelare medan den saknades här: %s %s", p:match("[^.]+$"), tostring(err))
+                end
                 now = true
             elseif not listed then
                 -- As the save has it; one caught mid-way is sent by the poll.
@@ -55,7 +60,7 @@ local function relist(t)
                 -- does nothing with it.
                 extended[p] = true
                 net.send("ladder", p)
-                log("stege redan fälld när den sågs här, skickad: %s", p:match("[^.]+$"))
+                dlog("stege redan fälld när den sågs här, skickad: %s", p:match("[^.]+$"))
             end
             ladders[p] = now
         end)
@@ -78,7 +83,7 @@ function M.tick(t)
             if now and not was then
                 extended[p] = true
                 net.send("ladder", p)
-                log("stege fälld här, skickad: %s", p:match("[^.]+$"))
+                dlog("stege fälld här, skickad: %s", p:match("[^.]+$"))
             end
             ladders[p] = now
         else
@@ -96,13 +101,17 @@ function M.handle(msg)
     local l = StaticFindObject(p)
     if not (l and l:IsValid()) then
         -- Kept in "extended": relist extends it when it has loaded.
-        if not known then log("stege saknas här, fälls när den kommer: %s", tostring(p)) end
+        if not known then dlog("stege saknas här, fälls när den kommer: %s", tostring(p)) end
         return true
     end
     ladders[p] = true
     if l.IsExtended or l.IsExtending then return true end
     local ok, err = pcall(function() l:Extend() end)
-    log("stege fälld av spelare %s: %s %s", tostring(msg.from), p:match("[^.]+$"), ok and "ok" or tostring(err))
+    if ok then
+        dlog("stege fälld av spelare %s: %s %s", tostring(msg.from), p:match("[^.]+$"), "ok")
+    else
+        log("stege fälld av spelare %s: %s %s", tostring(msg.from), p:match("[^.]+$"), tostring(err))
+    end
     return true
 end
 

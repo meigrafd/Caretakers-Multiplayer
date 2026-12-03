@@ -20,6 +20,7 @@ local CROSS_SECONDS = 1
 local DRIVE_SECONDS = 0.5
 local MISSING_RETRY = 3
 
+local dlog = require("dbg").log
 local net, log
 local applying = false
 local pendingPos = {}
@@ -55,7 +56,7 @@ local function findDoor(path)
     if door and door:IsValid() then return door end
     if not missing[path] then
         missing[path] = true
-        log("dörr saknas här: %s", path)
+        dlog("dörr saknas här: %s", path)
     end
     return nil
 end
@@ -109,7 +110,11 @@ local function ensureHooks()
         end
         pendingPos[path] = position:get()
     end)
-    log("dörrsynk: hookar state=%s pos=%s", tostring(okState), tostring(okPos))
+    if okState and okPos then
+        dlog("dörrsynk: hookar state=%s pos=%s", tostring(okState), tostring(okPos))
+    else
+        log("dörrsynk: hookar state=%s pos=%s", tostring(okState), tostring(okPos))
+    end
 end
 
 local function apply(door, kind, value)
@@ -135,7 +140,7 @@ local function retryWanted(t)
             wanted[path], missing[path] = nil, nil
             if w.state then apply(door, "doorstate", w.state) end
             if w.pos then apply(door, "doorpos", w.pos) end
-            log("dörr kom till här, läget satt: %s", path)
+            dlog("dörr kom till här, läget satt: %s", path)
         end
     end
 end
@@ -199,7 +204,7 @@ local function handleState(msg)
         if (crossed or afterWord) and before ~= nil and before ~= state then
             net.send("doorstate", path, state, "c")
             settledAt[path] = t
-            log("dörr: ändrad av spelare %d och %d tätt inpå varandra, läget %s gäller: %s", w and w.from or from, from, state, path)
+            dlog("dörr: ändrad av spelare %d och %d tätt inpå varandra, läget %s gäller: %s", w and w.from or from, from, state, path)
         end
         writer[path] = { from = from, at = t }
     end

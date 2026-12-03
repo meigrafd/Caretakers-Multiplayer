@@ -17,6 +17,8 @@
 -- which takes it out of its own backpack again. pinvq asks one player for its
 -- backpack (a box just made, nothing received yet).
 local M = {}
+local dbg = require("dbg")
+local dlog = dbg.log
 
 local BOX_CLASS = "/Game/Blueprints/Interactives/Containers/BP_Inventory_PlayerBox_Small.BP_Inventory_PlayerBox_Small_C"
 local INV_CLASS = "/Script/Voyage.VoyageBaseInventoryComponent"
@@ -134,7 +136,7 @@ local function keepOnPuppet(id, a, puppet)
     if now() - m.lastAttach < SUMMON_AGAIN then return end
     m.lastAttach = now()
     attach(a, puppet)
-    log("kompisens ryggsäck: spelare %d:s låda satt inte på dockan, fäst igen", id)
+    dlog("kompisens ryggsäck: spelare %d:s låda satt inte på dockan, fäst igen", id)
 end
 
 -- Returns true when a box was asked for (one summon per tick: the scan before
@@ -164,7 +166,7 @@ local function makeBox(id, puppet)
     else
         how = "FindAllOf"
     end
-    log("kompisens ryggsäck: lådan för spelare %d sökt med %s på %.1f ms", id, how, (os.clock() - c0) * 1000)
+    dlog("kompisens ryggsäck: lådan för spelare %d sökt med %s på %.1f ms", id, how, (os.clock() - c0) * 1000)
     if not made then log("kompisens ryggsäck: lådan för spelare %d kunde inte skapas", id) return true end
     -- Never saved into the world, never pushed around.
     local pc = made:GetComponentByClass(StaticFindObject(PERSIST_CLASS))
@@ -216,7 +218,7 @@ local function makeBox(id, puppet)
     end
     m.lastAttach = now()
     pcall(applyName, id)
-    log("kompisens ryggsäck: låda %s på spelare %d:s docka", m.boxPath, id)
+    dlog("kompisens ryggsäck: låda %s på spelare %d:s docka", m.boxPath, id)
     return true
 end
 
@@ -308,7 +310,8 @@ local function runLateWrites()
             local inv = w.inv()
             if inv and inv:IsValid() then
                 local okW, n = pcall(writeStates, inv, w.states, w.only)
-                log("kompisens ryggsäck: tillstånd skrivet igen i %d platser%s", okW and n or 0, okW and "" or (": " .. tostring(n)))
+                local say = okW and dlog or log
+                say("kompisens ryggsäck: tillstånd skrivet igen i %d platser%s", okW and n or 0, okW and "" or (": " .. tostring(n)))
             end
         end
     end
@@ -403,7 +406,7 @@ local function pollBox(id)
         -- Only to the owner of this box; its slot goes along so that a line
         -- that reached someone else is not applied to that player's backpack.
         net.sendTo(id, "pinvd", boxes.encode(d), added, id)
-        log("kompisens ryggsäck: jag ändrade spelare %d:s: %s%s", id, boxes.encode(d), added ~= "" and (", tillstånd " .. added) or "")
+        if dbg.on then dlog("kompisens ryggsäck: jag ändrade spelare %d:s: %s%s", id, boxes.encode(d), added ~= "" and (", tillstånd " .. added) or "") end
     end
 end
 
@@ -436,7 +439,7 @@ local function playerLeft(id)
         -- be sent to everyone as drops.
         pcall(function() inv:ClearItems(true) end)
         pcall(function() a:K2_DestroyActor() end)
-        log("kompisens ryggsäck: spelare %d är borta, lådan tas bort", id)
+        dlog("kompisens ryggsäck: spelare %d är borta, lådan tas bort", id)
     end
     local m = mirror[id]
     if m and m.boxPath then boxOwner[m.boxPath] = nil end
@@ -536,7 +539,7 @@ local function fillWorn()
                     -- must not top it up.
                     if cur < 0.5 and amount > 0.5 then
                         m:ForceAddResource(t, amount - cur)
-                        log("utrustning %s: modulen hade %.1f av resurs %d, fylld till %.1f ur platsens data", daName, cur, t, m:GetResourceAmount(t))
+                        dlog("utrustning %s: modulen hade %.1f av resurs %d, fylld till %.1f ur platsens data", daName, cur, t, m:GetResourceAmount(t))
                     end
                 end
             end
@@ -658,7 +661,9 @@ function M.handle(msg)
             -- Counts that could not be read say nothing: no undo is asked for then.
             if okC and okD then before, after = c, c2 else before, after = nil, nil end
         end
-        log("kompisens ryggsäck: spelare %d ändrade min: %s%s, %d tillstånd", msg.from, msg[3] or "", short > 0 and (" (" .. short .. " gick inte)") or "", written)
+        -- Something that did not go is worth reading in every log; the change itself is detail.
+        local say = short > 0 and log or dlog
+        say("kompisens ryggsäck: spelare %d ändrade min: %s%s, %d tillstånd", msg.from, msg[3] or "", short > 0 and (" (" .. short .. " gick inte)") or "", written)
         -- With several players two can take the same item before the box of
         -- either shows it gone, or the owner used it meanwhile. The owner's
         -- backpack decides: what could not be taken out here is sent back and

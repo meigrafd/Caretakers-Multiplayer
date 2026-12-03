@@ -13,6 +13,7 @@ local COLLAPSED = 1
 local CAM_DIST, AIM_UP = 2400, 150
 local START_PITCH, MIN_PITCH, MAX_PITCH = -23, -70, -5
 
+local dlog = require("dbg").log
 local log, localPC, console
 local active, done, aimed = false, false, false
 local lastAngleLog = 0
@@ -67,7 +68,7 @@ local function camera(now)
                 camPath, camPending = path, false
                 c = lookup(path)
                 pcall(function() c.CameraComponent.bConstrainAspectRatio = false end)
-                log("laddvy: kamera %s", path)
+                dlog("laddvy: kamera %s", path)
                 return c
             end
         end
@@ -108,7 +109,7 @@ local function placeCamera(c, b)
     c:K2_SetActorLocationAndRotation(loc, StaticFindObject(KML):FindLookAtRotation(loc, aim), false, {}, true)
     if os.time() - lastAngleLog >= 3 then
         lastAngleLog = os.time()
-        log("laddvy: kontroll %.1f/%.1f -> kamera %.1f/%.1f, z %.0f (mitt %.0f)", cp, cr.Yaw or -999, camPitch, camYaw, loc.Z, centre.Z)
+        dlog("laddvy: kontroll %.1f/%.1f -> kamera %.1f/%.1f, z %.0f (mitt %.0f)", cp, cr.Yaw or -999, camPitch, camYaw, loc.Z, centre.Z)
     end
 end
 
@@ -119,7 +120,7 @@ local function showScreen()
     if not (w and w:IsValid()) then return end
     w:AddToViewport(50)
     screenPath = pathOf(w)
-    log("laddvy: laddsymbol visas")
+    dlog("laddvy: laddsymbol visas")
 end
 
 -- Construct shows the menu background after creation, so it is hidden every
@@ -135,7 +136,7 @@ local function hold(now)
     if not active then
         active = true
         pc:SetIgnoreMoveInput(true)
-        log("laddvy: på")
+        dlog("laddvy: på")
     end
     local okS, errS = pcall(showScreen)
     if not okS then log("laddvy: laddsymbol: %s", tostring(errS)) end
@@ -165,7 +166,7 @@ local function release(now)
     if w then pcall(function() w:RemoveFromParent() end) end
     screenPath = nil
     cleanupAt = now + 2
-    log("laddvy: av")
+    dlog("laddvy: av")
 end
 
 function M.init(logFn, localPCFn, consoleFn) log, localPC, console = logFn, localPCFn, consoleFn end

@@ -124,24 +124,9 @@ crumb.init("ue4ss/Mods/CoopSync/coopsync_" .. ioName .. ".crumb.log")
 -- A line about an error ("fel") is flushed at once, so it is on disk if the
 -- game goes down right after it.
 local logFile, logDirty = nil, false
--- Debug output (dbg.lua, the host setting "debuglog"), off by default: the
--- routine debug lines below (timings, memory, position, weather and menu
--- traces every few seconds, about three in four lines of a session) go to
--- neither the UE4SS console nor the file then. Every other line (errors,
--- joins, saves, events) always goes to both.
+-- Debug output (dbg.lua): log(...) is always written, dbg.log(...) only with
+-- the "debuglog" setting on, marked [debug].
 local dbg = require("dbg")
-local DEBUG_LINES = {
-    "diagnos:", "minne:", "bildrutedelar ms:", "jag ", "meny: hover", "meny: mus", "väder: här nu",
-    "väder: volym", "väder: världstid", "väder: spawner", "kabelsvep:", "lagning-ab:", "pausmeny: klick",
-}
-local function isDebugLine(line)
-    -- An error is never routine ("diagnos: upprepade fel", "lagning-ab: <err>").
-    if line:find("fel", 1, true) then return false end
-    for _, p in ipairs(DEBUG_LINES) do
-        if line:sub(1, #p) == p then return true end
-    end
-    return false
-end
 
 local function flushLog()
     if not (logDirty and logFile) then return end
@@ -152,10 +137,12 @@ local function flushLog()
     end
 end
 
-local function log(fmt, ...)
+-- One line to the UE4SS console (dbg.ascii: the text console cannot show
+-- UTF-8) and to the log file (UTF-8). isDebug: from dbg.log, marked [debug].
+local function writeLine(isDebug, fmt, ...)
     local line = string.format(fmt, ...)
-    if not dbg.on and isDebugLine(line) then return end
-    print("[CoopSync] " .. line .. "\n")
+    if isDebug then line = "[debug] " .. line end
+    print("[CoopSync] " .. dbg.ascii(line) .. "\n")
     if not logFile then
         logFile = io.open(logPath, "a")
         if logFile then logFile:setvbuf("full", 16384) end
@@ -176,6 +163,10 @@ local function log(fmt, ...)
         f:close()
     end
 end
+dbg.sink = writeLine
+
+-- What always matters (dbg.lua says what that is); debugging goes to dbg.log.
+local function log(fmt, ...) writeLine(false, fmt, ...) end
 
 -- Since UE4SS 4 calls inside pcall failed silently for days (the hull never
 -- found, pitch always 0; 2026-11-15..18). The first error of each pcall site
@@ -268,7 +259,7 @@ local function measureBoat()
             if okR and r and r.X and r.X > 100 then
                 BOAT_HALF = { X = math.max(r.X, r.Y), Y = math.min(r.X, r.Y) }
                 boatHalfMeasured = true
-                log("båtens gränser %s: %.0f x %.0f x %.0f", key, r.X, r.Y, r.Z)
+                dbg.log("båtens gränser %s: %.0f x %.0f x %.0f", key, r.X, r.Y, r.Z)
                 return
             end
         end
@@ -318,7 +309,7 @@ local function deckPosition(pawn)
     local standing = owner and (boat.keyOf(owner) .. " (" .. how .. ")") or "ingen båt"
     if baseName ~= lastBaseName then
         lastBaseName = baseName
-        if standing ~= lastStanding then log("står på %s -> %s", baseName, standing) end
+        if standing ~= lastStanding then dbg.log("står på %s -> %s", baseName, standing) end
         lastStanding = standing
     end
     if not owner then onDeck = nil return nil end
@@ -358,7 +349,7 @@ local function measureDeck(old, based)
         m.noBase, m.lastBased = m.noBase + 1, nil
     end
     if realTime() - m.at >= 5 then
-        log("däck-mätning: %d prov, största hopp gammal %.1f cm, via bas %.1f cm, isär högst %.1f cm, utan bas %d",
+        dbg.log("däck-mätning: %d prov, största hopp gammal %.1f cm, via bas %.1f cm, isär högst %.1f cm, utan bas %d",
             m.n, m.jumpOld, m.jumpBased, m.apart, m.noBase)
         deckM = { at = realTime(), n = 0, jumpOld = 0, jumpBased = 0, apart = 0, noBase = 0, lastOld = m.lastOld, lastBased = m.lastBased }
     end
@@ -456,7 +447,7 @@ local function ownBody(pawn)
             local veh = vehClass
             -- The camera drone is a vehicle pawn too, but the body stays behind.
             bodyIsPawn = not cls:find("Drone", 1, true) and (boat.isBoat(pawn) or (veh and pawn:IsA(veh)) or not ownCharPath)
-            if not bodyIsPawn then log("egen pawn %s: skickar gubbens läge i stället", cls) end
+            if not bodyIsPawn then dbg.log("egen pawn %s: skickar gubbens läge i stället", cls) end
         end
     end
     -- At the wheel the boat is the pawn and the character rides mounted on it
@@ -542,7 +533,7 @@ local function sendOwnPosition()
             local q = actor:K2_GetActorLocation()
             parts[#parts + 1] = string.format("%d: %.0f %.0f %.0f", id, q.X, q.Y, q.Z)
         end)
-        log("jag %.0f %.0f %.0f | dockor %s", l.X, l.Y, l.Z, #parts > 0 and table.concat(parts, ", ") or "-")
+        dbg.log("jag %.0f %.0f %.0f | dockor %s", l.X, l.Y, l.Z, #parts > 0 and table.concat(parts, ", ") or "-")
     end
 end
 
@@ -805,10 +796,10 @@ local function armFallGuard()
             local v = velocity:get()
             local onBoat = props.onBoat(c:K2_GetActorLocation())
             if onBoat then velocity:set({ X = 0, Y = 0, Z = 0 }) end
-            log("fallskada: fart %.0f %.0f %.0f, på båten %s%s", v.X or 0, v.Y or 0, v.Z or 0, tostring(onBoat), onBoat and ", nollad" or "")
+            dbg.log("fallskada: fart %.0f %.0f %.0f, på båten %s%s", v.X or 0, v.Y or 0, v.Z or 0, tostring(onBoat), onBoat and ", nollad" or "")
         end)
     end)
-    log("fallskydd på båten: %s", ok and "ok" or tostring(err))
+    if ok then dbg.log("fallskydd på båten: %s", "ok") else log("fallskydd på båten: %s", tostring(err)) end
 end
 
 -- name, function, error label, takes the time
@@ -880,7 +871,7 @@ local function collectAtSafePoint(why)
     local c0 = os.clock()
     local before = collectgarbage("count")
     collectgarbage("collect")
-    log("minne: städat vid %s, %.1f -> %.1f MB på %.0f ms", why, before / 1024, collectgarbage("count") / 1024,
+    dbg.log("minne: städat vid %s, %.1f -> %.1f MB på %.0f ms", why, before / 1024, collectgarbage("count") / 1024,
         (os.clock() - c0) * 1000)
 end
 
@@ -942,7 +933,7 @@ local function tick()
     if not settledAt then return end
     timed("värdkoll", hostlost.tick, true)
     if #early > 0 then
-        log("gäst: %d meddelanden från laddningen hanteras nu", #early)
+        dbg.log("gäst: %d meddelanden från laddningen hanteras nu", #early)
         for _, msg in ipairs(early) do
             if msg then backlog[#backlog + 1] = msg end
         end
@@ -1195,7 +1186,7 @@ function Coop.say(fmt, ...)
     if not cmd then return end
     local line = select("#", ...) > 0 and string.format(fmt, ...) or tostring(fmt)
     cmd.out[#cmd.out + 1] = line
-    log("kör: %s", line)
+    dbg.log("kör: %s", line)
 end
 function Coop.done(err)
     if not cmd then return end
@@ -1248,7 +1239,7 @@ ExecuteInGameThreadWithDelay(3000, function()
     if not f then return end
     f:close()
     local ok, err = pcall(dofile, path)
-    log("test_%s.lua: %s", ioName, ok and "ok" or tostring(err))
+    if ok then dbg.log("test_%s.lua: %s", ioName, "ok") else log("test_%s.lua: %s", ioName, tostring(err)) end
 end)
 
 local tickErrors = 0
@@ -1275,25 +1266,28 @@ LoopInGameThreadWithDelay(50, function()
     if ms > tickCost.max then tickCost.max = ms end
     sampleHeap(ms)
     if os.time() - tickCost.at >= 5 then
-        local parts = {}
-        for name, e in pairs(sectionCost) do
-            if e.sum / tickCost.n > 0.3 or e.max > 5 then parts[#parts + 1] = string.format("%s %.1f/%.0f", name, e.sum / tickCost.n, e.max) end
-        end
-        sectionCost = {}
         -- The heavy-scan slots (slots.lua): how many ran, waited and ran
-        -- beside another; nil when none asked (not in a world).
+        -- beside another; nil when none asked (not in a world). Asked either
+        -- way: it starts its counters over.
         local slotDiag = slots.diag()
-        if slotDiag then parts[#parts + 1] = slotDiag end
         -- The routine lines below only with debug output on (dbg.lua): no
         -- formatting for nothing; the counters start over either way.
-        if dbg.on then log("diagnos: modens tick %.1f ms snitt, %.1f ms max (%d tick) %s", tickCost.sum / tickCost.n, tickCost.max, tickCost.n, table.concat(parts, ", ")) end
+        if dbg.on then
+            local parts = {}
+            for name, e in pairs(sectionCost) do
+                if e.sum / tickCost.n > 0.3 or e.max > 5 then parts[#parts + 1] = string.format("%s %.1f/%.0f", name, e.sum / tickCost.n, e.max) end
+            end
+            if slotDiag then parts[#parts + 1] = slotDiag end
+            dbg.log("diagnos: modens tick %.1f ms snitt, %.1f ms max (%d tick) %s", tickCost.sum / tickCost.n, tickCost.max, tickCost.n, table.concat(parts, ", "))
+        end
+        sectionCost = {}
         -- The errors counted, not logged, in these 5 s (faults.lua).
         local reps = faults.repeats()
         if reps then log("diagnos: upprepade fel: %s", reps) end
         -- The stream lane (P13): how often it ran, its longest gap, the lines it sent.
         if dbg.on and lane.runs > 0 then
             -- glesade: steps the distance tiers (tiers.lua) skipped for far objects.
-            log("diagnos: strömmar %d körningar, längsta glapp %.0f ms, %d npc- och %d fordonsrader, glesade %d npc och %d fordon",
+            dbg.log("diagnos: strömmar %d körningar, längsta glapp %.0f ms, %d npc- och %d fordonsrader, glesade %d npc och %d fordon",
                 lane.runs, lane.gapMax * 1000, npc.lines or 0, vehicles.lines or 0, npc.thinned or 0, vehicles.thinned or 0)
         end
         lane.runs, lane.gapMax = 0, 0
@@ -1302,7 +1296,7 @@ LoopInGameThreadWithDelay(50, function()
         -- The heap (P4) and the stream lines coalesced away after a hitch (P10):
         -- a pos gap in peers.lua's log right after such a burst is no loss.
         local h = heap
-        if dbg.on then log("minne: %.1f MB nu, lägst %.1f, högst %.1f, %d stora städningar, %d stopp över 10 ms (längsta %.0f ms), %d rader sammanslagna",
+        if dbg.on then dbg.log("minne: %.1f MB nu, lägst %.1f, högst %.1f, %d stora städningar, %d stopp över 10 ms (längsta %.0f ms), %d rader sammanslagna",
             (h.last or 0) / 1024, (h.low < math.huge and h.low or 0) / 1024, h.high / 1024, h.majors, h.stalls, h.stallMax,
             net.coalesced) end
         heap = { low = math.huge, high = 0, last = h.last, majors = 0, stalls = 0, stallMax = 0 }
@@ -1314,7 +1308,7 @@ LoopInGameThreadWithDelay(50, function()
                 table.sort(list, function(a, b) return a.n > b.n end)
                 local top = {}
                 for i = 1, math.min(8, #list) do top[i] = string.format("%s %d", list[i].name, list[i].n) end
-                if #top > 0 then log("diagnos: krokar senaste %d s: %s", os.time() - hookLogAt, table.concat(top, ", ")) end
+                if #top > 0 then dbg.log("diagnos: krokar senaste %d s: %s", os.time() - hookLogAt, table.concat(top, ", ")) end
             end
             hookCalls, hookLogAt = {}, os.time()
         end

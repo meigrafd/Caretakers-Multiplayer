@@ -15,6 +15,8 @@ local POLL_EVERY = 0.5
 local RISE = 0.5            -- durability units counted as a repair
 
 local net, log, localPC, now, props, boxes
+local dbg = require("dbg")
+local dlog = dbg.log
 local near = {}             -- module component path -> last durability seen
 local lastScan, lastPoll = -100, -100
 -- module component path -> { v = durability set from another game, t = when }.
@@ -142,7 +144,7 @@ local function compareOverlap(P)
             miss = miss + 1
             if not abLogged[path] then
                 abLogged[path] = true
-                log("lagning-ab: saknas i overlap %s", path:match("[^.]+$") or path)
+                dlog("lagning-ab: saknas i overlap %s", path:match("[^.]+$") or path)
             end
         end
     end
@@ -151,7 +153,7 @@ local function compareOverlap(P)
             extra = extra + 1
             if not abLogged["+" .. path] then
                 abLogged["+" .. path] = true
-                log("lagning-ab: bara i overlap %s", path:match("[^.]+$") or path)
+                dlog("lagning-ab: bara i overlap %s", path:match("[^.]+$") or path)
             end
         end
     end
@@ -159,7 +161,7 @@ local function compareOverlap(P)
     local sig = miss .. "/" .. extra
     if abLogged["ms"] ~= sig then
         abLogged["ms"] = sig
-        log("lagning-ab: genomgång %d moduler på %.1f ms, overlap %.1f ms, %d saknas i overlap, %d bara där",
+        dlog("lagning-ab: genomgång %d moduler på %.1f ms, overlap %.1f ms, %d saknas i overlap, %d bara där",
             P.n or 0, P.ms or 0, ms, miss, extra)
     end
 end
@@ -205,8 +207,10 @@ local function poll()
                     local id = boxes.idOfActor(c:GetOwner())
                     if id then
                         net.send("rep", props.wire(id), string.format("%.2f", d))
-                        log("lagning: %s %.1f -> %.1f av %.1f, skickad", c:GetOwner():GetFName():ToString(), last, d,
-                            c:GetMaxDurability())
+                        if dbg.on then
+                            dlog("lagning: %s %.1f -> %.1f av %.1f, skickad", c:GetOwner():GetFName():ToString(), last, d,
+                                c:GetMaxDurability())
+                        end
                     end
                 end
                 near[path] = d
@@ -237,7 +241,9 @@ local function apply(id, target, from)
         after = c:GetDurability()
     end
     if near[path] then near[path] = after end
-    log("lagning: %s %.1f -> %.1f (mål %.1f från spelare %s, trasig %s): %s", owner:GetFName():ToString(), before, after, target,
+    -- A failed Repair is an error; a working one only debug detail.
+    local report = ok and dlog or log
+    report("lagning: %s %.1f -> %.1f (mål %.1f från spelare %s, trasig %s): %s", owner:GetFName():ToString(), before, after, target,
         tostring(from), tostring(c:IsBroken()), ok and "ok" or tostring(err))
 end
 

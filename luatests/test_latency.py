@@ -13,6 +13,10 @@ def _latency(game, slot):
     game.run("LAT_LOG = {}")
     game.run('package.loaded.latency.init(package.loaded.net, '
              'function(fmt, ...) LAT_LOG[#LAT_LOG + 1] = string.format(fmt, ...) end)')
+    # The per-slot "eko" line is a measurement every 10 s: debug output
+    # (dbg.lua), collected here with debug on.
+    game.run('local dbg = require("dbg") dbg.on = true '
+             'dbg.sink = function(_, fmt, ...) LAT_LOG[#LAT_LOG + 1] = string.format(fmt, ...) end')
     return net, lat
 
 

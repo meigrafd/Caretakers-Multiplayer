@@ -28,6 +28,8 @@ M.STALE = 10
 M.WARN_MS = 250
 
 local net, log
+-- The per-guest line is debug output (dbg.lua).
+local dbg = require("dbg")
 -- Host: slot -> { ms (smoothed), max, n (answers since the last log), at }
 local est = {}
 -- Guest: slot -> ms from the host's last table, and when it came.
@@ -115,15 +117,16 @@ function M.hostTick()
     loggedAt = loggedAt or now
     if now - loggedAt < M.LOG_EVERY and now >= loggedAt then return end
     loggedAt = now
-    local parts = {}
+    -- The counters start over either way; the line is built only for debug.
+    local parts = dbg.on and {} or nil
     for slot = 2, 8 do
         local e = est[slot]
         if e and e.n > 0 then
-            parts[#parts + 1] = string.format("%d: %.0f ms (max %.0f, %d svar)", slot, e.ms, e.max, e.n)
+            if parts then parts[#parts + 1] = string.format("%d: %.0f ms (max %.0f, %d svar)", slot, e.ms, e.max, e.n) end
             e.n, e.max = 0, e.ms
         end
     end
-    if #parts > 0 then log("eko: %s", table.concat(parts, ", ")) end
+    if parts and #parts > 0 then dbg.log("eko: %s", table.concat(parts, ", ")) end
 end
 
 -- Guest: the host's table. It replaces the last one whole, so a player who

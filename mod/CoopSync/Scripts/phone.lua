@@ -16,6 +16,7 @@ local ANSWER_FN = "/Game/Blueprints/Modules/Utility/BP_Module_Boat_Phone.BP_Modu
 local POLL, FIND_EVERY, QUIET = 0.25, 5, 1
 
 local net, log, now, isHost
+local dlog = require("dbg").log
 local phonePath, lastFind, lastPoll = nil, -100, -100
 local seenRinging, seenCounter
 local quietUntil, answeredAt = 0, -100
@@ -43,7 +44,7 @@ local function hook()
     if hooked then return end
     hooked = true
     local ok, err = pcall(RegisterHook, ANSWER_FN, function() answeredAt = now() end)
-    log("telefon: krok på svar %s", ok and "ok" or tostring(err))
+    if ok then dlog("telefon: krok på svar ok") else log("telefon: krok på svar %s", tostring(err)) end
 end
 
 local function poll()
@@ -54,7 +55,7 @@ local function poll()
     if not isHost() and not chanceOff then
         a.RingChance = 0
         chanceOff = true
-        log("telefon: gästens slumpringning av, värden ringer för alla")
+        dlog("telefon: gästens slumpringning av, värden ringer för alla")
     end
     local ringing, counter = a.IsRinging, a.PlayCounter
     local wasRinging, wasCounter = seenRinging, seenCounter
@@ -62,14 +63,14 @@ local function poll()
     if wasRinging == nil or now() < quietUntil then return end
     if ringing and not wasRinging then
         net.send("phone", "ring")
-        log("telefon ringer här, skickas")
+        dlog("telefon ringer här, skickas")
     elseif wasRinging and not ringing then
         if now() - answeredAt < 3 or counter ~= wasCounter then
             net.send("phone", "answer", counter, a.LastRinged)
-            log("telefon: svarade här (samtal %d), tystas hos de andra", counter)
+            dlog("telefon: svarade här (samtal %d), tystas hos de andra", counter)
         else
             net.send("phone", "stop")
-            log("telefon slutade ringa här")
+            dlog("telefon slutade ringa här")
         end
     elseif counter ~= wasCounter then
         net.send("phone", "answer", counter, a.LastRinged)
@@ -97,7 +98,8 @@ function M.handle(msg)
     if msg[3] == "ring" then
         if not a.IsRinging then
             local ok, err = pcall(function() a:StartRinging() end)
-            log("telefon ringer hos spelare %s: %s", tostring(msg.from), ok and "ringer här också" or tostring(err))
+            if ok then dlog("telefon ringer hos spelare %s: ringer här också", tostring(msg.from))
+            else log("telefon ringer hos spelare %s: %s", tostring(msg.from), tostring(err)) end
         end
     else
         if a.IsRinging then pcall(function() a:StopRinging() end) end
@@ -107,7 +109,7 @@ function M.handle(msg)
                 a.LastRinged = tonumber(msg[5]) or a.LastRinged
             end)
         end
-        log("telefon: %s hos spelare %s, tyst här", msg[3] == "answer" and "besvarad" or "slutade ringa", tostring(msg.from))
+        dlog("telefon: %s hos spelare %s, tyst här", msg[3] == "answer" and "besvarad" or "slutade ringa", tostring(msg.from))
     end
     return true
 end

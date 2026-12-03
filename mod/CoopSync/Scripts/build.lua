@@ -10,6 +10,8 @@
 -- are asked of ONE player at a time (needmat to that player, givemat back to
 -- the asker), or every player near would give the full amount.
 local M = {}
+local dbg = require("dbg")
+local dlog = dbg.log
 
 local FAB = "BP_Location_Fabricator_C"
 local PERSIST_CLASS = "/Script/Voyage.VoyagePersistentActorComponent"
@@ -98,7 +100,7 @@ end
 -- module turns into, so the first blueprint of a kind shows no ghost.
 local function moduleClass(itemPath)
     if classOf[itemPath] then return classOf[itemPath] end
-    log("bygge: ingen modulklass känd för %s än (spöke visas efter första bygget)", itemPath)
+    dlog("bygge: ingen modulklass känd för %s än (spöke visas efter första bygget)", itemPath)
 end
 
 -- Summons a class and returns the new actor (summon only finds loaded classes).
@@ -134,7 +136,7 @@ local function runtimeSpawn(classPath, loc, rot)
             { Value = 0 }, nil, nil)
     end)
     if ok and a and a:IsValid() then
-        log("bygge: %s skapad som runtime-aktör", classPath)
+        dlog("bygge: %s skapad som runtime-aktör", classPath)
         return a
     end
     log("bygge: runtime-skapande av %s misslyckades (%s), summon i stället", classPath, tostring(a))
@@ -368,7 +370,7 @@ local function realCopy(key, itemPath, loc, rot, m, from)
         end
     end
     pcall(mute)
-    log("bygge: riktig kopia %s av blueprint %s från %s (%s)", path, key, who(from), itemPath)
+    dlog("bygge: riktig kopia %s av blueprint %s från %s (%s)", path, key, who(from), itemPath)
     return true
 end
 
@@ -410,7 +412,7 @@ local function showGhost(key, itemPath, loc, rot, m, from)
     end)
     if not okM then log("bygge: spökets material: %s", tostring(errM)) end
     ghosts[key], ghostOwner[key] = pathOf(a), from
-    log("bygge: spöke %s för blueprint %s från %s (%s)", pathOf(a), key, who(from), itemPath)
+    dlog("bygge: spöke %s för blueprint %s från %s (%s)", pathOf(a), key, who(from), itemPath)
 end
 
 local function removeGhost(key)
@@ -436,7 +438,7 @@ local function removeRemote(key, why)
             end
         end
     end
-    log("bygge: blueprint %s borta här (%s)", key, why)
+    dlog("bygge: blueprint %s borta här (%s)", key, why)
 end
 
 -- On a boat the copy is welded into the hull like the game's own modules
@@ -520,7 +522,7 @@ local function buildRemote(key, classPath, loc, rot, peerModuleId, itemPath, m, 
     local placed = pathOf(a)
     local okB, onBoat = pcall(fastenOnBoat, a)
     if not okB then log("bygge: fästa på båten: %s", tostring(onBoat)) end
-    log("bygge: %s på båten: %s", placed, tostring(okB and onBoat))
+    dlog("bygge: %s på båten: %s", placed, tostring(okB and onBoat))
     if okB and onBoat then placed = nil end
     if placed then ExecuteInGameThreadWithDelay(500, function()
         local m2 = StaticFindObject(placed)
@@ -536,9 +538,11 @@ local function buildRemote(key, classPath, loc, rot, peerModuleId, itemPath, m, 
         local id = idOf(m)
         if id then
             props.alias(peerModuleId, id, persistOf(m))
-            local v = m:K2_GetActorLocation()
-            log("bygge: modul %s byggd här som %s (id %s = deras %s) vid %.0f %.0f %.0f, skulle vara %.0f %.0f %.0f",
-                classPath, path, id, peerModuleId, v.X, v.Y, v.Z, loc.X, loc.Y, loc.Z)
+            if dbg.on then
+                local v = m:K2_GetActorLocation()
+                dlog("bygge: modul %s byggd här som %s (id %s = deras %s) vid %.0f %.0f %.0f, skulle vara %.0f %.0f %.0f",
+                    classPath, path, id, peerModuleId, v.X, v.Y, v.Z, loc.X, loc.Y, loc.Z)
+            end
         elseif tries < 20 then
             ExecuteInGameThreadWithDelay(1000, pair)
         else
@@ -571,7 +575,8 @@ function M.arm()
     hooked = ok
     if not M.armLogged or ok then
         M.armLogged = true
-        log("bygge: krok på AttachSpawnedActor %s", ok and "ok" or tostring(err))
+        if ok then dlog("bygge: krok på AttachSpawnedActor %s", "ok")
+        else log("bygge: krok på AttachSpawnedActor %s", tostring(err)) end
     end
 end
 
@@ -583,7 +588,7 @@ local function sendBuilt(f, a, id)
     net.send("built", f.key, cls, string.format("%.1f", v.X), string.format("%.1f", v.Y), string.format("%.1f", v.Z),
         string.format("%.2f", RotP(r) or 0), string.format("%.2f", r.Yaw or 0), string.format("%.2f", r.Roll or 0),
         props.wire(id), f.item or "", mountOf(a))
-    log("bygge: min blueprint %s byggd till %s (id %s)", f.key, cls, id)
+    dlog("bygge: min blueprint %s byggd till %s (id %s)", f.key, cls, id)
 end
 
 -- A portable module (petrol generator, 2026-11-20) is not attached to
@@ -612,7 +617,7 @@ local function vanished(path, f)
         if okG and g then
             f.guessed = true
             spawnedBy[path] = pathOf(g)
-            log("bygge: ingen krokträff för %s, ny modul där den stod: %s", f.key, pathOf(g))
+            dlog("bygge: ingen krokträff för %s, ny modul där den stod: %s", f.key, pathOf(g))
         end
     end
     local spawned = spawnedBy[path]
@@ -633,7 +638,7 @@ local function vanished(path, f)
     -- actor with a save id where it stood" took the player standing there,
     -- and the other game summoned a second player character (2026-11-15).
     net.send("bpgone", f.key)
-    log("bygge: min blueprint %s borttagen", f.key)
+    dlog("bygge: min blueprint %s borttagen", f.key)
 end
 
 -- A blueprint without a save id yet is described again only after a while.
@@ -664,7 +669,7 @@ local function poll()
                     if rawId then props.markOwn(rawId) f.key = props.wire(rawId) end
                     net.send("bp", f.key, f.item, string.format("%.1f", f.loc.X), string.format("%.1f", f.loc.Y),
                         string.format("%.1f", f.loc.Z), string.format("%.2f", f.rot.Yaw), table.unpack(f.mount))
-                    log("bygge: ny blueprint %s (%s, id %s)", path, f.item, f.key)
+                    dlog("bygge: ny blueprint %s (%s, id %s)", path, f.item, f.key)
                 end
             end
         end
@@ -679,7 +684,7 @@ local function poll()
         if f.fromSave and f.raw then
             local key = props.wire(f.raw)
             if key ~= f.key then
-                log("bygge: blueprint %s från sparfilen heter %s hos de andra", f.key, key)
+                dlog("bygge: blueprint %s från sparfilen heter %s hos de andra", f.key, key)
                 f.key = key
             end
         end
@@ -908,11 +913,13 @@ local function giveMaterials(key, partsText, rawText, from)
     if not from then return end
     if from == net.HOST then hostAsked[key] = now() end
     if (quietUntil[key] or 0) > now() then return end
-    local function skip(why)
+    -- bad: something is wrong (always logged); the other reasons are routine.
+    local function skip(why, bad)
         M.skipLogged = M.skipLogged or {}
         if M.skipLogged[key] ~= why then
             M.skipLogged[key] = why
-            log("bygge: ger inget till %s: %s", key, why)
+            if bad then log("bygge: ger inget till %s: %s", key, why)
+            else dlog("bygge: ger inget till %s: %s", key, why) end
         end
     end
     -- The asker's blueprint is shown here as a ghost or a copy, or, when it
@@ -936,7 +943,7 @@ local function giveMaterials(key, partsText, rawText, from)
     local d = dist(pawn:K2_GetActorLocation(), ghost:K2_GetActorLocation())
     if d > GIVE_RANGE then return skip(string.format("för långt bort (%.0f cm)", d)) end
     local inv = playerInventory()
-    if not inv then return skip("hittar inte inventariet") end
+    if not inv then return skip("hittar inte inventariet", true) end
     local function take(list)
         local given = {}
         for _, e in ipairs(list) do
@@ -955,7 +962,7 @@ local function giveMaterials(key, partsText, rawText, from)
     if #given == 0 then return skip("har inget av det som behövs") end
     quietUntil[key] = now() + 4
     net.sendTo(from, "givemat", key, encodeItems(given))
-    log("bygge: gav %s till blueprint %s hos %s", encodeItems(given), key, who(from))
+    if dbg.on then dlog("bygge: gav %s till blueprint %s hos %s", encodeItems(given), key, who(from)) end
 end
 
 -- givemat is sent to the asker only, so what arrives is for this player. The
@@ -977,7 +984,7 @@ local function receiveMaterials(key, text, from)
             if not ok then log("bygge: kunde inte ta emot %s: %s", e.path, tostring(err)) end
         end
     end
-    log("bygge: fick %s till blueprint %s från %s", text, key, who(from))
+    dlog("bygge: fick %s till blueprint %s från %s", text, key, who(from))
 end
 
 -- A player has left: its ghosts can be neither built nor removed here, so
@@ -987,7 +994,7 @@ local function peerLeft(slot)
     for key, owner in pairs(ghostOwner) do
         if owner == slot then
             pcall(removeGhost, key)
-            log("bygge: spöke %s borta, spelare %d har lämnat", key, slot)
+            dlog("bygge: spöke %s borta, spelare %d har lämnat", key, slot)
         end
     end
     for key, owner in pairs(placers) do

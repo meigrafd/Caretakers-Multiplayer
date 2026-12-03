@@ -3,6 +3,7 @@
 -- host and world on the guest's computer (empty the first time). The vault is
 -- left alone: it follows the shared skills.
 local M = {}
+local dlog = require("dbg").log
 
 local INV_CLASS = "/Script/Voyage.VoyageBaseInventoryComponent"
 local VAULT = 2             -- EVoyageInventoryType::PlayerVault
@@ -227,7 +228,8 @@ local function restore(path, clear)
         local battery, health = line:match("^#kropp|([%d%.]+)|([%d%.]+)$")
         if battery then
             local ok, err = pcall(setBody, localPC().Pawn, tonumber(battery), tonumber(health))
-            log("spelare: batteri %s, liv %s: %s", battery, health, ok and "ok" or tostring(err))
+            if ok then dlog("spelare: batteri %s, liv %s: %s", battery, health, "ok")
+            else log("spelare: batteri %s, liv %s: %s", battery, health, tostring(err)) end
         elseif inv and item then
             local data = { ItemCount = tonumber(count), Flags = tonumber(flags), Version = tonumber(version) }
             local list = {}
@@ -235,7 +237,7 @@ local function restore(path, clear)
             if not bytes:find("Remote", 1, true) then
                 for b in bytes:gmatch("%d+") do list[#list + 1] = tonumber(b) end
             end
-            log("inventarie: lägger %s i %s plats %s", itemPath:match("[^%.]+$") or itemPath, name, slot)
+            dlog("inventarie: lägger %s i %s plats %s", itemPath:match("[^%.]+$") or itemPath, name, slot)
             -- A byte list in the struct crashed the game (UE4SS 4, drops.lua): the
             -- item goes in without its state, which is then written into the slot.
             local okA, added = pcall(function() return inv:AddToSlot(item, tonumber(slot), data, true) end)
@@ -247,7 +249,8 @@ local function restore(path, clear)
                         for i, b in ipairs(list) do arr[i] = b end
                     end)
                 end)
-                log("inventarie: tillstånd för %s (%d byte): %s", itemPath:match("[^%.]+$") or itemPath, #list, okS and "ok" or tostring(errS))
+                if okS then dlog("inventarie: tillstånd för %s (%d byte): %s", itemPath:match("[^%.]+$") or itemPath, #list, "ok")
+                else log("inventarie: tillstånd för %s (%d byte): %s", itemPath:match("[^%.]+$") or itemPath, #list, tostring(errS)) end
             end
             if okA and added and added > 0 then n = n + 1 else failed = failed + 1 log("inventarie: kunde inte lägga %s i %s: %s", itemPath, name, tostring(added)) end
         elseif line ~= "" then
@@ -281,7 +284,10 @@ local function restore(path, clear)
             for _, w in ipairs(wornItems) do if #w.bytes > 0 then withState[#withState + 1] = w end end
             if #withState > 0 then pendingWorn = { at = os.clock() + 1, loc = transform.Translation, items = withState, tries = 0 } end
         end)
-        for _, w in ipairs(wornItems) do log("inventarie: buren %s läggs på marken: %s", w.path:match("[^%.]+$") or w.path, okD and "ok" or tostring(errD)) end
+        for _, w in ipairs(wornItems) do
+            if okD then dlog("inventarie: buren %s läggs på marken: %s", w.path:match("[^%.]+$") or w.path, "ok")
+            else log("inventarie: buren %s läggs på marken: %s", w.path:match("[^%.]+$") or w.path, tostring(errD)) end
+        end
     end
     log("inventarie: återställt %d platser (%d misslyckades) från %s", n, failed, path)
 end
@@ -312,7 +318,7 @@ local function wornTick()
                         done = true
                     end)
                     if done then
-                        log("inventarie: tillstånd för buren %s (%d byte) på marken", w.path:match("[^%.]+$") or w.path, #w.bytes)
+                        dlog("inventarie: tillstånd för buren %s (%d byte) på marken", w.path:match("[^%.]+$") or w.path, #w.bytes)
                         table.remove(pw.items, i)
                         return
                     end
@@ -367,7 +373,7 @@ local function hostTick(now, p)
                 log("spelare-fel vid återställning, sparar inte över filen: %s", tostring(err))
             end
         else
-            log("spelare: %d föremål i världen, ingen återställning", n)
+            dlog("spelare: %d föremål i världen, ingen återställning", n)
         end
         return
     end

@@ -330,7 +330,8 @@ def test_main_and_pausemenu_wire_the_settings():
     assert main.index('msg[1] == "hset"') < main.index("if not role then return end")
     for call in ("hostset.hostTick", "hostset.worldLeft()", "hostset.reset()", "hostset.forget(id)", "hostset.init("):
         assert call in main, call
-    assert "if not dbg.on and isDebugLine(line) then return end" in main and "dbg.on = cur.debuglog" in (SCRIPTS / "hostset.lua").read_text(encoding="utf-8")
+    assert "dbg.sink = writeLine" in main and "dbg.on = cur.debuglog" in (SCRIPTS / "hostset.lua").read_text(encoding="utf-8")
+    assert "DEBUG_LINES" not in main and "isDebugLine" not in main      # no prefix guessing any more
     pm = (SCRIPTS / "pausemenu.lua").read_text(encoding="utf-8")
     assert '"hset"' in pm and "hostset.click(" in pm and "faults.retry()" in pm and "hostset.cycle(" in pm
     lobby = (SCRIPTS / "lobby.lua").read_text(encoding="utf-8")
@@ -346,18 +347,49 @@ def test_an_old_files_debug_line_does_not_turn_debug_output_on(game):
     assert game.eval('table.concat(require("hostset").rows(true), ",", 1, 2)') == "debuglog,hints"
 
 
-def test_debug_lines_are_routine_lines_that_exist():
-    # main.lua's DEBUG_LINES (debug output off drops them): each prefix must still
-    # start some log line in the scripts; a line about an error ("fel") is never dropped.
-    import re
+def test_debug_logger_writes_only_when_on_and_marks_its_lines(game):
+    # dbg.lua (user 2026-12-03): log(...) always, dbg.log(...) only with debug
+    # output on, marked [debug]; nothing is even formatted while it is off.
+    game.run("""
+        SUNK = {}
+        local dbg = require("dbg")
+        dbg.sink = function(isDebug, fmt, ...) SUNK[#SUNK + 1] = (isDebug and "D " or "I ") .. string.format(fmt, ...) end
+        dbg.on = false
+        dbg.log("x %d", 1)
+        dbg.log("%d", {})            -- would raise if it were formatted
+        dbg.on = true
+        dbg.log("y %s", "z")
+    """)
+    assert game.eval("#SUNK") == 1 and game.eval("SUNK[1]") == "D y z"
+
+
+def test_console_text_is_ascii_and_the_file_keeps_utf8(game):
+    dbg = game.require("dbg")
+    assert dbg.ascii("värdinställning å ö ÅÄÖ ok") == "vardinstallning a o AAO ok"
+    assert dbg.ascii("Grüße … Ж") == "Grusse ... ?"
+    assert dbg.ascii("plain") == "plain"
     main = (SCRIPTS / "main.lua").read_text(encoding="utf-8")
-    block = re.search(r"local DEBUG_LINES = \{(.*?)\n\}", main, re.S).group(1)
-    prefixes = re.findall(r'"([^"]+)"', block)
-    assert len(prefixes) >= 10
-    calls = "\n".join(re.findall(r'log\(\s*"([^"]*)"', "\n".join(
-        p.read_text(encoding="utf-8") for p in SCRIPTS.glob("*.lua"))))
-    for p in prefixes:
-        assert "fel" not in p
-        assert re.search(r"(?m)^" + re.escape(p), calls), p
-    assert "if not dbg.on and isDebugLine(line) then return end" in main
-    assert 'if line:find("fel", 1, true) then return false end' in main
+    assert 'print("[CoopSync] " .. dbg.ascii(line)' in main
+    assert 'if isDebug then line = "[debug] " .. line end' in main
+
+
+def test_own_debug_switch_outside_a_session_only(game):
+    # The Multiplayer menu's row: this game's own value, saved; not in a session.
+    _, hs = _hostset(game, 1)
+    game.run("FAKE_LOBBY.ROLE = nil")
+    assert hs.cycleOwn("debuglog") and hs.get("debuglog") is True and game.eval("package.loaded.dbg.on") is True
+    assert "debuglog=1" in (game.io / "vardinstallningar.txt").read_text(encoding="utf-8")
+    assert not hs.cycleOwn("hints")
+    game.run('FAKE_LOBBY.ROLE = "host"')
+    assert not hs.cycleOwn("debuglog") and hs.get("debuglog") is True
+    menu = (SCRIPTS / "menu.lua").read_text(encoding="utf-8")
+    assert 'hostset.cycleOwn("debuglog")' in menu
+
+
+def test_every_log_call_is_classified_by_its_call_site():
+    # No guessing from the text: a module's debug lines go through dbg.log
+    # (dlog / M.dlog), the rest through log. main.lua has no prefix list.
+    import re
+    users = [p.name for p in SCRIPTS.glob("*.lua")
+             if re.search(r'require\("dbg"\)', p.read_text(encoding="utf-8")) and p.name != "dbg.lua"]
+    assert len(users) >= 20, users

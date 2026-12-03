@@ -10,6 +10,8 @@
 -- pwrmode go to everyone: a level is kept per sender, and pwrmode names the
 -- partner so that a game watching two others can turn its copy of their cable.
 local M = {}
+local dbg = require("dbg")
+local dlog = dbg.log
 
 local STEP = 0.5
 local RESERVE = 0.05        -- the giver keeps 5 % of its battery
@@ -194,7 +196,7 @@ local function makeBody(id, body, puppet)
     pcall(function() parent = bat:GetAttachParentActor() end)
     body.attached = okA and parent and parent:IsValid() and parent:GetAddress() == puppet:GetAddress()
     body.batPath, body.puppetAddr, body.made = pathOf(bat), puppet:GetAddress(), now()
-    log("kroppsuttag: batteri %s vid bröstet på docka %d, fäst %s", body.batPath, id, tostring(body.attached))
+    dlog("kroppsuttag: batteri %s vid bröstet på docka %d, fäst %s", body.batPath, id, tostring(body.attached))
 end
 
 -- The battery is an actor of its own: it does not go with the puppet it is
@@ -237,7 +239,7 @@ local function learnRate()
     local r = s.ResourceTransferPerSecond
     if r and r > ownRate + 0.5 and r < 100000 then
         ownRate = r
-        log("kroppsuttag: egen laddtakt %.1f per s (från spelet)", r)
+        dlog("kroppsuttag: egen laddtakt %.1f per s (från spelet)", r)
     end
 end
 local function ownLevel(cap)
@@ -368,7 +370,7 @@ local function syncMode(id, body, c, bodyIsA)
     if mode == body.modeSeen then return end
     body.modeSeen = mode
     net.send("pwrmode", mode, id)
-    log("kroppsuttag: kabelläge %s mot spelare %d (ställt här)", mode, id)
+    dlog("kroppsuttag: kabelläge %s mot spelare %d (ställt här)", mode, id)
 end
 
 -- The partner (slot id) set the cable between it and me.
@@ -381,7 +383,7 @@ local function applyPeerMode(id, mode)
     local c, bodyIsA
     if bat and bat:IsValid() then c, bodyIsA = myCable(id, body, bat) end
     if c then pcall(writeMode, c, bodyIsA, mine) end
-    log("kroppsuttag: kabelläge %s (från spelare %d)", mine, id)
+    dlog("kroppsuttag: kabelläge %s (från spelare %d)", mine, id)
 end
 
 -- Two other players' cable, seen from player `from`: the copy here, between
@@ -597,7 +599,8 @@ local function bodyStep(id, body, puppet)
             module:SetReceiveResourcesState(false)
         end)
         body.closed = true
-        log("kroppsuttag: batteriet på docka %d stängt för kabelflöde: %s", id, tostring(okC))
+        if okC then dlog("kroppsuttag: batteriet på docka %d stängt för kabelflöde: %s", id, tostring(okC))
+        else log("kroppsuttag: batteriet på docka %d stängt för kabelflöde: %s", id, tostring(okC)) end
     end
     -- AddResource moves exactly and at once (RemoveResource took less).
     local want = ownLevel(cap)
@@ -607,7 +610,7 @@ local function bodyStep(id, body, puppet)
     if body.extUntil and now() < body.extUntil then
         local c, bodyIsA = extCable(id, body, bat)
         local path = c and c:GetFullName():match("%S+%s+(%S+)")
-        if path and path ~= body.extPath then log("kroppsuttag: laddas från en modul, kabeln visar flöde") end
+        if path and path ~= body.extPath then dlog("kroppsuttag: laddas från en modul, kabeln visar flöde") end
         body.extPath, body.extBodyIsA, body.extObj = path, bodyIsA, c
         if path then hookFrame() end
     end
@@ -616,9 +619,9 @@ end
 -- All cables together (a player balances at most a few): a line every 5 s.
 local function logFlow()
     if now() - flowLog.at < 5 then return end
-    if flowLog.sent ~= 0 or flowLog.got ~= 0 then
+    if dbg.on and (flowLog.sent ~= 0 or flowLog.got ~= 0) then
         local okL, _, have = pcall(battery)
-        log("kroppsuttag: utjämning gav %.1f, bad om %.1f, mitt batteri %s", flowLog.sent, flowLog.got,
+        dlog("kroppsuttag: utjämning gav %.1f, bad om %.1f, mitt batteri %s", flowLog.sent, flowLog.got,
             okL and string.format("%.1f", have) or "?")
     end
     flowLog.sent, flowLog.got, flowLog.at = 0, 0, now()
@@ -654,7 +657,7 @@ local function reanchor(body, puppet)
     turnBody(bat, puppet)
     placeBody(body, bat, puppet)
     bat:K2_AttachToComponent(puppet.SkeletalMeshComponent, FName(CHEST_BONE), 1, 1, 1, false)
-    log("kroppsuttag: fäst om, satt %.0f cm fel och yta %.2f", off, face)
+    dlog("kroppsuttag: fäst om, satt %.0f cm fel och yta %.2f", off, face)
 end
 
 -- One player's body: made, kept in place. Returns true when it tried to make

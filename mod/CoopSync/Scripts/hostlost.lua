@@ -8,6 +8,7 @@
 -- (stale objects of the old world in the boat sync, 2026-11-17).
 local M = {}
 local T = require("text")
+local dlog = require("dbg").log
 
 local LOST_SECONDS = 10
 local CONFIRM_HOOK = "/Script/Voyage.VoyageBaseDialogWidget:ConfirmDialog"
@@ -82,7 +83,7 @@ local function hook()
             answer = result:get().Type
         end)
     end)
-    log("värden borta: dialogkrok %s", ok and "ok" or tostring(err))
+    if ok then dlog("värden borta: dialogkrok %s", "ok") else log("värden borta: dialogkrok %s", tostring(err)) end
 end
 
 local function show()

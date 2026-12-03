@@ -11,6 +11,8 @@ local M = {}
 local UEHelpers = require("UEHelpers")
 local anim = require("anim")
 local boat = require("boat")
+local dbg = require("dbg")
+local dlog = dbg.log
 
 local log, localPC, realTime, console
 local PUPPET_FILE
@@ -328,7 +330,7 @@ local function notePosGap(p, st)
     end
     g.lastRecv, g.lastSt = r, st
     if r - g.at >= 5 then
-        if g.n > 0 then log("docka %d: %d luckor över 0,1 s, längsta ankomst %.0f ms, längsta avsändning %.0f ms, jitter %.0f ms", p.id, g.n, g.recvMax * 1000, g.sendMax * 1000, p.jitterPeak * 1000) end
+        if g.n > 0 then dlog("docka %d: %d luckor över 0,1 s, längsta ankomst %.0f ms, längsta avsändning %.0f ms, jitter %.0f ms", p.id, g.n, g.recvMax * 1000, g.sendMax * 1000, p.jitterPeak * 1000) end
         g.at, g.n, g.recvMax, g.sendMax = r, 0, 0, 0
     end
 end
@@ -439,7 +441,7 @@ local function animatePuppet(p, dt)
     if ref then pcall(function() skc:SetPlayRate(math.max(0.6, math.min(1.6, p.speed / ref))) end) end
     if os.time() - p.lastSpeedLog >= 5 and p.speed > 40 then
         p.lastSpeedLog = os.time()
-        log("docka %d: fart %.0f cm/s, %s", p.id, p.speed, tostring(p.animState))
+        dlog("docka %d: fart %.0f cm/s, %s", p.id, p.speed, tostring(p.animState))
     end
 end
 
@@ -500,7 +502,7 @@ local function addMarker(p, actor)
     comp:SetHashKey("CoopKompis" .. p.id)
     comp:BPRegisterLocator()
     p.marker = comp
-    log("markör på docka %d", p.id)
+    dlog("markör på docka %d", p.id)
 end
 
 -- Players must not walk or spawn into each other (tested 2026-11-17): a
@@ -516,7 +518,7 @@ local function addBlocker(actor)
     cap:SetCollisionResponseToChannel(2, 2)
     cap:SetGenerateOverlapEvents(false)
     cap:SetCollisionEnabled(1)
-    log("dockans kapsel: blockerar gubbar")
+    dlog("dockans kapsel: blockerar gubbar")
 end
 
 -- Swarm creatures go for the nearest player (tested 2026-11-17): the puppet
@@ -541,7 +543,7 @@ local function addSwarmAttractor(actor)
     if srcVol and srcVol:IsValid() then
         pcall(function() vol.Radius = srcVol.Radius vol.bEnabled = srcVol.bEnabled end)
     end
-    log("dockan lockar svärmdjur")
+    dlog("dockan lockar svärmdjur")
 end
 
 -- The summoned puppet is the SkeletalMeshActor without a mesh. It is found by
@@ -591,7 +593,9 @@ local function setAnimTickOption(p, skc)
     local want = animTickOption()
     local ok, err = pcall(function() skc.VisibilityBasedAnimTickOption = want end)
     local okR, got = pcall(function() return skc.VisibilityBasedAnimTickOption end)
-    log("docka %d: animering utom synhåll %s (skrivet %d, läst %s)", p.id, ok and "ok" or tostring(err), want,
+    -- Set as wanted: debug; refused: an error, always logged.
+    local say = ok and dlog or log
+    say("docka %d: animering utom synhåll %s (skrivet %d, läst %s)", p.id, ok and "ok" or tostring(err), want,
         okR and tostring(got) or "?")
 end
 
@@ -622,7 +626,7 @@ local function adoptPuppet(p)
             anim.reset(p.anim)
             local okK, errK = pcall(addMarker, p, actor)
             if not okK then log("markör-fel: %s", tostring(errK)) end
-            log("docka %d skapad: %s", p.id, actor:GetFullName())
+            if dbg.on then dlog("docka %d skapad: %s", p.id, actor:GetFullName()) end
             savePuppetNames()
             for _, fn in ipairs(puppetListeners) do
                 local okL, errL = pcall(fn, p.id, p, actor)
@@ -647,7 +651,7 @@ function M.removeOld()
         local old = StaticFindObject(path)
         if old and old:IsValid() then
             old:K2_DestroyActor()
-            log("gammal docka borttagen: %s", path)
+            dlog("gammal docka borttagen: %s", path)
         end
     end
 end
@@ -808,11 +812,11 @@ local function updatePuppet(p, ownLoc)
         if deck then
             if not (attachedTo and attachedTo:IsValid() and attachedTo:GetAddress() == deckAddr) then
                 p.puppet:K2_AttachToActor(deck, FName("None"), 1, 1, 1, false)
-                log("docka %d fäst på båten %s", p.id, p.target.boat)
+                dlog("docka %d fäst på båten %s", p.id, p.target.boat)
             end
         elseif attachedTo and attachedTo:IsValid() then
             p.puppet:K2_DetachFromActor(1, 1, 1)
-            log("docka %d lossad från båten", p.id)
+            dlog("docka %d lossad från båten", p.id)
         end
         p.attAddr, p.attCheckAt = deckAddr, t + ATTACH_RECHECK + (p.id % 8) * 0.05
         -- The boat table's entry for the deck attached to, which placePuppet
@@ -879,7 +883,7 @@ local function benchMoves(p)
         parts[#parts + 1] = string.format("%s %s", test[1],
             ok and string.format("%.1f µs (minne %+.1f KB)", us, collectgarbage("count") - kb0) or "fel")
     end
-    log("docka %d: flyttmätning %s", p.id, table.concat(parts, ", "))
+    dlog("docka %d: flyttmätning %s", p.id, table.concat(parts, ", "))
 end
 
 local function maybeBench()

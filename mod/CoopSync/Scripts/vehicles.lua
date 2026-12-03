@@ -56,6 +56,7 @@ local leaveHooked = false
 -- The sender's distance tiers (M.sendOwned) and the receivers' delay (M.frame).
 local tiers = require("tiers")
 local interp = require("interp")
+local dlog = require("dbg").log
 local laneRun = 0           -- stream lane runs seen (sendOwned)
 local watchers = {}         -- peers.watchers() of this run, reused
 
@@ -93,7 +94,7 @@ local function scan()
             if droneCls and droneCls:IsValid() and a:IsA(droneCls) then return end
             local key = keyOf(a)
             if key then
-                if not vehicles[key] then log("fordon: %s (%s)", key, a:GetClass():GetFName():ToString()) end
+                if not vehicles[key] then dlog("fordon: %s (%s)", key, a:GetClass():GetFName():ToString()) end
                 fresh[key] = p
             end
         end)
@@ -242,7 +243,7 @@ local function setDurability(key, want)
     if cur < want - DUR_STEP then m:Repair(want - cur) end
     durSet[key] = want
     durSeen[key] = m:GetDurability()
-    log("fordon %s: skick %.1f från den andra, här nu %.1f", key, want, durSeen[key])
+    dlog("fordon %s: skick %.1f från den andra, här nu %.1f", key, want, durSeen[key])
 end
 
 local function wrap(a) return (a + 180) % 360 - 180 end
@@ -302,10 +303,10 @@ local function playerLeft(slot)
             taken[key], physicsOff[key], peerDrives[key], remote[key], sent[key] = nil, nil, nil, nil, nil
             if net.isHost() and a then
                 owner[key] = "me"
-                log("fordon %s: spelare %d har gått, värden tar över", key, slot)
+                dlog("fordon %s: spelare %d har gått, värden tar över", key, slot)
             else
                 owner[key] = nil
-                log("fordon %s: spelare %d har gått, ingen äger", key, slot)
+                dlog("fordon %s: spelare %d har gått, ingen äger", key, slot)
             end
         end
     end
@@ -402,7 +403,7 @@ function M.tick()
         remote[mine], peerDrives[mine] = nil, nil
         local a = actorOf(mine)
         if a then setPhysics(mine, a, true) end
-        log("fordon %s: jag kör, jag äger", mine)
+        dlog("fordon %s: jag kör, jag äger", mine)
     end
     local okD, errD = pcall(sendDurability)
     if not okD then log("fordon-skick: %s", tostring(errD)) end
@@ -470,7 +471,7 @@ function M.handle(msg)
         owner[key] = from
         -- Another sender, another clock: its samples start a new buffer.
         sent[key], remote[key], peerDrives[key] = nil, nil, nil
-        log("fordon %s: spelare %d %s och äger", key, from, drives and "kör" or "flyttar")
+        dlog("fordon %s: spelare %d %s och äger", key, from, drives and "kör" or "flyttar")
     end
     local a = actorOf(key)
     if a then

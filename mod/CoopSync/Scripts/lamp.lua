@@ -14,6 +14,7 @@ local POLL_EVERY = 0.25
 local FIND_EVERY = 1
 local HEAD_UP, HEAD_AHEAD, PITCH = 160, 20, -10
 
+local dlog = require("dbg").log
 local net, log, localPC, now, console, puppetFn
 local lampPath, lastFind, lastPoll = nil, -100, -100
 local sentState
@@ -52,7 +53,7 @@ local function headlightSpot(x, pawn)
     local cs = a:K2_GetComponentsByClass(StaticFindObject("/Script/Engine.SpotLightComponent")) or {}
     if #cs > 1 and not multiLogged then
         multiLogged = true
-        log("lampa: strålkastaren har %d spotljus, det första används", #cs)
+        dlog("lampa: strålkastaren har %d spotljus, det första används", #cs)
     end
     for _, e in ipairs(cs) do
         local c = e.get and e:get() or e
@@ -105,7 +106,7 @@ local function poll()
     if state ~= sentState then
         sentState, sentOn, sentParams = state, on, params
         if on then net.send("lamp", "1", table.unpack(params)) else net.send("lamp", "0") end
-        log("lampa: %s", on and "på" or "av")
+        dlog("lampa: %s", on and "på" or "av")
     end
 end
 
@@ -174,7 +175,7 @@ local function applyShown(id, s)
         -- The puppet's character looks along the actor's right vector.
         a.RootComponent:K2_SetRelativeLocationAndRotation({ X = 0, Y = HEAD_AHEAD, Z = HEAD_UP },
             Rot(PITCH, 90, 0), false, {}, true)
-        log("lampa: lampan för spelare %d fäst vid dockan", id)
+        dlog("lampa: lampan för spelare %d fäst vid dockan", id)
     end
     s.puppetAddr = puppet:GetAddress()
     local p = s.params

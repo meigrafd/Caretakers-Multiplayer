@@ -10,6 +10,7 @@ local net = require("net")
 local bugreport = require("bugreport")
 local latency = require("latency")
 local UEHelpers = require("UEHelpers")
+local dlog = require("dbg").log
 
 local BTN_CLASS = "/Game/UI/Focusable/BP_FocusableButton.BP_FocusableButton_C"
 local BOX_CLASS = "/Game/UI/Focusable/BP_FocusableTextBox.BP_FocusableTextBox_C"
@@ -71,10 +72,10 @@ local lastLan = nil
 local function addClick(a, how)
     local t = os.clock()
     if t - menuSeenAt > MENU_STALE then return end
-    if lastClickAt[a] and t - lastClickAt[a] < 0.6 then log("menyklick via %s (redan taget)", how) return end
+    if lastClickAt[a] and t - lastClickAt[a] < 0.6 then dlog("menyklick via %s (redan taget)", how) return end
     lastClickAt[a] = t
     clicked[#clicked + 1] = a
-    log("menyklick via %s", how)
+    dlog("menyklick via %s", how)
 end
 local lastCheck = 0
 
@@ -342,6 +343,11 @@ local function entries()
             local label = which == "now" and "report_bug" or bugreport.pendingCrash and "report_crash" or "report_last"
             add(T(label), openReport(which, "mp"))
         end
+        -- Debug output (dbg.lua) outside a session, this game's own value; in
+        -- a session the host's settings page has it (user 2026-12-03: the
+        -- menu's own debug lines could not be switched on here).
+        local hostset = require("hostset")
+        add(hostset.label("debuglog"), function() hostset.cycleOwn("debuglog") end)
         add(T("back"), go("main"))
         add(RELEASE, false)
     elseif page == "report" then
@@ -666,7 +672,7 @@ local function hook()
         local ok, err = pcall(RegisterHook, path,
             function(ctx, widget) if widget then pcall(onActivated, widget) else pcall(onActivated, ctx) end end,
             function(ctx, widget) if widget then pcall(onActivated, widget) else pcall(onActivated, ctx) end end)
-        log("menyhook %s: %s", path, ok and "ok" or tostring(err))
+        if ok then dlog("menyhook %s: %s", path, "ok") else log("menyhook %s: %s", path, tostring(err)) end
     end
 end
 
@@ -701,10 +707,10 @@ local function pollMouse(menu)
         end
     end
     if hovered ~= hoverWas then
-        log("meny: hover %s, mus %s", tostring(hovered), tostring(down))
+        dlog("meny: hover %s, mus %s", tostring(hovered), tostring(down))
         hoverWas = hovered
     end
-    if down ~= mouseWas then log("meny: musknapp %s", tostring(down)) end
+    if down ~= mouseWas then dlog("meny: musknapp %s", tostring(down)) end
     if down and not mouseWas then
         for _, w in ipairs(children(buttonPanel(menu))) do
             local a = w:GetAddress()
@@ -721,7 +727,12 @@ function M.handle(msg)
     if msg.from then return false end
     if msg[1] == "update" then
         local what = msg[3]
-        log("uppdatering: %s %s", tostring(what), tostring(msg[4]))
+        -- Download progress comes many times a minute; the rest is rare.
+        if what == "progress" then
+            dlog("uppdatering: %s %s", tostring(what), tostring(msg[4]))
+        else
+            log("uppdatering: %s %s", tostring(what), tostring(msg[4]))
+        end
         if what == "available" then upd.version = msg[4]
         elseif what == "progress" then upd.pct = tonumber(msg[4]) or upd.pct
         elseif what == "ready" then upd.ready, upd.pct = true, nil
@@ -735,7 +746,7 @@ function M.handle(msg)
     -- hoverWas and renderedFor keep their last values there and every left
     -- click of a whole session wrote a line, in each of up to eight games.
     if msg[3] ~= "1" or os.clock() - menuSeenAt > MENU_STALE then return true end
-    if msg[3] == "1" and (hoverWas or renderedFor) then log("meny: mus %s, hover %s", tostring(msg[3]), tostring(hoverWas)) end
+    if msg[3] == "1" and (hoverWas or renderedFor) then dlog("meny: mus %s, hover %s", tostring(msg[3]), tostring(hoverWas)) end
     if msg[3] == "1" and hoverWas and ours[hoverWas] then addClick(hoverWas, "coopnet") end
     return true
 end

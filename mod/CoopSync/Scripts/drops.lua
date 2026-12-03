@@ -10,6 +10,8 @@
 -- boat streams the copy back under that same id. Which game that is, is
 -- props.ownsPhysicsAt's answer and must be yes in exactly one game.
 local M = {}
+local dbg = require("dbg")
+local dlog = dbg.log
 
 local DYN_CLASS = "/Script/Voyage.VoyageDynamicMeshActor"
 local PERSIST_CLASS = "/Script/Voyage.VoyagePersistentActorComponent"
@@ -415,7 +417,8 @@ local function claimForPeer(actor, item, loc, bound)
             end
             if p.state ~= "" or p.map ~= "" then
                 local okA, n = pcall(applyState, actor, p.state, p.flags, p.map)
-                log("släpp från andra: tillstånd %s", okA and (n .. " byte") or tostring(n))
+                if okA then dlog("släpp från andra: tillstånd %s", n .. " byte")
+                else log("släpp från andra: tillstånd %s", tostring(n)) end
             end
             -- Read once (P27): topped up, it holds p.count.
             local have = item and countOf(actor, item) or p.count
@@ -424,8 +427,10 @@ local function claimForPeer(actor, item, loc, bound)
                 if not ok then log("släpp från andra: kunde inte fylla på antal: %s", tostring(err)) end
                 if ok then have = p.count end
             end
-            log("släpp från spelare %s: %s som %s (id %s = deras %s), antal %d av %d%s", tostring(p.from), p.item, actor:GetFullName(),
-                tostring(id), p.peerId, have, p.count, p.machineOut and ", maskinutmatning" or "")
+            if dbg.on then
+                dlog("släpp från spelare %s: %s som %s (id %s = deras %s), antal %d av %d%s", tostring(p.from), p.item, actor:GetFullName(),
+                    tostring(id), p.peerId, have, p.count, p.machineOut and ", maskinutmatning" or "")
+            end
             pcall(props.claimed, p.peerId)
             return true
         end
@@ -595,7 +600,9 @@ local function examine(entry)
     else
         following[#following + 1] = { comp = actor.RootComponent, id = id, untilT = now() + FOLLOW_SECONDS, still = 0 }
     end
-    log("släppte %s (id %s = %s, %.0f cm från mig, antal %d%s)", pathOf(item), rawId, id, d, countOf(actor, item), entry.frozen and ", fryst på båten" or "")
+    if dbg.on then
+        dlog("släppte %s (id %s = %s, %.0f cm från mig, antal %d%s)", pathOf(item), rawId, id, d, countOf(actor, item), entry.frozen and ", fryst på båten" or "")
+    end
 end
 
 function M.init(netModule, logFn, localPCFn, nowFn, propsModule)
@@ -645,7 +652,9 @@ local function moveToPlayer(actor, item, pawn)
                         end)
                     end)
                 end
-                log("%s x%d flyttat till %s i stället för att skrotas, tillstånd %d byte", name, got, inv:GetFName():ToString(), applied)
+                if dbg.on then
+                    dlog("%s x%d flyttat till %s i stället för att skrotas, tillstånd %d byte", name, got, inv:GetFName():ToString(), applied)
+                end
                 return true
             end
         end
@@ -670,7 +679,7 @@ local function pickUpInstead(ctx)
     if not (actor and actor:IsValid() and isDynamic(actor)) then return end
     local item = itemOf(actor)
     local name = item and item:GetFName():ToString() or "?"
-    log("skrotas: %s (%s)", actor:GetFName():ToString(), name)
+    if dbg.on then dlog("skrotas: %s (%s)", actor:GetFName():ToString(), name) end
     if not item then return end
     local weapon = name:find("DA_Weapon_", 1, true) ~= nil
     -- Loose copies were broken too (the host's crafted parts arrived loose at
@@ -680,11 +689,16 @@ local function pickUpInstead(ctx)
     if not (pawn and pawn:IsValid()) or dist(pawn:K2_GetActorLocation(), actor:K2_GetActorLocation()) > PICKUP_RADIUS then return end
     if weapon then
         local ok = pawn:CollectActor(actor)
-        log("vapen %s: E skulle skrota det, plockat upp i stället: %s", name, tostring(ok))
+        -- Not picked up is a failure; picked up is the expected detour.
+        if ok then dlog("vapen %s: E skulle skrota det, plockat upp i stället: %s", name, tostring(ok))
+        else log("vapen %s: E skulle skrota det, plockat upp i stället: %s", name, tostring(ok)) end
         if ok then return end
     end
     if not moveToPlayer(actor, item, pawn) and not weapon then
-        log("%s: E skulle skrota det, plockat upp i stället: %s", name, tostring(pawn:CollectActor(actor)))
+        -- CollectActor runs whatever the debug setting; only the line depends on it.
+        local collected = pawn:CollectActor(actor)
+        if collected then dlog("%s: E skulle skrota det, plockat upp i stället: %s", name, tostring(collected))
+        else log("%s: E skulle skrota det, plockat upp i stället: %s", name, tostring(collected)) end
     end
 end
 
@@ -693,12 +707,12 @@ local function arm()
     hooked = true
     local ok, err = pcall(RegisterBeginPlayPostHook, function(ctx) pcall(onBeginPlay, ctx) end)
     armed = ok
-    log("släppsynk: %s", ok and "ok" or tostring(err))
+    if ok then dlog("släppsynk: %s", "ok") else log("släppsynk: %s", tostring(err)) end
     local okW, errW = pcall(RegisterHook, DESTROY_FN, function(ctx)
         local okP, errP = pcall(pickUpInstead, ctx)
         if not okP then log("vapenupplockning: %s", tostring(errP)) end
     end)
-    log("vapen på E: %s", okW and "ok" or tostring(errW))
+    if okW then dlog("vapen på E: %s", "ok") else log("vapen på E: %s", tostring(errW)) end
 end
 
 function M.tick()
@@ -854,8 +868,11 @@ local function spawnNow(rec)
             if pendingPeer[i] == pending then table.remove(pendingPeer, i) end
         end
     end
-    log("släpp från spelare %s: SpawnActorsForItems(%s) -> %s%s", tostring(rec.from), rec.path, ok and "ok" or tostring(err),
-        now() - rec.tq >= 0.5 and string.format(" (väntade %.1f s)", now() - rec.tq) or "")
+    -- A failed spawn always shows; a made copy is sync detail.
+    if not ok or dbg.on then
+        (ok and dlog or log)("släpp från spelare %s: SpawnActorsForItems(%s) -> %s%s", tostring(rec.from), rec.path, ok and "ok" or tostring(err),
+            now() - rec.tq >= 0.5 and string.format(" (väntade %.1f s)", now() - rec.tq) or "")
+    end
 end
 
 -- Up to SPAWNS_PER_TICK queued drops, from M.tick.
@@ -874,7 +891,7 @@ spawnQueued = function()
             local gone = props.goneSince and props.goneSince(r.peerId)
             if gone and gone >= r.tq then
                 table.remove(spawnQueue, i)
-                log("släpp från spelare %s: %s borta före kopian, skapas inte", tostring(r.from), r.peerId)
+                dlog("släpp från spelare %s: %s borta före kopian, skapas inte", tostring(r.from), r.peerId)
             end
         end
         if #spawnQueue == 0 then break end

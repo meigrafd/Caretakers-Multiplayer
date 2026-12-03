@@ -31,6 +31,7 @@
 -- and needs no cutoff.
 local M = {}
 local T = require("text")
+local dlog = require("dbg").log
 
 M.SEND_EVERY = 10
 M.SAMPLE_EVERY = 1
@@ -262,7 +263,7 @@ local function compare(d, theirs, t)
     mismatches = mismatches + 1
     e.streak = e.streak + 1
     if e.drifting then return end
-    log("drift: %s skiljer från värden (värd %s, här %s), %d i rad", SHORT[d], theirs, mine, e.streak)
+    dlog("drift: %s skiljer från värden (värd %s, här %s), %d i rad", SHORT[d], theirs, mine, e.streak)
     if e.streak >= M.CONFIRM then
         e.drifting, e.since = true, t
         episodes = episodes + 1

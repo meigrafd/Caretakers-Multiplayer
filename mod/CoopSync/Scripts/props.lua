@@ -13,6 +13,7 @@ local KML = "/Script/Engine.Default__KismetMathLibrary"
 local REMOTE_TIMEOUT = 1.5
 
 local net, log, localPC, now
+local dbg = require("dbg")
 local held, heldId = nil, nil
 local hiddenOnBack = {}   -- wired id -> slot of the player who carries it on the back
 local HELD_INTERVAL = 1 / 30
@@ -428,7 +429,7 @@ local function indexStep()
         local hit = byId[id]
         if (hit and hit:IsValid()) or t - w.at > IX.WANT_SECONDS then IX.wanted[id] = nil else open = open + 1 end
     end
-    log("sökte föremål (%s): %d hittade, %d steg, %.1f ms, %d saknas fortfarande", P.why, #arr, P.steps, P.ms, open)
+    dbg.log("sökte föremål (%s): %d hittade, %d steg, %.1f ms, %d saknas fortfarande", P.why, #arr, P.steps, P.ms, open)
     runParked()
 end
 M.indexStep = indexStep
@@ -497,7 +498,7 @@ local function onEndPlay(ctx, reason)
     if not id then return end
     if removedByPeer[id] then removedByPeer[id] = nil return end
     net.send("gone", wire(id))
-    log("borta: %s (id %s)", actor:GetFullName(), id)
+    if dbg.on then dbg.log("borta: %s (id %s)", actor:GetFullName(), id) end
 end
 
 local playerLeft
@@ -550,7 +551,7 @@ function M.arm()
         local okCb, errCb = pcall(onEndPlay, ctx, reason)
         if not okCb then log("endplay-fel: %s", tostring(errCb)) end
     end)
-    log("borttagningssynk: %s", ok and "ok" or tostring(err))
+    if ok then dbg.log("borttagningssynk: %s", "ok") else log("borttagningssynk: %s", tostring(err)) end
     local okD, errD = pcall(RegisterHook, DETACH_HOOK, function(_, child, parent)
         if not live then return end
         pcall(function()
@@ -561,7 +562,7 @@ function M.arm()
             end
         end)
     end)
-    log("lossningskrok: %s", okD and "ok" or tostring(errD))
+    if okD then dbg.log("lossningskrok: %s", "ok") else log("lossningskrok: %s", tostring(errD)) end
 end
 
 -- Returns the grabbed primitive component and the save id of its actor.
@@ -636,7 +637,7 @@ local function sendWeld(comp, id)
     local r = StaticFindObject(KML):Quat_Rotator(rel.Rotation)
     net.send("weld", wire(id), pid and wire(pid) or "p" .. path, parent:GetFName():ToString(),
         f1(l.X), f1(l.Y), f1(l.Z), f1(RotP(r)), f1(r.Yaw), f1(r.Roll))
-    log("svetsad id %s på %s/%s, skickad", id, owner:GetFullName(), parent:GetFName():ToString())
+    if dbg.on then dbg.log("svetsad id %s på %s/%s, skickad", id, owner:GetFullName(), parent:GetFName():ToString()) end
 end
 
 -- GetActorBounds has out parameters, which UE4SS 3.0.1 never frees (see
@@ -702,7 +703,7 @@ local function deckBoat(l, ignore)
         return partOfBoat(c, b), c:GetFullName()
     end)
     if okC and own == false then
-        log("över båten men står på %s, räknas som världen", tostring(what))
+        dbg.log("över båten men står på %s, räknas som världen", tostring(what))
         return nil
     end
     return b
@@ -925,7 +926,7 @@ local function weldInto(comp, parent)
     local okU, moving = pcall(underway, parent)
     if okU and moving and not (okO and foreign) then
         fastenWithoutWeld(comp, parent)
-        log("båten är under gång: fäst utan svetsning")
+        dbg.log("båten är under gång: fäst utan svetsning")
         local pa = comp:GetAttachParent()
         return pa ~= nil and pa:IsValid() and pa:GetAddress() == parent:GetAddress(), false
     end
@@ -947,9 +948,11 @@ local function weldInto(comp, parent)
     -- WeldPrimitive leaves the collision as it was.
     setWelded(comp, true)
     local pa = comp:GetAttachParent()
-    local hp = parent:GetAttachParent()
-    log("svetsning: lådans förälder %s, skrovets förälder %s", pa and pa:IsValid() and pa:GetFName():ToString() or "-",
-        hp and hp:IsValid() and hp:GetFName():ToString() or "-")
+    if dbg.on then
+        local hp = parent:GetAttachParent()
+        dbg.log("svetsning: lådans förälder %s, skrovets förälder %s", pa and pa:IsValid() and pa:GetFName():ToString() or "-",
+            hp and hp:IsValid() and hp:GetFName():ToString() or "-")
+    end
     return pa ~= nil and pa:IsValid() and pa:GetAddress() == parent:GetAddress(), welded
 end
 
@@ -964,7 +967,7 @@ function M.weldOnBoat(comp, l, b)
         return
     end
     local attached, welded = weldInto(comp, hull)
-    log("fryst släpp svetsat direkt på båten (fäst %s, svetsad %s)", tostring(attached), tostring(welded))
+    dbg.log("fryst släpp svetsat direkt på båten (fäst %s, svetsad %s)", tostring(attached), tostring(welded))
 end
 
 -- Machine output under way: welded at the outlet it shoved the hull sideways
@@ -973,7 +976,7 @@ function M.fastenOnBoat(comp, b)
     local hull = b and b:IsValid() and hullOf(b)
     if not hull then return false end
     fastenWithoutWeld(comp, hull)
-    log("maskinutmatning fäst utan svetsning på båten i fart: %s", physState(comp))
+    if dbg.on then dbg.log("maskinutmatning fäst utan svetsning på båten i fart: %s", physState(comp)) end
     return true
 end
 
@@ -1029,7 +1032,7 @@ local function handOver(id, comp, b)
     -- The pose watchTick just sent went unreliable: once more, reliably.
     pcall(sendProp, id, comp, nil, true)
     net.send("letgo", id, f1(v.X), f1(v.Y), f1(v.Z), key or "")
-    log("låda %s kom in över en båt som en annan spelare kör, lämnas över: %s", id, where(root))
+    if dbg.on then dbg.log("låda %s kom in över en båt som en annan spelare kör, lämnas över: %s", id, where(root)) end
 end
 
 local function watchTick(id, w)
@@ -1042,13 +1045,13 @@ local function watchTick(id, w)
     if StaticFindObject(MISC):IsPrimitiveWelded(comp) then
         watching[id] = nil
         sendWeld(comp, id)
-        log("låda %s svetsad av spelet under bevakning", id)
+        dbg.log("låda %s svetsad av spelet under bevakning", id)
         return
     end
     sendProp(id, comp)
-    if not w.logAt or now() - w.logAt >= 1 then
+    if dbg.on and (not w.logAt or now() - w.logAt >= 1) then
         w.logAt = now()
-        log("låda %s bevakas: %s, %s", id, where(comp), physState(comp))
+        dbg.log("låda %s bevakas: %s, %s", id, where(comp), physState(comp))
     end
     local l = comp:K2_GetComponentLocation()
     local b = boatAt(l)
@@ -1072,7 +1075,7 @@ local function watchTick(id, w)
         w.still = 0
         if not w.floatLogged then
             w.floatLogged = true
-            log("låda %s står still i luften, väcks och bevakas vidare: %s, %s", id, where(comp), physState(comp))
+            if dbg.on then dbg.log("låda %s står still i luften, väcks och bevakas vidare: %s, %s", id, where(comp), physState(comp)) end
         end
         pcall(function() comp:SetSimulatePhysics(true) end)
         pcall(function() comp:WakeAllRigidBodies() end)
@@ -1080,22 +1083,22 @@ local function watchTick(id, w)
     end
     watching[id] = nil
     if floating then
-        log("låda %s ligger fortfarande i luften efter bevakningen, svetsas inte: %s", id, where(comp))
+        if dbg.on then dbg.log("låda %s ligger fortfarande i luften efter bevakningen, svetsas inte: %s", id, where(comp)) end
         sendProp(id, comp, nil, true)
         net.send("rest", id)
         return
     end
-    log("låda %s slutar bevakas efter %s: %s", id, w.still >= REST_TICKS and "stilla" or "tiden", where(comp))
+    if dbg.on then dbg.log("låda %s slutar bevakas efter %s: %s", id, w.still >= REST_TICKS and "stilla" or "tiden", where(comp)) end
     local hull = b and deckBoat(l, comp:GetOwner()) and hullOf(b)
     -- Attached with welding, like the game's own welded crates. WeldPrimitive
     -- welded its second argument into the first: the boat into the crate.
     if hull and weldInto(comp, hull) then
         sendWeld(comp, id)
-        log("den andras låda %s ligger still och är svetsad", id)
+        dbg.log("den andras låda %s ligger still och är svetsad", id)
     else
         sendProp(id, comp, nil, true)
         net.send("rest", id)
-        log("den andras låda %s ligger still %s", id, hull and "men svetsades inte" or "utanför båten")
+        dbg.log("den andras låda %s ligger still %s", id, hull and "men svetsades inte" or "utanför båten")
     end
 end
 
@@ -1122,7 +1125,7 @@ function M.takeOver(id, asOwner)
         local o = rem.comp:GetOwner()
         return rem.comp:IsValid() and o ~= nil and o:IsValid() and not rem.comp:IsBeingDestroyed()
     end)
-    if not (okR and alive) then log("låda %s finns inte längre här, tas inte över", id) return end
+    if not (okR and alive) then dbg.log("låda %s finns inte längre här, tas inte över", id) return end
     -- Shown RENDER_DELAY late; physics takes over from the newest pose.
     if rem.to then pcall(function() rem.buf, rem.prev, rem.placed = nil, nil, nil place(rem, now(), true) end) end
     if asOwner then
@@ -1132,7 +1135,7 @@ function M.takeOver(id, asOwner)
         pcall(function() rem.comp:WakeAllRigidBodies() end)
         if rem.throw then pcall(function() rem.comp:SetPhysicsLinearVelocity(rem.throw, false, FName("None")) end) end
         watching[id] = { comp = rem.comp, untilT = now() + WATCH_SECONDS, still = 0 }
-        log("tar över den andras låda %s: %s (senast %s), %s", id, where(rem.comp), rem.boatKey and "relativt båten" or "i världen", physState(rem.comp))
+        if dbg.on then dbg.log("tar över den andras låda %s: %s (senast %s), %s", id, where(rem.comp), rem.boatKey and "relativt båten" or "i världen", physState(rem.comp)) end
         return
     end
     -- On the guest's boat, which the mod places every frame, physics never
@@ -1144,7 +1147,7 @@ function M.takeOver(id, asOwner)
     pcall(function() rem.comp:GetOwner():SetActorEnableCollision(true) end)
     if hull then
         local attached, welded = weldInto(rem.comp, hull)
-        log("låda %s: svetsad där värden lämnade den (fäst %s, svetsad %s), %s", id, tostring(attached), tostring(welded), physState(rem.comp))
+        if dbg.on then dbg.log("låda %s: svetsad där värden lämnade den (fäst %s, svetsad %s), %s", id, tostring(attached), tostring(welded), physState(rem.comp)) end
         return
     end
     loosen(rem.comp)
@@ -1180,12 +1183,12 @@ function M.settle(id)
     pcall(function() atMachine = require("machines").nearMachine(rem.comp:K2_GetComponentLocation(), 400) ~= nil end)
     if hull and atMachine then
         fastenWithoutWeld(rem.comp, hull)
-        log("föremål %s vilar hos ägaren vid en maskin, fäst utan svetsning: %s", id, physState(rem.comp))
+        if dbg.on then dbg.log("föremål %s vilar hos ägaren vid en maskin, fäst utan svetsning: %s", id, physState(rem.comp)) end
         return
     end
     if hull then
         local attached, welded = weldInto(rem.comp, hull)
-        log("föremål %s vilar hos ägaren, svetsat här (fäst %s, svetsad %s)", id, tostring(attached), tostring(welded))
+        dbg.log("föremål %s vilar hos ägaren, svetsat här (fäst %s, svetsad %s)", id, tostring(attached), tostring(welded))
         return
     end
     -- On land the copy keeps physics: frozen, the game's grab could not lift it
@@ -1193,7 +1196,7 @@ function M.settle(id)
     pcall(function() rem.comp:SetCollisionEnabled(3) end)
     unwatch(rem.comp)
     pcall(function() rem.comp:SetSimulatePhysics(true) end)
-    log("föremål %s vilar hos ägaren, ligger här med fysik: %s", id, where(rem.comp))
+    if dbg.on then dbg.log("föremål %s vilar hos ägaren, ligger här med fysik: %s", id, where(rem.comp)) end
 end
 
 local lastReweld = {}   -- id -> time
@@ -1236,7 +1239,7 @@ local function reweld(d, grabbedNow)
                 local cur = r:GetAttachParent()
                 if cur and cur:IsValid() then return end
                 fastenWithoutWeld(r, pa2)
-                log("låda %s stöttes loss intill mig, fäst utan svetsning", id)
+                dbg.log("låda %s stöttes loss intill mig, fäst utan svetsning", id)
             end)
         end)
         return
@@ -1245,13 +1248,13 @@ local function reweld(d, grabbedNow)
     -- weld shoved the boat (five in a second, 2026-11-16).
     if lastReweld[id] and now() - lastReweld[id] < REWELD_GAP then
         fastenWithoutWeld(root, parent)
-        log("låda %s stöttes loss igen inom %d s, fäst utan svetsning", id, REWELD_GAP)
+        dbg.log("låda %s stöttes loss igen inom %d s, fäst utan svetsning", id, REWELD_GAP)
         return
     end
     lastReweld[id] = now()
     pcall(function() root:SetSimulatePhysics(false) end)
     local attached, welded = weldInto(root, parent)
-    log("låda %s stöttes loss, svetsad tillbaka (fäst %s, svetsad %s)", id, tostring(attached), tostring(welded))
+    dbg.log("låda %s stöttes loss, svetsad tillbaka (fäst %s, svetsad %s)", id, tostring(attached), tostring(welded))
 end
 
 -- A crate put on the back (V while carrying) is let go by the grab and
@@ -1314,7 +1317,7 @@ local function checkBack()
             sendProp(w, root, nil, true)
             held, heldId, weldSent = root, localId, false
             releasedAt = now()
-            log("låda %s av ryggen", tostring(localId))
+            dbg.log("låda %s av ryggen", tostring(localId))
             return
         end
     end
@@ -1412,7 +1415,7 @@ local function pollBoxes()
             sendProp(wire(id), root, nil, true)
             local pa = root:GetAttachParent()
             if pa and pa:IsValid() then sendWeld(root, id) else net.send("rest", wire(id)) end
-            log("låda %s flyttad med F (%.0f cm), skickad: %s", id, d, where(root))
+            if dbg.on then dbg.log("låda %s flyttad med F (%.0f cm), skickad: %s", id, d, where(root)) end
         end)
     end
 end
@@ -1436,9 +1439,11 @@ local function checkBox(addr, root)
         root:SetCollisionEnabled(3)
         queryOnly[addr] = nil
     end
-    local e = boxByAddr[addr]
-    local owner = e and e.actor or root:GetOwner()
-    log("låda %s fick fysik utan kollision (flyttad med F), %s", owner:GetFName():ToString(), hull and "fäst vid båten igen" or "kollision på")
+    if dbg.on then
+        local e = boxByAddr[addr]
+        local owner = e and e.actor or root:GetOwner()
+        dbg.log("låda %s fick fysik utan kollision (flyttad med F), %s", owner:GetFName():ToString(), hull and "fäst vid båten igen" or "kollision på")
+    end
 end
 
 local function catchFallingBoxes()
@@ -1468,7 +1473,11 @@ function M.tick()
         yieldId = nil
         if comp and id and wire(id) == y then
             local okY, errY = pcall(yieldGrab)
-            log("låda %s: en spelare med lägre plats tog den samtidigt, jag släpper (%s)", tostring(id), okY and "ok" or tostring(errY))
+            if okY then
+                dbg.log("låda %s: en spelare med lägre plats tog den samtidigt, jag släpper (%s)", tostring(id), "ok")
+            else
+                log("låda %s: en spelare med lägre plats tog den samtidigt, jag släpper (%s)", tostring(id), tostring(errY))
+            end
             -- Not a release of mine: nothing is sent, the next pose makes it theirs.
             held, heldId, releasedAt, weldSent = nil, nil, nil, false
             comp, id = nil, nil
@@ -1482,7 +1491,7 @@ function M.tick()
         and not (comp and comp:GetAddress() == sComp:GetAddress()) and onMyBody(sComp) then
         onBack[wire(sId)] = sId
         net.send("onback", wire(sId))
-        log("låda %s på ryggen (spelets ryggplats)", tostring(sId))
+        dbg.log("låda %s på ryggen (spelets ryggplats)", tostring(sId))
         if heldId == sId then held, heldId, releasedAt = nil, nil, nil end
     end
     if not comp and not held and next(onBack) then
@@ -1498,7 +1507,7 @@ function M.tick()
             if not onBack[wire(heldId)] then
                 onBack[wire(heldId)] = heldId
                 net.send("onback", wire(heldId))
-                log("låda %s på ryggen", tostring(heldId))
+                dbg.log("låda %s på ryggen", tostring(heldId))
             end
             held, heldId = nil, nil
             return
@@ -1508,7 +1517,7 @@ function M.tick()
         if not held or held:GetAddress() ~= comp:GetAddress() then
             if id and onBack[wire(id)] then
                 onBack[wire(id)] = nil
-                log("låda %s tagen från ryggen till handen", tostring(id))
+                dbg.log("låda %s tagen från ryggen till handen", tostring(id))
             end
             held, heldId, weldSent = comp, id, false
             -- In the hand it is nobody else's: a watch of it here (let go a
@@ -1531,7 +1540,7 @@ function M.tick()
             -- A piece fastened query-only (fastenWithoutWeld) gets full collision in the hand.
             pcall(function() comp:SetCollisionEnabled(3) end)
             unwatch(comp)
-            log("håller %s (id %s), %s", comp:GetOwner():GetFullName(), tostring(id), physState(comp))
+            if dbg.on then dbg.log("håller %s (id %s), %s", comp:GetOwner():GetFullName(), tostring(id), physState(comp)) end
         end
     elseif held and not (function()
         local ok, mine = pcall(function() return simulatesRelease(held:K2_GetComponentLocation()) end)
@@ -1549,7 +1558,7 @@ function M.tick()
             sendProp(wire(heldId), held, nil, true)
             local okS, errS = pcall(sendWeld, held, heldId)
             if not okS then log("svets-fel: %s", tostring(errS)) end
-            log("släppt id %s, fast hos mig (%s), svetsen skickas", tostring(heldId), where(held))
+            if dbg.on then dbg.log("släppt id %s, fast hos mig (%s), svetsen skickas", tostring(heldId), where(held)) end
         elseif heldId and held:IsValid() then
             local root = held:GetOwner().RootComponent
             -- A throw: the speed goes along so the host's copy flies the same.
@@ -1572,9 +1581,9 @@ function M.tick()
             pcall(sendProp, wire(heldId), held, true, true)
             net.send("letgo", wire(heldId), f1(v.X), f1(v.Y), f1(v.Z), key or "")
             sendLevels(held, wire(heldId))
-            log("släpper id %s: %s", tostring(heldId), where(root))
+            if dbg.on then dbg.log("släpper id %s: %s", tostring(heldId), where(root)) end
         end
-        log("släppt id %s, den andra tar över fysiken", tostring(heldId))
+        dbg.log("släppt id %s, den andra tar över fysiken", tostring(heldId))
         held, heldId = nil, nil
     elseif held then
         -- The host's own crate is streamed until it rests or the game welds
@@ -1583,7 +1592,7 @@ function M.tick()
             watching[wire(heldId)] = { comp = held, untilT = now() + WATCH_SECONDS, still = 0, own = true }
         end
         if heldId and held:IsValid() then sendLevels(held, wire(heldId)) end
-        log("släppt id %s, svetsad %s", tostring(heldId), tostring(weldSent))
+        dbg.log("släppt id %s, svetsad %s", tostring(heldId), tostring(weldSent))
         held, heldId = nil, nil
     end
     if held and not comp and heldId and not weldSent and held:IsValid() then
@@ -1646,7 +1655,7 @@ local function handleGone(id, from)
     local owner = pc and pc:GetOwner()
     if not (owner and owner:IsValid()) then
         if M.missingGoneHook then pcall(M.missingGoneHook, id) end
-        log("borta-meddelande för %s, finns inte här", id)
+        dbg.log("borta-meddelande för %s, finns inte här", id)
         return
     end
     local okH, heldNow = pcall(function()
@@ -1655,7 +1664,7 @@ local function handleGone(id, from)
         return comp and comp:IsValid() and comp:GetOwner():GetAddress() == owner:GetAddress()
     end)
     if okH and heldNow then
-        log("borta-meddelande för %s ignoreras, jag håller den", id)
+        dbg.log("borta-meddelande för %s ignoreras, jag håller den", id)
         if M.heldGoneHook then pcall(M.heldGoneHook, owner) end
         return
     end
@@ -1668,7 +1677,7 @@ local function handleGone(id, from)
     end
     removedByPeer[idOf(pc) or id] = true
     remote[id], watching[id], hiddenOnBack[id] = nil, nil, nil
-    log("tar bort %s (id %s)", owner:GetFullName(), id)
+    if dbg.on then dbg.log("tar bort %s (id %s)", owner:GetFullName(), id) end
     owner:K2_DestroyActor()
 end
 
@@ -1684,9 +1693,9 @@ end
 
 local function handleWeld(msg)
     local id, pid, compName = msg[3], msg[4], msg[5]
-    if inMyHands(id) then log("svetsning %s ignoreras, jag bär den", id) return end
+    if inMyHands(id) then dbg.log("svetsning %s ignoreras, jag bär den", id) return end
     if staleWord(remote[id], msg.from) then
-        log("svetsning %s från spelare %s ignoreras, spelare %s bär den nu", id, tostring(msg.from), tostring(remote[id].src))
+        dbg.log("svetsning %s från spelare %s ignoreras, spelare %s bär den nu", id, tostring(msg.from), tostring(remote[id].src))
         return
     end
     local pc = findById(id)
@@ -1706,7 +1715,7 @@ local function handleWeld(msg)
         IX.unsure, IX.asked = true, id
         if M.parkIfUnsure("weld", id, function() handleWeld(msg) end) then return end
     end
-    if onPlayerBody(powner) then log("svetsning %s på en spelare, ignoreras", id) return end
+    if onPlayerBody(powner) then dbg.log("svetsning %s på en spelare, ignoreras", id) return end
     local parent = powner and powner:IsValid() and componentNamed(powner, compName)
     if not (root and root:IsValid() and parent) then
         if not root then noteEarly(id, "weld", msg) end
@@ -1725,7 +1734,7 @@ local function handleWeld(msg)
         kml:ComposeRotators(rot, parent:K2_GetComponentRotation()), false, {}, true)
     boxQuiet[root:GetAddress()] = now() + 2
     local attached, welded = weldInto(root, parent)
-    log("svetsar %s på %s/%s: fäst %s, svetsad %s, %s", id, powner:GetFullName(), compName, tostring(attached), tostring(welded), physState(root))
+    if dbg.on then dbg.log("svetsar %s på %s/%s: fäst %s, svetsad %s, %s", id, powner:GetFullName(), compName, tostring(attached), tostring(welded), physState(root)) end
 end
 
 local function lerp(a, b, k) return a + (b - a) * k end
@@ -1864,13 +1873,13 @@ function M.claimed(id)
         local owner = pc and pc:GetOwner()
         if owner and owner:IsValid() then
             removedByPeer[idOf(pc) or id] = true
-            log("föremål %s: borta hos den andra innan kopian fanns, tas bort", id)
+            dbg.log("föremål %s: borta hos den andra innan kopian fanns, tas bort", id)
             owner:K2_DestroyActor()
         end
         return
     end
     if not e or now() - e.t > EARLY_SECONDS then return end
-    log("föremål %s: tillämpar det som kom före kopian (%s%s%s)", id, e.pose and "läge " or "",
+    dbg.log("föremål %s: tillämpar det som kom före kopian (%s%s%s)", id, e.pose and "läge " or "",
         e.rest and "vila " or "", e.weld and "svetsning" or "")
     if e.pose then M.handle(e.pose) end
     if e.weld then handleWeld(e.weld) elseif e.rest then M.settle(id) end
@@ -1980,7 +1989,7 @@ local function offLeaversBack(id)
     end)
     remote[id] = { comp = root, lastUpdate = now(), boatKey = key, released = true, waited = true }
     if ownsPhysicsForKey(key) then M.takeOver(id, true) end
-    log("låda %s låg på ryggen hos en spelare som lämnade, kopian syns igen", id)
+    dbg.log("låda %s låg på ryggen hos en spelare som lämnade, kopian syns igen", id)
 end
 
 -- peers.onLeave: what is kept per player goes; the slot may be the next player's.
@@ -2047,7 +2056,7 @@ function M.handle(msg)
                 if not ok then log("id-karta %s: %s", tostring(msg[i]), tostring(err)) end
                 n = n + 1
             end
-            log("id-karta från värden: %d namn", n)
+            dbg.log("id-karta från värden: %d namn", n)
         end
         return true
     end
@@ -2109,9 +2118,9 @@ function M.handle(msg)
             local cur = m:GetTotalResourcesAmountForType(t)
             -- AddResource takes a negative amount exactly (RemoveResource lagged, arkiv).
             if math.abs(want - cur) > 0.01 then m:AddResource(t, want - cur) end
-            done[#done + 1] = string.format("%d: %.1f -> %.1f", t, cur, m:GetTotalResourcesAmountForType(t))
+            if dbg.on then done[#done + 1] = string.format("%d: %.1f -> %.1f", t, cur, m:GetTotalResourcesAmountForType(t)) end
         end
-        log("nivå för %s satt (%s)", msg[3], table.concat(done, ", "))
+        if dbg.on then dbg.log("nivå för %s satt (%s)", msg[3], table.concat(done, ", ")) end
         return true
     end
     if msg[1] == "onback" then
@@ -2132,7 +2141,7 @@ function M.handle(msg)
             pcall(function() owner:SetActorEnableCollision(false) end)
             pcall(function() owner:SetActorHiddenInGame(true) end)
             hiddenOnBack[id] = who or true
-            log("låda %s på ryggen hos spelare %s, kopian dold", id, tostring(who))
+            dbg.log("låda %s på ryggen hos spelare %s, kopian dold", id, tostring(who))
         end
         return true
     end
@@ -2159,7 +2168,7 @@ function M.handle(msg)
             local owner = findById(id):GetOwner()
             owner:SetActorHiddenInGame(false)
         end)
-        log("låda %s av ryggen hos spelare %s, kopian syns igen", id, tostring(carrier))
+        dbg.log("låda %s av ryggen hos spelare %s, kopian syns igen", id, tostring(carrier))
     end
     if watching[id] and from then
         -- Someone else streams what this game is watching to its rest. A
@@ -2200,7 +2209,7 @@ function M.handle(msg)
         pcall(function() owner:SetActorEnableCollision(false) end)
         rem = { comp = root }
         remote[id] = rem
-        log("tar emot föremål %s: %s", id, owner:GetFullName())
+        if dbg.on then dbg.log("tar emot föremål %s: %s", id, owner:GetFullName()) end
     end
     -- Whose stream this is now; a word about it from anyone else is stale.
     -- A pose taken means nothing is let go or waited for any more: left set

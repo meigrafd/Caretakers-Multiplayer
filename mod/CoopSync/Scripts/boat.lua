@@ -14,6 +14,10 @@ local UEHelpers = require("UEHelpers")
 -- Crash crumbs (crumb.lua) for the frame hook. A field, not a local: this
 -- chunk is at Lua's limit of 200 locals.
 M.crumb = require("crumb")
+-- Debug output (dbg.lua), fields for the same reason: M.dlog for debug lines,
+-- M.dbg.on before work done only for them.
+M.dbg = require("dbg")
+M.dlog = M.dbg.log
 
 local BOAT_CLASS = "/Script/Voyage.VoyageBoatPawn"
 local PERSIST_CLASS = "/Script/Voyage.VoyagePersistentActorComponent"
@@ -97,7 +101,7 @@ local function body(actor)
         local ok, sim = pcall(function() return c:IsSimulatingPhysics(FName("None")) end)
         if ok and sim then
             bodies[key] = c
-            log("båt %s: kropp %s simulerar fysik", actor:GetFName():ToString(), c:GetFName():ToString())
+            M.dlog("båt %s: kropp %s simulerar fysik", actor:GetFName():ToString(), c:GetFName():ToString())
             return c
         end
     end
@@ -144,7 +148,7 @@ local function findAnchors(key, actor)
         end)
     end
     anchorParts[key] = list
-    log("båt %s: %d ankare", key, #list)
+    M.dlog("båt %s: %d ankare", key, #list)
     return list
 end
 
@@ -205,7 +209,7 @@ local function stowRaisedAnchors(key, actor, moored)
                     a:K2_AttachToComponent(r, FName("None"), 1, 1, 1, false)
                     local cable = part.cable and StaticFindObject(part.cable)
                     if cable and cable:IsValid() then pcall(function() cable:Reset() end) end
-                    log("båt %s: förtöjd, uppdraget ankare fäst vid spolen", key)
+                    M.dlog("båt %s: förtöjd, uppdraget ankare fäst vid spolen", key)
                 elseif not moored and not sim then
                     if fastened then a:K2_DetachFromComponent(1, 1, 1, false) end
                     a:K2_SetWorldTransform(kml:ComposeTransforms(ANCHOR_IN_ROOT, r:K2_GetComponentToWorld()), false, {}, true)
@@ -214,7 +218,7 @@ local function stowRaisedAnchors(key, actor, moored)
                     a:SetSimulatePhysics(true)
                     a:SetPhysicsLinearVelocity({ X = 0, Y = 0, Z = 0 }, false, FName("None"))
                     a:SetPhysicsAngularVelocityInDegrees({ X = 0, Y = 0, Z = 0 }, false, FName("None"))
-                    log("båt %s: uppdraget ankare hänger fritt under spolen igen", key)
+                    M.dlog("båt %s: uppdraget ankare hänger fritt under spolen igen", key)
                 end
             end
         elseif not part.held and part.module then
@@ -223,7 +227,7 @@ local function stowRaisedAnchors(key, actor, moored)
             if pa and pa:IsValid() and r and r:IsValid() and pa:GetAddress() == r:GetAddress() then
                 a:K2_DetachFromComponent(1, 1, 1, false)
                 a:SetSimulatePhysics(true)
-                log("båt %s: ankaret släppt, lossat från spolen", key)
+                M.dlog("båt %s: ankaret släppt, lossat från spolen", key)
             end
         end
     end
@@ -303,7 +307,7 @@ local function setHullPhysics(key, actor, on, force, keepAnchors)
                 b:SetPhysicsLinearVelocity({ X = 0, Y = 0, Z = 0 }, false, FName("None"))
                 b:SetPhysicsAngularVelocityInDegrees({ X = 0, Y = 0, Z = 0 }, false, FName("None"))
             end)
-            log("båt %s: skrovets fysik på", key)
+            M.dlog("båt %s: skrovets fysik på", key)
         end
         return
     end
@@ -313,7 +317,7 @@ local function setHullPhysics(key, actor, on, force, keepAnchors)
     local ok = pcall(function() b:SetSimulatePhysics(false) end)
     if ok then
         hulls[key] = b:GetFullName():match("%S+%s+(%S+)")
-        log("båt %s: skrovets fysik av", key)
+        M.dlog("båt %s: skrovets fysik av", key)
     end
 end
 M.setHullPhysics = setHullPhysics
@@ -342,7 +346,9 @@ local function inheritMotion(key, actor)
         b:SetPhysicsLinearVelocity({ X = r.v.X, Y = r.v.Y, Z = r.v.Z }, false, FName("None"))
         b:SetPhysicsAngularVelocityInDegrees({ X = 0, Y = 0, Z = r.v.W }, false, FName("None"))
     end)
-    log("båt %s: tar med farten %.0f cm/s (%.0f %.0f %.0f), vridning %.1f°/s%s", key,
+    -- A failure is an error line; the speed taken along only a debug one.
+    local out = ok and M.dlog or log
+    out("båt %s: tar med farten %.0f cm/s (%.0f %.0f %.0f), vridning %.1f°/s%s", key,
         math.sqrt(r.v.X ^ 2 + r.v.Y ^ 2), r.v.X, r.v.Y, r.v.Z, r.v.W, ok and "" or (": " .. tostring(err)))
 end
 
@@ -354,10 +360,12 @@ local function hullSpeed(actor)
 end
 
 local function describe(key, actor)
-    if described[key] then return end
+    -- Only for the debug lines below; a boat met with debug off is described
+    -- once debug is on.
+    if described[key] or not M.dbg.on then return end
     described[key] = true
     local okA, anch = pcall(function() return actor.AnchorsDropped end)
-    log("båt %s: %s, ankare %s", key, actor:GetFullName(), okA and tostring(anch) or "?")
+    M.dlog("båt %s: %s, ankare %s", key, actor:GetFullName(), okA and tostring(anch) or "?")
     local comps = actor:K2_GetComponentsByClass(StaticFindObject("/Script/Engine.PrimitiveComponent"))
     -- Unwrapped, asking every component for its mass and parent crashed UE4SS
     -- in both games (2026-11-18): only the names of the simulating ones.
@@ -367,8 +375,8 @@ local function describe(key, actor)
         local okS, sim = pcall(function() return c:IsSimulatingPhysics(FName("None")) end)
         if okS and sim then sims[#sims + 1] = c:GetFName():ToString() end
     end
-    log("  simulerar fysik: %s", #sims > 0 and table.concat(sims, ", ") or "-")
-    log("  %d primitiva komponenter, kropp: %s", #(comps or {}), (body(actor) and body(actor):GetFName():ToString()) or "ingen")
+    M.dlog("  simulerar fysik: %s", #sims > 0 and table.concat(sims, ", ") or "-")
+    M.dlog("  %d primitiva komponenter, kropp: %s", #(comps or {}), (body(actor) and body(actor):GetFName():ToString()) or "ingen")
 end
 
 local function scan()
@@ -392,7 +400,7 @@ local function drivenKey()
     local cls = pawn:GetClass():GetFName():ToString()
     if cls ~= lastPawnClass then
         lastPawnClass = cls
-        log("egen pawn: %s", cls)
+        M.dlog("egen pawn: %s", cls)
     end
     local bc = boatClass()
     if bc and pawn:IsA(bc) then return keyOf(pawn), pawn end
@@ -456,7 +464,7 @@ local function logJoltContext(key, actor, l, held)
     if okP and power.cablesNear then okC, cables = pcall(power.cablesNear, l, 3000) end
     local okA, anch = pcall(function() return actor.AnchorsDropped end)
     local okM, mods = pcall(moduleAnchors, key, actor)
-    log("båt %s: ryck börjar, fäst i skrovet %d (%s), %s, hållen %s, ankare %s (moduler %s), gas %.2f", key, #attached,
+    M.dlog("båt %s: ryck börjar, fäst i skrovet %d (%s), %s, hållen %s, ankare %s (moduler %s), gas %.2f", key, #attached,
         table.concat(top, ", "), okC and cables or "kablar ?", tostring(held ~= nil), okA and tostring(anch) or "?",
         okM and mods or "?", control(actor, "GetThrottleActual"))
 end
@@ -516,9 +524,10 @@ local function sendState(key, actor, driving, force)
         local dx, dy, dz = v.X - prev.v.X, v.Y - prev.v.Y, v.Z - prev.v.Z
         local dv = math.sqrt(dx * dx + dy * dy + dz * dz)
         if dv > JOLT_SPEED then
-            if now() - (lastJolt[key] or -100) > JOLT_QUIET then pcall(logJoltContext, key, actor, l, h) end
+            -- The context walks the attached actors and the cables: debug only.
+            if M.dbg.on and now() - (lastJolt[key] or -100) > JOLT_QUIET then pcall(logJoltContext, key, actor, l, h) end
             lastJolt[key] = now()
-            log("båt %s: ryck %.0f cm/s (%.0f %.0f %.0f) på %.0f ms, lutning %.1f/%.1f, gas %.2f", key, dv, dx, dy, dz,
+            M.dlog("båt %s: ryck %.0f cm/s (%.0f %.0f %.0f) på %.0f ms, lutning %.1f/%.1f, gas %.2f", key, dv, dx, dy, dz,
                 (now() - prev.t) * 1000, RotP(r) or 0, r.Roll or 0, control(actor, "GetThrottleActual"))
         end
     end
@@ -547,7 +556,7 @@ local function sendState(key, actor, driving, force)
         -- Whether the level's placeholder barge is streamed at all (P16 leaves
         -- it in until a log shows it).
         own.placeholderLogged[key] = true
-        log("båt %s: skickar tillstånd för icke-sparad båt", key)
+        M.dlog("båt %s: skickar tillstånd för icke-sparad båt", key)
     end
     G.emit(g, net.send, "boat", send, preroll)
 end
@@ -579,7 +588,7 @@ local function followModuleAnchors(key, actor, list)
             h.cmdAt = now()
             local comp = StaticFindObject(part.module).VoyageAnchor
             if want then comp:DropAnchor() else comp:LiftAnchor() end
-            log("båt %s: ankare %s %s som hos spelare %d", key, name:match("Anchor[%w_]*") or name, want and "ner" or "upp", ownerId(key))
+            M.dlog("båt %s: ankare %s %s som hos spelare %d", key, name:match("Anchor[%w_]*") or name, want and "ner" or "upp", ownerId(key))
         end
     end
 end
@@ -686,7 +695,9 @@ local function setOwnMovement(key, actor, on)
     orderedBoats[key] = true
     local okP, errP = pcall(function() first:AddTickPrerequisiteActor(actor) end)
     pcall(function() actor:SetActorTickEnabled(true) end)
-    log("båt %s: tickar före världstiden (%s)", key, okP and "ok" or tostring(errP))
+    -- Set up: a debug line; failed: an error line.
+    local out = okP and M.dlog or log
+    out("båt %s: tickar före världstiden (%s)", key, okP and "ok" or tostring(errP))
 end
 
 -- The throttle and rudder live in the boat pawn as the driver's accumulated
@@ -718,7 +729,7 @@ local function runCatchup()
         local thrDone = driving and math.abs(thr - c.throttle) <= CATCHUP_TOLERANCE
         local stDone = driving and math.abs(st - c.steer) <= CATCHUP_TOLERANCE
         if not driving or (thrDone and stDone) or now() > c.untilT then
-            log("båt %s: tar över klart (%s): gas %s mål %.3f, roder %s mål %.3f", key,
+            M.dlog("båt %s: tar över klart (%s): gas %s mål %.3f, roder %s mål %.3f", key,
                 not driving and "slutade köra" or (thrDone and stDone) and "nått" or "tiden slut",
                 thr and string.format("%.3f", thr) or "-", c.throttle, st and string.format("%.3f", st) or "-", c.steer)
             catchup[key] = nil
@@ -756,7 +767,7 @@ local function measureDrift(key, root, p)
     lastSet[key] = { t = t, x = p.x, y = p.y, z = p.z, yaw = p.yaw }
     if t - drift.at >= 5 then
         if drift.n > 0 then
-            log("båt drift: %d bildrutor, egen förflyttning snitt %.2f max %.2f cm, höjd max %.2f cm, kurs max %.3f grader; lagd fart snitt %.0f max %.0f cm/s",
+            M.dlog("båt drift: %d bildrutor, egen förflyttning snitt %.2f max %.2f cm, höjd max %.2f cm, kurs max %.3f grader; lagd fart snitt %.0f max %.0f cm/s",
                 drift.n, drift.sum / drift.n, drift.max, drift.zMax, drift.yawMax, drift.setSum / drift.n, drift.setMax)
         end
         drift = { at = t, n = 0, sum = 0, max = 0, zMax = 0, yawMax = 0, setSum = 0, setMax = 0 }
@@ -902,9 +913,9 @@ local function follow(key, actor, s)
     if not okA and not s.anchorErr then s.anchorErr = true log("båt %s: ankarhållning: %s", key, tostring(errA)) end
     if os.time() - lastFollowLog >= 10 then
         lastFollowLog = os.time()
-        log("båt %s: följer spelare %s, %d lägen, klockskillnad %.3f, gas %s roder %s, placerad %d hoppad %d, största steg %.2f cm %.3f grader", key, tostring(s.from), #buf, clockOffset[key],
+        M.dlog("båt %s: följer spelare %s, %d lägen, klockskillnad %.3f, gas %s roder %s, placerad %d hoppad %d, största steg %.2f cm %.3f grader", key, tostring(s.from), #buf, clockOffset[key],
             tostring(s.throttle), tostring(s.steer), placedCount.placed, placedCount.skipped, placedCount.dPos or 0, placedCount.dAng or 0)
-        log("båt %s: samma tid %d, samma höjd %d (varav efter sista läget %d), längst före sista läget %.3f s", key,
+        M.dlog("båt %s: samma tid %d, samma höjd %d (varav efter sista läget %d), längst före sista läget %.3f s", key,
             placedCount.sameT or 0, placedCount.flat or 0, placedCount.late or 0, placedCount.ahead or 0)
         placedCount = { placed = 0, skipped = 0, prevRaw = placedCount.prevRaw }
     end
@@ -916,7 +927,7 @@ local function follow(key, actor, s)
         s.anchorsSeen, s.anchorsAt = s.anchors, now()
         local okA, anch = pcall(function() return actor.AnchorsDropped end)
         if okA and anch ~= s.anchors then
-            if s.anchorsLogged ~= s.anchors then log("båt %s: ankare %s", key, s.anchors and "ner" or "upp") end
+            if s.anchorsLogged ~= s.anchors then M.dlog("båt %s: ankare %s", key, s.anchors and "ner" or "upp") end
             s.anchorsLogged = s.anchors
             if s.anchors then actor:DropAnchors() else actor:LiftAnchors() end
         end
@@ -1171,7 +1182,7 @@ local function keepAnchorsUp(key, actor, why)
         -- Wound up here: the next state says so at once (modulesOrEmpty).
         own.modCache[key] = nil
         anchorLiftAt[key] = now()
-        log("båt %s: ankarna upp (%s, %s)", key, why, table.concat(what, ", "))
+        M.dlog("båt %s: ankarna upp (%s, %s)", key, why, table.concat(what, ", "))
         local list = liftTimes[key] or {}
         list[#list + 1] = now()
         while #list > 0 and now() - list[1] > ANCHOR_FIGHT_SPAN do table.remove(list, 1) end
@@ -1237,7 +1248,9 @@ local function softRelease()
         elseif restartAnchors[key] and not M.moored then
             restartAnchors[key] = nil
             local okA, nA = pcall(restartRaisedAnchors, key)
-            log("båt %s: uppdragna ankare lossade och i vila under spolen: %s", key, tostring(nA))
+            -- Done: a debug line; failed (nA the error): an error line.
+            local out = okA and M.dlog or log
+            out("båt %s: uppdragna ankare lossade och i vila under spolen: %s", key, tostring(nA))
         end
         if b then
             local f = math.max(0, math.min(1, 1 - (untilT - now()) / SOFT_SECONDS))
@@ -1300,7 +1313,7 @@ local function updateHold(key, actor, driving)
     if hf and hf.forced and not M.native then
         if driving or M.moored or math.abs(control(actor, "GetThrottleActual")) <= CLAIM_THROTTLE then
             hf.forced = nil
-            log("båt %s: hålls inte längre fast efter övertagandet (%s)", key, driving and "någon kör" or M.moored and "förtöjd" or "ingen gas")
+            M.dlog("båt %s: hålls inte längre fast efter övertagandet (%s)", key, driving and "någon kör" or M.moored and "förtöjd" or "ingen gas")
         else
             return
         end
@@ -1353,12 +1366,12 @@ local function updateHold(key, actor, driving)
         if count >= 2 and h.lines < 2 then h.twoSince = now() end
         if count < 2 then h.twoSince = nil end
         h.lines, h.locked, h.stillSince = count, nil, nil
-        log("båt %s: %d förtöjningslinor, %s", key, count,
+        M.dlog("båt %s: %d förtöjningslinor, %s", key, count,
             count >= 2 and "drar in tills den ligger still och låser sedan" or "drar in långsamt")
     end
     local pulling = count == 1 or (h.twoSince ~= nil and not h.locked and now() - h.twoSince < TWO_LINE_SECONDS)
     if not pulling then
-        if not pulling and h.ux then log("båt %s: låst vid kajen (%.0f %.0f)", key, h.x, h.y) end
+        if not pulling and h.ux then M.dlog("båt %s: låst vid kajen (%.0f %.0f)", key, h.x, h.y) end
         h.ux, h.pt = nil, nil
         return
     end
@@ -1378,7 +1391,7 @@ local function updateHold(key, actor, driving)
     local state = what:gsub(" vid .*", "")
     if state ~= h.state then
         h.state = state
-        log("båt %s: linorna: %s", key, what)
+        M.dlog("båt %s: linorna: %s", key, what)
     end
     h.ux = dx ~= nil or nil
     if dx then h.x, h.y, h.yaw = h.x + dx, h.y + dy, h.yaw + dyaw end
@@ -1450,7 +1463,7 @@ local function limitTilt()
         end
     end
     if tiltLog.n > 0 and now() - tiltLog.at >= 5 then
-        log("båt: lutningsgränsen tog %d bildrutor, värst %.1f°", tiltLog.n, tiltLog.worst)
+        M.dlog("båt: lutningsgränsen tog %d bildrutor, värst %.1f°", tiltLog.n, tiltLog.worst)
         tiltLog = { at = now(), n = 0, worst = 0 }
     end
 end
@@ -1502,7 +1515,7 @@ local function orderTicks()
         local okF = pcall(fn)
         done[#done + 1] = name .. (okF and " ok" or " -")
     end
-    log("båt: tickordning för %s: %s", pawn:GetClass():GetFName():ToString(), table.concat(done, ", "))
+    M.dlog("båt: tickordning för %s: %s", pawn:GetClass():GetFName():ToString(), table.concat(done, ", "))
 end
 local lastFrame, frameHookAt = -1, -100
 -- Smoothness check: how evenly the saved boat moves from frame to frame
@@ -1528,7 +1541,7 @@ local function measureFrame(t)
     end
     if t - smooth.at >= 5 then
         if smooth.n > 0 and smooth.sum / smooth.n > 50 then
-            log("båt jämnhet: %d bildrutor/5 s, fart %.0f cm/s, avvikelse snitt %.0f max %.0f cm/s (%s)",
+            M.dlog("båt jämnhet: %d bildrutor/5 s, fart %.0f cm/s, avvikelse snitt %.0f max %.0f cm/s (%s)",
                 smooth.n, smooth.sum / smooth.n, smooth.dev / smooth.n, smooth.maxDev, frameHookAt > 0 and "krok" or "loop")
         end
         smooth = { n = 0, sum = 0, dev = 0, maxDev = 0, at = t }
@@ -1575,8 +1588,8 @@ local function diagnose(t, dt, luaMs)
     if t - diag.at >= 5 then
         if diag.at > 0 then M.fps = diag.frames / (t - diag.at) end
         -- The two lines only with debug output on (dbg.lua); M.fps above always.
-        if diag.frames > 0 and require("dbg").on then
-            log("diagnos: %d bildrutor, längsta %.0f ms, %d över 25 ms, mod %.2f ms snitt %.2f max per bildruta, gubbe mot båt max %.1f cm/bildruta, bas %s, %s",
+        if diag.frames > 0 and M.dbg.on then
+            M.dlog("diagnos: %d bildrutor, längsta %.0f ms, %d över 25 ms, mod %.2f ms snitt %.2f max per bildruta, gubbe mot båt max %.1f cm/bildruta, bas %s, %s",
                 diag.frames, diag.maxDt * 1000, diag.slow, diag.luaSum / diag.frames, diag.luaMax, diag.relMax, diag.base,
                 next(remote) and "följer" or "styr")
             -- ms per frame: 0 diagnose, 1 smoothness measure, 2 boat follow (and
@@ -1586,7 +1599,7 @@ local function diagnose(t, dt, luaMs)
             for _, name in ipairs({ "fälla", "lutning", "luft" }) do
                 p[#p + 1] = string.format("%s:%.2f", name, (fr.partNamed[name] or 0) * 1000 / diag.frames)
             end
-            log("bildrutedelar ms: %s", table.concat(p, " "))
+            M.dlog("bildrutedelar ms: %s", table.concat(p, " "))
         end
         partCost = {}
         fr.partNamed = {}
@@ -1609,7 +1622,7 @@ local impartFor, impartOn, carryFailed
 
 local function endCarry()
     if carry.frames > 5 then
-        log("luftburen på båten: %d bildrutor, buren %.0f cm", carry.frames, carry.dist)
+        M.dlog("luftburen på båten: %d bildrutor, buren %.0f cm", carry.frames, carry.dist)
     end
     carry.key, carry.frames, carry.dist = nil, 0, 0
 end
@@ -1693,6 +1706,8 @@ local KSL = "/Script/Engine.Default__KismetSystemLibrary"
 
 local function trapLog(key, actor, jump)
     trapAt = now()
+    -- The search below is only for the debug line.
+    if not M.dbg.on then return end
     local root = actor.RootComponent
     local c = root:K2_GetComponentLocation()
     local found = {}
@@ -1724,7 +1739,7 @@ local function trapLog(key, actor, jump)
     table.sort(rows, function(x, y) return x.d < y.d end)
     local list = {}
     for i = 1, math.min(TRAP_MAX, #rows) do list[#list + 1] = rows[i].s end
-    log("fälla: båt %s hoppade %.1f° på en bildruta (%s styr); %d aktörer nära: %s", key, jump,
+    M.dlog("fälla: båt %s hoppade %.1f° på en bildruta (%s styr); %d aktörer nära: %s", key, jump,
         M.peerControls(key) and ("spelare " .. tostring(ownerId(key))) or "jag", #rows, table.concat(list, "; "))
 end
 
@@ -1844,7 +1859,9 @@ function M.arm()
     if hooked then return end
     hooked = true
     local ok, err = pcall(RegisterHook, FRAME_HOOK, function() onFrame(true) end)
-    log("båt: bildrutekrok %s", ok and "ok" or tostring(err))
+    -- Set up: a debug line; failed: an error line.
+    local out = ok and M.dlog or log
+    out("båt: bildrutekrok %s", ok and "ok" or tostring(err))
 end
 
 -- Throttle and wheel are lever actors (BP_Module_NonPhysicalSwitch_Base_C) in
@@ -1870,9 +1887,9 @@ local function controlLevers()
             end
         end)
     end
-    if not leverLogged then
+    if not leverLogged and M.dbg.on then
         leverLogged = true
-        log("båt: %d spakar totalt (%s), %d gas/ratt", #((ok and found) or {}), table.concat(seen, ", "), #list)
+        M.dlog("båt: %d spakar totalt (%s), %d gas/ratt", #((ok and found) or {}), table.concat(seen, ", "), #list)
     end
     return list
 end
@@ -2108,7 +2125,7 @@ local function guardHull()
                 local keep = guardHealth[key]
                 if not keep then
                     guardHealth[key] = h
-                    log("båt %s: skyddad mot skada vid förtöjning (hälsa %.0f)", key, h)
+                    M.dlog("båt %s: skyddad mot skada vid förtöjning (hälsa %.0f)", key, h)
                 elseif h < keep then
                     d:OverrideHealth(keep)
                 elseif h > keep then
@@ -2231,7 +2248,7 @@ function M.tick()
                         -- and their cables swung the boat in ever faster circles until the
                         -- game hung (taking over after the other released the lines, 2026-11-21).
                         local n = restartRaisedAnchors(key)
-                        if n > 0 then log("båt %s: övertagen, %d uppdragna ankare i vila under spolen", key, n) end
+                        if n > 0 then M.dlog("båt %s: övertagen, %d uppdragna ankare i vila under spolen", key, n) end
                     end
                     log("båt %s: jag kör, jag styr (gas %.3f roder %.3f)", key,
                         control(actor, "GetThrottleActual"), control(actor, "GetSteeringActual"))
@@ -2242,19 +2259,22 @@ function M.tick()
                     if owner[key] and owner[key].id ~= me() and r and r.throttle and not r.forced then
                         catchup[key] = { throttle = r.throttle, steer = r.steer or 0, untilT = now() + CATCHUP_SECONDS,
                             path = actor:GetFullName():match("%S+%s+(%S+)") }
-                        log("båt %s: ställer in den förra förarens gas %.3f roder %.3f", key, r.throttle, r.steer or 0)
+                        M.dlog("båt %s: ställer in den förra förarens gas %.3f roder %.3f", key, r.throttle, r.steer or 0)
                     end
                     -- Looked up again by path: a UObject kept to a later tick has crashed UE4SS.
-                    local path = actor:GetFullName():match("%S+%s+(%S+)")
-                    ExecuteInGameThreadWithDelay(1500, function()
-                        pcall(function()
-                            local a = StaticFindObject(path)
-                            if a and a:IsValid() then
-                                log("båt %s: 1,5 s efter övertagandet gas %.3f roder %.3f, fart %.0f cm/s", key,
-                                    control(a, "GetThrottleActual"), control(a, "GetSteeringActual"), hullSpeed(a))
-                            end
+                    -- Only for the debug line, so only with debug output on.
+                    if M.dbg.on then
+                        local path = actor:GetFullName():match("%S+%s+(%S+)")
+                        ExecuteInGameThreadWithDelay(1500, function()
+                            pcall(function()
+                                local a = StaticFindObject(path)
+                                if a and a:IsValid() then
+                                    M.dlog("båt %s: 1,5 s efter övertagandet gas %.3f roder %.3f, fart %.0f cm/s", key,
+                                        control(a, "GetThrottleActual"), control(a, "GetSteeringActual"), hullSpeed(a))
+                                end
+                            end)
                         end)
-                    end)
+                    end
                 end
                 setOwnMovement(key, actor, true)
                 -- The state sent below carries the new round: that is the claim.
@@ -2408,7 +2428,7 @@ function M.handle(msg)
     -- settled is handed the states kept meanwhile through the tick, among the
     -- live ones of the frame path: an old one put the boat back where it was.
     if prev and st <= prev.st then return true end
-    if not boats[key] and not prev then log("båt %s från spelare %d, finns inte här än", key, from) end
+    if not boats[key] and not prev then M.dlog("båt %s från spelare %d, finns inte här än", key, from) end
     local off = now() - st
     -- The smallest delay seen is the clock difference; both games run on the
     -- same kind of clock, so it does not drift. It starts over with a new stream.

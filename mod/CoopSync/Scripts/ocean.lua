@@ -21,6 +21,8 @@ local LOAD_GRACE = 60          -- loot already there or streaming in counts as t
 local OWN_DROP_RADIUS = 500    -- drops.lua handles what a player drops
 local GUEST_GRACE = 5          -- a copy of the host's loot gets linked within this
 
+local dbg = require("dbg")
+local dlog = dbg.log
 local net, log, localPC, now, props, isHost
 local worldSince, lastScan = nil, -100
 local known = {}               -- save id -> true: loot seen before
@@ -86,7 +88,7 @@ local function loot()
     itemCache = cache
     local c2 = os.clock()
     if (c2 - c0) * 1000 > 15 then
-        log("hav: genomgång %.0f ms (sökning %.0f, %d av %d kontrollerade, minne %.0f MB)", (c2 - c0) * 1000, (c1 - c0) * 1000,
+        dlog("hav: genomgång %.0f ms (sökning %.0f, %d av %d kontrollerade, minne %.0f MB)", (c2 - c0) * 1000, (c1 - c0) * 1000,
             checked, #((ok and found) or {}), collectgarbage("count") / 1024)
     end
     return list
@@ -109,7 +111,7 @@ local function stopAreas()
         pcall(function()
             if a:IsValid() and a.MaxToSpawnActive ~= 0 then
                 local name = a:GetFName():ToString()
-                if not stoppedAreas[name] then log("hav: stoppar eget skräpområde %s (max %d)", name, a.MaxToSpawnActive) end
+                if not stoppedAreas[name] then dlog("hav: stoppar eget skräpområde %s (max %d)", name, a.MaxToSpawnActive) end
                 stoppedAreas[name] = true
                 a.MaxToSpawnActive = 0
             end
@@ -138,7 +140,7 @@ local function hostScan(baseline)
                 net.send("drop", props.wire(x.id), x.item:GetFullName():match("%S+%s+(%S+)"), f1(l.X), f1(l.Y), f1(l.Z),
                     f1(RotP(r)), f1(r.Yaw), f1(r.Roll), 1, "w")
                 sent = sent + 1
-                log("värld: nytt föremål %s (id %s) skickat", x.item:GetFName():ToString(), x.id)
+                if dbg.on then dlog("värld: nytt föremål %s (id %s) skickat", x.item:GetFName():ToString(), x.id) end
             end
         end
     end
@@ -164,7 +166,7 @@ local function guestSacks(baseline, items)
                 -- Removed here: the scan below goes through the same list.
                 known[x.id] = true
                 props.suppressGone(x.id)
-                log("värld: egen äggsäck (id %s) är inte värdens, tas bort", x.id)
+                dlog("värld: egen äggsäck (id %s) är inte värdens, tas bort", x.id)
                 x.actor:K2_DestroyActor()
             end
         end)
@@ -184,7 +186,7 @@ local function guestScan(baseline)
                     known[x.id] = true
                     suspects[x.id] = nil
                     props.suppressGone(x.id)
-                    log("värld: eget föremål %s (id %s) finns inte hos värden, tas bort", x.item:GetFName():ToString(), x.id)
+                    if dbg.on then dlog("värld: eget föremål %s (id %s) finns inte hos värden, tas bort", x.item:GetFName():ToString(), x.id) end
                     pcall(function() x.actor:K2_DestroyActor() end)
                 end
             end
@@ -225,7 +227,7 @@ local function receiveSacks(msg)
                 root:SetSimulatePhysics(false)
                 root:K2_SetWorldLocation(to, false, {}, true)
                 sackFollow[id] = { comp = root, from = to, to = to, t0 = now(), span = SACK_SECONDS }
-                log("äggsäck %s följer värden", id)
+                dlog("äggsäck %s följer värden", id)
                 return
             end
             local t = now()

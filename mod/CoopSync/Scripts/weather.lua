@@ -6,6 +6,8 @@
 -- games, later ones are summoned. Exactness is not the goal, matching storms is.
 -- Every guest mirrors the host the same way; nothing here is kept per player.
 local M = {}
+local dbg = require("dbg")
+local dlog = dbg.log
 
 local PERSIST_CLASS = "/Script/Voyage.VoyagePersistentActorComponent"
 local SEND_SECONDS = 2
@@ -111,16 +113,16 @@ local function probe()
             if spawnerLogged[name] == state then return end
             spawnerLogged[name] = state
             local l = s:K2_GetActorLocation()
-            log("väder: spawner %s %s vid %.0f %.0f", name, state, l.X, l.Y)
+            dlog("väder: spawner %s %s vid %.0f %.0f", name, state, l.X, l.Y)
         end)
     end
-    for _, v in ipairs(dynamicVolumes()) do log("väder: volym %s", describe(v)) end
+    for _, v in ipairs(dynamicVolumes()) do dlog("väder: volym %s", describe(v)) end
     local t = worldTime()
-    if t then pcall(function() log("väder: världstid %.1f offset %.1f", t.WorldTime, t.TimeOffset) end) end
+    if t then pcall(function() dlog("väder: världstid %.1f offset %.1f", t.WorldTime, t.TimeOffset) end) end
     pcall(function()
         local sub = find("VoyageWeatherSubsystem")[1]
         local c = sub.CurrentClimate
-        log("väder: här nu nederbörd %.2f åska %.2f moln %.2f dimma %.2f vind %.0f km/h",
+        dlog("väder: här nu nederbörd %.2f åska %.2f moln %.2f dimma %.2f vind %.0f km/h",
             c.Precipitation, c.Thunder, c.CloudCoverage, c.FogDensity, sub.CurrentWind.SpeedInKm)
     end)
 end
@@ -161,7 +163,7 @@ local function stopSpawners()
         local ok, max = pcall(function() return s.MaxActive end)
         if ok and max ~= 0 then
             s.MaxActive = 0
-            if not stoppedSpawners[p] then log("väder: stoppar egen spawner %s (max %d)", s:GetFName():ToString(), max) end
+            if not stoppedSpawners[p] then dlog("väder: stoppar egen spawner %s (max %d)", s:GetFName():ToString(), max) end
             stoppedSpawners[p] = true
         end
     end
@@ -196,7 +198,7 @@ end
 local function destroy(v, why)
     local id = saveId(v)
     if id then props.suppressGone(id) end
-    log("väder: tar bort %s (%s)", describe(v), why)
+    if dbg.on then dlog("väder: tar bort %s (%s)", describe(v), why) end
     v:K2_DestroyActor()
 end
 
@@ -219,7 +221,7 @@ local function apply(v, s)
             vol.Wind = preset.Wind
             vol.WaveProperties = preset.WaveProperties
         end)
-        log("väder: %s får förinställningen %s", s.key, preset:GetFName():ToString())
+        dlog("väder: %s får förinställningen %s", s.key, preset:GetFName():ToString())
     end
     local curve = asset(s.curve)
     if curve and not (v.WeatherCurve and v.WeatherCurve:IsValid() and pathOf(v.WeatherCurve) == s.curve) then
@@ -246,7 +248,7 @@ local function adoptSummon()
             pendingSummon = nil
             mirrors[p.key] = pathOf(v)
             pcall(function() v.Dynamic = true end)
-            log("väder: kopia av %s skapad: %s", p.key, pathOf(v))
+            dlog("väder: kopia av %s skapad: %s", p.key, pathOf(v))
             local s = hostVolumes[p.key]
             if s then pcall(apply, v, s) end
             return
@@ -277,7 +279,7 @@ local function mirror()
             if not StaticFindObject(s.class) then pcall(LoadAsset, (s.class:gsub("_C$", ""))) end
             pendingSummon = { key = key, className = className, before = before, t = now() }
             console("summon " .. className)
-            log("väder: skapar kopia av värdens %s (%s)", key, className)
+            dlog("väder: skapar kopia av värdens %s (%s)", key, className)
         end
     end
     for _, v in ipairs(vols) do

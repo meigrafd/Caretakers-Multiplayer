@@ -11,6 +11,8 @@
 -- player whose snapshot is behind with its own, to that player only: a
 -- player who has just joined sends its state once and gets what it lacks.
 local M = {}
+local dbg = require("dbg")
+local dlog = dbg.log
 
 local LIB = "/Script/Voyage.Default__VoyageGameplayBlueprintFunctionLibrary"
 local POLL_SECONDS = 2
@@ -103,9 +105,9 @@ local function snapshot(ps)
     local level, exp, cap = expOf(ps)
     local okS, skills = pcall(skillsOf, ps)
     local okE, enh = pcall(enhancersOf, ps)
-    if not diagDone then
+    if dbg.on and not diagDone then
         diagDone = true
-        log("progression: nivå %d, exp %d, takexp %d, skills %s av %d, enhancers %s av %d", level, exp, cap,
+        dlog("progression: nivå %d, exp %d, takexp %d, skills %s av %d, enhancers %s av %d", level, exp, cap,
             okS and #skills or tostring(skills), #assets("VoyageSkill"), okE and #enh or tostring(enh),
             #assets("VoyageEnhancer"))
     end
@@ -131,7 +133,9 @@ local function applyExp(ps, level, exp, cap)
     if gap > 0 then
         local ok, res = pcall(function() return ps:GainExp({ Source = SOURCE_UNKNOWN, Amount = gap }) end)
         local l2, e2 = expOf(ps)
-        log("progression: exp +%d (GainExp %s) -> nivå %d exp %d, ska vara nivå %d exp %d",
+        -- A level reached is worth reading in every log; the exp alone is detail.
+        local say = (l2 ~= myLevel) and log or dlog
+        say("progression: exp +%d (GainExp %s) -> nivå %d exp %d, ska vara nivå %d exp %d",
             gap, ok and tostring(res) or tostring(res), l2, e2, level, exp)
         -- GainExp may scale the amount; the stored values are set to match.
         if l2 ~= level or e2 ~= exp then
@@ -141,13 +145,15 @@ local function applyExp(ps, level, exp, cap)
                 pd.exp = exp
             end)
             local l3, e3 = expOf(ps)
-            log("progression: skrev nivå/exp direkt (%s) -> nivå %d exp %d", okW and "ok" or tostring(errW), l3, e3)
+            local say = okW and dlog or log
+            say("progression: skrev nivå/exp direkt (%s) -> nivå %d exp %d", okW and "ok" or tostring(errW), l3, e3)
         end
     end
     local _, _, cap2 = expOf(ps)
     if cap > cap2 then
         local ok, err = pcall(function() ps.PlayerGameProgress.PlayerData.LevelCapExp = cap end)
-        log("progression: takexp %d -> %d (%s)", cap2, cap, ok and "ok" or tostring(err))
+        local say = ok and dlog or log
+        say("progression: takexp %d -> %d (%s)", cap2, cap, ok and "ok" or tostring(err))
     end
 end
 
@@ -158,7 +164,8 @@ local function applySkills(ps, remote)
             local skill = StaticFindObject(path)
             if skill and skill:IsValid() then
                 local ok, res = pcall(function() return ps:AddSkill(skill, true) end)
-                log("progression: skill %s -> %s", path, ok and tostring(res) or tostring(res))
+                local say = (ok and res) and dlog or log
+                say("progression: skill %s -> %s", path, ok and tostring(res) or tostring(res))
             else
                 log("progression: hittar inte skill %s", path)
             end
@@ -196,7 +203,8 @@ local function applyEnhancers(ps, remote)
                     local p2, n2 = e:match("^(.*)=(%d+)$")
                     if p2 == path then after = tonumber(n2) end
                 end
-                log("progression: enhancer %s %d -> %d (AddEnhancer +%d %s)", path, have, after, pts - have,
+                local say = ok and dlog or log
+                say("progression: enhancer %s %d -> %d (AddEnhancer +%d %s)", path, have, after, pts - have,
                     ok and tostring(res) or tostring(res))
             else
                 log("progression: hittar inte enhancer %s", path)
@@ -264,7 +272,7 @@ local function apply()
             local okB, isBehind = pcall(behind, theirs, mine)
             if okB and isBehind then
                 net.sendTo(slot, "prog", encode(mine))
-                log("progression: spelare %d ligger efter, värdens läge skickat dit", slot)
+                dlog("progression: spelare %d ligger efter, värdens läge skickat dit", slot)
             end
         end
     end
@@ -339,7 +347,7 @@ local function pollVault(pc)
         if #new > 0 then
             table.sort(new)
             net.send("vault", table.concat(new, ";"))
-            log("progression: nytt i valvet, skickat: %s", table.concat(new, ", "))
+            if dbg.on then dlog("progression: nytt i valvet, skickat: %s", table.concat(new, ", ")) end
         end
     end
     vaultKnown = set
@@ -357,7 +365,7 @@ local function addToVault(list)
         end
         if item and item:IsValid() and vault:GetNumItems(item) == 0 then
             local added = vault:AddItems({ [item] = 1 }, false, true, 0)
-            log("progression: %s in i valvet från en annan spelare: %s", path:match("[^%.]+$") or path, tostring(added))
+            dlog("progression: %s in i valvet från en annan spelare: %s", path:match("[^%.]+$") or path, tostring(added))
         end
         if vaultKnown then vaultKnown[path] = true end
     end

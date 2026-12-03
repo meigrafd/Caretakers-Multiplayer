@@ -61,6 +61,7 @@ local net, log, levelName, setRole
 -- on the world (join, load) keep the live levelName.
 local cachedLevel = function() return levelName() end
 local UEHelpers = require("UEHelpers")
+local dlog = require("dbg").log
 
 local role, world
 local home                       -- the world the autosaves belong to (the slot it came from)
@@ -859,7 +860,11 @@ local function skipWelcome()
     if not (okS and st == "Welcome") then return end
     pcall(function() gi:RequestPrimaryLocalPlayerLogin(false) end)
     local ok, err = pcall(function() gi:GotoState(FName("MainMenu")) end)
-    log("titel: PRESS ANY KEY förbi medan vi ansluter: %s", ok and "ok" or tostring(err))
+    if ok then
+        dlog("titel: PRESS ANY KEY förbi medan vi ansluter: %s", "ok")
+    else
+        log("titel: PRESS ANY KEY förbi medan vi ansluter: %s", tostring(err))
+    end
 end
 
 -- Guest, let in and waiting on the title for the world file, when the host
@@ -1262,7 +1267,7 @@ function M.handle(msg)
         elseif what == "renamed" then
             status("renamed", msg[5])
             M.refresh()
-        elseif what == "pruned" then log("autosparning %s borttagen (de %d senaste behålls)", tostring(msg[4]), AUTOSAVES)
+        elseif what == "pruned" then dlog("autosparning %s borttagen (de %d senaste behålls)", tostring(msg[4]), AUTOSAVES)
         elseif what == "deleted" then
             status("deleted", msg[4])
             M.refresh()

@@ -10,6 +10,7 @@ local M = {}
 local CLASS = "^BP_Module_Terminal_C$"
 local SCAN_EVERY, POLL_EVERY = 5, 1
 
+local dlog = require("dbg").log
 local net, log, now, boxes, props
 local terms, known = {}, {}       -- { path, id }, id -> style
 local lastScan, lastPoll = -100, -100
@@ -42,7 +43,7 @@ function M.tick()
             if okS and type(style) == "number" then
                 if known[t.id] ~= nil and known[t.id] ~= style then
                     net.send("term", props.wire(t.id), style)
-                    log("terminal: %s stil %d", t.id, style)
+                    dlog("terminal: %s stil %d", t.id, style)
                 end
                 known[t.id] = style
             end
@@ -62,7 +63,11 @@ function M.handle(msg)
     known[localId] = style
     a.StyleIndex = style
     local ok, err = pcall(function() a:OnStyleChanged(style) end)
-    log("terminal: %s stil %d från spelare %s: %s", localId, style, tostring(msg.from), ok and "ok" or tostring(err))
+    if ok then
+        dlog("terminal: %s stil %d från spelare %s: %s", localId, style, tostring(msg.from), "ok")
+    else
+        log("terminal: %s stil %d från spelare %s: %s", localId, style, tostring(msg.from), tostring(err))
+    end
     return true
 end
 

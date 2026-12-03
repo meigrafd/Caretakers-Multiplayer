@@ -5,6 +5,7 @@ local M = {}
 local LIST = "ue4ss/Mods/CoopSync/spion_funktioner.txt"
 local BASELINE_SECONDS = 20
 
+local dlog = require("dbg").log
 local log
 local phase = "av"
 local baseline, counts, hooked, pending = {}, {}, {}, {}
@@ -20,7 +21,7 @@ local function onCall(path)
     if phase == "baslinje" then
         baseline[path] = true
     elseif phase == "spanar" and not baseline[path] then
-        if n <= 3 or n % 50 == 0 then log("SPY %s #%d", short(path), n) end
+        if n <= 3 or n % 50 == 0 then dlog("SPY %s #%d", short(path), n) end
     end
 end
 
@@ -41,7 +42,7 @@ local function retryPending()
     end
     local added = #pending - #still
     pending = still
-    if added > 0 then log("SPY: %d nya hookar (totalt %d, väntar %d)", added, #hooked, #pending) end
+    if added > 0 then dlog("SPY: %d nya hookar (totalt %d, väntar %d)", added, #hooked, #pending) end
 end
 
 function M.start(logFn, list)
@@ -56,7 +57,7 @@ function M.start(logFn, list)
     end
     f:close()
     phase, startedAt = "baslinje", os.time()
-    log("SPY: %d hookade, %d väntar; baslinje i %d s", #hooked, #pending, BASELINE_SECONDS)
+    dlog("SPY: %d hookade, %d väntar; baslinje i %d s", #hooked, #pending, BASELINE_SECONDS)
 end
 
 function M.tick()
@@ -65,7 +66,7 @@ function M.tick()
         local n = 0
         for _ in pairs(baseline) do n = n + 1 end
         phase = "spanar"
-        log("SPY: baslinje klar (%d funktioner körs i vila), spanar nu", n)
+        dlog("SPY: baslinje klar (%d funktioner körs i vila), spanar nu", n)
     end
     -- Once every ten seconds (it ran on every tick of the tenth second).
     if #pending > 0 and os.time() - lastRetry >= 10 then
@@ -75,7 +76,7 @@ function M.tick()
 end
 
 function M.mark(text)
-    if log then log("SPY ---- %s ----", text) end
+    if log then dlog("SPY ---- %s ----", text) end
 end
 
 return M

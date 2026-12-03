@@ -81,6 +81,7 @@ local function breeds(path) return path and path:find("Growth", 1, true) ~= nil 
 local function hostOnly(path) return breeds(path) or (path and path:find("Night", 1, true) ~= nil) end
 
 local net, log, localPC, now, isHost, puppetFn
+local dlog = require("dbg").log
 local lastScan, startedAt = -100, nil
 local known = {}              -- host: key -> true (sent to every guest, or adopted from one)
 local joiners = {}            -- host: slot -> { key -> true }: a new guest and what it has been sent
@@ -121,7 +122,7 @@ local function handler()
         local ok, path = pcall(function() return x:GetFullName():match("%S+%s+(%S+)") end)
         if ok and path and path:find(":PersistentLevel.", 1, true) and not path:find("Default__", 1, true) then
             handlerPath = path
-            log("svärm: hanterare %s", path)
+            dlog("svärm: hanterare %s", path)
             return x
         end
     end
@@ -435,7 +436,7 @@ local function onDeath(ctx, key)
     end)
     if deathLogged < 20 then
         deathLogged = deathLogged + 1
-        log("svärm: kopia %s dog, skadad av %s%s", hk, who, mine and " (jag)" or "")
+        dlog("svärm: kopia %s dog, skadad av %s%s", hk, who, mine and " (jag)" or "")
     end
     if mine then myKills[#myKills + 1] = hk end
 end
@@ -445,7 +446,7 @@ local function hookDeath()
     deathHooked = true
     local ok, err = pcall(RegisterHook, "/Game/Blueprints/AI/Swarm/BP_SwarmHandler.BP_SwarmHandler_C:OnParticleDeath_Event",
         function(ctx, _, key) pcall(onDeath, ctx, key) end)
-    log("svärm: dödskrok %s", ok and "ok" or tostring(err))
+    if ok then dlog("svärm: dödskrok ok") else log("svärm: dödskrok %s", tostring(err)) end
 end
 
 -- Egg sacks hatch into the swarm when hit. The guest's hatchlings were taken for
@@ -500,7 +501,7 @@ local function hookEggs()
             end)
             eggHooked[n] = true
             eggHooked[#eggHooked + 1] = n
-            log("svärm: äggkrok %s %s", n, ok and "ok" or tostring(err))
+            if ok then dlog("svärm: äggkrok %s ok", n) else log("svärm: äggkrok %s %s", n, tostring(err)) end
         elseif not eggHooked[n] and StaticFindObject(string.format("/Game/Blueprints/AI/Characters/%s.%s_C", n, n)) then
             eggHooked[n] = true
             eggHooked[#eggHooked + 1] = n
@@ -545,7 +546,7 @@ local function guestScan(h)
     for _, e in ipairs(eggHits) do
         -- The last field: "1" this player's own hit, "0" something else hit the sack here.
         net.sendHost("swe", e[1], string.format("%.1f", e[2] or 0), e[3] and "1" or "0")
-        log("svärm: slog äggsäck %s (%.1f), till värden", e[1]:match("[^.]+$"), e[2] or 0)
+        dlog("svärm: slog äggsäck %s (%.1f), till värden", e[1]:match("[^.]+$"), e[2] or 0)
     end
     eggHits = {}
     for _, hk in ipairs(myKills) do
@@ -577,7 +578,7 @@ local function guestScan(h)
             if caused then
                 sentOwn[k] = now()
                 net.sendHost("swg", tostring(k), table.unpack(fields))
-                log("svärm: eget djur %s (%s) till värden", tostring(k), tostring(fields[1]):match("([^/.]+)$"))
+                dlog("svärm: eget djur %s (%s) till värden", tostring(k), tostring(fields[1]):match("([^/.]+)$"))
             else
                 killLocal(h, k)
             end
@@ -718,7 +719,7 @@ function M.handle(msg)
             if e.from ~= msg.from and e.tpl == p.tpl and known[e.key]
                 and (e.loc.X - p.loc.X) ^ 2 + (e.loc.Y - p.loc.Y) ^ 2 + (e.loc.Z - p.loc.Z) ^ 2 <= SAME_RADIUS ^ 2 then
                 net.sendTo(msg.from, "swa", msg[3], tostring(e.key))
-                log("svärm: djur %s från spelare %s är samma som %d", msg[3], tostring(msg.from), e.key)
+                dlog("svärm: djur %s från spelare %s är samma som %d", msg[3], tostring(msg.from), e.key)
                 return true
             end
         end
@@ -775,7 +776,8 @@ function M.handle(msg)
         if egg and egg:IsValid() then
             local pc = localPC()
             local ok, err = pcall(function() egg:ReceiveAnyDamage(tonumber(msg[4]) or 1, nil, pc, pc.Pawn) end)
-            log("svärm: spelare %s slog äggsäck %s: %s", tostring(msg.from), msg[3]:match("[^.]+$"), ok and "ok" or tostring(err))
+            local report = ok and dlog or log
+            report("svärm: spelare %s slog äggsäck %s: %s", tostring(msg.from), msg[3]:match("[^.]+$"), ok and "ok" or tostring(err))
         else
             log("svärm: äggsäck %s finns inte här", tostring(msg[3]))
         end
@@ -791,7 +793,7 @@ function M.handle(msg)
             known[k], readAt[k], lastPos[k] = nil, nil, nil
             pcall(function() h:KillParticle(k) end)
             net.send("swd", tostring(k))
-            log("svärm: djur %d dödat av spelare %s", k, tostring(msg.from))
+            dlog("svärm: djur %d dödat av spelare %s", k, tostring(msg.from))
         end
         return true
     end

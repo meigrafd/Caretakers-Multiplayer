@@ -26,6 +26,8 @@ local drift = require("drift")
 local hostset = require("hostset")
 local faults = require("faults")
 local friends = require("friends")
+local dbg = require("dbg")
+local dlog = dbg.log
 
 local BTN_CLASS = "/Game/UI/Focusable/BP_FocusableButton.BP_FocusableButton_C"
 local BOX_CLASS = "/Game/UI/Focusable/BP_FocusableTextBox.BP_FocusableTextBox_C"
@@ -89,12 +91,14 @@ local function findMenu()
     local ok, found = pcall(FindObjects, 0, "BP_VoyageInGameMenu_C", "", 0, RF_CLASS_DEFAULT, true)
     if ok and found and #found > 0 and not M.reported then
         M.reported = true
-        for _, m in ipairs(found) do
-            pcall(function()
-                local p = m:GetParent()
-                log("pausmeny hittad: %s synlig %s i vy %s förälder %s", m:GetFullName(), tostring(m:IsVisible()),
-                    tostring(m:IsInViewport()), (p and p:IsValid()) and p:GetFullName() or "-")
-            end)
+        if dbg.on then
+            for _, m in ipairs(found) do
+                pcall(function()
+                    local p = m:GetParent()
+                    dlog("pausmeny hittad: %s synlig %s i vy %s förälder %s", m:GetFullName(), tostring(m:IsVisible()),
+                        tostring(m:IsInViewport()), (p and p:IsValid()) and p:GetFullName() or "-")
+                end)
+            end
         end
     end
     for _, m in ipairs((ok and found) or {}) do
@@ -402,7 +406,7 @@ function M.mouse(msg)
     local okM, menu = pcall(findMenu)
     if not (okM and menu) then return end
     if not pcall(pollHover, menu) then return end
-    log("pausmeny: klick, över %s", hoverWas and tostring(ours[hoverWas]) or "-")
+    dlog("pausmeny: klick, över %s", hoverWas and tostring(ours[hoverWas]) or "-")
     if hoverWas and ours[hoverWas] then pending, pendingAt = ours[hoverWas], os.clock() end
 end
 
@@ -464,7 +468,7 @@ local function blockSlotLists()
             local a = w:GetAddress()
             if not blockedLists[a] then
                 blockedLists[a] = true
-                log("spellistan med sparplatser dold i multiplayer: %s", w:GetFName():ToString())
+                if dbg.on then dlog("spellistan med sparplatser dold i multiplayer: %s", w:GetFName():ToString()) end
             end
         end)
     end
@@ -482,7 +486,7 @@ function M.tick()
         doneFor = a
         local ok, err = pcall(change, menu)
         if not ok then log("pausmeny-fel: %s", tostring(err)) end
-        log("pausmeny: Save/Load dolda (%s)", tostring(lobby.role()))
+        dlog("pausmeny: Save/Load dolda (%s)", tostring(lobby.role()))
     end
     -- The game may show its buttons again when the menu reopens.
     pcall(function()

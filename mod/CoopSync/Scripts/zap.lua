@@ -9,6 +9,8 @@
 -- rays and its own effects on its own puppet.
 local M = {}
 local crumb = require("crumb")
+local dbg = require("dbg")
+local dlog = dbg.log
 local net, log, localPC, now
 
 local SPLINE_CLASS = "/Script/Engine.SplineMeshComponent"
@@ -211,7 +213,7 @@ local function learnFlash(a, cls)
     end
     if best then
         flashOf[cls] = best
-        log("blixt: %s mynning %s", cls, best.path:match("[^.]+$"))
+        dlog("blixt: %s mynning %s", cls, best.path:match("[^.]+$"))
     end
 end
 
@@ -277,7 +279,7 @@ local function pollWeaponFx(a)
             local p = pathOf(c)
             if not seen[p] then
                 fxComps[#fxComps + 1] = { key = c:GetFName():ToString(), path = p }
-                log("vapeneffekter: %s får %s", a:GetClass():GetFName():ToString(), c:GetFName():ToString())
+                dlog("vapeneffekter: %s får %s", a:GetClass():GetFName():ToString(), c:GetFName():ToString())
             end
         end
     end
@@ -297,7 +299,7 @@ local function pollWeaponFx(a)
                 local r = kml:InverseTransformRotation(st, c:K2_GetComponentRotation())
                 fields = { pathOf(sys), socket, v3(l), string.format("%.1f,%.1f,%.1f", r.pitch or r.Pitch or 0, r.Yaw or 0, r.Roll or 0) }
                 net.send("wfx", f.key, "1", table.unpack(fields))
-                log("vapeneffekt på: %s", sys:GetFName():ToString())
+                if dbg.on then dlog("vapeneffekt på: %s", sys:GetFName():ToString()) end
             end
             fxOn[f.key] = fields or true
         elseif not on and fxOn[f.key] then

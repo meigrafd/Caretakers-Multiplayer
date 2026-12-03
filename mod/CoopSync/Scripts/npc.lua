@@ -52,6 +52,8 @@ local damageType             -- defined in the hit part
 -- least once a second (gate.lua).
 local gate = require("gate")
 local slots = require("slots")
+local dbg = require("dbg")
+local dlog = dbg.log
 local classOf = {}           -- key -> class path, read once per key
 local classSentAt = {}       -- key -> when a line last carried it
 local npcGates = {}          -- key -> gate.lua state, with .last = the pose last sent
@@ -109,7 +111,7 @@ local function scan()
             pcall(function()
                 local cls = fresh[key]:GetClass()
                 classOf[key] = classOf[key] or pathOf(cls)
-                log("npc: %s (%s) aktiv", key, cls:GetFName():ToString())
+                if dbg.on then dlog("npc: %s (%s) aktiv", key, cls:GetFName():ToString()) end
             end)
         end
     end
@@ -390,7 +392,7 @@ local function hunt()
                     -- may not pick its target again by itself.
                     if fromHost[key] and onDoll and meAt then c:SetCurrentTarget(me) end
                     fromHost[key] = nil
-                    log("npc: %s lämnar spelare %d", key, cur)
+                    dlog("npc: %s lämnar spelare %d", key, cur)
                 end
                 return
             end
@@ -398,7 +400,7 @@ local function hunt()
             if c and c:IsValid() then c:SetCurrentTarget(best.doll) end
             if cur ~= best.slot then
                 huntTarget[key] = best.slot
-                log("npc: %s jagar spelare %d (%.1f m, %s)", key, best.slot, bestD / 100, aquatic and "vatten" or "land")
+                dlog("npc: %s jagar spelare %d (%.1f m, %s)", key, best.slot, bestD / 100, aquatic and "vatten" or "land")
             end
             if melee and bestD <= a:GetMeleeAttackRange() + BITE_SLACK and now() - (lastBite[key] or -100) >= BITE_COOLDOWN then
                 lastBite[key] = now()
@@ -406,7 +408,7 @@ local function hunt()
                 -- To the bitten player only; the slot is in the line as well, so a
                 -- bite that went astray hurts nobody else.
                 net.sendTo(best.slot, "npcbite", key, f1(dmg), f1(al.X), f1(al.Y), f1(al.Z), best.slot)
-                log("npc: %s biter spelare %d (%.0f) på %.1f m", key, best.slot, dmg, bestD / 100)
+                dlog("npc: %s biter spelare %d (%.0f) på %.1f m", key, best.slot, dmg, bestD / 100)
             end
         end)
         ::continue::
@@ -475,7 +477,7 @@ local function tame(a, key)
         pcall(function() a:SetActorEnableCollision(false) end)
         parts[#parts + 1] = "utan liv: ingen kollision"
     end
-    log("npc: %s styrs av värden (%s)", key, table.concat(parts, ", "))
+    if dbg.on then dlog("npc: %s styrs av värden (%s)", key, table.concat(parts, ", ")) end
 end
 
 untame = function(a, key)
@@ -493,7 +495,7 @@ untame = function(a, key)
             c:SetCollisionResponseToChannel(1, 2)
         end)
     end
-    log("npc: %s styrs här (ai på)", key)
+    dlog("npc: %s styrs här (ai på)", key)
 end
 
 local function hide(a, key)
@@ -504,7 +506,7 @@ local function hide(a, key)
     pcall(function() a:SetActorTickEnabled(false) end)
     pcall(function() a:SetActorEnableCollision(false) end)
     pcall(function() a:SetActorHiddenInGame(true) end)
-    log("npc: egen %s finns inte hos värden, dold", key)
+    dlog("npc: egen %s finns inte hos värden, dold", key)
 end
 
 -- The copy found by its path, kept (P19): StaticFindObject per copy per
@@ -554,7 +556,7 @@ local function adoptSummon()
             copies[p.key] = pathOf(a)
             copyOf[a:GetAddress()] = p.key
             tame(a, p.key)
-            log("npc: kopia av %s skapad: %s", p.key, pathOf(a))
+            if dbg.on then dlog("npc: kopia av %s skapad: %s", p.key, pathOf(a)) end
             return
         end
     end
@@ -584,7 +586,7 @@ local function mirror()
             if not StaticFindObject(r.class) then pcall(LoadAsset, (r.class:gsub("_C$", ""))) end
             pending = { key = key, className = className, before = before, t = now() }
             console("summon " .. className)
-            log("npc: skapar kopia av värdens %s (%s)", key, className)
+            dlog("npc: skapar kopia av värdens %s (%s)", key, className)
         end
     end
     for key, a in pairs(npcs) do
@@ -634,7 +636,7 @@ local function decideOwners()
             if want ~= net.HOST then tame(a, key) else untame(a, key) end
             -- The positions now come from another game, with another clock.
             remote[key], clockOffset[key] = nil, nil
-            log("npc: %s ägs nu av %s (den spelaren %.1f m, jag %.1f m)", key,
+            dlog("npc: %s ägs nu av %s (den spelaren %.1f m, jag %.1f m)", key,
                 want ~= net.HOST and ("spelare " .. want) or "mig", (dg or 0) / 100, dh / 100)
         end)
     end
@@ -709,10 +711,10 @@ local function hookDamage()
             -- Only the host deals it to the real NPC. The last field says
             -- whether this player did it (see takeHit).
             net.sendHost("npchit", key, f1(d), byMe(instigator) and "1" or "0")
-            log("npc: jag träffade %s (%.0f), skickat", key, d)
+            dlog("npc: jag träffade %s (%.0f), skickat", key, d)
         end)
     end)
-    log("npc: träffkrok %s", ok and "ok" or tostring(err))
+    if ok then dlog("npc: träffkrok %s", "ok") else log("npc: träffkrok %s", tostring(err)) end
 end
 
 -- Host: a guest's hit, dealt to this game's NPC with that guest's puppet as
@@ -746,8 +748,11 @@ local function takeHit(key, dmg, from, own)
             { X = 0, Y = 0, Z = -1 }, dmg)
     end)
     dealing = false
+    -- Dealt: debug, the health read only for it; failed: always logged.
+    if ok and not dbg.on then return end
     local okH, h = pcall(healthOf, a)
-    log("npc: spelare %s träffade %s (%.0f): %s, liv nu %s", tostring(from), key, dmg, ok and "ok" or tostring(err), okH and tostring(h) or "?")
+    local say = ok and dlog or log
+    say("npc: spelare %s träffade %s (%.0f): %s, liv nu %s", tostring(from), key, dmg, ok and "ok" or tostring(err), okH and tostring(h) or "?")
 end
 
 -- Follower: health only goes down, by the game's own damage.
@@ -760,7 +765,7 @@ local function followHealth(key, a, h)
         -- It goes when the host's list drops it.
         if not deadKeys[key] then
             deadKeys[key] = true
-            log("npc: %s dog hos ägaren, ligger kvar som vrak", key)
+            dlog("npc: %s dog hos ägaren, ligger kvar som vrak", key)
         end
         return
     end
@@ -888,7 +893,7 @@ local function clearNearBoat()
             for _, s in ipairs(spots) do
                 local d = dist(l, s)
                 if d < CLEAR_RADIUS then
-                    log("npc: haj %s %.0f m från båten vid laddningen, tas bort", key, d / 100)
+                    dlog("npc: haj %s %.0f m från båten vid laddningen, tas bort", key, d / 100)
                     npcs[key] = nil
                     a:K2_DestroyActor()
                     return
@@ -921,7 +926,7 @@ local function playerLeft(slot)
                 end
             end)
             fromHost[key] = nil
-            log("npc: %s lämnar spelare %d (borta)", key, slot)
+            dlog("npc: %s lämnar spelare %d (borta)", key, slot)
         end
     end
     -- Its NPCs come back to the host, and every guest is told.
@@ -1034,7 +1039,7 @@ function M.handle(msg)
                 tame(a, key)
             end
         end
-        log("npc: %s ägs nu av %s", key, who == mySlot() and "mig" or (who == net.HOST and "värden" or ("spelare " .. who)))
+        dlog("npc: %s ägs nu av %s", key, who == mySlot() and "mig" or (who == net.HOST and "värden" or ("spelare " .. who)))
         return true
     elseif kind == "npc" then
         local key = msg[3]
@@ -1111,7 +1116,7 @@ function M.handle(msg)
             FindFirstOf("VoyageCombatSubsystem"):DoDamage(pawn, nil, localFor(msg[3]), nil, l,
                 { X = dx / len, Y = dy / len, Z = dz / len }, dmg)
         end)
-        log("npc: %s bet mig (%.0f): %s", msg[3], dmg, ok and "ok" or tostring(err))
+        if ok then dlog("npc: %s bet mig (%.0f): %s", msg[3], dmg, "ok") else log("npc: %s bet mig (%.0f): %s", msg[3], dmg, tostring(err)) end
         return true
     elseif kind == "npcs" then
         if isHost or msg.from ~= net.HOST then return true end

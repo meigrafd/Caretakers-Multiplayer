@@ -193,6 +193,18 @@ function M.cycle(key)
     return true
 end
 
+-- Outside a session (the Multiplayer menu): this game's own debug output,
+-- kept like the host's values. In a session the host's page decides.
+function M.cycleOwn(key)
+    if key ~= "debuglog" or fromHost or (lobby and lobby.role and lobby.role()) then return false end
+    own[key] = not own[key]
+    cur[key] = own[key]
+    save()
+    apply()
+    log("egen inställning %s = %s", key, text(own[key]))
+    return true
+end
+
 -- Host: a guest said hello (lobby.lua). It gets the values, and its counters
 -- start over: it is on its way through a world load, where it answers no ping.
 function M.hello(slot)

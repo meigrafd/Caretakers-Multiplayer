@@ -4,6 +4,8 @@
 -- character and the puppet plays the same blend spaces and sequences the
 -- blueprint uses, with the same inputs (speed in the character's frame / 2).
 local M = {}
+local dbg = require("dbg")
+local dlog = dbg.log
 local net, log
 
 local DIR = "/Game/Characters/Mannequins/Animations/"
@@ -287,8 +289,10 @@ local function applyAction(st, skc, delay, show)
             st.actionPlaying, st.playing, st.ai = st.action, nil, nil
             -- How far from the sender's moment it started (ms, + late), so the
             -- first sessions show whether the stamps line up.
-            local off = (st.actionSt and show) and string.format(", %+.0f ms", (show - st.actionSt) * 1000) or ""
-            log("docka: %s%s", st.action:match("([^/.]+)$"), off)
+            if dbg.on then
+                local off = (st.actionSt and show) and string.format(", %+.0f ms", (show - st.actionSt) * 1000) or ""
+                dlog("docka: %s%s", st.action:match("([^/.]+)$"), off)
+            end
         end
         st.action, st.actionSt = nil, nil
         return st.actionPlaying ~= nil
@@ -315,7 +319,7 @@ local function learnRatio(st, moved)
     st.ratio = math.max(0.25, math.min(1, st.ratio * 0.98 + (sent / shown) * 0.02))
     if os.clock() - st.ratioLog >= 5 then
         st.ratioLog = os.clock()
-        log("docka: ben %.0f/%.0f sänt, %.0f/%.0f visat, kvot %.2f", want.fwd, want.right, moved.fwd * st.ratio, moved.right * st.ratio, st.ratio)
+        dlog("docka: ben %.0f/%.0f sänt, %.0f/%.0f visat, kvot %.2f", want.fwd, want.right, moved.fwd * st.ratio, moved.right * st.ratio, st.ratio)
     end
 end
 
@@ -347,7 +351,7 @@ function M.apply(st, skc, vel, delay, dt, seated, show)
         st.playing, st.lastRate, st.lastBlendSet, st.ai = key, nil, false, nil
         if os.time() - lastLog >= 2 then
             lastLog = os.time()
-            log("docka: %s (%s, fram %.0f höger %.0f)", key, want.flags, want.fwd, want.right)
+            dlog("docka: %s (%s, fram %.0f höger %.0f)", key, want.flags, want.fwd, want.right)
         end
     end
     if pos and BLEND[key] then

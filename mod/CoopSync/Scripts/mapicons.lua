@@ -7,6 +7,7 @@ local M = {}
 
 local POLL_EVERY = 1
 
+local dlog = require("dbg").log
 local net, log, now
 local subPath
 local known, lastPoll = nil, -100
@@ -65,12 +66,12 @@ local function applyIcon(op, id, x, y, from)
     if op == "+" then
         for _, ic in ipairs(list) do if ic.key == key then return end end
         s:AddIcon(FName(id), { X = x, Y = y })
-        log("karta: markering %s från spelare %s", key, tostring(from))
+        dlog("karta: markering %s från spelare %s", key, tostring(from))
     else
         for _, ic in ipairs(list) do
             if ic.key == key then
                 s:RemoveIcon(ic.index)
-                log("karta: tog bort markering %s som spelare %s", key, tostring(from))
+                dlog("karta: tog bort markering %s som spelare %s", key, tostring(from))
                 break
             end
         end

@@ -7,6 +7,8 @@
 -- Up to eight players: the list goes to every other player, and each sender's
 -- list is kept and shown on its own puppet (worn[msg.from]).
 local M = {}
+local dbg = require("dbg")
+local dlog = dbg.log
 local net, log, localPC, now, puppetFn
 
 -- The list is said again to a player whose puppet has just been made here (it
@@ -221,7 +223,7 @@ local function addOne(puppet, entry)
     end
     -- Worn meshes share the body's skeleton; a weapon at a bone has its own.
     if kind == "K" and socket == "None" then pcall(function() c:SetLeaderPoseComponent(body, false, false) end) end
-    log("utrustning: %s på dockan", asset:match("[^.]+$"))
+    dlog("utrustning: %s på dockan", asset:match("[^.]+$"))
     return pathOf(c)
 end
 
@@ -277,7 +279,7 @@ function M.tick()
     local list = ownList()
     if list and (list ~= sent or now() - lastSent >= KEEPALIVE) then
         -- Only what changed: the whole list each time was the biggest part of a report's log.
-        if list ~= sent then
+        if list ~= sent and dbg.on then
             local function names(l)
                 local set = {}
                 for e in (l or ""):gmatch("[^;]+") do set[(e:gsub("^.*/([^/.,]+)%..*$", "%1"))] = true end
@@ -287,7 +289,7 @@ function M.tick()
             for n in pairs(new) do if not old[n] then diff[#diff + 1] = "+" .. n end end
             for n in pairs(old) do if not new[n] then diff[#diff + 1] = "-" .. n end end
             table.sort(diff)
-            log("utrustning: %s", #diff > 0 and table.concat(diff, " ") or "samma, ny ordning")
+            dlog("utrustning: %s", #diff > 0 and table.concat(diff, " ") or "samma, ny ordning")
         end
         sent, lastSent = list, now()
         net.send("gear", list == "" and "-" or list)

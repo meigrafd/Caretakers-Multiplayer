@@ -7,6 +7,8 @@
 -- (msg.from) and drawn on that sender's puppet.
 local M = {}
 local crumb = require("crumb")
+local dbg = require("dbg")
+local dlog = dbg.log
 local net, log, localPC, now
 
 local MESH_CLASS = "/Script/Engine.MeshComponent"
@@ -73,7 +75,9 @@ function M.send(pawn)
     local addr = pawn:GetAddress()
     if listFor ~= addr then
         listFor, list = addr, meshList(pawn)
-        log("drönare: %s, delar %s", pawn:GetClass():GetFName():ToString(), list == "" and "-" or list:gsub("[^;]*/([^/.,]+)%.[^;]*", "%1"))
+        if dbg.on then
+            dlog("drönare: %s, delar %s", pawn:GetClass():GetFName():ToString(), list == "" and "-" or list:gsub("[^;]*/([^/.,]+)%.[^;]*", "%1"))
+        end
     end
     if list ~= "" and now() - listSentAt >= LIST_KEEPALIVE then
         listSentAt = now()
@@ -176,7 +180,7 @@ local function build(slot, d, puppet)
         end)
         if not ok then log("drönare-fel: %s", tostring(err)) end
     end
-    log("drönare: %d delar på dockan för spelare %d", #shown, slot)
+    dlog("drönare: %d delar på dockan för spelare %d", #shown, slot)
 end
 
 function M.handle(msg)

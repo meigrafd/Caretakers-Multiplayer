@@ -12,6 +12,7 @@
 local M = {}
 local T = require("text")
 local net = require("net")
+local dlog = require("dbg").log
 
 local SURV = "/Script/Voyage.VoyageSurvivalComponent"
 local BTN_CLASS = "/Game/UI/Focusable/BP_FocusableButton.BP_FocusableButton_C"
@@ -53,7 +54,7 @@ local function letGo(p, when)
         if not (g and g:IsValid() and g:IsGrabbing()) then return nil end
         return g:GrabRelease()
     end)
-    if ok and res ~= nil then log("död: släppte det som hölls (%s): %s", when, tostring(res)) end
+    if ok and res ~= nil then dlog("död: släppte det som hölls (%s): %s", when, tostring(res)) end
 end
 
 local function capture(p)
@@ -166,7 +167,7 @@ local function revive(p)
         if cur < want and pm:AddResource(ELECTRICITY, want - cur) <= 0 then
             pm:ForceAddResource(ELECTRICITY, want - cur)
         end
-        log("död: batteri %.0f -> %.0f, modulläge %s", cur, pm:GetResourceAmount(ELECTRICITY), tostring(pm.ModuleState))
+        dlog("död: batteri %.0f -> %.0f, modulläge %s", cur, pm:GetResourceAmount(ELECTRICITY), tostring(pm.ModuleState))
     end)
     -- Death adds warnings (red pulsing screen edge) that the revive leaves;
     -- the game adds them again if they still apply.
@@ -314,7 +315,7 @@ local function addButtons(hud)
         end
     end
     hudAddr = hud:GetAddress()
-    log("död: dödsskärmens knappar utbytta (%d val)", #list)
+    dlog("död: dödsskärmens knappar utbytta (%d val)", #list)
 end
 
 local function pollHover(hud)

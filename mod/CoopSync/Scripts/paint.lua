@@ -9,6 +9,8 @@
 -- whoever sent it (nothing here is kept per player). A guest that has just
 -- come in is sent the host's paint alone (askers), not everyone once more.
 local M = {}
+local dbg = require("dbg")
+local dlog = dbg.log
 local net, log, now, isHost
 
 local CLS = "/Script/Voyage.VoyagePaintInventoryComponent"
@@ -62,8 +64,12 @@ local function apply(key, inv, st)
                 local item = loadItem(path)
                 if item then added = inv:AddToSlot(item, i, { ItemCount = 1 }, true) end
             end
-            log("färg %s: plats %d %s -> %s%s", key, i, curPath:match("[^.]+$"), path:match("[^.]+$"),
-                (path ~= "-" and type(added) == "number" and added < 1) and " (gick inte)" or "")
+            -- A slot that could not be painted is a failure; the rest is sync detail.
+            local failed = path ~= "-" and type(added) == "number" and added < 1
+            if failed or dbg.on then
+                (failed and log or dlog)("färg %s: plats %d %s -> %s%s", key, i, curPath:match("[^.]+$"), path:match("[^.]+$"),
+                    failed and " (gick inte)" or "")
+            end
         end
     end
     seen[key] = stateOf(inv)
@@ -103,7 +109,7 @@ function M.tick()
                 elseif st ~= seen[key] then
                     seen[key] = st
                     net.send("paint", key, st)
-                    log("färg %s: ändrad här, skickad (%s)", key, (st:gsub("/Game/Data/Assets/Items/Paints/", "")))
+                    if dbg.on then dlog("färg %s: ändrad här, skickad (%s)", key, (st:gsub("/Game/Data/Assets/Items/Paints/", ""))) end
                 end
                 -- The paint as it is here, to each guest that has just come in.
                 for slot in pairs(asked) do net.sendTo(slot, "paint", key, st) end

@@ -29,6 +29,8 @@
 local M = {}
 -- At most one heavy scan per tick (slots.lua): the fabricator walk is one.
 local slots = require("slots")
+local dbg = require("dbg")
+local dlog = dbg.log
 
 local FAB_CLASS = "/Script/Voyage.VoyageFabricatorComponent"
 local INV_CLASS = "/Script/Voyage.VoyageBaseInventoryComponent"
@@ -68,7 +70,7 @@ local function setOwner(actor, slot, wireId)
     if not (actor and actor:IsValid()) then return end
     local p = pathOf(actor)
     if jobOwner[p] ~= slot then
-        log("maskiner: %s körs nu hos %s", actor:GetFName():ToString(), who(slot))
+        dlog("maskiner: %s körs nu hos %s", actor:GetFName():ToString(), who(slot))
     end
     -- Stamped on every claim, also one by the same owner: each call stands for
     -- a line every game gets (fabq, recin, mown), so a guest that joined since
@@ -207,7 +209,9 @@ local function mirrorQueue(id, path, count, from)
     end)
     applying = false
     local moved = restore(list, before)
-    log("maskiner: köade %s x%d i %s som spelare %s: %s, kö %d -> %d, %d föremål tillbaka", path:match("[^%.]+$") or path,
+    -- A failed mirror is an error; a working one only debug detail.
+    local report = ok and dlog or log
+    report("maskiner: köade %s x%d i %s som spelare %s: %s, kö %d -> %d, %d föremål tillbaka", path:match("[^%.]+$") or path,
         count, id, tostring(from), ok and "ok" or tostring(err), q0, fab:GetQueueLength(), moved)
 end
 
@@ -224,7 +228,8 @@ local function mirrorCancel(id, what, index, from)
     end)
     applying = false
     restore(list, before)
-    log("maskiner: avbröt %s %s i %s som spelare %s: %s, kö %d", what, tostring(index or ""), id, tostring(from),
+    local report = ok and dlog or log
+    report("maskiner: avbröt %s %s i %s som spelare %s: %s, kö %d", what, tostring(index or ""), id, tostring(from),
         ok and "ok" or tostring(err), fab:GetQueueLength())
 end
 
@@ -249,7 +254,7 @@ local function arm()
         { "QueueItem", function(ctx, item, count)
             local it = item:get()
             sendFor(ctx, "fabq", pathOf(it), count:get())
-            log("maskiner: köade %s x%d", it:GetFName():ToString(), count:get())
+            dlog("maskiner: köade %s x%d", it:GetFName():ToString(), count:get())
         end },
         { "CancelCurrentItem", function(ctx) sendFor(ctx, "fabx", "current", 0) end },
         { "RemoveAllFromQueue", function(ctx) sendFor(ctx, "fabx", "all", 0) end },
@@ -270,7 +275,7 @@ local function arm()
             -- sent once per take-over, not while it keeps running.
             if jobOwner[pathOf(owner)] ~= mine() then
                 net.send("recin", props.wire(id))
-                log("maskiner: kvarnen %s startad intill mig, körs här", id)
+                dlog("maskiner: kvarnen %s startad intill mig, körs här", id)
                 setOwner(owner, mine(), props.wire(id))
                 confirm(owner, mine())
             end
@@ -287,9 +292,10 @@ local function arm()
         if not isMachine(owner) or runsJobAt(pathOf(owner)) then return end
         local out = owner.OutputInventoryNew
         if out and out:IsValid() and out:GetTotalNumItems() > 0 then
-            local what = boxes.encode(boxes.counts(out))
+            -- Read before the clear, and only for the debug line.
+            local what = dbg.on and boxes.encode(boxes.counts(out))
             out:ClearItems(true)
-            log("maskiner: min kopia av %s släpper inte %s (ägarens kommer)", owner:GetFName():ToString(), what)
+            if dbg.on then dlog("maskiner: min kopia av %s släpper inte %s (ägarens kommer)", owner:GetFName():ToString(), what) end
         end
     end }
     local left = 0
@@ -303,7 +309,8 @@ local function arm()
                 if not okH then log("maskiner: krok %s: %s", target:match("[^:]+$"), tostring(errH)) end
             end)
             if ok then hookedNames[target] = true else left = left + 1 end
-            log("maskiner: krok %s %s", target:match("[^%.]+$"), ok and "ok" or tostring(err))
+            if ok then dlog("maskiner: krok %s ok", target:match("[^%.]+$"))
+            else log("maskiner: krok %s %s", target:match("[^%.]+$"), tostring(err)) end
         end
     end
     hooked = left == 0
@@ -381,9 +388,9 @@ local function emptyOutputs()
         if m.out and not runsJobAt(m.actor) then
             local out = StaticFindObject(m.out)
             if out and out:IsValid() and out:GetTotalNumItems() > 0 then
-                local what = boxes.encode(boxes.counts(out))
+                local what = dbg.on and boxes.encode(boxes.counts(out))
                 out:ClearItems(true)
-                log("maskiner: tömde min kopias utdata (%s), ägarens kommer som släpp", what)
+                if dbg.on then dlog("maskiner: tömde min kopias utdata (%s), ägarens kommer som släpp", what) end
             end
         end
     end
@@ -417,7 +424,7 @@ local function listen()
         for path, owner in pairs(jobOwner) do
             if owner == slot then
                 jobOwner[path], jobKey[path], jobAt[path] = nil, nil, nil
-                log("maskiner: %s tillbaka hos värden, spelare %d har lämnat", path:match("[^%.]+$") or path, slot)
+                dlog("maskiner: %s tillbaka hos värden, spelare %d har lämnat", path:match("[^%.]+$") or path, slot)
             end
         end
     end)

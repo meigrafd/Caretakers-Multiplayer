@@ -32,6 +32,8 @@
 local M = {}
 -- At most one heavy scan per tick (slots.lua): the inventory walk is one.
 local slots = require("slots")
+local dbg = require("dbg")
+local dlog = dbg.log
 
 local INV_CLASS = "/Script/Voyage.VoyageBaseInventoryComponent"
 local RANGE = 1200
@@ -211,8 +213,8 @@ local function scan()
     end
     invCache = cache
     local c2 = os.clock()
-    if (c2 - c0) * 1000 > 15 then
-        log("lådor: genomgång %.0f ms (sökning %.0f, %d av %d kontrollerade)", (c2 - c0) * 1000, (c1 - c0) * 1000,
+    if dbg.on and (c2 - c0) * 1000 > 15 then
+        dlog("lådor: genomgång %.0f ms (sökning %.0f, %d av %d kontrollerade)", (c2 - c0) * 1000, (c1 - c0) * 1000,
             checked, #((ok and comps) or {}))
     end
 end
@@ -372,7 +374,7 @@ local function watch(id, inv, owner)
         k.counts, k.fp = c, fp
         sendChange(id, k, d, lootSpawned(owner))
     end
-    log("lådor: %s ändrad hos mig: %s", id, encode(d))
+    if dbg.on then dlog("lådor: %s ändrad hos mig: %s", id, encode(d)) end
 end
 
 -- Blueprint class names do not work in FindObjects; modules are found through
@@ -491,10 +493,10 @@ function M.handle(msg)
         -- them: a guest elsewhere is told about containers it has not loaded
         -- all the time, so that is logged once per container.
         if kind ~= "boxs" then
-            log("lådor: %s %s finns inte här", kind, tostring(id))
+            dlog("lådor: %s %s finns inte här", kind, tostring(id))
         elseif id and not absentLogged[id] then
             absentLogged[id] = true
-            log("lådor: boxs %s finns inte här (loggas en gång)", tostring(id))
+            dlog("lådor: boxs %s finns inte här (loggas en gång)", tostring(id))
         end
         -- The asker waited for an answer for ever, asking every few seconds
         -- and keeping its own changes back. The boxd's seq is named, so the
@@ -541,7 +543,7 @@ function M.handle(msg)
                 if #keep < #k.out then k.counts, k.fp = base, nil end
                 k.out = (#keep > 0) and keep or nil
             end
-            if not k.noHost then log("lådor: %s finns inte hos värden just nu, frågar igen senare", localId) end
+            if not k.noHost then dlog("lådor: %s finns inte hos värden just nu, frågar igen senare", localId) end
             k.pending, k.noHost, k.asked = false, true, now()
         end
         return true
@@ -562,7 +564,9 @@ function M.handle(msg)
         local okB, before = pcall(counts, inv)
         local short = apply(inv, d)
         local okA, after = pcall(counts, inv)
-        log("lådor: spelare %s ändrade %s: %s%s", tostring(msg.from), localId, msg[4] or "",
+        -- Something that did not go is worth reading in every log; the change itself is detail.
+        local say = short > 0 and log or dlog
+        say("lådor: spelare %s ändrade %s: %s%s", tostring(msg.from), localId, msg[4] or "",
             short > 0 and (" (" .. short .. " gick inte)") or "")
         -- Two players took the same item, or the box was full: the sender
         -- has what the box never gave (or lost what it never got). Counts
@@ -635,7 +639,7 @@ function M.handle(msg)
             if any then
                 sendChange(localId, k, d, spawnedHere)
                 k.spawned = lootSpawned(owner)
-                log("lådor: %s ändrad hos mig innan värdens innehåll kom: %s", localId, encode(d))
+                if dbg.on then dlog("lådor: %s ändrad hos mig innan värdens innehåll kom: %s", localId, encode(d)) end
                 -- An old host (no ack): its answer holds both, as before.
                 if not mine then k.out = nil return true end
             end
@@ -647,8 +651,11 @@ function M.handle(msg)
         local d, any = diff(counts(inv), target)
         if any then
             local short = apply(inv, d)
-            log("lådor: %s satt som värdens%s: %s%s", localId, k.out and (" + " .. #k.out .. " egna") or "",
-                encode(d), short > 0 and (" (" .. short .. " gick inte)") or "")
+            if short > 0 or dbg.on then
+                local say = short > 0 and log or dlog
+                say("lådor: %s satt som värdens%s: %s%s", localId, k.out and (" + " .. #k.out .. " egna") or "",
+                    encode(d), short > 0 and (" (" .. short .. " gick inte)") or "")
+            end
         end
         k.counts, k.fp, k.pending, k.noHost = counts(inv), fingerprint(inv), false, nil
         k.spawned = lootSpawned(owner)
