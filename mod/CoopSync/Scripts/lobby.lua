@@ -10,7 +10,15 @@ local T = require("text")
 -- 0.7: state streams (npc, boat, prop, ...) go unreliable and net.lua drops
 -- stale ones by sequence; the last line of a stream goes reliably (@*R|),
 -- which an older coopnet drops.
-M.VERSION = "0.7-mp8"
+-- 0.8: pings (round trip table), boxr and the seq/ack fields of boxd/boxs,
+-- which an 0.7 game ignores or reads wrong.
+-- Raise it for every wire change: a kind added, removed or made unreliable
+-- (luatests/test_protocol.py fails until WIRE_SIG below is taken again), and
+-- also a field added, dropped or moved inside a kind, which no test sees.
+M.VERSION = "0.8-mp8"
+-- Hash of the kinds sent and handled (luatests/wire_kinds.txt). Only the test
+-- reads it: a reminder to raise VERSION, not something compared on the wire.
+M.WIRE_SIG = "2685f213037d906f"
 -- Up to eight players: the host and seven guests (coopnet/session.py gives
 -- every game a slot, the host 1 and guests 2..8).
 M.MAX_PLAYERS = 8
