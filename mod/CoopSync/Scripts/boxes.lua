@@ -11,7 +11,24 @@
 -- every guest, also as the answer to one guest's boxq (sendFull moves the
 -- host's baseline, so a change it had not announced yet would never reach
 -- the others); boxlid goes to everyone. A container the host does not have
--- loaded is answered with boxnone, to the asker.
+-- loaded is answered with boxnone, to the asker; boxr goes to the guest
+-- whose change it undoes.
+--
+-- Several players at one box (needle idea 5): with "the host's contents win",
+-- a boxs the host sent before it had this guest's boxd (made by another
+-- player's change) put a taken item back in the box here, to be taken twice;
+-- and two guests taking the last item both kept it, the host only logging
+-- that it could not take it out. Now each boxd carries a number per container
+-- (seq), the host says in every boxs which number of each guest it has
+-- applied last (ack, "slot:seq;..."), and the guest sets its box to the
+-- host's contents plus its own changes the host has not applied yet. What
+-- the host could not do of a change goes back to the sender as boxr, which
+-- undoes it in that player's backpack. Lines without the new fields are the
+-- old ones: a boxd without seq is applied and not acked, a boxs without ack
+-- is the host's word as before. boxnone names the boxd it answers (its seq;
+-- 0 for a boxq), and only that change is held back; a boxd says whether it
+-- carries loot the guest's game just spawned, which no backpack gave and
+-- which therefore never comes back as boxr.
 local M = {}
 
 local INV_CLASS = "/Script/Voyage.VoyageBaseInventoryComponent"
@@ -23,7 +40,15 @@ local ASK_ABSENT = 60       -- s between questions about a container the host do
 
 local net, log, localPC, now, props, isHost
 local candidates, lastScan, lastPoll = {}, -100, -100
-local known = {}            -- local id -> { counts, fp, pending, asked, closed, noHost, prev }
+-- local id -> { counts, fp, pending, asked, closed, noHost, seq, out, spawned }
+-- seq: the guest's last boxd number for it; out: { {seq, d} } sent, not acked yet;
+-- spawned: InitialLootSpawned when it was last read (on a change, not per poll).
+local known = {}
+local acked = {}            -- host: local id -> { slot -> seq of its last boxd applied }
+-- Host: slot -> how many players have left it. A boxd parked for the index
+-- (props.parkIfUnsure, up to 10 s) can run after its sender left, with a
+-- new player in the slot: its ack and boxr would land on that one.
+local gen = {}
 local absentLogged = {}     -- wire id -> true: a boxs for a container not loaded here has been logged
 local loaded = {}
 
@@ -219,6 +244,54 @@ local function apply(inv, d)
     return short
 end
 
+-- The part of d that did not happen, by the counts before and after (signed
+-- as in d): what was not taken out is negative, what found no room positive.
+-- By counts rather than by what AddItems/RemoveItem return, as peerinv does.
+local function notDone(d, before, after)
+    local out, any = {}, false
+    for p, n in pairs(d) do
+        local moved = (after[p] or 0) - (before[p] or 0)
+        local rest = 0
+        if n < 0 then rest = math.max(n, math.min(0, n - moved))
+        elseif n > 0 then rest = math.min(n, math.max(0, n - moved)) end
+        if rest ~= 0 then out[p] = rest any = true end
+    end
+    return out, any
+end
+
+-- Host: "slot:seq;..." for the guests whose changes to this container it has applied.
+local function ackField(id)
+    local parts = {}
+    for slot, seq in pairs(acked[id] or {}) do parts[#parts + 1] = slot .. ":" .. seq end
+    table.sort(parts)
+    return table.concat(parts, ";")
+end
+
+-- Guest: the host's contents plus what it has not applied yet of the own
+-- changes (none below zero: someone else took it first, a boxr will follow).
+local function rebase(host, out)
+    local t = {}
+    for p, n in pairs(host) do t[p] = n end
+    for _, e in ipairs(out or {}) do
+        for p, n in pairs(e.d) do t[p] = (t[p] or 0) + n end
+    end
+    for p, n in pairs(t) do if n < 0 then t[p] = 0 end end
+    return t
+end
+
+local function backpack()
+    local ok, inv = pcall(function() return localPC():GetInventoryComponent(1) end)
+    if ok and inv and inv:IsValid() then return inv end
+    return nil
+end
+
+-- true/false, or nil when it cannot be read.
+local function lootSpawned(owner)
+    local ok, v = pcall(function() return owner.InitialLootSpawned end)
+    if ok and type(v) == "boolean" then return v end
+    return nil
+end
+
 local function closedOf(owner)
     local ok, v = pcall(function() return owner.IsClosed end)
     if ok and type(v) == "boolean" then return v end
@@ -238,14 +311,26 @@ end
 local function sendFull(id, inv, k, owner)
     local c = counts(inv)
     k.counts, k.fp = c, fingerprint(inv)
-    local okL, spawned = pcall(function() return owner.InitialLootSpawned end)
-    net.send("boxs", props.wire(id), encode(c), (okL and spawned == true) and 1 or 0)
+    net.send("boxs", props.wire(id), encode(c), lootSpawned(owner) == true and 1 or 0, ackField(id))
+end
+
+-- Guest: a change of its own to the host, numbered, kept until acked. sp is
+-- InitialLootSpawned now: gone from false to true since the last change seen
+-- here, the game spawned the container's loot in this change, which did not
+-- come from the backpack and must not be refunded there (loot flag).
+local function sendChange(id, k, d, sp)
+    local loot = k.spawned == false and sp == true
+    k.spawned = sp
+    k.seq = (k.seq or 0) + 1
+    k.out = k.out or {}
+    k.out[#k.out + 1] = { seq = k.seq, d = d }
+    net.sendHost("boxd", props.wire(id), encode(d), k.seq, loot and 1 or 0)
 end
 
 local function watch(id, inv, owner)
     local k = known[id]
     if not k then
-        k = { counts = counts(inv), fp = fingerprint(inv), closed = closedOf(owner) }
+        k = { counts = counts(inv), fp = fingerprint(inv), closed = closedOf(owner), spawned = lootSpawned(owner) }
         known[id] = k
         if not isHost then
             k.pending, k.asked = true, now()
@@ -279,12 +364,11 @@ local function watch(id, inv, owner)
         k.counts, k.fp = c, fp
         sendFull(id, inv, k, owner)
     else
-        -- The baseline the host last confirmed is kept until it answers: if
-        -- it turns out not to have the container (boxnone), nothing sent
-        -- since then has been applied anywhere.
-        k.prev = k.prev or k.counts
+        -- Kept in k.out until the host acks it: if it turns out not to have
+        -- the container (boxnone), nothing sent since then has been applied
+        -- anywhere.
         k.counts, k.fp = c, fp
-        net.sendHost("boxd", props.wire(id), encode(d))
+        sendChange(id, k, d, lootSpawned(owner))
     end
     log("lådor: %s ändrad hos mig: %s", id, encode(d))
 end
@@ -315,8 +399,29 @@ end
 
 function M.reset()
     candidates, known, lastScan, lastPoll, invCache = {}, {}, -100, -100, {}
-    absentLogged = {}
+    absentLogged, acked = {}, {}
 end
+
+-- A player has left (slot), or the session is over (nil). The host's ack for
+-- a slot must go with its player: the next one in that slot numbers from 1
+-- again, and its first changes would count as applied already. Over (nil),
+-- a guest's unacked changes go too: no host will ack them now.
+-- A boxd of the slot's player still parked for the index is marked stale by
+-- the slot's generation (see handle).
+function M.forget(slot)
+    slot = tonumber(slot)
+    if slot then
+        for _, a in pairs(acked) do a[slot] = nil end
+        gen[slot] = (gen[slot] or 0) + 1
+        return
+    end
+    acked = {}
+    for _, k in pairs(known) do k.out, k.seq = nil, nil end
+end
+
+-- For the tests: the host's ack field and a guest's unacked changes.
+function M.ackField(id) return ackField(id) end
+function M.outOf(id) return known[id] and known[id].out end
 
 function M.tick()
     local t = now()
@@ -344,17 +449,34 @@ end
 
 function M.handle(msg)
     local kind = msg[1]
-    if kind ~= "boxs" and kind ~= "boxd" and kind ~= "boxq" and kind ~= "boxlid" and kind ~= "boxnone" then return false end
+    if kind ~= "boxs" and kind ~= "boxd" and kind ~= "boxq" and kind ~= "boxlid" and kind ~= "boxnone"
+        and kind ~= "boxr" then return false end
     -- Questions and changes are for the host; contents and "not here" are the
     -- host's word. Anything else is dropped before the container is looked
     -- up: a guest that made a known entry for it never asked the host.
     local fromHost = msg.from == net.HOST
     if kind == "boxq" or kind == "boxd" then
         if not isHost or not msg.from then return true end
-    elseif kind == "boxs" or kind == "boxnone" then
+    elseif kind == "boxs" or kind == "boxnone" or kind == "boxr" then
         if isHost or not fromHost then return true end
     end
     local id = msg[3]
+    if kind == "boxr" then
+        -- What the host could not do of this player's change: undone in the
+        -- backpack, where the game put what was taken (or took what was put
+        -- in). Not tied to the container being loaded here.
+        local inv = backpack()
+        local undo = decode(msg[4])
+        local short = inv and apply(inv, undo) or -1
+        log("lådor: %s, värden kunde inte göra min ändring %s, ångrad i ryggsäcken: %s%s", tostring(id),
+            tostring(msg[5] or "?"), msg[4] or "",
+            short < 0 and " (ingen ryggsäck)" or short > 0 and (" (" .. short .. " gick inte)") or "")
+        return true
+    end
+    -- The sender's slot generation when the line came; the same table is
+    -- handled again when a parked line runs.
+    if kind == "boxd" and msg.boxGen == nil then msg.boxGen = gen[msg.from] or 0 end
+    local stale = kind == "boxd" and msg.boxGen ~= (gen[msg.from] or 0)
     local inv, owner = inventoryOf(id)
     -- Here but not indexed yet (P18): answered once props' next index pass
     -- is done, not with boxnone. Contents (boxs) are the newest only.
@@ -370,8 +492,15 @@ function M.handle(msg)
             log("lådor: boxs %s finns inte här (loggas en gång)", tostring(id))
         end
         -- The asker waited for an answer for ever, asking every few seconds
-        -- and keeping its own changes back.
-        if kind == "boxq" or kind == "boxd" then net.sendTo(msg.from, "boxnone", id) end
+        -- and keeping its own changes back. The boxd's seq is named, so the
+        -- guest holds back that change only: a later one may be applied
+        -- already, the container loaded here meanwhile. A stale boxd's
+        -- sender is gone, and its seq would hit the slot's next player.
+        if kind == "boxq" then
+            net.sendTo(msg.from, "boxnone", id, 0)
+        elseif kind == "boxd" and not stale then
+            net.sendTo(msg.from, "boxnone", id, tonumber(msg[5]) or "")
+        end
         return true
     end
     local localId = idOfActor(owner) or id
@@ -386,52 +515,138 @@ function M.handle(msg)
     end
     if kind == "boxnone" then
         if k then
-            if k.prev then k.counts, k.prev, k.fp = k.prev, nil, nil end
+            -- The change it names was not applied: the baseline goes back to
+            -- before it, and it is sent again (with anything made meanwhile)
+            -- when the host's contents come (see boxs). Only that one: a
+            -- later boxd may have found the container loaded and been
+            -- applied, and undone here too it went to the host twice. 0
+            -- answers a boxq, which undoes nothing (each boxd gets its own
+            -- answer); no seq is an old host, for which none was applied.
+            local which = tonumber(msg[4])
+            if k.out and #k.out > 0 and which ~= 0 then
+                local base, keep = {}, {}
+                for p, n in pairs(k.counts) do base[p] = n end
+                for _, e in ipairs(k.out) do
+                    if which == nil or e.seq == which then
+                        for p, n in pairs(e.d) do base[p] = (base[p] or 0) - n end
+                    else
+                        keep[#keep + 1] = e
+                    end
+                end
+                if #keep < #k.out then k.counts, k.fp = base, nil end
+                k.out = (#keep > 0) and keep or nil
+            end
             if not k.noHost then log("lådor: %s finns inte hos värden just nu, frågar igen senare", localId) end
             k.pending, k.noHost, k.asked = false, true, now()
         end
         return true
     end
     if not k then
-        k = { counts = counts(inv), fp = fingerprint(inv), closed = closedOf(owner) }
+        k = { counts = counts(inv), fp = fingerprint(inv), closed = closedOf(owner), spawned = lootSpawned(owner) }
         known[localId] = k
     end
     if kind == "boxq" then
         sendFull(localId, inv, k, owner)
     elseif kind == "boxd" then
         local d = decode(msg[4])
-        -- The guest may have opened it first and spawned its own loot.
+        -- The guest may have opened it first and spawned its own loot: then
+        -- what it adds came from no backpack (the guest's loot flag; an old
+        -- guest's line is told by the flag here, still unset before it).
+        local loot = msg[6] == "1" or lootSpawned(owner) == false
         pcall(function() owner.InitialLootSpawned = true end)
+        local okB, before = pcall(counts, inv)
         local short = apply(inv, d)
+        local okA, after = pcall(counts, inv)
         log("lådor: spelare %s ändrade %s: %s%s", tostring(msg.from), localId, msg[4] or "",
-            short > 0 and (" (" .. short .. " fick inte plats)") or "")
+            short > 0 and (" (" .. short .. " gick inte)") or "")
+        -- Two players took the same item, or the box was full: the sender
+        -- has what the box never gave (or lost what it never got). Counts
+        -- that could not be read say nothing, and then nothing goes back.
+        -- Spawned loot that found no room is lost, as before boxr: given to
+        -- the backpack it would be items out of nothing (two guests opening
+        -- a fresh crate at once each spawn theirs). A stale line's sender
+        -- has left, and the slot may hold a new player: nothing goes back,
+        -- and no ack is kept for it. Its change is still applied, as its
+        -- game made it.
+        if okB and okA and not stale then
+            local rest, any = notDone(d, before, after)
+            if any and loot then
+                local lost = {}
+                for p, n in pairs(rest) do
+                    if n > 0 then lost[p], rest[p] = n, nil end
+                end
+                if next(lost) then log("lådor: %s, nyss skapat innehåll från spelare %s fick inte plats: %s", localId,
+                    tostring(msg.from), encode(lost)) end
+                any = next(rest) ~= nil
+            end
+            if any then
+                net.sendTo(msg.from, "boxr", props.wire(localId), encode(rest), msg[5] or "")
+                log("lådor: %s gick inte, spelare %s får tillbaka: %s", localId, tostring(msg.from), encode(rest))
+            end
+        end
+        if stale then log("lådor: ändring %s från spelare %s som har gått, utan svar", localId, tostring(msg.from)) end
+        -- Ack only a numbered change: a boxd without seq is the old line.
+        -- The last one applied, not the highest: the next player in a slot
+        -- numbers from 1 again.
+        local seq = tonumber(msg[5])
+        if seq and not stale then
+            acked[localId] = acked[localId] or {}
+            acked[localId][msg.from] = seq
+        end
         sendFull(localId, inv, k, owner)
     elseif kind == "boxs" then
+        -- Read before the host's flag is taken over: whether this game had
+        -- spawned the loot itself (sendChange's loot flag).
+        local spawnedHere = lootSpawned(owner)
         if msg[5] == "1" then pcall(function() owner.InitialLootSpawned = true end) end
+        -- Which of the own changes the host has applied (the ack field; none
+        -- in an old line, and without the own slot nothing can be told).
+        local ack = msg[6]
+        local mine
+        if ack and net.me then
+            mine = 0
+            for slot, seq in ack:gmatch("(%d+):(%d+)") do
+                if tonumber(slot) == net.me then mine = tonumber(seq) end
+            end
+        end
+        if mine and k.out then
+            local keep = {}
+            for _, e in ipairs(k.out) do if e.seq > mine then keep[#keep + 1] = e end end
+            k.out = (#keep > 0) and keep or nil
+        elseif not mine then
+            k.out = nil
+        end
         local watched = k.noHost or now() - (k.seen or -100) < POLL_EVERY * 4
         if watched and not k.pending and fingerprint(inv) ~= k.fp then
             -- Changed here since the last poll and not sent yet (or while
             -- the host did not have it): taking the host's contents now put
             -- a taken item back and lost one put in. With more players at a
-            -- box this happens often. The change goes to the host first, and
-            -- its answer holds both. Only for a container this player is at:
-            -- elsewhere the host's contents simply win, as before.
+            -- box this happens often. The change goes to the host first.
+            -- Only for a container this player is at: elsewhere the host's
+            -- contents simply win, as before.
             local c = counts(inv)
             local d, any = diff(k.counts, c)
-            k.counts, k.fp, k.noHost, k.prev = c, fingerprint(inv), nil, nil
+            k.counts, k.fp, k.noHost = c, fingerprint(inv), nil
             if any then
-                net.sendHost("boxd", props.wire(localId), encode(d))
+                sendChange(localId, k, d, spawnedHere)
+                k.spawned = lootSpawned(owner)
                 log("lådor: %s ändrad hos mig innan värdens innehåll kom: %s", localId, encode(d))
-                return true
+                -- An old host (no ack): its answer holds both, as before.
+                if not mine then k.out = nil return true end
             end
         end
-        local target = decode(msg[4])
+        -- The host's contents plus the own changes it has not applied yet: a
+        -- boxs made by another player's change before this one's boxd came
+        -- put a taken item back here, to be taken a second time.
+        local target = rebase(decode(msg[4]), k.out)
         local d, any = diff(counts(inv), target)
         if any then
             local short = apply(inv, d)
-            log("lådor: %s satt som värdens: %s%s", localId, encode(d), short > 0 and (" (" .. short .. " gick inte)") or "")
+            log("lådor: %s satt som värdens%s: %s%s", localId, k.out and (" + " .. #k.out .. " egna") or "",
+                encode(d), short > 0 and (" (" .. short .. " gick inte)") or "")
         end
-        k.counts, k.fp, k.pending, k.noHost, k.prev = counts(inv), fingerprint(inv), false, nil, nil
+        k.counts, k.fp, k.pending, k.noHost = counts(inv), fingerprint(inv), false, nil
+        k.spawned = lootSpawned(owner)
     end
     return true
 end

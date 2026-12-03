@@ -1030,7 +1030,7 @@ lobby.init(net, log, levelName, setRole, ioName, function() return curLevel end)
 -- on would, among other things, stop the swarm spawners in a singleplayer world).
 -- Parked modules (faults.lua) run again in the next session's world: with the
 -- role gone the tick no longer reaches the world-left reset.
-lobby.onLeave = function() role = nil peers.clear() grafik.leave() faults.reset() latency.reset() collectAtSafePoint("sessionens slut") end
+lobby.onLeave = function() role = nil peers.clear() grafik.leave() faults.reset() latency.reset() boxes.forget() collectAtSafePoint("sessionens slut") end
 -- The session's players as lobby learns of them (the host from coopnet, a
 -- guest from the host's roster).
 lobby.onPlayer = function(id, name) peers.ensure(id) peers.setName(id, name) end
@@ -1054,6 +1054,7 @@ lobby.onPlayerLeft = function(id)
         end
         backlog = keep
         latency.forget(id)
+        boxes.forget(id)
     end
     peers.remove(id)
 end
