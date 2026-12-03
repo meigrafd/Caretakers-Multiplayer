@@ -298,3 +298,22 @@ def test_charge_drop_to_zero_and_zap_start_go_reliably():
     assert "wasVisible and net.send or net.sendSure" in zap
     veh = (scripts / "vehicles.lua").read_text(encoding="utf-8")
     assert "ends and net.sendSure or net.send" in veh
+
+
+def test_batched_state_lines_stay_under_the_unreliable_limit():
+    # A swp/charge/cflow batch over session.UNRELIABLE_MAX went reliable: held
+    # and resent like an event while a link was full, against P1's point.
+    import re
+    text = (_repo() / "coopnet" / "session.py").read_text(encoding="utf-8")
+    limit = int(re.search(r"^UNRELIABLE_MAX = (\d+)", text, re.M).group(1))
+    scripts = _repo() / "mod" / "CoopSync" / "Scripts"
+    swarms = (scripts / "swarms.lua").read_text(encoding="utf-8")
+    power = (scripts / "power.lua").read_text(encoding="utf-8")
+    caps = [
+        int(re.search(r"^local POS_BATCH_BYTES = (\d+)", swarms, re.M).group(1)),
+        int(re.search(r"^local CHARGE_BYTES = (\d+)", power, re.M).group(1)),
+        int(re.search(r"PART = (\d+)", power).group(1)),
+    ]
+    # Room for the kind, the sequence and the batch's own header fields.
+    for cap in caps:
+        assert cap + 60 <= limit, cap

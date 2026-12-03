@@ -44,6 +44,10 @@ local PENDING_SECONDS = 30    -- a copy waiting for its template gives up
 local DRIFT = 1500            -- cm a copy may be off before it is made again
 local REMAKE_GAP = 5          -- seconds between remakes of one copy
 local POS_BATCH = 40
+-- swp goes unreliable (coopnet session.STATE_KINDS) only up to its
+-- UNRELIABLE_MAX of 1000 B; 40 far-out particles came to about 1.2 KB and the
+-- line went reliable, held and resent like an event while the link was full.
+local POS_BATCH_BYTES = 900
 local POS_PER_SCAN = 100
 local CAUSED_RADIUS = 1000    -- a guest's own new particle this near it was its doing
 -- Two guests near the same thing may each get a particle of their own for it,
@@ -368,14 +372,20 @@ local function hostScan(h)
     -- Reading every particle each scan made 30-40 ms stalls among large swarms
     -- (2026-11-24): over POS_PER_SCAN they take turns, per area (M.posTurns).
     scanNo = scanNo + 1
-    local batch = {}
+    local batch, bytes = {}, 0
     for _, k in ipairs(M.posTurns(areas, lists, POS_PER_SCAN, scanNo)) do
         pcall(function()
             local l = h:GetParticle(k).Location
             lastPos[k] = { X = l.X, Y = l.Y, Z = l.Z }
-            batch[#batch + 1] = string.format("%d=%.0f,%.0f,%.0f", k, l.X, l.Y, l.Z)
+            local e = string.format("%d=%.0f,%.0f,%.0f", k, l.X, l.Y, l.Z)
+            if #batch > 0 and bytes + #e + 1 > POS_BATCH_BYTES then
+                net.send("swp", table.concat(batch, ";"))
+                batch, bytes = {}, 0
+            end
+            batch[#batch + 1] = e
+            bytes = bytes + #e + 1
         end)
-        if #batch >= POS_BATCH then net.send("swp", table.concat(batch, ";")) batch = {} end
+        if #batch >= POS_BATCH then net.send("swp", table.concat(batch, ";")) batch, bytes = {}, 0 end
     end
     if #batch > 0 then net.send("swp", table.concat(batch, ";")) end
 end
