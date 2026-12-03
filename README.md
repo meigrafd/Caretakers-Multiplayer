@@ -10,7 +10,7 @@ Unofficial fan mod, not affiliated with the developers of The Last Caretaker.
 
 ## Download and install
 
-Get the latest version under [Releases](https://github.com/Bemno/Caretakers-Multiplayer/releases/latest).
+Get the latest version under [Releases](https://github.com/meigrafd/Caretakers-Multiplayer/releases/latest).
 
 - **Installer:** run `Caretakers-Multiplayer-Setup-x.y.z.exe`. It finds the game through Steam's library list. Windows may say *Windows protected your PC* because the mod is not code signed. Click **More info**, then **Run anyway**.
 - **Manual:** install [UE4SS v4.0.0](https://github.com/UE4SS-RE/RE-UE4SS/releases/tag/v4.0.0) into `Voyage\Binaries\Win64`, then extract `Caretakers-Multiplayer-x.y.z-manual.zip` into the game folder (the one with `Voyage.exe`).
@@ -44,7 +44,7 @@ It does not collect or send anything else, and it has no other servers.
 - Each release lists SHA-256 checksums (also in `SHA256SUMS.txt`).
 - Each file has a signed build attestation from GitHub. With the [GitHub CLI](https://cli.github.com):
   ```
-  gh attestation verify Caretakers-Multiplayer-Setup-x.y.z.exe --repo Bemno/Caretakers-Multiplayer
+  gh attestation verify Caretakers-Multiplayer-Setup-x.y.z.exe --repo meigrafd/Caretakers-Multiplayer
   ```
   This proves the file was built by this repo's workflow and not changed afterwards.
 
