@@ -5,22 +5,21 @@
 local M = {}
 local T = require("text")
 
--- 0.6: coopnet compresses large frames and splits long ones on the LAN; an
--- older coopnet cannot read them, so the versions must not mix.
--- 0.7: state streams (npc, boat, prop, ...) go unreliable and net.lua drops
--- stale ones by sequence; the last line of a stream goes reliably (@*R|),
--- which an older coopnet drops.
--- 0.8: pings (round trip table), boxr and the seq/ack fields of boxd/boxs,
--- which an 0.7 game ignores or reads wrong.
--- 0.9: pings carries two more fields, the host's view of every link and each
--- player's time in the session (overview.lua).
--- Still 0.9 (no release between): sum, the host's ledger digests (drift.lua);
--- hset, the host's settings (hostset.lua), and coopnet's !kicked
--- (steam|0|kicked, session.py kick).
--- Raise it for every wire change: a kind added, removed or made unreliable
--- (luatests/test_protocol.py fails until WIRE_SIG below is taken again), and
--- also a field added, dropped or moved inside a kind, which no test sees.
-M.VERSION = "0.9-mp8"
+-- 0.5-mp8 (upstream 0.4; one step per release, not per change): up to eight
+-- players over a star session; coopnet compresses large frames and splits
+-- long ones on the LAN; state streams (npc, boat, prop, ...) go unreliable
+-- and net.lua drops stale ones by sequence, the last line of a stream goes
+-- reliably (@*R|); pings (round trip table, link states, time in session),
+-- boxr and the seq/ack fields of boxd/boxs; sum, the host's ledger digests
+-- (drift.lua); hset, the host's settings (hostset.lua), and coopnet's
+-- !kicked (steam|0|kicked, session.py kick). A 0.4 game or coopnet reads
+-- none of this right, so the versions must not mix.
+-- Raise it once per release that changes the wire (the next is 0.6-mp8),
+-- not again for further changes before that release: a kind added, removed
+-- or made unreliable (luatests/test_protocol.py fails until WIRE_SIG below
+-- is taken again), and also a field added, dropped or moved inside a kind,
+-- which no test sees.
+M.VERSION = "0.5-mp8"
 -- Hash of the kinds sent and handled (luatests/wire_kinds.txt). Only the test
 -- reads it: a reminder to raise VERSION, not something compared on the wire.
 M.WIRE_SIG = "ae7eccc318ffeec9"

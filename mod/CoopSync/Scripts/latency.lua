@@ -1,7 +1,7 @@
 -- Round trip per player (needle idea 3). The host pings every 0.5 s (main.lua)
 -- and each guest answers; the host keeps a smoothed value per guest slot and
 -- sends the whole table to everyone every SEND_EVERY s ("pings|<seq>|2=45,3=120",
--- since 0.9 followed by overview.lua's link states and times in the session).
+-- followed by overview.lua's link states and times in the session).
 -- Before this the host averaged all guests' answers together: with seven
 -- guests that number said nothing about who lags, and a guest's bug report
 -- had no round trip at all. Now the player list shows each player's value and
@@ -96,7 +96,7 @@ function M.answeredAt(slot)
 end
 
 -- Set by main.lua: overview.wire, the host's link states and times in the
--- session, which ride along in the same line (two more fields since 0.9).
+-- session, which ride along in the same line (two more fields after the table).
 M.extra = nil
 
 -- Host, every tick in the world: the table out every SEND_EVERY s and a log

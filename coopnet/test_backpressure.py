@@ -182,8 +182,8 @@ def test_handshake_is_never_compressed():
 
     g = session.Session()
     g.join(Spy(Wire(), "G"), "H")
-    g.from_lua(b"hello|1|0.6-mp8|" + b"SomeMod:1," * 80 + b"|Gast")
-    g.from_lua(b"@2|welcome|2|0.6-mp8|" + b"SomeMod:1," * 80)
+    g.from_lua(b"hello|1|0.5-mp8|" + b"SomeMod:1," * 80 + b"|Gast")
+    g.from_lua(b"@2|welcome|2|0.5-mp8|" + b"SomeMod:1," * 80)
     g.flush()
     assert sent and all(f[:1] != session.ZIP for f in sent)
 

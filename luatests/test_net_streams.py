@@ -42,8 +42,8 @@ def test_a_line_long_after_the_first_flushes_both(game):
 def test_lines_for_coopnet_go_at_once(game):
     net = _net(game)
     net.send("door", "a")
-    net.send("steam", "host", 8, "0.7-mp8")
-    assert _raw_out(game) == ["door|1|a", "steam|2|host|8|0.7-mp8"]
+    net.send("steam", "host", 8, "0.5-mp8")
+    assert _raw_out(game) == ["door|1|a", "steam|2|host|8|0.5-mp8"]
 
 
 def test_receive_sends_what_waits(game):

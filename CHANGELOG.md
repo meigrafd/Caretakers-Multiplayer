@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased — up to 8 players
+## 0.3.0 (unreleased) — up to 8 players
 
 Sessions can now hold a host and up to seven guests. Not yet tested in the game, neither with more than two players nor over Steam; every player needs this version (it does not talk to 0.2.x).
 

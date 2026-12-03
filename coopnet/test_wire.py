@@ -277,7 +277,7 @@ def test_handshake_lines_stay_plain_with_caps():
     host, guests, lua, pump = _table(1)
     Spy, sent = _sent()
     host.link.__class__ = Spy
-    host.from_lua(b"@2|welcome|3|0.7-mp8|" + b"SomeMod:1," * 80)
+    host.from_lua(b"@2|welcome|3|0.5-mp8|" + b"SomeMod:1," * 80)
     host.flush()
     assert sent and all(d[:1] not in (wire.MARK, session.ZIP) for _, d, _, _ in sent)
 
