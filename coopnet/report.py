@@ -8,6 +8,7 @@ import json
 import os
 import re
 import shutil
+import sys
 import threading
 import time
 import urllib.request
@@ -25,6 +26,8 @@ TEXT_EXT = (".log", ".txt", ".xml", ".runtime-xml", ".json", ".ini")
 MIN_GAP = 60
 AGENT = "CaretakersMultiplayer (https://github.com/Bemno/Caretakers-Multiplayer)"
 USER_RE = re.compile(r"[A-Za-z]:[\\/]+users[\\/]+[^\\/\s\"'<>|]+", re.I)
+# Under Proton the Linux home shows up as Z:\home\<name> or /home/<name>.
+HOME_RE = re.compile(r"(?:[A-Za-z]:)?[\\/]+(?:var[\\/]+)?home[\\/]+[^\\/\s\"'<>|]+", re.I)
 SID_RE = re.compile(r"7656119\d{10}")
 CRASH_ID_RE = re.compile(r"<(MachineId|LoginId|EpicAccountId|UserName)>[^<]*</\1>")
 IP_RE = re.compile(r"(?<![\d.])(?!0\.0\.0\.0|127\.)(?:\d{1,3}\.){3}\d{1,3}(?![\d.])")
@@ -135,8 +138,33 @@ def environment(paths, steamapps=None):
     return f"build={build} ue4ss={ue4ss}"
 
 
+def platform():
+    """os=windows build=N, or os=linux wine=X under Proton (Wine's ntdll exports wine_get_version)."""
+    import ctypes
+    try:
+        get = ctypes.WinDLL("ntdll").wine_get_version
+    except (OSError, AttributeError):
+        win = getattr(sys, "getwindowsversion", None)
+        return f"os=windows build={win().build}" if win else "os=?"
+    get.restype = ctypes.c_char_p
+    return f"os=linux wine={get().decode('ascii', 'replace')}"
+
+
+def gamepads():
+    """pads=N: XInput controllers plugged in (a controller can keep the game's menus
+    from taking the mouse and keyboard; player report 2026-12-02)."""
+    import ctypes
+    try:
+        xi = ctypes.WinDLL("xinput1_4")
+    except OSError:
+        return "pads=?"
+    state = ctypes.create_string_buffer(16)
+    return f"pads={sum(1 for i in range(4) if xi.XInputGetState(i, state) == 0)}"
+
+
 def scrub(text, names):
     text = USER_RE.sub("<user>", text)
+    text = HOME_RE.sub("<home>", text)
     text = SID_RE.sub(lambda m: "sid-" + hashlib.sha256(m.group().encode()).hexdigest()[:8], text)
     text = CRASH_ID_RE.sub(r"<\1></\1>", text)
     text = IP_RE.sub("<ip>", text)
@@ -216,8 +244,9 @@ class Sender:
     """report|<seq>|send|<id>|<now|last>|<names>|<header>|<text> and
     report|<seq>|dismiss and report|<seq>|names|<a,b> from Lua; answers report|0|sent|failed|disabled."""
 
-    def __init__(self, webhook, paths, session_start, post=http_post, spawn=_thread, clock=time.monotonic):
+    def __init__(self, webhook, paths, session_start, post=http_post, spawn=_thread, clock=time.monotonic, transport=lambda: "?"):
         self.webhook, self.paths, self.session_start = webhook, paths, session_start
+        self.transport = transport
         self.post, self.spawn, self.clock = post, spawn, clock
         self.events, self.lock = [], threading.Lock()
         self.done_ids, self.last_send = set(), None
@@ -308,7 +337,7 @@ class Sender:
             data, dropped = build_zip(src, names)
             role = (re.search(r"role=(\w+)", header) or [None, self.paths.io_name])[1]
             content = (f"**Bug report {rid}** ({which}, crash: {'yes' if info.get('crashed') else 'no'})\n"
-                       f"{scrub(header, names)} {environment(self.paths)}\n> {scrub(text.strip(), names) or '(no text)'}")
+                       f"{scrub(header, names)} net={self.transport()} {environment(self.paths)} {platform()} {gamepads()}\n> {scrub(text.strip(), names) or '(no text)'}")
             if dropped:
                 content += f"\nLeft out (too big): {', '.join(dropped)}"
             body, ctype = multipart({"content": content[:2000], "allowed_mentions": {"parse": []}},

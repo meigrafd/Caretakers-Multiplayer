@@ -48,6 +48,46 @@ local function othersConnected()
     return lobby.guestCount()
 end
 
+-- What the report adds besides the logs: short fields for the header, a picture
+-- of the game when it is sent, and what this player did in the last 30 s. Most
+-- reports needed a question back about these (user 2026-12-02).
+local headerFns, stateFns = {}, {}
+local notes, NOTE_SECONDS, NOTE_MAX = {}, 30, 100
+
+function M.addHeader(fn) headerFns[#headerFns + 1] = fn end
+function M.addState(name, fn) stateFns[#stateFns + 1] = { name, fn } end
+
+function M.note(text)
+    notes[#notes + 1] = { os.time(), text }
+    if #notes > NOTE_MAX then table.remove(notes, 1) end
+end
+
+local function extraHeader()
+    local out = {}
+    for _, fn in ipairs(headerFns) do
+        local ok, s = pcall(fn)
+        if ok and s and s ~= "" then out[#out + 1] = (tostring(s):gsub("[|\r\n]", " ")) end
+    end
+    return #out > 0 and (" " .. table.concat(out, " ")) or ""
+end
+
+local function logPicture()
+    log("läge vid rapport:")
+    for _, s in ipairs(stateFns) do
+        local ok, v = pcall(s[2])
+        log("  %s: %s", s[1], ok and tostring(v) or ("fel: " .. tostring(v)))
+    end
+    local t, any = os.time(), false
+    log("senaste %d s:", NOTE_SECONDS)
+    for _, n in ipairs(notes) do
+        if t - n[1] <= NOTE_SECONDS then
+            log("  -%d s %s", t - n[1], n[2])
+            any = true
+        end
+    end
+    if not any then log("  (inget ändrat)") end
+end
+
 -- The own name and everyone's in the session, for coopnet to clean out of the logs.
 local function sessionNames()
     local names = { clean(lobby.playerName) }
@@ -64,6 +104,7 @@ local function sendAs(id, which, text, quiet)
         if not quiet then state = "disabled" end
         return
     end
+    if which ~= "last" then pcall(logPicture) end
     local others = othersConnected()
     -- The role token names the upload (report-<id>-<role>.zip): with the slot,
     -- several guests' uploads of one report can be told apart.
@@ -72,6 +113,7 @@ local function sendAs(id, which, text, quiet)
     local header = string.format("version=%s role=%s link=%s peer=%s players=%d/%d slot=%s", okRelease and RELEASE or lobby.VERSION,
         role, lobby.hostMode or "-", others > 0 and "connected" or "not connected",
         lobby.role() and others + 1 or 0, net.max or lobby.MAX_PLAYERS, tostring(net.me or "-"))
+        .. (which ~= "last" and extraHeader() or "")
     net.send("report", "send", id, which, sessionNames(), header, clean(text))
     if not quiet then
         ownId = id

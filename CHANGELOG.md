@@ -2,7 +2,7 @@
 
 ## Unreleased — up to 8 players
 
-Sessions can now hold a host and up to seven guests. Not yet tested in the game with more than two players, and not at all over Steam; every player needs this version (it does not talk to 0.2.x).
+Sessions can now hold a host and up to seven guests. Not yet tested in the game, neither with more than two players nor over Steam; every player needs this version (it does not talk to 0.2.x).
 
 - Up to 8 players: the host gives each guest a slot and passes what one guest sends on to the others, so guests only ever connect to the host
 - Every other player has their own puppet, name dot, animation, gear, backpack and power socket; a player who leaves is taken out of the world for everyone
@@ -13,10 +13,29 @@ Sessions can now hold a host and up to seven guests. Not yet tested in the game 
 - A player can no longer pass something off as coming from the host or from the mod's own helper, and only a guest takes a world file, only from its host
 - The helper's log to the game no longer grows without end during long sessions
 - Fixed: after a guest vanished while the world was being sent, the host's session could never end
+- Includes everything from 0.2.30 and 0.2.31 below
+
+## 0.2.31 — 2026-12-02
+
+Fixes the boat jerking and tipping over when something is dropped on the deck while driving, and bug reports from the game now tell us much more. Still a beta for 2 players; feedback is very welcome.
+
+- Boat: items dropped on the deck while the boat is moving are fastened to it instead of being welded into the hull, which could make the boat jerk and tip over (thanks Zanek31 for the report and screenshot)
+- Bug reports: the header now shows Steam or LAN, fps, ping between the players, window mode and whether a controller is plugged in
+- Bug reports: both games write down the boat's tilt, speed, anchors and mooring, where each player is and what they did in the last 30 seconds when a report is sent
+
+## 0.2.30 — 2026-12-02
+
+Linux support (experimental) with a new AppImage launcher by WeslieDE, sharks no longer wait at the boat when a world loads, and vehicle damage is shared. Still a beta for 2 players; feedback is very welcome.
+
+- Linux (Steam + Proton, experimental): new `Caretakers-Multiplayer-Setup-x.y.z.AppImage` launcher by WeslieDE that installs, updates and starts the mod
+- The in-game update button now also works on Linux
+- Bug reports now show whether they come from Windows or Linux
+- Sharks no longer circle the boat every time a world is loaded
+- Vehicle damage (gyrocopter and others) is the same for both players
 
 ## 0.2.29 — 2026-12-01
 
-Fixes a crash when the other player took out a tool, and syncs machines, cable flow and night egg sacks. Still a beta for 2 players, not yet tested over Steam; feedback is very welcome.
+Fixes a crash when the other player took out a tool, and syncs machines, cable flow and night egg sacks. Still a beta for 2 players; feedback is very welcome.
 
 - Fixed a crash ("Loading is stuck, flush will never finish") that could hit either player when the other one took out a tool such as the repair or dismantle tool.
 - Turning machines on or off (fabricator, recycler, generator, pump, motor) now shows for both players.
@@ -27,19 +46,19 @@ Fixes a crash when the other player took out a tool, and syncs machines, cable f
 
 ## 0.2.28 — 2026-12-01
 
-Boxes keep syncing after sea mines explode. Still a beta for 2 players, not yet tested over Steam; feedback is very welcome.
+Boxes keep syncing after sea mines explode. Still a beta for 2 players; feedback is very welcome.
 
 - Fixed: after a sea mine exploded, changes to boxes and containers stopped reaching the other player. The leftover of the exploded mine made the box sync stop on every check; it is now skipped.
 
 ## 0.2.27 — 2026-12-01
 
-Version 0.2.27: The boat no longer goes into a rodeo when the net is lowered or raised. Still a beta for 2 players, not yet tested over Steam; feedback is very welcome.
+Version 0.2.27: The boat no longer goes into a rodeo when the net is lowered or raised. Still a beta for 2 players; feedback is very welcome.
 
 - Fixed: the boat bucked back and forth for minutes after lowering or raising the net, even when playing alone. The mod's tilt limit kept levelling the boat while the net pulled the stern down; it now only applies for a few seconds after the mod itself has placed the boat, and the game's own buoyancy handles the rest.
 
 ## 0.2.26 — 2026-12-01
 
-The other player now moves much more smoothly: their legs keep step with the ground, they change gait together with their body, and they no longer jump back now and then. Built lamps and dropped cables are also fixed. Still a beta for 2 players, not yet tested over Steam; feedback is very welcome.
+The other player now moves much more smoothly: their legs keep step with the ground, they change gait together with their body, and they no longer jump back now and then. Built lamps and dropped cables are also fixed. Still a beta for 2 players; feedback is very welcome.
 
 - Smoother movement for the other player: the legs follow how they actually move on your screen, so the steps match the ground instead of sliding
 - Running, crouching, swimming and climbing switch at the same moment as the body moves, not ahead of it; swings and the scanner play in step too
@@ -50,7 +69,7 @@ The other player now moves much more smoothly: their legs keep step with the gro
 
 ## 0.2.25 — 2026-11-30
 
-Ladders are now shared between the players, plus fixes for the fabricator's small battery and for cables after loading another world. Still a beta for 2 players, not yet tested over Steam; feedback is very welcome.
+Ladders are now shared between the players, plus fixes for the fabricator's small battery and for cables after loading another world. Still a beta for 2 players; feedback is very welcome.
 
 - Extending a ladder extends it for the other player too
 - The small battery made at the fabricator now shows up for the other player
@@ -58,7 +77,7 @@ Ladders are now shared between the players, plus fixes for the fabricator's smal
 
 ## 0.2.24 — 2026-11-30
 
-New save slots and autosaves, plus fixes for lost saves, growing lag for player 2 and a battery that never ran out. Still a beta for 2 players, not yet tested over Steam; feedback is very welcome.
+New save slots and autosaves, plus fixes for lost saves, growing lag for player 2 and a battery that never ran out. Still a beta for 2 players; feedback is very welcome.
 
 - Esc > Save… now shows ten slots; a slot is only overwritten when you save into it yourself
 - The mod's save every 10 minutes and the save when player 2 joins go to autosaves; the 5 newest are kept, whatever the world, under Load world… > Autosaves… and in the Host menu
@@ -69,14 +88,14 @@ New save slots and autosaves, plus fixes for lost saves, growing lag for player 
 
 ## 0.2.23 — 2026-11-30
 
-Fixes for anchors on a boat the other player is driving. Still a beta for 2 players, not yet tested over Steam; feedback is very welcome.
+Fixes for anchors on a boat the other player is driving. Still a beta for 2 players; feedback is very welcome.
 
 - Anchors no longer fall through the world when the player who is not driving drops or lifts them; they now stay under their spool
 - The player who is not driving no longer lifts an anchor module many times a second while it winches up (new in 0.2.22)
 
 ## 0.2.22 — 2026-11-30
 
-Fixes for items made by the other player turning into scrap, mooring lines, anchors and charging cables. Still a beta for 2 players, not yet tested over Steam; feedback is very welcome.
+Fixes for items made by the other player turning into scrap, mooring lines, anchors and charging cables. Still a beta for 2 players; feedback is very welcome.
 
 - Everything the other player made at a machine (parts, materials, backpack battery) is now picked up with E instead of turning into scrap; 0.2.20 only caught some of it. Rubbish and loot can still be scrapped as before
 - Mooring lines reel in by themselves when let go, as in singleplayer, instead of standing straight up in their socket (also fixes lines already in saved worlds)
@@ -241,7 +260,7 @@ The mod can now update itself: when a new version is out, an update button shows
 
 ## 0.2.5 — 2026-11-18
 
-First full release: the boat now holds still for both players, and the other player looks and acts much more like a real player. Online play over Steam between two computers is still untested, so feedback is very welcome.
+First full release: the boat now holds still for both players, and the other player looks and acts much more like a real player. Feedback is very welcome.
 
 - Things on the boat no longer shake or bounce, and the whole boat no longer trembles for the player who isn't driving
 - The recycler on the boat no longer throws the boat around or tears loose
@@ -262,7 +281,7 @@ First full release: the boat now holds still for both players, and the other pla
 
 ## 0.2.0 — 2026-11-18
 
-Beta update: the other player now moves like a real player, and a moored boat lies still at the quay. Still a beta for 2 players, not yet tested over Steam between two computers; feedback is very welcome.
+Beta update: the other player now moves like a real player, and a moored boat lies still at the quay. Still a beta for 2 players; feedback is very welcome.
 
 - The other player is animated: walking and running in every direction, sprinting, crouching, jumping and falling, swimming, diving, climbing ladders and building with their hands
 - The power socket on the other player's chest stays on the body instead of trailing behind
@@ -275,14 +294,14 @@ Beta update: the other player now moves like a real player, and a moored boat li
 
 ## 0.1.1 — 2026-11-17
 
-Beta fix: the installer now finds The Last Caretaker in any Steam library folder. Still a beta for 2 players, not yet tested over Steam between two computers; feedback is very welcome.
+Beta fix: the installer now finds The Last Caretaker in any Steam library folder. Still a beta for 2 players; feedback is very welcome.
 
 - The installer looks through all your Steam library folders and picks the one that has the game, instead of trusting an old registry entry that could point to the wrong drive
 - If it still guesses wrong you can pick the folder yourself; it checks that the game is there
 
 ## 0.1.0 — 2026-11-17
 
-First public beta of CaretakerZ, an unofficial co-op mod for The Last Caretaker. This build is for beta testing with 2 players only. Online play over Steam has NOT been tested between two computers yet (LAN has only been tested with two copies of the game on one PC), so expect bugs. Everyone is more than welcome to try it and send feedback: crashes, desyncs, anything that feels off.
+First public beta of CaretakerZ, an unofficial co-op mod for The Last Caretaker. This build is for beta testing with 2 players only. Expect bugs. Everyone is more than welcome to try it and send feedback: crashes, desyncs, anything that feels off.
 
 - Multiplayer menu in the main menu: host a new world online (Steam) or on LAN, load your multiplayer worlds, invite to clipboard
 - Player name at the top of the multiplayer menu, shown to the other player

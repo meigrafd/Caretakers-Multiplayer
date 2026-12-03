@@ -181,7 +181,9 @@ class Bridge:
         self.social = social.Social()
         self.social.full_fn = self.session.is_full_for
         self.updater = None
-        self.reporter = report.Sender(report.load_webhook(), report.Paths(io_dir, os.environ.get("LOCALAPPDATA", "")), time.time())
+        kinds = {"SteamLink": "steam", "LanLink": "lan", "UdpLink": "udp"}
+        self.reporter = report.Sender(report.load_webhook(), report.Paths(io_dir, os.environ.get("LOCALAPPDATA", "")), time.time(),
+                                      transport=lambda: kinds.get(type(self.game).__name__, type(self.game).__name__))
 
     def in_name(self, index):
         return os.path.join(self.io_dir, "in.log" if index == 0 else f"in.{index}.log")
