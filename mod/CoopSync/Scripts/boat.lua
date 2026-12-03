@@ -11,6 +11,9 @@
 -- whatever order the messages are handled in (see adopt below).
 local M = {}
 local UEHelpers = require("UEHelpers")
+-- Crash crumbs (crumb.lua) for the frame hook. A field, not a local: this
+-- chunk is at Lua's limit of 200 locals.
+M.crumb = require("crumb")
 
 local BOAT_CLASS = "/Script/Voyage.VoyageBoatPawn"
 local PERSIST_CLASS = "/Script/Voyage.VoyagePersistentActorComponent"
@@ -1756,6 +1759,9 @@ local function onFrame(fromHook)
     if t == lastFrame then return end
     local dt = t - lastFrame
     lastFrame = t
+    -- Crash crumbs (crumb.lua): the hook marked on entry, closed at the end
+    -- below; a hard crash in between leaves "bildruta: inne" as the last line.
+    M.crumb.frameIn()
     local c0 = os.clock()
     if M.measure then pcall(measureFrame, t) end
     local c1 = os.clock()
@@ -1819,6 +1825,10 @@ local function onFrame(fromHook)
     local cd = os.clock()
     if dt < 1 then diagnose(t, dt, (cd - c0) * 1000) end
     parts[0] = (parts[0] or 0) + (os.clock() - cd)
+    -- Closed whatever dt was: diagnose skips the frame after a hitch, and the
+    -- crumb file would blame the frame hook for a crash that came after it.
+    M.crumb.count("(bildrutor)")
+    M.crumb.frameOut()
 end
 
 local looping = false

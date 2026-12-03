@@ -74,6 +74,8 @@ local peers = require("peers")
 local text = require("text")
 local bugreport = require("bugreport")
 local reportstate = require("reportstate")
+local crumb = require("crumb")
+local faults = require("faults")
 -- Local additions on the developer's machine (not released): lokal\ next to Scripts.
 local function localModule(name)
     local f = loadfile("ue4ss/Mods/CoopSync/lokal/" .. name .. ".lua")
@@ -107,6 +109,9 @@ do
     os.remove(prev)
     os.rename(logPath, prev)
 end
+-- Crash crumbs (crumb.lua): an unbuffered file of their own next to the log,
+-- rotated to .crumb.prev.log the same way.
+crumb.init("ue4ss/Mods/CoopSync/coopsync_" .. ioName .. ".crumb.log")
 
 -- One handle with a buffer, flushed at the end of every tick (flushLog):
 -- opened and closed per line, a log line cost 120 us, a burst of 50 lines 6 ms.
@@ -637,9 +642,18 @@ local function handle(msg, inWorld)
 end
 
 local sectionCost, sectionAt = {}, os.time()
+-- The parts of the tick that load assets or spawn (crash crumbs, crumb.lua):
+-- a hard crash in one of them leaves its name as the last open line. Only
+-- these, so a quiet tick writes no crumb at all. Each is closed ("klar") when
+-- it returns: the parts after it write nothing, and a crash in one of them
+-- must not be blamed on the last crumbed part.
+local CRUMB_PARTS = { anim = "del anim", npc = "del npc", vehicles = "del fordon", build = "del bygge", drops = "del drops" }
 local function timed(name, fn, ...)
+    local tag = CRUMB_PARTS[name]
+    local crumbed = tag ~= nil and crumb.at(tag)
     local c0 = os.clock()
     local ok, err = pcall(fn, ...)
+    if crumbed then crumb.close(tag) end
     local ms = (os.clock() - c0) * 1000
     local e = sectionCost[name] or { sum = 0, max = 0 }
     e.sum, e.max = e.sum + ms, math.max(e.max, ms)
@@ -657,6 +671,21 @@ end
 -- doorstate goes with doorpos (in wire order); dron only stores numbers. Not
 -- dronm: its handler loads assets.
 local FRAME_KINDS = { pos = true, prop = true, boat = true, bctl = true, npc = true, doorpos = true, doorstate = true, veh = true, dron = true, ping = true, pong = true }
+-- The number streams outside FRAME_KINDS (coopnet session.py STATE_KINDS and
+-- the other lines sent again and again): only counted by the crash crumbs,
+-- like FRAME_KINDS (anim too: a state kind no game sends any more; wvol only
+-- stores numbers, weather.lua places the volumes in its tick). Not all of
+-- EARLY_SKIP: fx, wfx and amon are sent again but are one-off work here (an
+-- effect spawned or attached, a montage played on a puppet), among the
+-- likeliest hard crashes, so they get a crumb line. zap is counted except its
+-- header line ("H"), which sets mesh and material; a new ray component on
+-- the lines between is crumbed in zap.lua.
+local COUNTED = { swp = true, cflow = true, charge = true, npcs = true, wvols = true, wtime = true, wvol = true, bctl = true, dron = true, anim = true }
+local function counted(msg)
+    local kind = msg[1]
+    if FRAME_KINDS[kind] or COUNTED[kind] then return true end
+    return kind == "zap" and msg[3] ~= "H"
+end
 local backlog = {}
 local NET_BUDGET = 6
 
@@ -706,9 +735,16 @@ local function pumpNet(fromFrame)
                 inWorld = curLevel == "VoyageWorld2"
             end
         end
+        -- Crash crumb (crumb.lua) before the handler and "klar" after it:
+        -- one-off kinds get a line, the number streams only a count.
+        local kind = msg[1]
+        local crumbed = false
+        if counted(msg) then crumb.count(kind) else crumbed = crumb.rx(kind, msg.from, #msg) end
         local ok, err = pcall(handle, msg, inWorld == true)
-        if not ok then log("fel i %s: %s", msg[1], tostring(err)) end
-        local name = "m:" .. tostring(msg[1])
+        if crumbed then crumb.close() end
+        -- Folded (faults.lua), never parked: a dropped event would part the games.
+        if not ok then faults.fold("m:" .. tostring(kind), "fel i " .. tostring(kind), err) end
+        local name = "m:" .. tostring(kind)
         local k = sectionCost[name] or { sum = 0, max = 0 }
         local ms = (os.clock() - c1) * 1000
         k.sum, k.max = k.sum + ms, math.max(k.max, ms)
@@ -796,6 +832,8 @@ local function sampleHeap(ms)
     end
     h.last = kb
 end
+-- The frame's crash crumbs are marked and closed in boat.lua itself
+-- (crumb.frameIn/frameOut): frameCost is skipped for a frame after a hitch.
 boat.frameCost = sampleHeap
 
 -- A full collection where the game stalls anyway (P4): a world left (the
@@ -841,6 +879,7 @@ local function tick()
             -- nothing of the old world carries over into the next one.
             early, earlyLast, earlyFullLogged = {}, {}, false
             props.reset() power.reset() drops.reset() doors.reset() ladders.reset() prog.reset()
+            faults.reset()
         end
         settledAt, calmSince, lastTickAt = nil, nil, nil
         -- GetRealTimeSeconds starts over with each world: with the old stamps kept, no own
@@ -859,7 +898,7 @@ local function tick()
         -- Six seconds after settling (was a fixed 36 s), with the host's position in.
         local ready = (settledAt ~= nil and realTime() - settledAt >= 6 and peers.hostSeen() and p ~= nil and p:IsValid()) or since >= 120
         local okL, errL = timed("laddvy", loading.tick, realTime(), ready)
-        if not okL then log("laddvy-fel: %s", tostring(errL)) end
+        if not okL then faults.fold("laddvy", "laddvy-fel", errL) end
     end
     if not settledAt then return end
     timed("värdkoll", hostlost.tick, true)
@@ -885,19 +924,22 @@ local function tick()
         local t = laneT
         if lane.last > 0 and t - lane.last > lane.gapMax then lane.gapMax = t - lane.last end
         lane.last, lane.runs = t, lane.runs + 1
+        -- These and the parts below are folded (faults.lua) but never parked:
+        -- they carry the core of the sync, and one that fails late in its
+        -- run has still done its work before the error.
         local o1, e1 = timed("npc-ström", npc.sendStreams)
-        if not o1 then log("npc-fel: %s", tostring(e1)) end
+        if not o1 then faults.fold("npc-ström", "npc-fel", e1) end
         local o2, e2 = timed("fordon-ström", vehicles.sendOwned)
-        if not o2 then log("fordons-fel: %s", tostring(e2)) end
+        if not o2 then faults.fold("fordon-ström", "fordons-fel", e2) end
     end
     local okProps, errProps = timed("props", props.tick)
-    if not okProps then log("props-fel: %s", tostring(errProps)) end
+    if not okProps then faults.fold("props", "props-fel", errProps) end
     local okDrops, errDrops = true, nil
     if curLevel == "VoyageWorld2" then okDrops, errDrops = timed("drops", drops.tick) end
-    if not okDrops then log("drops-fel: %s", tostring(errDrops)) end
+    if not okDrops then faults.fold("drops", "drops-fel", errDrops) end
     local okPower, errPower = true, nil
     if curLevel == "VoyageWorld2" then okPower, errPower = timed("power", power.tick) end
-    if not okPower then log("power-fel: %s", tostring(errPower)) end
+    if not okPower then faults.fold("power", "power-fel", errPower) end
     timed("docka", peers.tick)
     if curLevel == "VoyageWorld2" then
         -- The world modules run in turn, as many as fit in WORLD_BUDGET ms
@@ -906,14 +948,20 @@ local function tick()
         -- several times every 5 s (2026-11-17); now each waits a tick or two.
         -- The boat's state goes out every tick.
         local okBoat, errBoat = timed("boat", boat.tick)
-        if not okBoat then log("båt-fel: %s", tostring(errBoat)) end
+        if not okBoat then faults.fold("boat", "båt-fel", errBoat) end
         local t0 = os.clock()
         local n = #worldModules
         for k = 0, n - 1 do
             if k > 0 and (os.clock() - t0) * 1000 > WORLD_BUDGET then break end
             local m = worldModules[(worldTurn + k) % n + 1]
-            local ok, err = timed(m[1], m[2], m[4] and realTime() or nil)
-            if not ok then log("%s: %s", m[3], tostring(err)) end
+            -- A module that has failed every run for a while is parked
+            -- (faults.lua) and skipped here, but for a test run every
+            -- PROBE_SECONDS: one that goes through runs again as before.
+            local name = m[1]
+            if faults.due(name) then
+                local ok, err = timed(name, m[2], m[4] and realTime() or nil)
+                faults.result(name, m[3], ok, err)
+            end
             worldNext = (worldTurn + k + 1) % n
         end
         worldTurn = worldNext
@@ -977,7 +1025,9 @@ grafik.init(log, cmdline)
 lobby.init(net, log, levelName, setRole, ioName, function() return curLevel end)
 -- Back on the title screen after a session: the sync stops (a guest role left
 -- on would, among other things, stop the swarm spawners in a singleplayer world).
-lobby.onLeave = function() role = nil peers.clear() grafik.leave() collectAtSafePoint("sessionens slut") end
+-- Parked modules (faults.lua) run again in the next session's world: with the
+-- role gone the tick no longer reaches the world-left reset.
+lobby.onLeave = function() role = nil peers.clear() grafik.leave() faults.reset() collectAtSafePoint("sessionens slut") end
 -- The session's players as lobby learns of them (the host from coopnet, a
 -- guest from the host's roster).
 lobby.onPlayer = function(id, name) peers.ensure(id) peers.setName(id, name) end
@@ -1011,6 +1061,7 @@ menu.init(lobby, log, localPC, friends)
 death.init(log, localPC, anyPuppet)
 pausemenu.init(log, localPC, lobby)
 bugreport.init(log)
+faults.init(log)
 reportstate.init(localPC, peers, function() return role end, levelName, function() return rttLast end)
 prog.init(net, log, localPC, realTime)
 inv.init(log, localPC, lobby, ioName, props)
@@ -1153,6 +1204,8 @@ LoopInGameThreadWithDelay(50, function()
     -- and what it logged to disk.
     pcall(net.flush)
     pcall(flushLog)
+    -- The tick got through: its crumbs (crumb.lua) are closed with an "ok".
+    pcall(crumb.done, "tick")
     local ms = (os.clock() - c0) * 1000
     tickCost.n, tickCost.sum = tickCost.n + 1, tickCost.sum + ms
     if ms > tickCost.max then tickCost.max = ms end
@@ -1164,6 +1217,9 @@ LoopInGameThreadWithDelay(50, function()
         end
         sectionCost = {}
         log("diagnos: modens tick %.1f ms snitt, %.1f ms max (%d tick) %s", tickCost.sum / tickCost.n, tickCost.max, tickCost.n, table.concat(parts, ", "))
+        -- The errors counted, not logged, in these 5 s (faults.lua).
+        local reps = faults.repeats()
+        if reps then log("diagnos: upprepade fel: %s", reps) end
         -- The stream lane (P13): how often it ran, its longest gap, the lines it sent.
         if lane.runs > 0 then
             log("diagnos: strömmar %d körningar, längsta glapp %.0f ms, %d npc- och %d fordonsrader", lane.runs, lane.gapMax * 1000,

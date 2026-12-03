@@ -8,6 +8,7 @@
 -- what is drawn is kept per sender (rx[msg.from]): each player has its own
 -- rays and its own effects on its own puppet.
 local M = {}
+local crumb = require("crumb")
 local net, log, localPC, now
 
 local SPLINE_CLASS = "/Script/Engine.SplineMeshComponent"
@@ -361,7 +362,16 @@ local IDENTITY = { Translation = { X = 0, Y = 0, Z = 0 }, Rotation = { X = 0, Y 
 local function rayComponent(st, puppet, i, mesh, material)
     local c = st.drawn[i] and StaticFindObject(st.drawn[i])
     if c and c:IsValid() then return c end
-    c = puppet:AddComponentByClass(StaticFindObject(SPLINE_CLASS), true, IDENTITY, false)
+    -- A crash crumb (crumb.lua): main.lua only counts the ray lines between
+    -- headers, and a new component on a ray line (a puppet made again, one
+    -- more ray lit) is engine work all the same.
+    local crumbed = crumb.at("blixt: ny stråle " .. i)
+    local okC, made = pcall(function()
+        return puppet:AddComponentByClass(StaticFindObject(SPLINE_CLASS), true, IDENTITY, false)
+    end)
+    if crumbed then crumb.close() end
+    if not okC then error(made, 0) end
+    c = made
     pcall(function() c:SetMobility(2) end)
     pcall(function() c:SetCollisionEnabled(0) end)
     if mesh then c:SetStaticMesh(mesh) end

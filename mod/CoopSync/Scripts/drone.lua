@@ -6,6 +6,7 @@
 -- Several players may fly at once: everything received is kept per sender
 -- (msg.from) and drawn on that sender's puppet.
 local M = {}
+local crumb = require("crumb")
 local net, log, localPC, now
 
 local MESH_CLASS = "/Script/Engine.MeshComponent"
@@ -232,7 +233,16 @@ local function frameOne(slot, d, t)
     if d.target == d.placedTarget and d.shownFor ~= nil and p and p.puppet == d.placedOn and d.placedOn ~= nil then return end
     local puppet = M.peers and M.peers.puppet(slot)
     if not puppet then return end
-    if d.shownFor ~= puppet:GetAddress() then build(slot, d, puppet) end
+    if d.shownFor ~= puppet:GetAddress() then
+        -- A crash crumb (crumb.lua): the drone is built on the puppet from the
+        -- frame hook, a few components spawned at once.
+        local crumbed = crumb.at("drönare byggs för spelare " .. tostring(slot))
+        -- Under pcall so an error still closes the crumb (an open one reads as
+        -- a crash); the error goes on to frameOne's caller as before.
+        local okB, errB = pcall(build, slot, d, puppet)
+        if crumbed then crumb.close() end
+        if not okB then error(errB, 0) end
+    end
     if not (kmlObj and kmlObj:IsValid()) then kmlObj = StaticFindObject(KML) end
     local kml = kmlObj
     local tr = kml:MakeTransform(d.target.loc, d.target.rot, { X = 1, Y = 1, Z = 1 })

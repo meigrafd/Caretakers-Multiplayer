@@ -7,6 +7,7 @@ local bugreport = require("bugreport")
 local boat = require("boat")
 local gear = require("gear")
 local vehicles = require("vehicles")
+local faults = require("faults")
 
 local localPC, peers, roleFn, levelFn, rttFn
 local WINDOW_MODES = { [0] = "fullscreen", [1] = "borderless", [2] = "windowed" }
@@ -107,6 +108,10 @@ function M.init(localPCFn, peersModule, roleFunc, levelFunc, rttFunc)
     bugreport.addState("roll", function() return string.format("%s, värld %s", tostring(roleFn()), tostring(levelFn())) end)
     bugreport.addState("jag", describePlayer)
     bugreport.addState("båt", boat.describe)
+    -- Which parts failed this run and which are parked (faults.lua): the log
+    -- only has each error's first line, folded.
+    bugreport.addState("modulfel", faults.describeErrors)
+    bugreport.addState("parkerade", faults.describeParked)
 end
 
 return M

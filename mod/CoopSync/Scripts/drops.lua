@@ -787,7 +787,12 @@ local function findItem(path)
     if item and item:IsValid() then return item end
     local t = missingItem[path]
     if t and now() - t < MISSING_TTL and now() >= t then return nil, "missing" end
+    -- A crash crumb (crumb.lua): a load that takes the game down names its
+    -- asset; closed when the load returns.
+    local crumb = require("crumb")
+    local crumbed = crumb.at("drops laddar " .. tostring(path))
     local ok, loaded = pcall(LoadAsset, path)
+    if crumbed then crumb.close() end
     if ok and loaded and loaded:IsValid() then return nil, "loaded" end
     item = StaticFindObject(path)
     if item and item:IsValid() then return nil, "loaded" end

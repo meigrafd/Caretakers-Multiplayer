@@ -226,6 +226,49 @@ def test_recover_unsaved_previous_run(tmp_path):
     assert report.recover_unsaved(p) is None
 
 
+def test_snapshot_and_zip_take_the_crumbs(tmp_path):
+    import io
+    import zipfile
+    p = _game(tmp_path, "one")
+    with open(p.crumb_log, "w") as f:
+        f.write("12.50 rx boxd från 3 n=6 C:\\Users\\Bemno\\x 76561198000000001\n")
+    report.snapshot(p, p.last_dir, time.time() - 60, exit_code=1)
+    assert "coopsync_main.crumb.log" in os.listdir(p.last_dir)
+    data, _ = report.build_zip(p.last_dir, ["Bemno"])
+    text = zipfile.ZipFile(io.BytesIO(data)).read("coopsync_main.crumb.log").decode()
+    assert "rx boxd" in text and "Bemno" not in text and "76561198000000001" not in text
+
+
+def test_recover_unsaved_takes_crumb_prev(tmp_path):
+    p = _game(tmp_path, "one")
+    report.snapshot(p, p.last_dir, time.time() - 600, exit_code=0)
+    with open(os.path.join(p.last_dir, "info.json")) as f:
+        info = json.load(f)
+    info["time"] = time.time() - 300
+    with open(os.path.join(p.last_dir, "info.json"), "w") as f:
+        json.dump(info, f)
+    # Only the crumbs survived (the buffered log lost its end): still a run to recover.
+    with open(p.crumb_prev, "w") as f:
+        f.write("3.10 del npc\n")
+    assert report.recover_unsaved(p)["partial"] is True
+    assert sorted(os.listdir(p.last_dir)) == ["coopsync_main.crumb.prev.log", "info.json"]
+
+
+def test_crumb_paths_match_main_lua(tmp_path):
+    # report.py must look where main.lua and crumb.lua write.
+    import pathlib
+    scripts = pathlib.Path(__file__).resolve().parent.parent / "mod" / "CoopSync" / "Scripts"
+    main = (scripts / "main.lua").read_text(encoding="utf-8")
+    m = re.search(r'crumb\.init\("ue4ss/Mods/CoopSync/(\w+)_" \.\. ioName \.\. "(\.crumb\.log)"\)', main)
+    assert m, "crumb.init call in main.lua changed"
+    p = _game(tmp_path, "one")
+    assert os.path.basename(p.crumb_log) == f"{m[1]}_main{m[2]}"
+    assert os.path.dirname(p.crumb_log) == os.path.dirname(p.coopsync_log)
+    # crumb.lua turns x.log into x.prev.log at each start.
+    assert os.path.basename(p.crumb_prev) == f"{m[1]}_main{m[2]}".replace(".log", ".prev.log")
+    assert '%.log$", ".prev.log"' in (scripts / "crumb.lua").read_text(encoding="utf-8")
+
+
 def test_recover_unsaved_ignores_prev_older_than_snapshot(tmp_path):
     p = _game(tmp_path, "one")
     with open(p.coopsync_prev, "w") as f:

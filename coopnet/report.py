@@ -46,6 +46,10 @@ class Paths:
         # Each start moves the last run's log here (main.lua, coopnet.py).
         self.coopsync_prev = os.path.join(self.mod_dir, f"coopsync_{self.io_name}.prev.log")
         self.coopnet_prev = os.path.join(io_dir, "coopnet.prev.log")
+        # Crash crumbs (crumb.lua): unbuffered, so after a hard crash they hold
+        # what the buffered coopsync log lost. Rotated at each start like the log.
+        self.crumb_log = os.path.join(self.mod_dir, f"coopsync_{self.io_name}.crumb.log")
+        self.crumb_prev = os.path.join(self.mod_dir, f"coopsync_{self.io_name}.crumb.prev.log")
         self.crashes = os.path.join(localappdata, "Voyage", "Saved", "Crashes")
         reports = os.path.join(self.mod_dir, "reports", self.io_name)
         self.last_dir = os.path.join(reports, "last")
@@ -64,7 +68,7 @@ def _newest(paths, since):
 def snapshot(paths, dest, since, exit_code=None, names=()):
     shutil.rmtree(dest, ignore_errors=True)
     os.makedirs(dest, exist_ok=True)
-    for src in (paths.ue4ss_log, paths.coopsync_log, paths.coopnet_log):
+    for src in (paths.ue4ss_log, paths.coopsync_log, paths.coopnet_log, paths.crumb_log):
         try:
             shutil.copy2(src, dest)
         except OSError:
@@ -87,7 +91,7 @@ def snapshot(paths, dest, since, exit_code=None, names=()):
 def recover_unsaved(paths):
     """The last run ended without a snapshot (power cut, coopnet killed): its
     logs, moved aside at this start, become last. UE4SS.log is gone by then."""
-    prev = [p for p in (paths.coopsync_prev, paths.coopnet_prev) if os.path.exists(p)]
+    prev = [p for p in (paths.coopsync_prev, paths.coopnet_prev, paths.crumb_prev) if os.path.exists(p)]
     if not prev:
         return None
     # No snapshot at all: the first start after updating from a version
