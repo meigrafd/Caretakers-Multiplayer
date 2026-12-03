@@ -19,7 +19,7 @@ import zipfile
 
 import tls
 
-API = "https://api.github.com/repos/Bemno/Caretakers-Multiplayer/releases/latest"
+API = "https://api.github.com/repos/meigrafd/Caretakers-Multiplayer/releases/latest"
 AGENT = "Caretakers-Multiplayer-updater"
 SETUP_PREFIX = "Caretakers-Multiplayer-Setup-"
 

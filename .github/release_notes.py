@@ -7,7 +7,7 @@ With VT_API_KEY set, each file is also uploaded to VirusTotal and linked.
 import json, os, pathlib, re, sys, urllib.request, uuid
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-REPO = "Bemno/Caretakers-Multiplayer"
+REPO = "meigrafd/Caretakers-Multiplayer"
 
 INSTALL = """**Install**
 1. Download `Caretakers-Multiplayer-Setup-{v}.exe` and run it.

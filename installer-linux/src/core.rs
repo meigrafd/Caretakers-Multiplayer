@@ -11,7 +11,7 @@ use std::{
 pub type R<T> = Result<T, Box<dyn Error + Send + Sync>>;
 
 pub const APP_ID: &str = "1783560";
-const REPO: &str = "Bemno/Caretakers-Multiplayer";
+const REPO: &str = "meigrafd/Caretakers-Multiplayer";
 // Same pinned UE4SS build as package.py in the repo root.
 const UE4SS_URL: &str = "https://github.com/UE4SS-RE/RE-UE4SS/releases/download/v4.0.0/UE4SS_v4.0.0.zip";
 const UE4SS_SHA256: &str = "251ad0d1381a241750e036f5918cbf2b5d7ec58ebc608cb2dd09d459d0c81e45";

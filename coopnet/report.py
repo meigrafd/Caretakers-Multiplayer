@@ -24,7 +24,7 @@ HEAD = 200_000
 LIMIT = 9_500_000   # Discord takes 10 MB per webhook call
 TEXT_EXT = (".log", ".txt", ".xml", ".runtime-xml", ".json", ".ini")
 MIN_GAP = 60
-AGENT = "CaretakersMultiplayer (https://github.com/Bemno/Caretakers-Multiplayer)"
+AGENT = "CaretakersMultiplayer (https://github.com/meigrafd/Caretakers-Multiplayer)"
 USER_RE = re.compile(r"[A-Za-z]:[\\/]+users[\\/]+[^\\/\s\"'<>|]+", re.I)
 # Under Proton the Linux home shows up as Z:\home\<name> or /home/<name>.
 HOME_RE = re.compile(r"(?:[A-Za-z]:)?[\\/]+(?:var[\\/]+)?home[\\/]+[^\\/\s\"'<>|]+", re.I)
