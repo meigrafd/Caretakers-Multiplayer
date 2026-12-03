@@ -18,7 +18,8 @@ local T = require("text")
 -- not again for further changes before that release: a kind added, removed
 -- or made unreliable (luatests/test_protocol.py fails until WIRE_SIG below
 -- is taken again), and also a field added, dropped or moved inside a kind,
--- which no test sees.
+-- which no test sees. Not raised for a field appended that both sides can do
+-- without: hset's logdebug (0.3.1, hostset.lua OPTIONAL).
 M.VERSION = "0.5-mp8"
 -- Hash of the kinds sent and handled (luatests/wire_kinds.txt). Only the test
 -- reads it: a reminder to raise VERSION, not something compared on the wire.

@@ -1,11 +1,16 @@
 -- Host settings: what the host can see and change during the game, on a page
 -- of the pause menu (pausemenu.lua). Guests see the same page read only.
 --
---   debug    the mod's log lines echoed to the UE4SS console (main.lua's log).
---            The mod shows no debug text on screen (overview.lua: the pause
---            menu is the only text it draws in a world), so the console echo
---            is what there is to switch. The log file is always written: it
---            is what a bug report carries.
+--   debug    the mod's log lines echoed to the UE4SS console and UE4SS.log
+--            (main.lua's log). The mod shows no debug text on screen
+--            (overview.lua: the pause menu is the only text it draws in a
+--            world), so the echo is what there is to switch.
+--   logdebug the routine lines in the mod's own log file (main.lua's
+--            DEBUG_LINES: timings, memory, position, weather, menu traces).
+--            Off, only errors and events are written; a bug report then has
+--            less to go on. Last in KEYS and in the hset line: a guest of
+--            0.3.0 reads the first five fields and ignores it, and a host of
+--            0.3.0 sends five, so this game keeps its own value (apply).
 --   hints    drift.hints, the pause menu's row when the worlds drift apart.
 --   ping     kick a guest whose round trip (latency.lua) stays at or over
 --            this many ms for LAG_SECONDS; 0 = never.
@@ -44,10 +49,16 @@ M.STEP_MAX = 1
 -- The second click on a player row must come within this to kick.
 M.KICK_CONFIRM = 5
 
-M.DEFAULTS = { debug = true, hints = true, ping = 0, silence = 0, max = 8 }
-local KEYS = { "debug", "hints", "ping", "silence", "max" }
+M.DEFAULTS = { debug = true, hints = true, ping = 0, silence = 0, max = 8, logdebug = true }
+-- The order of the hset fields: new ones only at the end (see logdebug above).
+local KEYS = { "debug", "hints", "ping", "silence", "max", "logdebug" }
+-- Fields an older host does not send: missing, this game keeps its own.
+local OPTIONAL = { logdebug = true }
+-- The order of the page's rows.
+local ROWS = { "debug", "logdebug", "hints", "ping", "silence", "max" }
+local function isBool(key) return key == "debug" or key == "hints" or key == "logdebug" end
 
-local net, log, lobby, setEcho
+local net, log, lobby, setEcho, setLogDebug
 local path
 -- What this game's file (or the defaults) says; changed only by this game as host.
 local own = {}
@@ -77,7 +88,7 @@ end
 -- One value from text (the file, a hset field); nil when it is not one this
 -- setting can take (an edited file, a newer host).
 local function parse(key, s)
-    if key == "debug" or key == "hints" then
+    if isBool(key) then
         if s == "1" then return true elseif s == "0" then return false end
         return nil
     end
@@ -97,6 +108,7 @@ end
 local function apply()
     drift.hints = cur.hints
     if setEcho then pcall(setEcho, cur.debug) end
+    if setLogDebug then pcall(setLogDebug, cur.logdebug) end
     if not lobby then return end
     -- The limit coopnet gets when this game hosts (lobby's host command):
     -- always this game's own, also before it hosts.
@@ -139,9 +151,10 @@ local function fields()
 end
 
 -- ioName: the game's io folder (main, or the bench's host/guest); setEchoFn
--- turns the console echo of main.lua's log on and off.
-function M.init(netModule, logFn, lobbyModule, ioName, setEchoFn)
-    net, log, lobby, setEcho = netModule, logFn or noop, lobbyModule, setEchoFn
+-- turns the console echo of main.lua's log on and off, setLogDebugFn its
+-- routine lines.
+function M.init(netModule, logFn, lobbyModule, ioName, setEchoFn, setLogDebugFn)
+    net, log, lobby, setEcho, setLogDebug = netModule, logFn or noop, lobbyModule, setEchoFn, setLogDebugFn
     path = ioName and ("ue4ss/Mods/CoopSync/io/" .. ioName .. "/vardinstallningar.txt") or nil
     load()
     cur, fromHost = copy(own), false
@@ -161,7 +174,7 @@ end
 function M.cycle(key)
     if not (lobby and lobby.role() == "host") then return false end
     local v = cur[key]
-    if key == "debug" or key == "hints" then
+    if isBool(key) then
         v = not v
     elseif key == "ping" or key == "silence" then
         local steps = key == "ping" and M.PING_STEPS or M.SILENCE_STEPS
@@ -204,6 +217,7 @@ function M.apply(msg)
     local got = {}
     for i, k in ipairs(KEYS) do
         local v = parse(k, msg[2 + i])
+        if v == nil and OPTIONAL[k] and msg[2 + i] == nil then v = own[k] end
         if v == nil then return end
         got[k] = v
     end
@@ -217,8 +231,8 @@ function M.apply(msg)
     net.max = got.max
     apply()
     if changed then
-        log("värdinställningar från värden: felsökning %s, ledtrådar %s, ping %d, tystnad %d, max %d",
-            got.debug and "på" or "av", got.hints and "på" or "av", got.ping, got.silence, got.max)
+        log("värdinställningar från värden: felsökning %s, loggrader %s, ledtrådar %s, ping %d, tystnad %d, max %d",
+            got.debug and "på" or "av", got.logdebug and "på" or "av", got.hints and "på" or "av", got.ping, got.silence, got.max)
     end
 end
 
@@ -340,6 +354,7 @@ end
 
 function M.label(key)
     if key == "debug" then return T("hs_debug", onOff(cur.debug)) end
+    if key == "logdebug" then return T("hs_logdebug", onOff(cur.logdebug)) end
     if key == "hints" then return T("hs_hints", onOff(cur.hints)) end
     if key == "ping" then
         return T("hs_ping", cur.ping == 0 and T("hs_off") or T("hs_ms_for", cur.ping, M.LAG_SECONDS))
@@ -361,7 +376,7 @@ end
 function M.rows(isHost)
     local out = {}
     if not isHost then out[#out + 1] = "ro" end
-    for _, k in ipairs(KEYS) do out[#out + 1] = k end
+    for _, k in ipairs(ROWS) do out[#out + 1] = k end
     out[#out + 1] = "drift"
     out[#out + 1] = "parked"
     out[#out + 1] = "retry"
@@ -372,8 +387,8 @@ M.KEYS = KEYS
 
 -- For the bug report: one Swedish line.
 function M.describe()
-    return string.format("felsökning %s, ledtrådar %s, ping %s, tystnad %s, max %d%s",
-        cur.debug and "på" or "av", cur.hints and "på" or "av",
+    return string.format("felsökning %s, loggrader %s, ledtrådar %s, ping %s, tystnad %s, max %d%s",
+        cur.debug and "på" or "av", cur.logdebug and "på" or "av", cur.hints and "på" or "av",
         cur.ping == 0 and "av" or (cur.ping .. " ms"), cur.silence == 0 and "av" or (cur.silence .. " s"),
         cur.max, fromHost and " (från värden)" or "")
 end

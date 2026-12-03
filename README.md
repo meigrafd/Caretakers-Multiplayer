@@ -83,7 +83,8 @@ The files end up in `dist\`.
 
 In a session, open the pause menu and click **Host settings…**. The host clicks a row to change it; guests see the same page read only. The host's values are kept in `ue4ss\Mods\CoopSync\io\main\vardinstallningar.txt` and sent to each guest when it joins.
 
-- **Debug messages (console):** echo the mod's log to the UE4SS console (the log file is always written).
+- **Mod messages in UE4SS console/log:** echo the mod's log lines to the UE4SS console and `ue4ss\UE4SS.log`. UE4SS ships with its console switched off; to see it, set `ConsoleEnabled = 1` (a text window) or `GuiConsoleEnabled = 1` and `GuiConsoleVisible = 1` (UE4SS's own window) in `ue4ss\UE4SS-settings.ini`.
+- **Debug entries in the mod's log file:** the routine lines in `ue4ss\Mods\CoopSync\coopsync_main.log` (timings, memory, position, weather and menu traces every few seconds, about three in four lines). Off, only errors and events are written; bug reports then have less to go on. Errors are always written.
 - **Desync hints:** show a row in the pause menu when the worlds drift apart.
 - **Kick at ping over:** off, 500, 1000 or 2000 ms, held for 20 s.
 - **Kick after no response for:** off, 30, 60 or 120 s without an answer.
@@ -91,6 +92,14 @@ In a session, open the pause menu and click **Host settings…**. The host click
 - **Modules paused after errors / Retry paused modules:** parts of the mod that kept failing, and a button to run them again.
 
 To kick a player by hand, open **Players** in the pause menu and click the player's row twice within 5 s.
+
+## Where are my multiplayer worlds?
+
+Multiplayer worlds are kept apart from your singleplayer saves, so neither the game's load menu nor Steam Cloud mixes them up:
+
+- **Between sessions** they are in `%LOCALAPPDATA%\Voyage\Saved\CoopWorlds` (the slots as `Slot1.sav` … `Slot10.sav`, imported and other worlds under their names, autosaves as `Auto-….sav`, safety copies in `.kopior`, deleted worlds in `.borttagna`).
+- **During a session** coopnet moves them into `SaveGames\Coop` for the game to load and save, and back out when the session ends. So `SaveGames\Coop` disappearing when you quit is normal; nothing is lost.
+- **To play a singleplayer world with others:** Multiplayer → Host → click an empty slot → **Use a singleplayer save…** and pick it. It is copied; your singleplayer save stays as it is.
 
 ## Known issues
 

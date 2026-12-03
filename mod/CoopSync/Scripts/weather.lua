@@ -335,7 +335,7 @@ function M.handle(msg)
         if t and want then
             local diff = t.WorldTime - want
             if math.abs(diff) > TIME_SNAP then
-                log("väder: världstid %.0f -> %.0f (värdens)", t.WorldTime, want)
+                log("väder: synkar världstid %.0f -> %.0f (värdens)", t.WorldTime, want)
                 t.WorldTime = want
             elseif math.abs(diff) > TIME_NUDGE then
                 t.WorldTime = t.WorldTime - diff / 2

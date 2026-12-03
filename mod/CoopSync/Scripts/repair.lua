@@ -133,7 +133,7 @@ local function compareOverlap(P)
     local set = overlapNear(pawn, pos)
     local ms = (os.clock() - c0) * 1000
     if not set then
-        if not abLogged["?"] then abLogged["?"] = true log("lagning-ab: overlap gick inte") end
+        if not abLogged["?"] then abLogged["?"] = true log("lagning-ab-fel: overlap gick inte") end
         return
     end
     local miss, extra = 0, 0
@@ -189,7 +189,7 @@ local function scan()
     P.n = n
     if OVERLAP_MODE == "shadow" then
         local ok, err = pcall(compareOverlap, P)
-        if not ok then log("lagning-ab: %s", tostring(err)) end
+        if not ok then log("lagning-ab-fel: %s", tostring(err)) end
     end
 end
 

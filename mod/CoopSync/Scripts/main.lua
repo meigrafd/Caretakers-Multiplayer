@@ -124,9 +124,27 @@ crumb.init("ue4ss/Mods/CoopSync/coopsync_" .. ioName .. ".crumb.log")
 -- A line about an error ("fel") is flushed at once, so it is on disk if the
 -- game goes down right after it.
 local logFile, logDirty = nil, false
--- The echo of every log line to the UE4SS console: a host setting
--- ("debug", hostset.lua), on by default. The file is written either way.
+-- The echo of every log line to the UE4SS console and UE4SS.log: a host
+-- setting ("debug", hostset.lua), on by default.
 local echo = true
+-- The routine lines (timings, memory, position, weather and menu traces every
+-- few seconds), about three in four lines of a session: a host setting
+-- ("logdebug", hostset.lua, user 2026-12-03), on by default because a bug
+-- report carries them. Off, they are neither written nor echoed; errors,
+-- session events and everything else still are.
+local logDebug = true
+local DEBUG_LINES = {
+    "diagnos:", "minne:", "bildrutedelar ms:", "jag ", "meny: hover", "meny: mus", "väder: här nu",
+    "väder: volym", "väder: världstid", "väder: spawner", "kabelsvep:", "lagning-ab:", "pausmeny: klick",
+}
+local function isDebugLine(line)
+    -- An error is never routine ("diagnos: upprepade fel", "lagning-ab: <err>").
+    if line:find("fel", 1, true) then return false end
+    for _, p in ipairs(DEBUG_LINES) do
+        if line:sub(1, #p) == p then return true end
+    end
+    return false
+end
 
 local function flushLog()
     if not (logDirty and logFile) then return end
@@ -139,6 +157,7 @@ end
 
 local function log(fmt, ...)
     local line = string.format(fmt, ...)
+    if not logDebug and isDebugLine(line) then return end
     if echo then print("[CoopSync] " .. line .. "\n") end
     if not logFile then
         logFile = io.open(logPath, "a")
@@ -1108,7 +1127,7 @@ drift.init(net, log, {
     idsReady = function() return props.idsReady() end,
 })
 -- After lobby (it sets lobby.playerLimit) and drift (it sets drift.hints).
-hostset.init(net, log, lobby, ioName, function(on) echo = on ~= false end)
+hostset.init(net, log, lobby, ioName, function(on) echo = on ~= false end, function(on) logDebug = on ~= false end)
 reportstate.init(localPC, peers, function() return role end, levelName)
 prog.init(net, log, localPC, realTime)
 inv.init(log, localPC, lobby, ioName, props)

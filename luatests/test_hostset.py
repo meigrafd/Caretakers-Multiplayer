@@ -3,7 +3,7 @@
 from conftest import SCRIPTS, table
 from test_lobby import _lobby, _sent
 
-KEYS = ("host_settings", "hs_debug", "hs_hints", "hs_ping", "hs_silence", "hs_max", "hs_on", "hs_off", "hs_ms_for",
+KEYS = ("host_settings", "hs_debug", "hs_logdebug", "hs_hints", "hs_ping", "hs_silence", "hs_max", "hs_on", "hs_off", "hs_ms_for",
         "hs_seconds", "hs_parked", "hs_none", "hs_retry", "hs_drift", "hs_drift_host", "hs_drift_wait",
         "hs_drift_none", "hs_readonly", "kick_hint", "kick_confirm", "kicked")
 
@@ -17,7 +17,7 @@ def _hostset(game, slot, players=(1, 2, 3)):
     game.require("latency")
     game.require("hostset")
     game.run('''
-        HS_LOG, ECHO = {}, "unset"
+        HS_LOG, ECHO, LOGDBG = {}, "unset", "unset"
         FAKE_LOBBY = { players = {}, ROLE = %s, playerLimit = 8, resent = 0 }
         function FAKE_LOBBY.role() return FAKE_LOBBY.ROLE end
         function FAKE_LOBBY.resendHost() FAKE_LOBBY.resent = FAKE_LOBBY.resent + 1 end
@@ -25,7 +25,7 @@ def _hostset(game, slot, players=(1, 2, 3)):
         for _, s in ipairs({ %s }) do FAKE_LOBBY.players[s] = { name = "p" .. s } end
         package.loaded.latency.init(package.loaded.net, function() end)
         package.loaded.hostset.init(package.loaded.net, function(fmt, ...) HS_LOG[#HS_LOG + 1] = string.format(fmt, ...) end,
-            FAKE_LOBBY, "main", function(on) ECHO = on end)
+            FAKE_LOBBY, "main", function(on) ECHO = on end, function(on) LOGDBG = on end)
     ''' % ('"host"' if slot == 1 else '"guest"', ", ".join(str(p) for p in players)))
     return net, game.require("hostset")
 
@@ -39,6 +39,7 @@ def test_defaults_keep_todays_behaviour(game):
     assert hs.get("debug") is True and hs.get("hints") is True
     assert hs.get("ping") == 0 and hs.get("silence") == 0 and hs.get("max") == 8
     assert game.eval("ECHO") is True and game.eval("package.loaded.drift.hints") is True
+    assert hs.get("logdebug") is True and game.eval("LOGDBG") is True
     assert game.eval("FAKE_LOBBY.playerLimit") == 8
     # No file is written until something is changed.
     assert not (game.io / "vardinstallningar.txt").exists()
@@ -60,7 +61,7 @@ def test_host_cycles_saves_and_sends(game):
     hs.cycle("debug")
     assert game.eval("ECHO") is False
     lines = _hset_lines(game)
-    assert lines[-1].split("|")[2:] == ["0", "0", "0", "0", "2"]
+    assert lines[-1].split("|")[2:] == ["0", "0", "0", "0", "2", "1"]
     assert not hs.cycle("nonsense")
     text = (game.io / "vardinstallningar.txt").read_text(encoding="utf-8")
     assert "hints=0" in text and "max=2" in text and "debug=0" in text
@@ -102,7 +103,7 @@ def test_guest_cannot_change_and_applies_the_hosts_values_for_the_session(game):
 def test_hello_gets_the_values(game):
     _, hs = _hostset(game, 1)
     hs.hello(3)
-    assert _hset_lines(game) == ["@3|hset|1|1|1|0|0|8"]
+    assert _hset_lines(game) == ["@3|hset|1|1|1|0|0|8|1"]
     hs.hello(1)
     hs.hello(9)
     assert len(_hset_lines(game)) == 1
@@ -335,3 +336,48 @@ def test_main_and_pausemenu_wire_the_settings():
     assert '"hset"' in pm and "hostset.click(" in pm and "faults.retry()" in pm and "hostset.cycle(" in pm
     lobby = (SCRIPTS / "lobby.lua").read_text(encoding="utf-8")
     assert 'require("hostset").hello(from)' in lobby and 'what == "kicked"' in lobby
+
+
+def test_log_debug_lines_switch_and_older_hosts(game):
+    # logdebug (0.3.1): the routine lines of the mod's own log file, last in hset.
+    net, hs = _hostset(game, 1)
+    assert hs.cycle("logdebug") and hs.get("logdebug") is False and game.eval("LOGDBG") is False
+    assert _hset_lines(game)[-1].split("|")[2:] == ["1", "1", "0", "0", "8", "0"]
+    assert "logdebug=0" in (game.io / "vardinstallningar.txt").read_text(encoding="utf-8")
+    assert game.eval('table.concat(require("hostset").rows(true), ",", 1, 2)') == "debug,logdebug"
+    assert "loggrader av" in hs.describe()
+
+
+def test_guest_takes_logdebug_from_host_and_keeps_its_own_from_an_older_host(game):
+    net, hs = _hostset(game, 3)
+    game.write_in("1>hset|5|1|1|0|0|8|0\n")
+    for m in net.receive().values():
+        hs.apply(m)
+    assert hs.get("logdebug") is False and game.eval("LOGDBG") is False
+    hs.reset()
+    assert hs.get("logdebug") is True and game.eval("LOGDBG") is True
+    game.write_in("1>hset|6|0|1|0|0|8\n")                     # a 0.3.0 host: five fields
+    for m in net.receive().values():
+        hs.apply(m)
+    assert hs.fromHost() and hs.get("debug") is False and hs.get("logdebug") is True
+    game.write_in("1>hset|7|0|1|0|0|8|x\n")                   # present but not a value: ignored
+    for m in net.receive().values():
+        hs.apply(m)
+    assert hs.get("debug") is False and hs.get("logdebug") is True
+
+
+def test_debug_lines_are_routine_lines_that_exist():
+    # main.lua's DEBUG_LINES (logdebug off drops them): each prefix must still
+    # start some log line in the scripts; a line about an error ("fel") is never dropped.
+    import re
+    main = (SCRIPTS / "main.lua").read_text(encoding="utf-8")
+    block = re.search(r"local DEBUG_LINES = \{(.*?)\n\}", main, re.S).group(1)
+    prefixes = re.findall(r'"([^"]+)"', block)
+    assert len(prefixes) >= 10
+    calls = "\n".join(re.findall(r'log\(\s*"([^"]*)"', "\n".join(
+        p.read_text(encoding="utf-8") for p in SCRIPTS.glob("*.lua"))))
+    for p in prefixes:
+        assert "fel" not in p
+        assert re.search(r"(?m)^" + re.escape(p), calls), p
+    assert "if not logDebug and isDebugLine(line) then return end" in main
+    assert 'if line:find("fel", 1, true) then return false end' in main
