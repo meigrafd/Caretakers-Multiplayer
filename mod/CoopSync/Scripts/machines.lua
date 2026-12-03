@@ -41,6 +41,10 @@ local applying = false
 local hooked = false
 local machinePaths, lastScan = {}, -100
 local jobOwner = {}         -- machine actor path -> slot of the player whose game runs it
+-- For drift.lua, per path as jobOwner: the machine's wire id (a machine built
+-- this session has a path of its own in each game, its wire id is the same
+-- everywhere) and when its owner was last set here (os.clock).
+local jobKey, jobAt = {}, {}
 
 -- The own slot. Before it is known (never in a running session) a mark of
 -- its own, so an own claim still counts as mine.
@@ -57,13 +61,21 @@ local function pathOf(obj)
     return obj:GetFullName():match("%S+%s+(%S+)")
 end
 
-local function setOwner(actor, slot)
+-- wireId: the machine's id as it goes on the wire (props.wire), when known.
+local function setOwner(actor, slot, wireId)
     if not (actor and actor:IsValid()) then return end
     local p = pathOf(actor)
     if jobOwner[p] ~= slot then
         log("maskiner: %s körs nu hos %s", actor:GetFName():ToString(), who(slot))
     end
+    -- Stamped on every claim, also one by the same owner: each call stands for
+    -- a line every game gets (fabq, recin, mown), so a guest that joined since
+    -- the last change now has this entry too, and the host's per-guest cutoff
+    -- (drift.lua) must count it. Stamped only on a new owner, a re-claim after
+    -- a guest joined stayed out of the host's digest for that guest for ever.
+    jobAt[p] = os.clock()
     jobOwner[p] = slot
+    if wireId then jobKey[p] = tostring(wireId) end
 end
 
 -- A machine nobody has claimed is the host's.
@@ -176,7 +188,7 @@ end
 local function mirrorQueue(id, path, count, from)
     local fab, owner = fabOf(id)
     if not fab then log("maskiner: tillverkaren %s finns inte här", tostring(id)) return end
-    setOwner(owner, from)
+    setOwner(owner, from, id)
     confirm(owner, from)
     local item = boxes.loadItem(path)
     if not item then log("maskiner: hittar inte %s", path) return end
@@ -221,7 +233,7 @@ local function sendFor(ctx, kind, ...)
     if not isMachine(owner) then return end
     local id = boxes.idOfActor(owner)
     if not id then return end
-    if kind == "fabq" then setOwner(owner, mine()) end
+    if kind == "fabq" then setOwner(owner, mine(), props.wire(id)) end
     net.send(kind, props.wire(id), ...)
     if kind == "fabq" then confirm(owner, mine()) end
 end
@@ -257,7 +269,7 @@ local function arm()
             if jobOwner[pathOf(owner)] ~= mine() then
                 net.send("recin", props.wire(id))
                 log("maskiner: kvarnen %s startad intill mig, körs här", id)
-                setOwner(owner, mine())
+                setOwner(owner, mine(), props.wire(id))
                 confirm(owner, mine())
             end
         elseif not runsJobAt(pathOf(owner)) then
@@ -371,7 +383,7 @@ local function recyclerTaken(id, from)
     local pc = props.findById(id)
     local owner = pc and pc:IsValid() and pc:GetOwner()
     if not (owner and owner:IsValid()) then log("maskiner: kvarnen %s finns inte här", tostring(id)) return end
-    setOwner(owner, from)
+    setOwner(owner, from, id)
     confirm(owner, from)
 end
 
@@ -381,7 +393,7 @@ local function ownerSaid(id, slot)
     local pc = props.findById(id)
     local owner = pc and pc:IsValid() and pc:GetOwner()
     if not (owner and owner:IsValid()) or not slot then return end
-    setOwner(owner, slot)
+    setOwner(owner, slot, id)
 end
 
 -- A player has left: what it ran is the host's again, in every game alike
@@ -393,7 +405,7 @@ local function listen()
     M.peers.onLeave(function(slot)
         for path, owner in pairs(jobOwner) do
             if owner == slot then
-                jobOwner[path] = nil
+                jobOwner[path], jobKey[path], jobAt[path] = nil, nil, nil
                 log("maskiner: %s tillbaka hos värden, spelare %d har lämnat", path:match("[^%.]+$") or path, slot)
             end
         end
@@ -404,7 +416,11 @@ function M.init(netModule, logFn, localPCFn, nowFn, propsModule, boxesModule, ho
     net, log, localPC, now, props, boxes, isHost = netModule, logFn, localPCFn, nowFn, propsModule, boxesModule, host
 end
 
-function M.reset() machinePaths, machines, lastScan, jobOwner = {}, {}, -100, {} end
+function M.reset() machinePaths, machines, lastScan, jobOwner, jobKey, jobAt = {}, {}, -100, {}, {}, {} end
+
+-- For drift.lua: who runs which machine, by path, with each one's wire id and
+-- when its owner was last set. Read only.
+function M.ledger() return jobOwner, jobKey, jobAt end
 
 function M.tick()
     listen()

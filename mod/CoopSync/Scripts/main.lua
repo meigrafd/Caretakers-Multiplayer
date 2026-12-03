@@ -78,6 +78,7 @@ local crumb = require("crumb")
 local faults = require("faults")
 local latency = require("latency")
 local overview = require("overview")
+local drift = require("drift")
 -- Local additions on the developer's machine (not released): lokal\ next to Scripts.
 local function localModule(name)
     local f = loadfile("ue4ss/Mods/CoopSync/lokal/" .. name .. ".lua")
@@ -540,7 +541,7 @@ local EARLY_MAX = 20000
 local EARLY_SKIP = {
     pos = true, boat = true, bctl = true, npc = true, npcs = true, dron = true,
     anim = true, amon = true, swp = true, wvol = true, wvols = true, wtime = true, zap = true, fx = true, wfx = true,
-    ping = true, pong = true,
+    ping = true, pong = true, sum = true,
 }
 -- A crate's, vehicle's or door's last pose goes out once, at the end of the
 -- movement: these are kept, but only the newest per sender and object. The
@@ -629,6 +630,9 @@ local function handle(msg, inWorld)
         keepEarly(msg)
         return
     end
+    -- The host's ledger digests (drift.lua): after the settle gate, a guest
+    -- still loading has nothing to compare (and EARLY_SKIP drops them).
+    if msg[1] == "sum" then drift.apply(msg) return end
     if doors.handle(msg) or ladders.handle(msg) or swarms.handle(msg) or props.handle(msg) or drops.handle(msg) or paint.handle(msg) or gear.handle(msg) or zap.handle(msg) or drone.handle(msg) or power.handle(msg) or prog.handle(msg) or build.handle(msg) or boat.handle(msg) or weather.handle(msg) or npc.handle(msg) or boxes.handle(msg) or machines.handle(msg) or repair.handle(msg) or vehicles.handle(msg) or lamp.handle(msg) or phone.handle(msg) or mapicons.handle(msg) or terminals.handle(msg) or peerinv.handle(msg) or peerpower.handle(msg) or anim.handle(msg) or ocean.handle(msg) then return end
     local kind = msg[1]
     if kind == "pos" then
@@ -684,7 +688,8 @@ local FRAME_KINDS = { pos = true, prop = true, boat = true, bctl = true, npc = t
 -- header line ("H"), which sets mesh and material; a new ray component on
 -- the lines between is crumbed in zap.lua.
 -- pings: the host's round trip table every 2 s, only stored (latency.lua).
-local COUNTED = { swp = true, cflow = true, charge = true, npcs = true, wvols = true, wtime = true, wvol = true, bctl = true, dron = true, anim = true, pings = true }
+-- sum: the host's ledger digests every 10 s, only compared (drift.lua).
+local COUNTED = { swp = true, cflow = true, charge = true, npcs = true, wvols = true, wtime = true, wvol = true, bctl = true, dron = true, anim = true, pings = true, sum = true }
 local function counted(msg)
     local kind = msg[1]
     if FRAME_KINDS[kind] or COUNTED[kind] then return true end
@@ -883,7 +888,7 @@ local function tick()
             -- nothing of the old world carries over into the next one.
             early, earlyLast, earlyFullLogged = {}, {}, false
             props.reset() power.reset() drops.reset() doors.reset() ladders.reset() prog.reset()
-            faults.reset()
+            faults.reset() drift.worldLeft()
         end
         settledAt, calmSince, lastTickAt = nil, nil, nil
         -- GetRealTimeSeconds starts over with each world: with the old stamps kept, no own
@@ -969,6 +974,9 @@ local function tick()
             worldNext = (worldTurn + k + 1) % n
         end
         worldTurn = worldNext
+        -- Ledger digests (drift.lua): no game call, a table walk a second;
+        -- the host sends them every 10 s.
+        timed("drift", drift.tick)
     end
     if role == "host" then
         local now = realTime()
@@ -1032,11 +1040,11 @@ lobby.init(net, log, levelName, setRole, ioName, function() return curLevel end)
 -- on would, among other things, stop the swarm spawners in a singleplayer world).
 -- Parked modules (faults.lua) run again in the next session's world: with the
 -- role gone the tick no longer reaches the world-left reset.
-lobby.onLeave = function() role = nil peers.clear() grafik.leave() faults.reset() latency.reset() overview.reset() boxes.forget() collectAtSafePoint("sessionens slut") end
+lobby.onLeave = function() role = nil peers.clear() grafik.leave() faults.reset() latency.reset() overview.reset() drift.reset() boxes.forget() collectAtSafePoint("sessionens slut") end
 -- The session's players as lobby learns of them (the host from coopnet, a
 -- guest from the host's roster). The overview takes the time it first saw
 -- each one (by epoch: a new player in a freed slot starts at zero).
-lobby.onPlayer = function(id, name, epoch) peers.ensure(id) peers.setName(id, name) overview.saw(id, epoch) end
+lobby.onPlayer = function(id, name, epoch) peers.ensure(id) peers.setName(id, name) overview.saw(id, epoch) drift.saw(id) end
 -- What a player who has gone still has waiting here (a guest loading the
 -- world, or the tick's backlog) is dropped before the modules forget it:
 -- replayed afterwards it built that player's state up again, for an empty
@@ -1058,6 +1066,7 @@ lobby.onPlayerLeft = function(id)
         backlog = keep
         latency.forget(id)
         overview.forget(id)
+        drift.forget(id)
         boxes.forget(id)
     end
     peers.remove(id)
@@ -1077,6 +1086,11 @@ latency.init(net, log)
 -- trip table; a guest's own link is judged by how long the host is silent.
 overview.init(net, lobby, function() return hostlost.since() end)
 latency.extra = overview.wire
+-- The ledgers drift.lua folds; it makes no game call of its own.
+drift.init(net, log, {
+    build = build.ledger, doors = doors.ledger, machines = machines.ledger,
+    idsReady = function() return props.idsReady() end,
+})
 reportstate.init(localPC, peers, function() return role end, levelName)
 prog.init(net, log, localPC, realTime)
 inv.init(log, localPC, lobby, ioName, props)

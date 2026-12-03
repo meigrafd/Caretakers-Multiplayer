@@ -28,6 +28,10 @@ local missing = {}
 -- path -> the state last set here or received (as text): what every other
 -- game has as far as this one knows. Setting it again is not news.
 local lastState = {}
+-- path -> when lastState last changed here (os.clock). drift.lua leaves out,
+-- for a guest that came later, what the host changed before it came: that
+-- guest has the door from the save and no entry for it.
+local stateAt = {}
 -- Host only: path -> { from = slot, at = time } of the last state change.
 local writer = {}
 -- Host only: path -> when the host last said what a door ended as ("c").
@@ -89,6 +93,7 @@ local function ensureHooks()
         -- it on to everyone again.
         if lastState[path] == text then return end
         lastState[path] = text
+        stateAt[path] = os.clock()
         if net.isHost() then writer[path] = { from = net.HOST, at = os.clock() } end
         net.send("doorstate", path, state)
     end)
@@ -172,6 +177,7 @@ local function handleState(msg)
     local before = lastState[path]
     if settle and before == state then return end
     lastState[path] = state
+    stateAt[path] = t
     local door = findDoor(path)
     if door then
         apply(door, "doorstate", state)
@@ -243,7 +249,11 @@ end
 function M.reset()
     applying, pendingPos, lastSentPos, missing = false, {}, {}, {}
     lastState, writer, driver, ownSentAt, wanted, lastRetry = {}, {}, {}, {}, {}, -100
-    settledAt = {}
+    settledAt, stateAt = {}, {}
 end
+
+-- For drift.lua: the doors' states as this game knows them and when each was
+-- last set. Read only.
+function M.ledger() return lastState, stateAt end
 
 return M

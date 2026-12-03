@@ -1019,6 +1019,11 @@ function M.tick()
     askForMaterials()
 end
 
+-- For drift.lua: the blueprints in this game (path -> { key, ... }; own ones,
+-- real copies of others' and those from the save, nil before the first poll)
+-- and the ghosts shown for others' (key -> path). Read only.
+function M.ledger() return fabs, ghosts end
+
 function M.reset()
     fabs, ghosts, M.firstDone = nil, {}, false
     ghostOwner, placers = {}, {}

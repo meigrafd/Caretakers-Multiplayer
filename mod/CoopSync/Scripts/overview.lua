@@ -16,6 +16,7 @@
 local M = {}
 local T = require("text")
 local latency = require("latency")
+local drift = require("drift")
 
 -- Rows are built at most this often: the menu asks every tick, a row only
 -- changes with a new table (2 s), an event, or the minute of the time.
@@ -196,6 +197,10 @@ local function build(slot)
     local parts = { T("player_slot", slot, row), T("link_" .. M.state(slot)) }
     local a = M.age(slot)
     if a then parts[#parts + 1] = duration(a) end
+    -- This game's world no longer agrees with the host's (drift.lua): only a
+    -- guest compares, so only its own row can say it. Shown whatever
+    -- drift.hints says: the list is opened on purpose, the hint is not.
+    if slot == net.me and #drift.status().drifting > 0 then parts[#parts + 1] = T("drift_mark") end
     return table.concat(parts, "  ")
 end
 

@@ -14,13 +14,14 @@ local T = require("text")
 -- which an 0.7 game ignores or reads wrong.
 -- 0.9: pings carries two more fields, the host's view of every link and each
 -- player's time in the session (overview.lua).
+-- Still 0.9 (no release between): sum, the host's ledger digests (drift.lua).
 -- Raise it for every wire change: a kind added, removed or made unreliable
 -- (luatests/test_protocol.py fails until WIRE_SIG below is taken again), and
 -- also a field added, dropped or moved inside a kind, which no test sees.
 M.VERSION = "0.9-mp8"
 -- Hash of the kinds sent and handled (luatests/wire_kinds.txt). Only the test
 -- reads it: a reminder to raise VERSION, not something compared on the wire.
-M.WIRE_SIG = "2685f213037d906f"
+M.WIRE_SIG = "f8be9a419e427f9e"
 -- Up to eight players: the host and seven guests (coopnet/session.py gives
 -- every game a slot, the host 1 and guests 2..8).
 M.MAX_PLAYERS = 8
@@ -984,7 +985,10 @@ function M.tick()
         -- Everyone waiting now shares this save.
         sendJob = { state = "saving", name = nextSaveName(), at = os.time(), targets = waiting }
         waiting = {}
-        for id in pairs(sendJob.targets) do pcall(function() require("props").noteSave(id) end) end
+        for id in pairs(sendJob.targets) do
+            pcall(function() require("props").noteSave(id) end)
+            pcall(function() require("drift").savedFor(id) end)
+        end
         lastSave = os.time()
         requestSave(sub, sendJob.name, " inför överföring")
     elseif sendJob and sendJob.state == "saving" and os.time() - sendJob.at >= 1 and not sub:HasPendingSaveGame() then
@@ -1028,6 +1032,9 @@ function M.handle(msg)
         return true
     elseif kind == "hello" then
         if role == "host" and from and from ~= net.HOST then
+            -- A guest coming back after a world change starts its drift
+            -- comparison over (drift.lua says when it is one).
+            pcall(function() require("drift").hello(from) end)
             local p = setPlayer(from, msg[5], nil, nil)
             p.mods = compareMods(msg[4], msg[3])
             rebuildWarning()

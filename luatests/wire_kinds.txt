@@ -91,6 +91,7 @@ recv save
 recv savefile
 recv sockact
 recv steam
+recv sum
 recv swa
 recv swd
 recv swe
@@ -194,6 +195,7 @@ send save
 send sendfile
 send sockact
 send steam
+send sum
 send swa
 send swd
 send swe

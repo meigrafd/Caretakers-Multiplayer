@@ -9,6 +9,7 @@ local gear = require("gear")
 local vehicles = require("vehicles")
 local faults = require("faults")
 local latency = require("latency")
+local drift = require("drift")
 
 local localPC, peers, roleFn, levelFn
 local WINDOW_MODES = { [0] = "fullscreen", [1] = "borderless", [2] = "windowed" }
@@ -116,6 +117,9 @@ function M.init(localPCFn, peersModule, roleFunc, levelFunc)
     -- only has each error's first line, folded.
     bugreport.addState("modulfel", faults.describeErrors)
     bugreport.addState("parkerade", faults.describeParked)
+    -- Whether the worlds still agree (drift.lua): the guest's comparison with
+    -- the host's ledger digests, the host's own digests.
+    bugreport.addState("drift", drift.describe)
 end
 
 return M

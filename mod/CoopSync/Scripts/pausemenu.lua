@@ -5,11 +5,16 @@
 -- autosaves. A guest saves nothing: the host's world is the one that counts.
 -- Everyone gets Players, the list of who is in the session (lobby's roster)
 -- with each player's round trip, link state and time in the session.
+-- When the worlds have drifted apart (drift.lua, with its hints on) a row
+-- above Report says so; clicking it opens the report page. The pause menu is
+-- the only place the mod shows text in a world (see overview.lua), so the hint
+-- is there and nowhere else.
 local M = {}
 local T = require("text")
 local net = require("net")
 local bugreport = require("bugreport")
 local overview = require("overview")
+local drift = require("drift")
 
 local BTN_CLASS = "/Game/UI/Focusable/BP_FocusableButton.BP_FocusableButton_C"
 local BOX_CLASS = "/Game/UI/Focusable/BP_FocusableTextBox.BP_FocusableTextBox_C"
@@ -39,6 +44,9 @@ local hidden = {}        -- address -> visibility of a game button hidden on the
 local listSig
 local boxAddr, focusBox     -- the report text box, while the report page is open
 local SLOTS = 10
+-- The drifting domains the drift row was made for, kept for its label once
+-- the drift is over while the menu stays open.
+local driftText
 
 -- The menu sits inside the game's overlay widget, so it is never "in the
 -- viewport" itself; an open menu is the one that has a parent.
@@ -137,6 +145,10 @@ local function labelOf(action)
     if into then return T("slot", into, slotTime(into) or T("empty")) end
     if action == "back" then return T("back") end
     if action == "report" then return T("report_bug") end
+    if action == "drift" then
+        driftText = drift.hint() or driftText or ""
+        return T("drift_hint", driftText)
+    end
     if action == "players" then return T("players", lobby.playerCount(), net.max or lobby.MAX_PLAYERS) end
     local slot = tonumber(action:match("^p:(%d+)$"))
     if slot then
@@ -199,6 +211,13 @@ local function change(menu)
     save:SetVisibility(COLLAPSED)
     pcall(function() menu.LoadFromFileBtn:SetVisibility(COLLAPSED) end)
     local actions = lobby.role() == "host" and { "save", "load", "players", "report" } or { "players", "report" }
+    -- Checked when the menu opens: a drift is no news that must appear while
+    -- the menu is up.
+    local okD, hint = pcall(drift.hint)
+    if okD and hint then
+        driftText = hint
+        table.insert(actions, #actions, "drift")
+    end
     local tail, moving = {}, false
     for _, w in ipairs(children(panel)) do
         if w:GetAddress() == save:GetAddress() then moving = true end
@@ -441,7 +460,7 @@ function M.tick()
     elseif act == "back" then
         local ok, err = pcall(change, menu)
         if not ok then log("pausmeny-fel: %s", tostring(err)) end
-    elseif act == "report" then
+    elseif act == "report" or act == "drift" then
         bugreport.reset()
         local ok, err = pcall(showReport, menu)
         if not ok then log("pausmeny-rapport-fel: %s", tostring(err)) end
