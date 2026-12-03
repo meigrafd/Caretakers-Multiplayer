@@ -91,6 +91,12 @@ HOLD_SOFT = 48 * 1024
 HOLD_QUEUE_TIME = 0.25
 # The oldest held line this long without being sent: the game hears linklost.
 HOLD_LOST_AFTER = 5.0
+# The host lets a guest go that stays backed up: held events are never dropped
+# (that would split the worlds), so without a limit one slow link let the
+# host's queue grow for ever. Its oldest held line this old, or this many held:
+# dropped as "slow" (it hears !who and can join again with a fresh world).
+HOLD_DROP_AFTER = 30.0
+HOLD_MAX_LINES = 20000
 # Kinds held latest-wins while congested. Keyed by the first field (the
 # object): npc.lua npc, boat.lua boat/bctl, vehicles.lua veh, props.lua prop,
 # weather.lua wvol. Keyed by sender: anim.lua anim, drone.lua dron, zap.lua
@@ -565,6 +571,10 @@ class Session:
                 print(f"coopnet: {len(self.held[addr])} rader till spelare {slot} har väntat i {HOLD_LOST_AFTER:.0f} s", flush=True)
                 if slot is not None:
                     self._event(f"steam|0|linklost|{slot}|congested")
+            peer = self.peers.get(addr) if self.role == "host" else None
+            if held and peer and (len(held) > HOLD_MAX_LINES or now - next(iter(held.values()))[0] > HOLD_DROP_AFTER):
+                print(f"coopnet: spelare {peer.slot} hinner inte med ({len(held)} rader väntar), kopplas bort", flush=True)
+                self._drop(peer, "slow")
 
     def link_lost(self, addr):
         """The link says its session with addr failed (Steam's

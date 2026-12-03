@@ -446,6 +446,52 @@ def test_backlog_that_keeps_moving_is_not_lost(monkeypatch):
     assert b"steam|0|linklost|1|congested" not in g.out
 
 
+def _backed_up_host(monkeypatch, t):
+    monkeypatch.setattr(session.time, "monotonic", lambda: t[0])
+    host = session.Session()
+    link = GateLink(Wire(), "H")
+    host.host(link, 8)
+    peer = host._admit("G0", t[0])
+    link.queued = 1 << 20
+    return host, link, peer
+
+
+def test_host_lets_a_guest_go_that_stays_backed_up(monkeypatch):
+    t = [100.0]
+    host, link, peer = _backed_up_host(monkeypatch, t)
+    host.from_lua(b"door|1|x")
+    host.flush()
+    t[0] += session.HOLD_LOST_AFTER + 1
+    host.flush()
+    assert "G0" in host.peers           # a short jam: only linklost
+    t[0] += session.HOLD_DROP_AFTER
+    host.flush()
+    assert "G0" not in host.peers and "G0" not in host.held
+    assert b"steam|0|peerleft|%d|slow" % peer.slot in host.out
+
+
+def test_host_bounds_the_held_lines_of_a_slow_guest(monkeypatch, capsys):
+    t = [100.0]
+    host, link, peer = _backed_up_host(monkeypatch, t)
+    for i in range(session.HOLD_MAX_LINES + 1):
+        host.from_lua(b"door|%d|x" % i)
+    host.flush()
+    assert "G0" not in host.peers and not host.held
+    assert "hinner inte med" in capsys.readouterr().out
+
+
+def test_a_guest_never_drops_its_host_for_a_backlog(monkeypatch):
+    t = [100.0]
+    monkeypatch.setattr(session.time, "monotonic", lambda: t[0])
+    g, link = _guest()
+    link.queued = 1 << 20
+    g.from_lua(b"door|1|x")
+    g.flush()
+    t[0] += session.HOLD_DROP_AFTER + 1
+    g.flush()
+    assert g.held.get("H")
+
+
 def test_broadcast_frame_is_compressed_once(monkeypatch):
     host, guests, lua, pump = _table(3)
     calls = []
