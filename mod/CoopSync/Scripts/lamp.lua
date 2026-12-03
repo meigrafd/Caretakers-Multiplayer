@@ -40,22 +40,40 @@ local function onPawn(c, pawn)
     return pa and pa:IsValid() and pa:GetAddress() == pawn:GetAddress()
 end
 
+-- The headlight's spot light, if this attached actor is the headlight.
+local multiLogged = false
+local function headlightSpot(x, pawn)
+    local a = x.get and x:get() or x
+    if not (a and a:IsValid()) then return nil end
+    if not a:GetClass():GetFName():ToString():find("Headlight", 1, true) then return nil end
+    -- The same test as before: fastened to the own pawn itself.
+    local pa = a:GetAttachParentActor()
+    if not (pa and pa:IsValid() and pa:GetAddress() == pawn:GetAddress()) then return nil end
+    local cs = a:K2_GetComponentsByClass(StaticFindObject("/Script/Engine.SpotLightComponent")) or {}
+    if #cs > 1 and not multiLogged then
+        multiLogged = true
+        log("lampa: strålkastaren har %d spotljus, det första används", #cs)
+    end
+    for _, e in ipairs(cs) do
+        local c = e.get and e:get() or e
+        if c and c:IsValid() then return c end
+    end
+end
+
+-- Among the actors fastened to the own pawn (P26): the search went through
+-- every spot light of the world, about 1200 calls once a second whenever the
+-- player has no lamp on, which is most of the time. A headlight on the pawn
+-- is one of the actors attached to it, so this finds the same lamp.
 local function findLamp()
     lastFind = now()
     lampPath = nil
     local pawn = localPC().Pawn
     if not (pawn and pawn:IsValid()) then return end
-    local ok, found = pcall(FindObjects, 0, "SpotLightComponent", "", 0, 0x10, false)
-    for _, c in ipairs((ok and found) or {}) do
-        local okC, hit = pcall(function()
-            if not c:IsValid() then return false end
-            local o = c:GetOwner()
-            if not (o and o:IsValid()) then return false end
-            if not o:GetClass():GetFName():ToString():find("Headlight", 1, true) then return false end
-            local pa = o:GetAttachParentActor()
-            return pa and pa:IsValid() and pa:GetAddress() == pawn:GetAddress()
-        end)
-        if okC and hit then lampPath = pathOf(c) return end
+    local att = {}
+    pawn:GetAttachedActors(att, true, false)
+    for _, x in ipairs(att) do
+        local ok, c = pcall(headlightSpot, x, pawn)
+        if ok and c then lampPath = pathOf(c) return end
     end
 end
 
@@ -101,19 +119,28 @@ end
 
 -- The other players' lamps ---------------------------------------------------
 
-local function listSpots()
+-- keep: the actors themselves, else only which addresses there are (the
+-- set from before a summon is kept over ticks, and no UObject is).
+local function listSpots(keep)
     local set = {}
     local ok, found = pcall(FindObjects, 0, "SpotLight", "", 0, 0x10, false)
-    for _, a in ipairs((ok and found) or {}) do pcall(function() set[a:GetAddress()] = a end) end
+    for _, a in ipairs((ok and found) or {}) do pcall(function() set[a:GetAddress()] = keep and a or true end) end
     return set
 end
 
 -- The SpotLight that the summon under way has made, if it is there yet.
 local function summoned()
-    for addr, s in pairs(listSpots()) do
+    summoning.scanAt = now()
+    for addr, s in pairs(listSpots(true)) do
         if not summoning.before[addr] and not s:GetFullName():find("Default__", 1, true) then return s end
     end
 end
+
+-- Looked for right after the summon (it is made inside the console call),
+-- then at most this often until SUMMON_WAIT: each look walks every spot
+-- light, and it was every tick before (P6).
+local SUMMON_SCAN, SUMMON_WAIT = 1, 3
+local function scanDue() return now() - (summoning.scanAt or -100) >= SUMMON_SCAN end
 
 local function applyShown(id, s)
     local puppet = M.peers and M.peers.puppet(id)
@@ -122,16 +149,18 @@ local function applyShown(id, s)
     if not (a and a:IsValid()) then
         s.path = nil
         if not s.on then s.dirty = false return end
-        if summoning and now() - summoning.t < 3 then
+        if summoning and now() - summoning.t < SUMMON_WAIT then
             -- One summon at a time: another player's light is on its way.
-            if summoning.id ~= id then return end
+            if summoning.id ~= id or not scanDue() then return end
             a = summoned()
             if not a then return end
             s.path, summoning = pathOf(a), nil
         else
-            summoning = { id = id, before = listSpots(), t = now() }
+            summoning = { id = id, before = listSpots(false), t = now() }
             console("summon SpotLight")
-            return
+            a = summoned()
+            if not a then return end
+            s.path, summoning = pathOf(a), nil
         end
     end
     local l = a.LightComponent or a.SpotLightComponent
@@ -202,11 +231,12 @@ function M.tick()
     if summoning then
         local s = shown[summoning.id]
         if not (s and s.on) then
-            local ok, a = pcall(summoned)
+            local ok, a = false, nil
+            if scanDue() then ok, a = pcall(summoned) end
             if ok and a then
                 pcall(function() a:K2_DestroyActor() end)
                 summoning = nil
-            elseif now() - summoning.t >= 3 then
+            elseif now() - summoning.t >= SUMMON_WAIT then
                 summoning = nil
             end
         end

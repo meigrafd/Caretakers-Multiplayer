@@ -80,6 +80,26 @@ local function boxesNow()
     return set
 end
 
+-- The same set through FindAllOf, which looks for the one class: boxesNow
+-- goes through every inventory in the world (about 1800, five calls each),
+-- about 90 ms per new puppet's box before and after its summon (P6, P13).
+-- nil when FindAllOf failed. FindAllOf gives nil when there is none.
+-- Trusted (fastOk) only once it has found a new box that boxesNow agreed
+-- with: until then makeBox still takes boxesNow's set too, so a FindAllOf
+-- that cannot see the class never leaves a summoned box nobody knows of.
+local fastOk = false
+local function boxesFast()
+    local ok, list = pcall(FindAllOf, "BP_Inventory_PlayerBox_Small_C")
+    if not ok then return nil end
+    local set = {}
+    for _, o in ipairs(list or {}) do
+        pcall(function()
+            if o:IsValid() and not o:GetFullName():find("Default__", 1, true) then set[o:GetAddress()] = o end
+        end)
+    end
+    return set
+end
+
 -- The box's name is what the game shows when the player looks at it. Defined
 -- above makeBox: below it, makeBox called a nil and the name was never set
 -- on a new box (pcall log 2026-11-19).
@@ -125,10 +145,26 @@ local function makeBox(id, puppet)
     m.lastSummon = now()
     local cls = StaticFindObject(BOX_CLASS)
     if not (cls and cls:IsValid()) then pcall(LoadAsset, BOX_CLASS:match("^(.-)%.")) end
-    local before = boxesNow()
+    local c0 = os.clock()
+    local fastBefore = boxesFast()
+    local before = (not (fastOk and fastBefore)) and boxesNow() or nil
     console("summon BP_Inventory_PlayerBox_Small_C")
-    local made
-    for addr, o in pairs(boxesNow()) do if not before[addr] then made = o end end
+    local made, how
+    local fastAfter = fastBefore and boxesFast()
+    if fastAfter then
+        for addr, o in pairs(fastAfter) do if not fastBefore[addr] then made = o end end
+    end
+    if before then
+        -- Not trusted yet: boxesNow decides, and FindAllOf is trusted from
+        -- the first time both found the same new box.
+        local slow
+        for addr, o in pairs(boxesNow()) do if not before[addr] then slow = o end end
+        if slow and made and made:GetAddress() == slow:GetAddress() then fastOk = true end
+        made, how = slow, "alla inventarier"
+    else
+        how = "FindAllOf"
+    end
+    log("kompisens ryggsäck: lådan för spelare %d sökt med %s på %.1f ms", id, how, (os.clock() - c0) * 1000)
     if not made then log("kompisens ryggsäck: lådan för spelare %d kunde inte skapas", id) return true end
     -- Never saved into the world, never pushed around.
     local pc = made:GetComponentByClass(StaticFindObject(PERSIST_CLASS))

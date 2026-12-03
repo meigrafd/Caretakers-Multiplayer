@@ -418,6 +418,13 @@ function M.handle(msg)
     -- A claim or a job always has a sender, and never this game: applied to
     -- its own machine it would give the machine away and queue the job twice.
     if not msg.from or msg.from == mine() then return true end
+    -- The machine here but not indexed yet (P18): handled once props' next
+    -- index pass is done. Every job is kept (fabq/fabx in order), the newest
+    -- owner word only.
+    if not props.findById(msg[3]) and props.parkIfUnsure((kind == "mown" or kind == "recin") and kind or nil, msg[3],
+        function() M.handle(msg) end) then
+        return true
+    end
     if kind == "mown" then
         if not isHost and msg.from == net.HOST then ownerSaid(msg[3], tonumber(msg[4])) end
     elseif kind == "recin" then

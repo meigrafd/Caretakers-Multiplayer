@@ -59,21 +59,37 @@ end
 -- Persistent components are looked up on demand. NotifyOnNewObject is not used
 -- here: thousands of them are created on the streaming thread, and entering Lua
 -- from there while the game thread runs the mod crashes UE4SS.
-local persistComps, byId, lastScan = {}, {}, -100
-local indexed = {}          -- component address -> true once in byId
+local byId = {}
+local indexed = {}          -- component address -> raw save id once in byId
 
-local function scanPersistent()
-    if now() - lastScan < 2 then return false end
-    lastScan = now()
-    -- 0x30: no class defaults or templates (see boxes.scan), a third fewer.
-    local ok, found = pcall(FindObjects, 0, "VoyagePersistentActorComponent", "", 0, 0x30, false)
-    if not ok or not found then
-        ok, found = pcall(FindAllOf, "VoyagePersistentActorComponent")
-    end
-    persistComps = (ok and found) or {}
-    log("sökte föremål: %d hittade", #persistComps)
-    return true
+-- The index pass (P18). A miss used to walk every persistent component right
+-- inside the message handler (up to 28 ms, 75 ms with a charge line of
+-- unknown modules; at most every 2 s, and with players spread other games
+-- name things not loaded here all the time, so it ran about every 2 s in
+-- every game, in the frame path too through prop). Now a miss only notes
+-- the id as wanted; props.tick runs the pass over several ticks, about
+-- SLICE_MS of it per tick, and only when something new can have loaded:
+-- an actor began play (drops.lua's hook, noteBegin), the player moved
+-- MOVE_CM, or the backoff (2, 4, 8, 10 s) ran out. One-off events for an id
+-- not found yet are parked and run again once a pass that started after the
+-- miss is done (or after PARK_SECONDS); a miss inside the old 2 s throttle
+-- lost them.
+--   wanted   local id -> { at, need }: missed, and the first pass that counts
+--   pending  wire id -> list of { kind, fn, need, untilT } (parkIfUnsure)
+--   arr, cursor   the pass's component list and where it is
+--   started, done the number of the last pass started / finished
+--   unsure, asked whether the last findById's miss may still be found (no
+--                 pass since it), and for which id
+local IX = { SLICE_MS = 1.5, MOVE_CM = 5000, BACKOFF_MAX = 10, WANT_SECONDS = 30, PARK_SECONDS = 10, started = 0 }
+function IX.reset()
+    IX.wanted, IX.pending, IX.arr, IX.cursor, IX.pass = {}, {}, nil, 1, nil
+    IX.done, IX.lastPassAt, IX.backoff = IX.started, -100, 2
+    IX.dirty, IX.seenDirty, IX.lastPos, IX.force = 0, 0, nil, true
+    IX.unsure, IX.asked, IX.replaying, IX.lastNow, IX.nowAt = false, nil, false, -100, -100
 end
+IX.reset()
+
+local function rawIdOf(pc) return pc.PersistentUniqueId end
 
 -- Only the save id is shared; runtime ids differ between the two games.
 -- Actors placed in the level (_UAID_ in the name) go by their path, the same
@@ -138,23 +154,30 @@ local IDMAP_PAIRS, QUEUE_PER_TICK = 30, 4
 local idsDone, idsFrom = false, nil
 local IDS_WAIT = 20
 
+-- A lookup in the index only; a miss is noted for the next pass (see IX).
 local function findLocal(id)
     local hit = byId[id]
     if hit and hit:IsValid() then return hit end
-    -- Each component is indexed once it has its id, and only after a fresh
-    -- scan: going through all of them on every miss took up to 28 ms, and a
-    -- charge message with many unknown modules 19 ms (2026-11-17).
-    for _, pc in ipairs(scanPersistent() and persistComps or {}) do
-        -- Keyed by address and raw id together: a freed address is reused.
-        local okA, addr, raw = pcall(function() return pc:IsValid() and pc:GetAddress(), pc.PersistentUniqueId end)
-        if okA and addr and raw and raw ~= 0 and indexed[addr] ~= raw then
-            local okId, pid = pcall(idOf, pc)
-            if okId and pid then byId[pid] = pc indexed[addr] = raw end
-        end
+    local w = IX.wanted[id]
+    if not w then
+        w = { at = now(), need = IX.started + 1 }
+        IX.wanted[id] = w
     end
-    hit = byId[id]
-    if hit and hit:IsValid() then return hit end
+    IX.unsure, IX.need = IX.done < w.need, w.need
     return nil
+end
+
+-- One component into the index. Keyed by address and raw id together: a
+-- freed address is reused. IsValid first, every time: the pass's list is
+-- kept over ticks and the game may have freed a component since.
+local function indexOne(pc)
+    if not pc:IsValid() then return end
+    local addr = pc:GetAddress()
+    local okR, raw = pcall(rawIdOf, pc)
+    if okR and raw and raw ~= 0 and indexed[addr] ~= raw then
+        local okId, pid = pcall(idOf, pc)
+        if okId and pid then byId[pid] = pc indexed[addr] = raw end
+    end
 end
 
 -- Levels of a portable module (barrel, battery): each game counts its resources
@@ -181,6 +204,7 @@ local function sendLevels(comp, wiredId)
 end
 
 local function findById(id)
+    IX.unsure, IX.asked = false, id
     -- Save ids are mostly large negative numbers.
     local tag, rest = splitTag(id)
     if tag then
@@ -221,6 +245,10 @@ local function wire(id)
 end
 
 M.wire = wire
+-- Counts every change to what wire() answers (markOwn, registerOwn, alias,
+-- the host's id map): power.lua's cable poll keeps keys per cable and per
+-- socket owner and reads them again when this moves (P7).
+M.version = 0
 -- Something made here this session (a drop, a module, a cable, ocean loot).
 local function noteMade(id)
     if not madeAt[id] then madeAt[id] = now and now() or 0 end
@@ -230,6 +258,7 @@ end
 local function forgetSaved(localId)
     local w = savedLocal[localId]
     if not w then return end
+    M.version = M.version + 1
     savedLocal[localId], saved[w] = nil, nil
     if toPeer[localId] == w then toPeer[localId], pairedLocal[localId] = nil, nil end
 end
@@ -237,6 +266,7 @@ function M.markOwn(id)
     if not id then return end
     id = tostring(id)
     noteMade(id)
+    if not ownNew[id] then M.version = M.version + 1 end
     ownNew[id] = true
 end
 -- Our copy of something the peer made.
@@ -248,12 +278,180 @@ local muteUntil = 0
 function M.muteGone(seconds) muteUntil = os.time() + seconds end
 M.findById = function(id) return findById(id) end
 
+-- Whether the last findById(id) missed an id that a pass still to come may
+-- find (P18): not an answer yet. Callers that would act on "not here"
+-- (make a copy, say it is missing for good) wait for the pass instead.
+function M.missUnsure(id) return IX.unsure and IX.asked == id end
+
+-- Park a one-off event whose object findById(id) just missed while that
+-- miss is unsure: fn runs again (once) when a pass that started after the
+-- miss is done, or after PARK_SECONDS; then the lookup's answer is final
+-- and the handler does what it did on a miss before. kind: the newest event
+-- of that kind for the id replaces an older one (nil: kept, every one runs).
+-- Returns false when nothing was parked: the caller goes on with its miss.
+-- Something waits for the next pass (a parked event, a cable not copied
+-- yet): the backoff starts over at 2 s. Passes still come at most every 2 s.
+function M.hurry() IX.backoff = 2 end
+
+function M.parkIfUnsure(kind, id, fn)
+    if IX.replaying or not M.missUnsure(id) then return false end
+    local list = IX.pending[id]
+    if not list then
+        list = {}
+        IX.pending[id] = list
+    end
+    if kind then
+        for i = #list, 1, -1 do
+            if list[i].kind == kind then table.remove(list, i) end
+        end
+    end
+    list[#list + 1] = { kind = kind, fn = fn, need = IX.need or (IX.started + 1), untilT = now() + IX.PARK_SECONDS }
+    M.hurry()
+    return true
+end
+
+-- A newer word about the object (a pose taken, its removal) makes parked
+-- events of these kinds stale; without kinds, all of them.
+local function clearParked(id, ...)
+    local list = IX.pending[id]
+    if not list then return end
+    local kinds = select("#", ...) > 0 and { ... } or nil
+    for i = #list, 1, -1 do
+        local hit = not kinds
+        if kinds then
+            for _, k in ipairs(kinds) do if list[i].kind == k then hit = true end end
+        end
+        if hit then table.remove(list, i) end
+    end
+    if #list == 0 then IX.pending[id] = nil end
+end
+
+-- drops.lua's BeginPlay hook: something that may carry a save id has come
+-- into the world (no game call here).
+function M.noteBegin() IX.dirty = IX.dirty + 1 end
+
+-- Parked events that are due: all whose pass is done, or whose time is up.
+local function runParked()
+    local t = now()
+    local due = {}
+    for id, list in pairs(IX.pending) do
+        for i = #list, 1, -1 do
+            local e = list[i]
+            if IX.done >= e.need or t >= e.untilT then
+                table.remove(list, i)
+                due[#due + 1] = e
+            end
+        end
+        if #list == 0 then IX.pending[id] = nil end
+    end
+    if #due == 0 then return end
+    -- In the order they came (each list was walked from its end).
+    table.sort(due, function(a, b) return a.untilT < b.untilT end)
+    IX.replaying = true
+    for _, e in ipairs(due) do
+        local ok, err = pcall(e.fn)
+        if not ok then log("väntande händelse (%s): %s", tostring(e.kind), tostring(err)) end
+    end
+    IX.replaying = false
+end
+
+local function pawnPlace()
+    local pawn = localPC().Pawn
+    if pawn and pawn:IsValid() then return pawn:K2_GetActorLocation() end
+end
+
+-- One step of the index pass, from props.tick (outside the message pump and
+-- the frame path).
+local function indexStep()
+    local t = now()
+    if t < IX.lastNow then IX.lastPassAt = -100 end   -- the world's clock started over
+    IX.lastNow = t
+    if not IX.arr then
+        if next(IX.pending) then runParked() end
+        if not (IX.force or next(IX.wanted)) then return end
+        if t - IX.lastPassAt < 2 then return end
+        local why
+        if IX.force then why = "start"
+        elseif IX.dirty > IX.seenDirty then why = "nytt i världen"
+        end
+        local here
+        if not why then
+            local okP, p = pcall(pawnPlace)
+            here = okP and p or nil
+            local last = IX.lastPos
+            if here and last and (here.X - last.X) ^ 2 + (here.Y - last.Y) ^ 2 + (here.Z - last.Z) ^ 2 > IX.MOVE_CM ^ 2 then
+                why = "förflyttning"
+            elseif t - IX.lastPassAt >= IX.backoff then
+                why = "väntetid"
+            end
+        end
+        if not why then return end
+        if why == "väntetid" then
+            IX.backoff = math.min(IX.backoff * 2, IX.BACKOFF_MAX)
+        else
+            IX.backoff = 2
+        end
+        if not here then
+            local okP, p = pcall(pawnPlace)
+            here = okP and p or nil
+        end
+        if here then IX.lastPos = { X = here.X, Y = here.Y, Z = here.Z } end
+        IX.force, IX.seenDirty = false, IX.dirty
+        -- 0x30: no class defaults or templates (see boxes.scan), a third fewer.
+        local ok, found = pcall(FindObjects, 0, "VoyagePersistentActorComponent", "", 0, 0x30, false)
+        if not ok or not found then
+            ok, found = pcall(FindAllOf, "VoyagePersistentActorComponent")
+        end
+        IX.arr, IX.cursor = (ok and found) or {}, 1
+        IX.started = IX.started + 1
+        IX.pass = { no = IX.started, why = why, steps = 0, ms = 0 }
+    end
+    local c0 = os.clock()
+    local arr, i = IX.arr, IX.cursor
+    while i <= #arr do
+        pcall(indexOne, arr[i])
+        i = i + 1
+        if (os.clock() - c0) * 1000 >= IX.SLICE_MS then break end
+    end
+    IX.cursor = i
+    local P = IX.pass
+    P.steps, P.ms = P.steps + 1, P.ms + (os.clock() - c0) * 1000
+    if i <= #arr then return end
+    IX.arr = nil
+    IX.done, IX.lastPassAt = P.no, t
+    local open = 0
+    for id, w in pairs(IX.wanted) do
+        local hit = byId[id]
+        if (hit and hit:IsValid()) or t - w.at > IX.WANT_SECONDS then IX.wanted[id] = nil else open = open + 1 end
+    end
+    log("sökte föremål (%s): %d hittade, %d steg, %.1f ms, %d saknas fortfarande", P.why, #arr, P.steps, P.ms, open)
+    runParked()
+end
+M.indexStep = indexStep
+
+-- A lookup that must have its answer now (a build placed on a mount, once
+-- per build): a miss that is still unsure indexes everything at once, as
+-- every miss did before (at most every 2 s).
+function M.findByIdNow(id)
+    local pc = findById(id)
+    if pc or not M.missUnsure(id) then return pc end
+    if now() - IX.nowAt < 2 and now() >= IX.nowAt then return nil end
+    IX.nowAt = now()
+    local ok, found = pcall(FindObjects, 0, "VoyagePersistentActorComponent", "", 0, 0x30, false)
+    if not ok or not found then
+        ok, found = pcall(FindAllOf, "VoyagePersistentActorComponent")
+    end
+    for _, c in ipairs((ok and found) or {}) do pcall(indexOne, c) end
+    return findById(id)
+end
+
 -- drops.lua: an own drop just sent. The index is refreshed only every 2 s, and the
 -- other game's poses for it came first: "saknas här", and the grinder's output hung
 -- at the outlet in this game (2026-11-19).
 function M.registerOwn(id, pc)
     forgetSaved(id)
     noteMade(id)
+    if not ownNew[id] then M.version = M.version + 1 end
     ownNew[id] = true
     byId[id] = pc
     local ok, addr, raw = pcall(function() return pc:GetAddress(), pc.PersistentUniqueId end)
@@ -265,6 +463,7 @@ function M.alias(peerId, localId, pc)
     if saved[peerId] then forgetSaved(saved[peerId]) end
     -- Linked now: later than any save a waiting joiner may already have.
     madeAt[localId] = now and now() or 0
+    if toPeer[localId] ~= peerId then M.version = M.version + 1 end
     toPeer[localId] = peerId
     aliased[peerId] = pc
     if localId ~= peerId then pairedLocal[localId] = true end
@@ -1250,6 +1449,11 @@ end
 local housekeeping
 
 function M.tick()
+    local okIx, errIx = pcall(indexStep)
+    if not okIx then
+        log("föremålsindex-fel: %s", tostring(errIx))
+        IX.arr, IX.replaying = nil, false
+    end
     local okHk, errHk = pcall(housekeeping)
     if not okHk then log("props-städfel: %s", tostring(errHk)) end
     local okBx, errBx = pcall(pollBoxes)
@@ -1431,7 +1635,10 @@ local goneAt = {}
 local goneFrom = {}         -- id -> slot that said it was gone (for a replay later)
 local function handleGone(id, from)
     goneAt[id], goneFrom[id] = now(), from
+    -- Its removal is newer than anything still waiting for it.
+    clearParked(id)
     local pc = findById(id)
+    if not pc and M.parkIfUnsure("gone", id, function() handleGone(id, from) end) then return end
     local owner = pc and pc:GetOwner()
     if not (owner and owner:IsValid()) then
         if M.missingGoneHook then pcall(M.missingGoneHook, id) end
@@ -1479,6 +1686,7 @@ local function handleWeld(msg)
         return
     end
     local pc = findById(id)
+    local unsure = not pc and M.missUnsure(id)
     local owner = pc and pc:GetOwner()
     local root = owner and owner:IsValid() and owner.RootComponent
     local powner
@@ -1486,7 +1694,13 @@ local function handleWeld(msg)
         powner = StaticFindObject(pid:sub(2))
     else
         local ppc = findById(pid)
+        unsure = unsure or (not ppc and M.missUnsure(pid))
         powner = ppc and ppc:GetOwner()
+    end
+    -- The crate or what it is welded to may be here and not indexed yet.
+    if unsure then
+        IX.unsure, IX.asked = true, id
+        if M.parkIfUnsure("weld", id, function() handleWeld(msg) end) then return end
     end
     if onPlayerBody(powner) then log("svetsning %s på en spelare, ignoreras", id) return end
     local parent = powner and powner:IsValid() and componentNamed(powner, compName)
@@ -1630,6 +1844,10 @@ function M.frame()
     end
 end
 
+-- drops.lua (P27): when a gone for this id came, if one did; a queued copy
+-- of a drop picked up since it was received is not made.
+function M.goneSince(id) return goneAt[id] end
+
 -- drops.lua: the copy of the peer's drop is linked; what came before it is applied.
 function M.claimed(id)
     local e = early[id]
@@ -1710,6 +1928,7 @@ local function importId(w, l)
     if (a and a:IsValid()) or toPeer[l] or ownNew[l] or saved[w] then return end
     saved[w], savedLocal[l] = l, w
     toPeer[l] = w
+    M.version = M.version + 1
     pairedLocal[l] = true
     -- What was said about it before its name was known here.
     if goneAt[w] then
@@ -1837,8 +2056,11 @@ function M.handle(msg)
         -- lower slot's goes on, and its rest is the one that counts. Dropped
         -- here, this game's crate kept physics that nobody streamed.
         if watching[id] and msg.from and net.me and msg.from > net.me then return true end
+        if not rem and not findById(id) then
+            noteEarly(id, "rest", true)
+            if M.parkIfUnsure("rest", id, function() M.handle(msg) end) then return true end
+        end
         watching[id] = nil
-        if not rem and not findById(id) then noteEarly(id, "rest", true) end
         M.settle(id)
         return true
     end
@@ -1865,6 +2087,7 @@ function M.handle(msg)
     end
     if msg[1] == "lvl" then
         local pc = findById(msg[3])
+        if not pc and M.parkIfUnsure("lvl", msg[3], function() M.handle(msg) end) then return true end
         local owner = pc and pc:GetOwner()
         local m = owner and owner:IsValid() and owner:GetComponentByClass(StaticFindObject(MODULE_CLASS))
         if not (m and m:IsValid()) then log("nivå för %s: ingen modul här", msg[3]) return true end
@@ -1888,6 +2111,7 @@ function M.handle(msg)
         if msg[4] and msg.from == net.HOST then who = tonumber(msg[4]) or who end
         if who ~= nil and who == net.me then return true end
         local pc = findById(id)
+        if not pc and M.parkIfUnsure("onback", id, function() M.handle(msg) end) then return true end
         local owner = pc and pc:GetOwner()
         if owner and owner:IsValid() then
             -- A watch here would keep streaming it off that player's back.
@@ -1972,6 +2196,8 @@ function M.handle(msg)
     -- applied while that carrier walked on, and the next stall got no wait.
     rem.released, rem.waited, rem.waitUntil = nil, nil, nil
     rem.src, rem.hand = from, hand
+    -- A rest, weld or back that waited for this object is older than this pose.
+    if IX.pending[id] then clearParked(id, "rest", "weld", "onback") end
     local t = now()
     local loc = { X = tonumber(msg[4]), Y = tonumber(msg[5]), Z = tonumber(msg[6]) }
     local rot = Rot(tonumber(msg[7]), tonumber(msg[8]), tonumber(msg[9]))
@@ -2008,7 +2234,9 @@ function M.reset()
     -- A guest loads a world anew: its things get a new tag (see myTag).
     guestTag, saved, savedLocal, madeAt, firstSeen, saveAt, sendQueue = nil, {}, {}, {}, {}, {}, {}
     M.sentDrops, M.claimedPaths = {}, {}
-    persistComps, byId, indexed, lastScan = {}, {}, {}, -100
+    byId, indexed = {}, {}
+    -- A seed pass for the new world on its first tick; nothing parked carries over.
+    IX.reset()
     aliased, pairedLocal, ownNew, toPeer, removedByPeer = {}, {}, {}, {}, {}
     detached, boundsCache, watching, lastReweld, onBack, goneAt = {}, {}, {}, {}, {}, {}
     muteUntil, stampOffset = 0, {}

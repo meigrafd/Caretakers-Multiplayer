@@ -225,23 +225,45 @@ local function addOne(puppet, entry)
     return pathOf(c)
 end
 
+-- New pieces put on per call: each one is a mesh load (LoadAsset) and a new
+-- component, and a newcomer's whole outfit (or seven at once after a world
+-- load) in one tick was a stall per puppet (P6). The rest follow in the next
+-- polls, a second apart.
+local GEAR_PER_PASS = 2
+
 -- One player's list (w = worn[slot]) on that player's puppet.
 local function showOnPuppet(w, puppet)
     local wanted = w.wanted
     if not (wanted and puppet and puppet:IsValid()) then return end
     local addr = puppet:GetAddress()
     if w.shownFor == addr and w.shownList == wanted then return end
+    -- Going on with a list left half done (GEAR_PER_PASS), or a new list.
+    local resume = w.shownFor == addr and w.resume == wanted
     if w.shownFor ~= addr then w.added = {} end
-    w.shownFor, w.shownList = addr, wanted
+    w.shownFor, w.shownList, w.resume = addr, wanted, nil
     local added = w.added
+    -- A piece that could not be put on is tried again with the next list, as
+    -- before; not again in every pass of the same one.
+    if not resume then
+        for entry, path in pairs(added) do
+            if path == false then added[entry] = nil end
+        end
+    end
     -- Only what changed is swapped: rebuilding everything each time flickered.
     local want = {}
     for entry in wanted:gmatch("[^;]+") do want[entry] = true end
     for entry, path in pairs(added) do
         if not want[entry] then if path then removeAdded(path) end added[entry] = nil end
     end
+    local n = 0
     for entry in pairs(want) do
-        if not added[entry] then
+        if added[entry] == nil then
+            if n >= GEAR_PER_PASS then
+                -- Not all on yet: the list counts as shown only when they are.
+                w.shownList, w.resume = nil, wanted
+                break
+            end
+            n = n + 1
             local ok, res = pcall(addOne, puppet, entry)
             if not ok then log("utrustning-fel: %s", tostring(res)) end
             added[entry] = (ok and res) or false

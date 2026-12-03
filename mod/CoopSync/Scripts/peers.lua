@@ -398,16 +398,28 @@ end
 local LOCATOR_CLASS = "/Script/Voyage.VoyageLocatorComponent"
 local MARKER_INDICATOR = "/Game/Data/Indicator/DA_Indicator_Basic.DA_Indicator_Basic"
 local MARKER_RANGE = 30000
-local function addMarker(p, actor)
+-- The boat's locator, by path once found: every puppet searched all locators
+-- of the world and read each one's name (P6). Forgotten with the world.
+local markerSrcPath
+local function markerSource()
+    local src = markerSrcPath and StaticFindObject(markerSrcPath)
+    if src and src:IsValid() then return src end
+    markerSrcPath = nil
     local ok, locs = pcall(FindObjects, 0, "VoyageLocatorComponent", "", 0, 0x10, false)
-    local src
     for _, l in ipairs((ok and locs) or {}) do
         local okN, name = pcall(function() return l.properties.Name:ToString() end)
         if okN and name == "Mainboat" then
             local owner = l:GetOwner()
-            if owner and owner:IsValid() then src = l break end
+            if owner and owner:IsValid() then
+                pcall(function() markerSrcPath = l:GetFullName():match("%S+%s+(%S+)") end)
+                return l
+            end
         end
     end
+end
+
+local function addMarker(p, actor)
+    local src = markerSource()
     if not src then log("markör: hittar ingen förlaga") return end
     local comp = actor:AddComponentByClass(StaticFindObject(LOCATOR_CLASS), false,
         { Translation = { X = 0, Y = 0, Z = 190 }, Rotation = { X = 0, Y = 0, Z = 0, W = 1 }, Scale3D = { X = 1, Y = 1, Z = 1 } }, false)
@@ -487,8 +499,13 @@ end
 -- every such actor streamed in during loading, which has crashed UE4SS.
 -- One puppet is made at a time: "summon" gives no handle on what it made, so
 -- two players' puppets asked for together could not be told apart.
-local summon            -- { id, at }: whose puppet is being made, and since when
+local summon            -- { id, at, first, scanAt }: whose puppet is being made, since when, last search
 local SUMMON_RETRY, SUMMON_GIVE_UP = 5, 20
+-- The search for the summoned actor walks every SkeletalMeshActor. Right
+-- after the summon (it is made inside the console call), then at most once
+-- a second while it has not turned up: every tick before, up to 20 s for a
+-- summon lost while the world loaded (P6).
+local SUMMON_SCAN = 1
 
 local function savePuppetNames()
     local f = io.open(PUPPET_FILE, "w")
@@ -704,17 +721,21 @@ local function updatePuppet(p, ownLoc)
     if not valid(p.puppet) then
         p.puppet = nil
         local now = os.time()
+        local rt = realTime()
         if summon and summon.id == p.id then
-            if adoptPuppet(p) then
-                summon = nil
-            elseif now - summon.at >= SUMMON_RETRY then
+            if now - summon.at >= SUMMON_RETRY then
                 -- A summon sent while the world is still loading is lost, so retry.
-                summon.at = now
+                summon.at, summon.scanAt = now, rt
                 console("summon SkeletalMeshActor")
+                if adoptPuppet(p) then summon = nil end
+            elseif rt - summon.scanAt >= SUMMON_SCAN or rt < summon.scanAt then
+                summon.scanAt = rt
+                if adoptPuppet(p) then summon = nil end
             end
         elseif not summon or not M.list[summon.id] or not M.list[summon.id].target or now - summon.first >= SUMMON_GIVE_UP then
-            summon = { id = p.id, at = now, first = now }
+            summon = { id = p.id, at = now, first = now, scanAt = rt }
             console("summon SkeletalMeshActor")
+            if adoptPuppet(p) then summon = nil end
         end
         return
     end
@@ -940,7 +961,7 @@ end
 -- clock starts over with the next world, so the old stamps mean nothing. The
 -- players themselves stay (their names, their slots).
 function M.worldLeft()
-    findMemo = {}
+    findMemo, markerSrcPath = {}, nil
     for _, p in pairs(M.list) do
         p.puppet, p.marker, p.target = nil, nil, nil
         p.posBuf, p.posOffset, p.posRelaxedAt, p.jitterPeak, p.playLag, p.playLagAt = {}, nil, nil, 0, nil, nil

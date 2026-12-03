@@ -322,12 +322,24 @@ end
 local function hostScan(h)
     local areas, lists = M.areas(centres(), RADIUS), {}
     local near = keysAround(h, areas, RADIUS, lists)
+    -- A particle's fields read once per scan, however many joiners get it:
+    -- with several joining at once each read them all again (P6).
+    local memo = {}
+    local function fieldsOf(k)
+        local m = memo[k]
+        if m == nil then
+            local ok, fields = pcall(particleFields, h, k)
+            m = (ok and fields) or false
+            memo[k] = m
+        end
+        return m or nil
+    end
     for k in pairs(near) do
         if not known[k] then
             known[k] = true
             for _, sent in pairs(joiners) do sent[k] = true end
-            local ok, fields = pcall(particleFields, h, k)
-            if ok and fields then net.send("swn", tostring(k), table.unpack(fields)) end
+            local fields = fieldsOf(k)
+            if fields then net.send("swn", tostring(k), table.unpack(fields)) end
         end
     end
     for k in pairs(known) do
@@ -347,8 +359,8 @@ local function hostScan(h)
                 if count >= SNAPSHOT_PER_SCAN then more = true break end
                 sent[k] = true
                 count = count + 1
-                local ok, fields = pcall(particleFields, h, k)
-                if ok and fields then net.sendTo(slot, "swn", tostring(k), table.unpack(fields)) end
+                local fields = fieldsOf(k)
+                if fields then net.sendTo(slot, "swn", tostring(k), table.unpack(fields)) end
             end
         end
         if not more then joiners[slot] = nil end

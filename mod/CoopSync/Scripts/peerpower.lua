@@ -72,9 +72,8 @@ local flowLog = { sent = 0, got = 0, at = 0 }
 -- -400 all the time (2026-11-24).
 local pending = { inn = 0, out = 0 }
 local lastFrame
--- All bodies take their 0.5 s step in the same tick, so one look through the
--- world's cables serves them all; a body that could not be made is tried
--- again after 5 s (body.lastMake).
+-- All bodies take their 0.5 s step in the same tick; a body that could not
+-- be made is tried again after 5 s (body.lastMake).
 local lastStep = -100
 
 local function socketOf(body, bat)
@@ -247,49 +246,88 @@ local function ownLevel(cap)
     return math.max(0, math.min(cap, have / max * cap))
 end
 
--- The world's cables with the address of the actor at each end. Looked up once
--- for all bodies of a step (with seven puppets, a search per body and step was
--- seven walks over every cable each half second) and never kept beyond the
--- call that asked: whoever uses it clears `scan` before and after.
-local scan
-local function cables()
-    if scan then return scan end
-    scan = {}
-    for _, c in ipairs(FindObjects(0, "ModulesConnectCable", "", 0, 0x10, false) or {}) do
-        pcall(function()
-            if not c:IsValid() then return end
-            local a, b = c:GetSocket(c.ConnectorMeshA), c:GetSocket(c.ConnectorMeshB)
-            local oa = a and a:IsValid() and a:GetOwner()
-            local ob = b and b:IsValid() and b:GetOwner()
-            scan[#scan + 1] = { c = c, a = (oa and oa:IsValid()) and oa:GetAddress() or nil,
-                b = (ob and ob:IsValid()) and ob:GetAddress() or nil }
-        end)
-    end
-    return scan
+-- The cables with a player's body at an end come from power.lua's cable poll
+-- (P8): it names every cable end each second anyway, a puppet's battery as
+-- "@du<slot>#..." and the own body as "@jag#...". Walking every cable of the
+-- world here (about 13 game calls per cable) every half second cost some
+-- 40 ms a second for as long as any puppet stood, cable or not. An entry is
+-- up to a pass old, so the few that match are checked live before use.
+-- fn() -> index (path -> { a, b }), when the poll last filled it.
+local cableIndex
+local INDEX_STALE = 5
+
+function M.setCableIndex(fn) cableIndex = fn end
+
+-- The index, or nil when there is none or the poll has stopped (copies being
+-- summoned hold it): then only a cable already known is checked again.
+local function indexEntries()
+    if not cableIndex then return nil end
+    local ok, idx, at = pcall(cableIndex)
+    if not (ok and idx and at) or now() - at > INDEX_STALE then return nil end
+    return idx
 end
 
--- The cable between the local body and the hidden battery, when that is the
--- battery's only cable: returns the cable and whether the body is its A end.
-local function myCable(bat)
+local function slotOfEnd(k) return tonumber(k:match("^@du(%d+)#")) end
+
+-- The cable at path as it is now: the object and the addresses of the actors
+-- its two ends are plugged into.
+local function liveEnds(path)
+    local c = path and StaticFindObject(path)
+    if not (c and c:IsValid()) then return nil end
+    local a, b = c:GetSocket(c.ConnectorMeshA), c:GetSocket(c.ConnectorMeshB)
+    local oa = a and a:IsValid() and a:GetOwner()
+    local ob = b and b:IsValid() and b:GetOwner()
+    return c, (oa and oa:IsValid()) and oa:GetAddress() or nil, (ob and ob:IsValid()) and ob:GetAddress() or nil
+end
+
+local function pawnAddress()
     local pawn = localPC().Pawn
-    local pawnAddr = pawn and pawn:IsValid() and pawn:GetAddress() or nil
+    return pawn and pawn:IsValid() and pawn:GetAddress() or nil
+end
+
+-- The cable between the local body and player id's hidden battery, when that
+-- is the battery's only cable: returns the cable and whether the body is its
+-- A end.
+local function myCable(id, body, bat)
+    local pawnAddr = pawnAddress()
+    if not pawnAddr then return nil end
     local batAddr = bat:GetAddress()
-    local found, bodyIsA, other = nil, nil, false
-    for _, e in ipairs(cables()) do
-        if e.a == batAddr and pawnAddr and e.b == pawnAddr then found, bodyIsA = e.c, false
-        elseif e.b == batAddr and pawnAddr and e.a == pawnAddr then found, bodyIsA = e.c, true
-        elseif e.a == batAddr or e.b == batAddr then other = true end
+    local function check(path)
+        local c, la, lb = liveEnds(path)
+        if not c then return nil end
+        if la == batAddr and lb == pawnAddr then return c, false end
+        if lb == batAddr and la == pawnAddr then return c, true end
     end
-    if found and not other then return found, bodyIsA end
+    local idx = indexEntries()
+    if not idx then
+        -- No index to go by: the known cable while it is still in.
+        if body.cablePath then return check(body.cablePath) end
+        return nil
+    end
+    local found, other = nil, false
+    for path, e in pairs(idx) do
+        local sa, sb = slotOfEnd(e.a), slotOfEnd(e.b)
+        if sa == id or sb == id then
+            local far = sa == id and e.b or e.a
+            if far:sub(1, 5) == "@jag#" then found = path else other = true end
+        end
+    end
+    if found and not other then return check(found) end
 end
 
 -- A game watching two others: the copy of their cable runs between their two
 -- hidden batteries. Returns it and whether the first battery is its A end.
-local function cableBetween(batA, batB)
+local function cableBetween(idA, idB, batA, batB)
+    local idx = indexEntries()
+    if not idx then return nil end
     local a, b = batA:GetAddress(), batB:GetAddress()
-    for _, e in ipairs(cables()) do
-        if e.a == a and e.b == b then return e.c, true end
-        if e.a == b and e.b == a then return e.c, false end
+    for path, e in pairs(idx) do
+        local sa, sb = slotOfEnd(e.a), slotOfEnd(e.b)
+        if (sa == idA and sb == idB) or (sa == idB and sb == idA) then
+            local c, la, lb = liveEnds(path)
+            if c and la == a and lb == b then return c, true end
+            if c and la == b and lb == a then return c, false end
+        end
     end
 end
 
@@ -341,9 +379,7 @@ local function applyPeerMode(id, mode)
     body.modeSeen = mine
     local bat = body.batPath and StaticFindObject(body.batPath)
     local c, bodyIsA
-    scan = nil
-    if bat and bat:IsValid() then c, bodyIsA = myCable(bat) end
-    scan = nil
+    if bat and bat:IsValid() then c, bodyIsA = myCable(id, body, bat) end
     if c then pcall(writeMode, c, bodyIsA, mine) end
     log("kroppsuttag: kabelläge %s (från spelare %d)", mine, id)
 end
@@ -356,7 +392,7 @@ local function showOthersMode(from, to, mode)
     local batA = a and a.batPath and StaticFindObject(a.batPath)
     local batB = b and b.batPath and StaticFindObject(b.batPath)
     if not (batA and batA:IsValid() and batB and batB:IsValid()) then return false end
-    local c, fromIsA = cableBetween(batA, batB)
+    local c, fromIsA = cableBetween(from, to, batA, batB)
     if not c then return false end
     pcall(writeMode, c, fromIsA, mode)
     return true
@@ -405,14 +441,30 @@ end
 -- charged (2026-11-30). It flows while their battery rises.
 -- With several players that module can be another player's hidden battery: the
 -- copy of a cable between two others, which shows flow the same way.
-local function extCable(bat)
-    local pawn = localPC().Pawn
-    local pawnAddr = pawn and pawn:IsValid() and pawn:GetAddress() or nil
+local function extCable(id, body, bat)
+    local pawnAddr = pawnAddress()
     local batAddr = bat:GetAddress()
     local function module(o) return o and o ~= pawnAddr and o ~= batAddr end
-    for _, e in ipairs(cables()) do
-        if e.a == batAddr and module(e.b) then return e.c, true end
-        if e.b == batAddr and module(e.a) then return e.c, false end
+    local idx = indexEntries()
+    if not idx then
+        -- No index to go by: the known cable while it is still in.
+        local c, la, lb = liveEnds(body.extPath)
+        if c and la == batAddr and module(lb) then return c, true end
+        if c and lb == batAddr and module(la) then return c, false end
+        return nil
+    end
+    for path, e in pairs(idx) do
+        local sa, sb = slotOfEnd(e.a), slotOfEnd(e.b)
+        -- The far end in a module, the worn tank or another player's battery (the
+        -- copy of a cable between two others): not loose, not the own pawn, and
+        -- not this battery itself. The live module() check below still rejects
+        -- the pawn and this battery by address.
+        local far = (sa == id and e.b) or (sb == id and e.a) or nil
+        if far and far ~= "-" and far:sub(1, 5) ~= "@jag#" and slotOfEnd(far) ~= id then
+            local c, la, lb = liveEnds(path)
+            if c and la == batAddr and module(lb) then return c, true end
+            if c and lb == batAddr and module(la) then return c, false end
+        end
     end
 end
 
@@ -470,7 +522,7 @@ local function hookFrame()
 end
 
 local function balance(id, body, bat)
-    local c, bodyIsA = myCable(bat)
+    local c, bodyIsA = myCable(id, body, bat)
     if not c then body.modeSeen, body.cablePath, body.cableObj = nil, nil, nil return end
     body.cablePath, body.bodyIsA, body.cableObj = c:GetFullName():match("%S+%s+(%S+)"), bodyIsA, c
     hookFrame()
@@ -553,7 +605,7 @@ local function bodyStep(id, body, puppet)
     local okB, errB = pcall(balance, id, body, bat)
     if not okB then log("kroppsuttag-utjämning: %s", tostring(errB)) end
     if body.extUntil and now() < body.extUntil then
-        local c, bodyIsA = extCable(bat)
+        local c, bodyIsA = extCable(id, body, bat)
         local path = c and c:GetFullName():match("%S+%s+(%S+)")
         if path and path ~= body.extPath then log("kroppsuttag: laddas från en modul, kabeln visar flöde") end
         body.extPath, body.extBodyIsA, body.extObj = path, bodyIsA, c
@@ -699,7 +751,7 @@ function M.reset()
     bodySocketPath = nil
     pending.inn, pending.out, lastFrame = 0, 0, nil
     -- The batteries went with the world.
-    bodies, levels, given, spect, lastStep, scan = {}, {}, {}, {}, -100, nil
+    bodies, levels, given, spect, lastStep = {}, {}, {}, {}, -100
 end
 
 function M.tick()
@@ -721,7 +773,6 @@ function M.tick()
     end
     if now() - lastStep >= STEP then
         lastStep = now()
-        scan = nil
         for id, body in pairs(bodies) do
             if body.batPath and now() - (body.made or -100) >= STEP then
                 local ok, err = pcall(bodyStep, id, body, standing[id])
@@ -733,7 +784,6 @@ function M.tick()
             local okS, done = pcall(showOthersMode, sp.from, sp.to, sp.mode)
             if (okS and done) or now() >= sp.till then spect[key] = nil end
         end
-        scan = nil
         logFlow()
     end
     -- The own level, also while no puppet stands here: the others balance
@@ -773,9 +823,7 @@ function M.handle(msg)
             ok, err = pcall(applyPeerMode, from, msg[3])
         else
             ok, err = pcall(function()
-                scan = nil
                 local done = showOthersMode(from, to, msg[3])
-                scan = nil
                 spect[from .. ":" .. to] = (not done) and { from = from, to = to, mode = msg[3], till = now() + SPECT_SECONDS } or nil
             end)
         end
@@ -824,5 +872,8 @@ function M.handle(msg)
     end
     return false
 end
+
+-- For the offline tests (luatests): the lookups over power.lua's body-cable index.
+M.myCable, M.cableBetween, M.extCable = myCable, cableBetween, extCable
 
 return M

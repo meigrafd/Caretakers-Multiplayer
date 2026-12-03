@@ -57,7 +57,7 @@ def test_still_npc_sends_once_a_second_and_class_every_two(game):
     g = _host(game)
     game.run('shark = makeShark(7) found = { shark }')
     for i in range(80):                      # 4 s of ticks at 20 a second
-        game.run(f'clock = {100 + i * 0.05} npc.tick()')
+        game.run(f'clock = {100 + i * 0.05} npc.tick() npc.sendStreams()')
     lines = _lines(g, "npc")
     assert 4 <= len(lines) <= 6
     assert lines[0][1] == "id7"
@@ -72,10 +72,10 @@ def test_moving_npc_sends_every_tick_and_the_still_tick_first(game):
     g = _host(game)
     game.run('shark = makeShark(7) found = { shark }')
     for i in range(30):
-        game.run(f'clock = {100 + i * 0.05} npc.tick()')
+        game.run(f'clock = {100 + i * 0.05} npc.tick() npc.sendStreams()')
     before = len(_lines(g, "npc"))
     for i in range(30, 40):
-        game.run(f'clock = {100 + i * 0.05} shark.pos.X = shark.pos.X + 50 npc.tick()')
+        game.run(f'clock = {100 + i * 0.05} shark.pos.X = shark.pos.X + 50 npc.tick() npc.sendStreams()')
     lines = _lines(g, "npc")[before:]
     # The tick before the move (still, its own stamp), then all ten moving ticks.
     assert len(lines) == 11
@@ -91,12 +91,12 @@ def test_still_pose_follows_the_last_moving_line(game):
     g = _host(game)
     game.run('shark = makeShark(7) found = { shark }')
     for i in range(30):
-        game.run(f'clock = {100 + i * 0.05} npc.tick()')
+        game.run(f'clock = {100 + i * 0.05} npc.tick() npc.sendStreams()')
     for i in range(30, 35):
-        game.run(f'clock = {100 + i * 0.05} shark.pos.X = shark.pos.X + 25 npc.tick()')
+        game.run(f'clock = {100 + i * 0.05} shark.pos.X = shark.pos.X + 25 npc.tick() npc.sendStreams()')
     before = len(_lines(g, "npc"))
     for i in range(35, 45):
-        game.run(f'clock = {100 + i * 0.05} npc.tick()')
+        game.run(f'clock = {100 + i * 0.05} npc.tick() npc.sendStreams()')
     after = _lines(g, "npc")[before:]
     # The last moving line lost: the next two still carry the stop pose.
     assert len(after) == 2 and all(ln[3] == "125" for ln in after)
@@ -108,9 +108,9 @@ def test_no_preroll_from_before_a_gap(game):
     g = _host(game)
     game.run('shark = makeShark(7) found = { shark }')
     for i in range(30):
-        game.run(f'clock = {100 + i * 0.05} npc.tick()')
+        game.run(f'clock = {100 + i * 0.05} npc.tick() npc.sendStreams()')
     before = len(_lines(g, "npc"))
-    game.run('clock = 103 shark.pos.X = 500 npc.tick()')
+    game.run('clock = 103 shark.pos.X = 500 npc.tick() npc.sendStreams()')
     lines = _lines(g, "npc")[before:]
     assert lines and lines[0][3] == "500"
 
@@ -119,10 +119,10 @@ def test_health_change_goes_reliably_too(game):
     g = _host(game)
     game.run('shark = makeShark(7) found = { shark }')
     for i in range(10):
-        game.run(f'clock = {100 + i * 0.05} npc.tick()')
+        game.run(f'clock = {100 + i * 0.05} npc.tick() npc.sendStreams()')
     game.run('shark.health = 0.3')
     for i in range(10, 30):
-        game.run(f'clock = {100 + i * 0.05} npc.tick()')
+        game.run(f'clock = {100 + i * 0.05} npc.tick() npc.sendStreams()')
     hp = _lines(g, "npchp")
     assert hp[0] == ["npchp", "id7", "100"]
     # 0.3 is alive: rounded up, never to 0.
@@ -142,12 +142,12 @@ def test_guest_waits_for_the_class_and_drops_stale_lines(game):
     game.run('npc.handle({ "npcs", "5", "id7", from = 1 })')
     game.run('npc.handle({ "npc", "6", "id7", "", "10", "0", "0", "0.0", "0", "100.000", "100", "0", from = 1 })')
     # No class yet: no copy, and no error from the mirror pass.
-    game.run('clock = 101 npc.tick()')
+    game.run('clock = 101 npc.tick() npc.sendStreams()')
     assert g.consoled[1] is None
     game.run('npc.handle({ "npc", "7", "id7", "/Game/NPC/BP_NPC_Shark.BP_NPC_Shark_C", "20", "0", "0", "0.0", "0", "100.100", "100", "0", from = 1 })')
     # A line older than the newest (unreliable lines may pass each other) is dropped.
     assert game.eval('npc.handle({ "npc", "8", "id7", "", "15", "0", "0", "0.0", "0", "100.050", "100", "0", from = 1 })')
-    game.run('clock = 102.5 npc.tick()')
+    game.run('clock = 102.5 npc.tick() npc.sendStreams()')
     assert g.consoled[1] == "summon BP_NPC_Shark_C"
 
 
@@ -169,10 +169,10 @@ def test_guest_copy_is_not_moved_again_while_its_pose_stands(game):
         StaticFindObject = function(path) finds = finds + 1 return copy end
         npc.handle({ "npcs", "5", "id7", from = 1 })
         npc.handle({ "npc", "7", "id7", "/Game/NPC/BP_NPC_Shark.BP_NPC_Shark_C", "20", "0", "0", "0.0", "0", "100.000", "100", "0", from = 1 })
-        clock = 101 npc.tick()
+        clock = 101 npc.tick() npc.sendStreams()
         copy = makeShark(9)
         found = { copy }
-        clock = 102.1 npc.tick()
+        clock = 102.1 npc.tick() npc.sendStreams()
     ''')
     assert g.consoled[1] == "summon BP_NPC_Shark_C"
     # Two still lines a moment apart: the copy stands.
@@ -191,3 +191,18 @@ def test_guest_copy_is_not_moved_again_while_its_pose_stands(game):
     game.run('npc.handle({ "npc", "9", "id7", "", "80", "0", "0", "0.0", "0", "100.300", "100", "0", from = 1 })')
     game.run('before = moves clock = 103.6 npc.frame()')
     assert game.eval('moves - before') == 1
+
+
+def test_stream_lane_sends_and_the_rotation_tick_does_not(game):
+    """P13: npc.tick (the world rotation) keeps scan and ownership; the lines
+    go out from main.lua's stream lane (npc.sendStreams), one per call per
+    owned key while it moves."""
+    g = _host(game)
+    game.run('shark = makeShark(7) found = { shark }')
+    for i in range(10):
+        game.run(f'clock = {100 + i * 0.05} shark.pos.X = shark.pos.X + 50 npc.tick()')
+    assert _lines(g, "npc") == []
+    for i in range(10, 20):
+        game.run(f'clock = {100 + i * 0.05} shark.pos.X = shark.pos.X + 50 npc.sendStreams()')
+    assert len(_lines(g, "npc")) == 10
+    assert game.eval('npc.lines') == 10

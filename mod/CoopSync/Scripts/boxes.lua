@@ -356,6 +356,9 @@ function M.handle(msg)
     end
     local id = msg[3]
     local inv, owner = inventoryOf(id)
+    -- Here but not indexed yet (P18): answered once props' next index pass
+    -- is done, not with boxnone. Contents (boxs) are the newest only.
+    if not inv and props.parkIfUnsure(kind ~= "boxd" and kind or nil, id, function() M.handle(msg) end) then return true end
     if not inv then
         -- The host's contents go to every guest, for every change by any of
         -- them: a guest elsewhere is told about containers it has not loaded

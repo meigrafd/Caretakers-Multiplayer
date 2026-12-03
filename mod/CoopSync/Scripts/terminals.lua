@@ -54,6 +54,8 @@ function M.handle(msg)
     if msg[1] ~= "term" then return false end
     local style = tonumber(msg[4])
     local pc = props.findById(msg[3])
+    -- Here but not indexed yet: done once props' next index pass is (P18).
+    if not pc and props.parkIfUnsure("term", msg[3], function() M.handle(msg) end) then return true end
     local a = pc and pc:IsValid() and pc:GetOwner()
     if not (a and a:IsValid() and style) then log("terminal: %s finns inte här", tostring(msg[3])) return true end
     local localId = boxes.idOfActor(a) or msg[3]

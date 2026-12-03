@@ -161,7 +161,8 @@ end
 
 local function resolveMount(key)
     if key:sub(1, 1) == "i" then
-        local pc = props.findById(key:sub(2))
+        -- Now, not after props' next index pass (P18): a build is placed once.
+        local pc = (props.findByIdNow or props.findById)(key:sub(2))
         local owner = pc and pc:GetOwner()
         if owner and owner:IsValid() then return owner end
     elseif key:sub(1, 1) == "p" then

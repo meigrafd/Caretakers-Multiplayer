@@ -72,6 +72,29 @@ local puppetSocketPath = function() return nil end
 -- of 200 locals.
 local NP = { sockAt = -100, sockByPath = {}, sockN = 0, shapeKeys = {}, hooked = false }
 
+-- The cable snapshot (P7): one walk over the world's cables per poll pass,
+-- kept as paths (never UObjects, see the crash note at the cable section),
+-- shared by the poll, the flow, the shapes and the host's join snapshot. In
+-- one table for the same reason as NP. See pollCables for the rest.
+--   list, at      the paths of the last walk and when it was taken
+--   memoOn        socketKey may use ownerKey (inside the poll only)
+--   ownerKey      socket owner address -> what socketKey made of it this pass
+--   pawn, pawnAddr, pawnIsChar   the own pawn, read once per poll tick
+--   fp, last      path -> fingerprint / { key, a, b, pass } of the last full read
+--   GATE          the fingerprint gate on (false: every cable read in full)
+--   RR            every cable is read in full at least every RR passes
+--   BUDGET        seconds of cable work per tick
+local CS = { list = {}, at = -100, memoOn = false, ownerKey = {}, fp = {}, last = {}, scratch = {}, passNo = 0,
+    GATE = true, RR = 10, BUDGET = 0.002, stats = { full = 0, gated = 0, at = -100 } }
+-- Player bodies in cables (P8): path -> { a, b, pass } of every cable with a
+-- puppet battery ("@du<slot>") or the own body ("@jag") at an end, filled by
+-- the poll; peerpower reads it instead of walking every cable itself.
+NP.bodyIdx, NP.bodyAt = {}, -100
+-- Ticks of this module, and the last one in which a heavy part ran (a cable
+-- poll tick, a charge or machine-state slice, a census slice, a snapshot
+-- step): the join snapshot takes a tick without one (P6).
+NP.tickNo, NP.heavy = 0, -1
+
 -- A player's puppet; without a slot any one of them.
 function NP.puppet(slot)
     local P = M.peers
@@ -252,6 +275,11 @@ end
 local function handleSwitch(msg)
     local key, on = msg[3], msg[4] == "1"
     local sw = resolveSwitch(key)
+    -- Here but not indexed yet: flipped once props' next index pass is done (P18).
+    -- Parked under the id findById actually missed: for a switch inside a module
+    -- ("c<parentKey>/<component>") that is the parent module's, not the key's.
+    local lookedUp = key:sub(1, 1) == "c" and key:sub(2):match("^(.*)/[^/]+$") or key
+    if not sw and props.parkIfUnsure and props.parkIfUnsure("switch", lookedUp:sub(2), function() handleSwitch(msg) end) then return end
     if not sw then log("brytare %s finns inte här", key) return end
     -- The boat's levers are boat.lua's (see processSwitch); never set from here.
     local name = sw:GetFName():ToString()
@@ -290,35 +318,55 @@ local cableStates               -- key -> state, nil until the first scan
 local applyingCable = {}        -- key -> until time (echo guard)
 local pendingCables = {}        -- summoned for the peer, waiting to be found
 
+function CS.getSocket(cable, connector) return cable:GetSocket(connector) end
+
 local function socketKey(cable, connector)
-    local ok, sock = pcall(function() return cable:GetSocket(connector) end)
+    local ok, sock = pcall(CS.getSocket, cable, connector)
     if not ok or not (sock and sock:IsValid()) then return "-" end
     local owner = sock:GetOwner()
     if not (owner and owner:IsValid()) then return "-" end
     local name = sock:GetFName():ToString()
-    local pawn = localPC().Pawn
-    if name == BODY_SOCKET and pawn and pawn:IsValid() and owner:GetAddress() == pawn:GetAddress() then return "@jag#" .. BODY_SOCKET end
-    -- The socket on a puppet: that player's body.
-    local byPath, n = NP.sockets()
-    if n > 0 then
-        local slot = byPath[pathOf(owner)]
-        if slot then return "@du" .. slot .. "#" .. PUPPET_SOCKET end
+    -- Inside the poll the pawn is read once per tick and what an owner is
+    -- (puppet body, worn, or its key) once per pass: a module with several
+    -- sockets, and every cable end in it, asked the same ten calls again (P7).
+    local memo = CS.memoOn and CS.ownerKey
+    local pawn, pawnAddr, pawnIsChar
+    if memo then
+        pawn, pawnAddr, pawnIsChar = CS.pawn, CS.pawnAddr, CS.pawnIsChar
+    else
+        pawn = localPC().Pawn
+        if pawn and pawn:IsValid() then pawnAddr = pawn:GetAddress() else pawn = nil end
     end
-    -- Worn equipment (the backpack tank) is an actor only in the wearer's
-    -- game; the other game found no socket and made no copy of a fuel cable
-    -- to it (2026-11-20). Sent as "@rygg", a loose end at the puppet's back.
-    -- Only while the own pawn is the character: at the wheel the pawn is the boat,
-    -- every module on it hangs on the pawn, and all the boat's cables went out as
-    -- loose ends at the back (2026-11-21).
-    if pawn and pawn:IsValid() and owner:GetAddress() ~= pawn:GetAddress()
-        and pawn:GetClass():GetFName():ToString():find("FirstPersonCharacter", 1, true) then
-        local att = owner:GetAttachParentActor()
-        if att and att:IsValid() and att:GetAddress() == pawn:GetAddress()
-            and not owner.RootComponent:GetAttachSocketName():ToString():find("hand", 1, true) then
-            return "@rygg#" .. name
+    local ownerAddr = owner:GetAddress()
+    if name == BODY_SOCKET and pawnAddr and ownerAddr == pawnAddr then return "@jag#" .. BODY_SOCKET end
+    local e = memo and memo[ownerAddr]
+    if not e then
+        e = {}
+        -- The socket on a puppet: that player's body.
+        local byPath, n = NP.sockets()
+        if n > 0 then e.du = byPath[pathOf(owner)] end
+        -- Worn equipment (the backpack tank) is an actor only in the wearer's
+        -- game; the other game found no socket and made no copy of a fuel cable
+        -- to it (2026-11-20). Sent as "@rygg", a loose end at the puppet's back.
+        -- Only while the own pawn is the character: at the wheel the pawn is the boat,
+        -- every module on it hangs on the pawn, and all the boat's cables went out as
+        -- loose ends at the back (2026-11-21).
+        if not e.du and pawnAddr and ownerAddr ~= pawnAddr then
+            if pawnIsChar == nil then pawnIsChar = pawn:GetClass():GetFName():ToString():find("FirstPersonCharacter", 1, true) ~= nil end
+            if pawnIsChar then
+                local att = owner:GetAttachParentActor()
+                if att and att:IsValid() and att:GetAddress() == pawnAddr
+                    and not owner.RootComponent:GetAttachSocketName():ToString():find("hand", 1, true) then
+                    e.rygg = true
+                end
+            end
         end
+        if not e.du and not e.rygg then e.key = keyOf(owner) end
+        if memo then memo[ownerAddr] = e end
     end
-    return keyOf(owner) .. "#" .. name
+    if e.du then return "@du" .. e.du .. "#" .. PUPPET_SOCKET end
+    if e.rygg then return "@rygg#" .. name end
+    return e.key .. "#" .. name
 end
 
 -- With one end loose, GetSocket reports the plugged end's socket for both
@@ -351,6 +399,41 @@ local function allCables()
         if okV and valid then list[#list + 1] = c end
     end
     return list
+end
+
+function CS.cablePath(c)
+    if not c:IsValid() then return nil end
+    local full = c:GetFullName()
+    if full:find("Default__", 1, true) then return nil end
+    return full:match("%S+%s+(%S+)")
+end
+
+-- One walk: the paths of every cable. 0x30 as in allCables.
+function CS.snapshot()
+    local ok, found = pcall(FindObjects, 0, "ModulesConnectCable", "", 0, 0x30, false)
+    local list = {}
+    for _, c in ipairs((ok and found) or {}) do
+        local okP, path = pcall(CS.cablePath, c)
+        if okP and path then list[#list + 1] = path end
+    end
+    CS.list, CS.at = list, now()
+    return list
+end
+
+-- The latest walk when it is at most maxAge s old (the poll takes one every
+-- second), else a new one: the poll waits while copies are summoned.
+function CS.paths(maxAge)
+    local t = now()
+    if CS.at <= t and t - CS.at <= maxAge then return CS.list end
+    return CS.snapshot()
+end
+
+-- fn(cable, path) for every cable of the latest walk that is still there.
+function CS.each(maxAge, fn)
+    for _, path in ipairs(CS.paths(maxAge)) do
+        local c = StaticFindObject(path)
+        if c and c:IsValid() then fn(c, path) end
+    end
 end
 
 local function className(obj) return obj:GetClass():GetFName():ToString() end
@@ -433,7 +516,10 @@ local function sendCable(key, c, a, b, to)
     local class = pathOf(c:GetClass())
     a, b = NP.toWire(a), NP.toWire(b)
     consumed = okC and tostring(consumed) or ""
-    if to then
+    if type(to) == "table" then
+        -- The join snapshot for several waiting players: read once, sent to each.
+        for _, slot in ipairs(to) do net.sendTo(slot, "cable", key, class, a, b, maxLen, len, held, x, y, z, consumed, holder) end
+    elseif to then
         net.sendTo(to, "cable", key, class, a, b, maxLen, len, held, x, y, z, consumed, holder)
     else
         net.send("cable", key, class, a, b, maxLen, len, held, x, y, z, consumed, holder)
@@ -638,7 +724,13 @@ local function sendDir(c, key, a, b, to)
     if not okD then return end
     local da, db = d:match("^(%d+),(%d+)$")
     if not da then return end
-    if to then net.sendTo(to, "cdir", key, a, da, db) else net.send("cdir", key, a, da, db) end
+    if type(to) == "table" then
+        for _, slot in ipairs(to) do net.sendTo(slot, "cdir", key, a, da, db) end
+    elseif to then
+        net.sendTo(to, "cdir", key, a, da, db)
+    else
+        net.send("cdir", key, a, da, db)
+    end
 end
 
 local function onSocketAct(ctx, sockParam, charParam)
@@ -665,6 +757,8 @@ end
 local function handleSocketAct(msg)
     local key, name = msg[3], msg[4]
     local actor = resolve(key)
+    -- Here but not indexed yet: pressed once props' next index pass is done (P18).
+    if not actor and props.parkIfUnsure and props.parkIfUnsure(nil, key:sub(2), function() handleSocketAct(msg) end) then return end
     local m = actor and actor:GetComponentByClass(StaticFindObject(MODULE_CLASS))
     local pawn = localPC().Pawn
     if not (m and m:IsValid() and pawn and pawn:IsValid()) then log("uttag %s: finns inte här", tostring(key)) return end
@@ -682,29 +776,271 @@ local function handleSocketAct(msg)
     log("uttag %s#%s: uttaget finns inte här", key, name)
 end
 
--- One poll is spread over CABLE_SLICES ticks, each taking the cables whose
--- address falls in its slice: all ~270 cables (530 plugged ends) in one tick
--- was a 40-60 ms stall every second (bench 2026-11-24, no single call
--- dominated). The states of a poll are swapped in when its last slice is done.
--- The slice counts are odd: object addresses are multiples of 16 or more, and
--- with 10 slices every cable fell in the five even ones.
-local CABLE_SLICES = 7
+-- One poll pass takes one walk over the cables (CS.snapshot) and reads them
+-- from that list over the next ticks, CS.BUDGET s of it per tick: all ~270
+-- cables (530 plugged ends) in one tick was a 40-60 ms stall every second
+-- (bench 2026-11-24, no single call dominated), and the seven address slices
+-- that followed each walked the whole object array again with a GetAddress
+-- per cable, seven walks a second (P7). The states of a pass are swapped in
+-- when its last cable is done.
+-- peerpower depends on this pass: it publishes NP.bodyIdx (the cables with a
+-- player's body at an end), which peerpower reads instead of walking every
+-- cable itself (P8). A rewrite of the poll must keep publishing it.
 local pass
 
-local function inSlice(obj, slice, n) return (obj:GetAddress() // 16) % n == slice end
-
--- allCables for one slice: the address test before the name check, which
--- over all cables in every slice cost more than the slice itself.
-local function sliceCables(slice)
-    local ok, found = pcall(FindObjects, 0, "ModulesConnectCable", "", 0, 0x30, false)
-    local list = {}
-    for _, c in ipairs((ok and found) or {}) do
-        local okV, valid = pcall(function()
-            return inSlice(c, slice, CABLE_SLICES) and c:IsValid() and not c:GetFullName():find("Default__", 1, true)
-        end)
-        if okV and valid then list[#list + 1] = c end
+-- Fingerprint gate (P7, CS.GATE): a cable whose sockets, their owners'
+-- attachment, length (in 50 cm steps), directions and mooring flag read as at
+-- its last full read keeps that read's state, for about 20 calls instead of
+-- the 40-60 of keyOf/plugsOf. Read in full anyway: the first pass, a new
+-- path, after the own pawn, the puppets' sockets or the names ids go by
+-- (props.version) changed, a cable with a loose end, a mooring line, one in
+-- its settling, echo, return or follow window, and every cable at least every
+-- CS.RR passes, so a change the fingerprint cannot see is late by at most
+-- CS.RR s, never lost.
+function CS.endPrint(c, conn)
+    local ok, s = pcall(CS.getSocket, c, conn)
+    if not (ok and s and s:IsValid()) then return 0, 0 end
+    local att = 0
+    local o = s:GetOwner()
+    if o and o:IsValid() then
+        local pa = o:GetAttachParentActor()
+        if pa and pa:IsValid() then att = pa:GetAddress() end
     end
-    return list
+    return s:GetAddress(), att
+end
+
+-- Numbers, compared field by field: a formatted string per cable cost nine
+-- times as long and was all garbage (bench).
+function CS.fingerprint(c, fp)
+    fp.sa, fp.aa = CS.endPrint(c, c.ConnectorMeshA)
+    fp.sb, fp.ab = CS.endPrint(c, c.ConnectorMeshB)
+    fp.len = math.floor((c.Cable.CableLength or 0) / 50)
+    fp.da, fp.db = c.DirectionA, c.DirectionB
+    fp.moor = c.bMooringCable == true
+    return fp
+end
+
+function CS.samePrint(a, b)
+    return a ~= nil and a.sa == b.sa and a.aa == b.aa and a.sb == b.sb and a.ab == b.ab and a.len == b.len
+        and a.da == b.da and a.db == b.db and a.moor == b.moor
+end
+
+-- Nothing about this cable is in a window where the full read decides more
+-- than its state.
+function CS.quiet(last)
+    local k = last.key
+    if last.a == "-" or last.b == "-" then return false end
+    if k:sub(1, 1) == "i" and not (cableStates and cableStates[k] == last.st) then return false end
+    if settling[k] or returned[k] or NP.follow[k] or (applyingCable[k] or 0) > now() then return false end
+    return true
+end
+
+-- What every key of a pass depends on besides the cable: the own pawn, the
+-- puppets' body sockets and the names ids go by.
+function CS.context()
+    local pawn = localPC().Pawn
+    local addr, isChar
+    if pawn and pawn:IsValid() then
+        addr = pawn:GetAddress()
+        isChar = pawn:GetClass():GetFName():ToString():find("FirstPersonCharacter", 1, true) ~= nil
+    else
+        pawn = nil
+    end
+    local byPath = NP.sockets()
+    if byPath ~= CS.sockTab then
+        local paths = {}
+        for p, slot in pairs(byPath) do paths[#paths + 1] = p .. "=" .. slot end
+        table.sort(paths)
+        CS.sockTab, CS.sockNow = byPath, table.concat(paths, ";")
+    end
+    return pawn, addr, isChar, CS.sockNow, props.version or 0
+end
+
+-- The cable's own key and raw save id (keyOf, with the id kept for the copy
+-- test instead of reading it a second time).
+function CS.cableKey(c)
+    local path = pathOf(c)
+    if path and path:find("_UAID_", 1, true) then return "p" .. stablePath(path), nil end
+    local pc = c:GetComponentByClass(StaticFindObject(PERSIST_CLASS))
+    if pc and pc:IsValid() then
+        local id = pc.PersistentUniqueId
+        if id and id ~= 0 then
+            local raw = tostring(id)
+            return "i" .. props.wire(raw), raw
+        end
+    end
+    return "p" .. stablePath(pathOf(c)), nil
+end
+
+-- A player's body at this end ("@jag", "@du<slot>"; not the worn "@rygg").
+function CS.bodyEnd(k) return k:byte(1) == 64 and k:sub(1, 5) ~= "@rygg" end
+
+-- One cable read in full: what the poll did for every cable before the gate.
+function CS.readCable(c, path, p, last)
+    local first, states = p.first, p.states
+    local okK, key, rawId = pcall(CS.cableKey, c)
+    local okA, a, b = pcall(plugsOf, c)
+    -- The body index (P8), before the save-id filter below, so a copy
+    -- between two other players' puppets is in it too.
+    if okA and (CS.bodyEnd(a) or CS.bodyEnd(b)) then
+        local e = NP.bodyIdx[path] or {}
+        e.a, e.b, e.pass = a, b, p.no
+        NP.bodyIdx[path] = e
+    else
+        NP.bodyIdx[path] = nil
+    end
+    if okK and okA then
+        last = last or {}
+        last.key, last.a, last.b, last.st, last.pass, last.fullAt = key, a, b, nil, p.no, p.no
+        CS.last[path] = last
+    else
+        CS.last[path] = nil
+    end
+    if okA and a ~= "-" and b ~= "-" then
+        local okM, isMoor = pcall(function() return c.bMooringCable end)
+        local okS, off = false, false
+        if okM and isMoor then okS, off = pcall(stretchedOff, c, key, a, b) end
+        if okS and off then
+            isMoor = false
+        end
+        if okM and isMoor then
+            -- Lines the mod spawned lack bIntegratedCable, which makes the game reel
+            -- a let-go line into its socket: they stood stiff (2026-11-30). Saved
+            -- worlds already hold such lines, so every one is checked.
+            pcall(function()
+                if not c.bIntegratedCable then
+                    c.bIntegratedCable = true
+                    log("kabel %s: förtöjningslina gjord inbyggd (rullar in när den släpps)", tostring(key))
+                end
+            end)
+            p.moored = true
+            local okL, len = pcall(function() return c.Cable.CableLength end)
+            p.moorLines[#p.moorLines + 1] = a .. "|" .. b .. "|" .. (okL and math.floor((len or 0) / 50) or 0)
+            p.moorPaths[#p.moorPaths + 1] = path
+        end
+    end
+    -- Cables without a save id are the game's temporary previews while a
+    -- cable is being placed.
+    if not (okK and okA and key:sub(1, 1) == "i") then return end
+    -- The length (in 50 cm steps) is part of the state so that a copy
+    -- shortens while the owner reels the cable in.
+    local okL, len = pcall(function() return c.Cable.CableLength end)
+    local st = a .. "|" .. b .. "|" .. (okL and math.floor((len or 0) / 50) or 0)
+    states[key] = st
+    pollDir(c, key, a, b, first)
+    local prev = not first and cableStates[key]
+    if not first and not prev and ((emptiedAt[a] and now() - emptiedAt[a] < RETURN_SECONDS)
+        or (emptiedAt[b] and now() - emptiedAt[b] < RETURN_SECONDS)) then
+        returned[key] = now() + RETURN_SECONDS
+        log("kabel %s: båtens egen lina tillbaka i tömt uttag, skickas inte", key)
+    end
+    if returned[key] then
+        if returned[key] > now() then prev = st else returned[key] = nil prev = prev or st end
+    end
+    if not first and not prev then
+        local okN, near = pcall(nearPlayer, c)
+        -- A cable in our own body was just plugged in by us: the
+        -- host's charging cable laid in the first minute was taken
+        -- for a loaded one and never reached the guest (2026-11-15).
+        local okB, body = pcall(function() return keyOf(localPC().Pawn) .. "#" end)
+        local inBody = okB and (a:sub(1, #body) == body or b:sub(1, #body) == body)
+        -- Plugged at both ends near us at first sight: laid by us
+        -- between two polls (the second mooring line, 2026-11-16).
+        -- A saved one has the same id in the other game, which then
+        -- only finds it there.
+        local okE, nearEnd = pcall(endNearPlayer, c)
+        local laidByUs = plugCount(st) == 2 and okE and nearEnd
+        if not inBody and not laidByUs and (now() - baselineAt < LOAD_GRACE or not (okN and near)) then
+            settling[key] = { untilT = now() + SETTLE_SECONDS, from = st }
+            log("kabel %s: inladdad (%s), skickas inte", key, st)
+        else
+            -- Laid by us: sent as ours ("h"/"g" + id, props.markOwn).
+            if rawId and not copies[rawId] then
+                props.markOwn(rawId)
+                local okK2, key2 = pcall(keyOf, c)
+                if okK2 and key2 ~= key then
+                    states[key] = nil
+                    key = key2
+                    states[key] = st
+                end
+            end
+        end
+    end
+    -- The boat's mooring sockets bring back a built-in line when they
+    -- are emptied; it looks loaded, and the player plugging it into
+    -- the quay within the settling seconds was swallowed: the other
+    -- game never saw the line (2026-11-16). A plug-in within reach of
+    -- the own player ends the settling.
+    local s = settling[key]
+    if s and s.untilT > now() then
+        local okE, near = pcall(endNearPlayer, c)
+        if plugCount(st) > plugCount(s.from) and okE and near then
+            settling[key] = nil
+            prev = s.from
+            log("kabel %s: inladdad men inkopplad av mig (%s -> %s)", key, s.from, st)
+        else
+            prev = st
+        end
+    elseif s then
+        settling[key] = nil
+    end
+    local plugsChanged = not prev or prev:match("^(.*)|[^|]*$") ~= a .. "|" .. b
+    local isCopy = rawId and copies[rawId]
+    -- Copies only report plug changes; their length follows the owner's.
+    if not first and prev and plugsChanged and not isCopy and plugCount(st) > plugCount(prev)
+        and (applyingCable[key] or 0) <= now() then
+        local okE, near = pcall(endNearPlayer, c)
+        if okE and not near then
+            log("kabel %s: kopplades in långt från spelaren (%s -> %s), skickas inte", key, prev, st)
+            prev = st
+            plugsChanged = false
+        end
+    end
+    if not first and prev ~= st and (applyingCable[key] or 0) <= now() and (plugsChanged or not isCopy) then
+        if plugsChanged then
+            log("kabel %s (%s): %s -> %s", key, className(c), tostring(prev), st)
+            if not isCopy then claimBoatForMooring(c, key) end
+        end
+        sendCable(key, c, a, b)
+    elseif not first and not isCopy and heldSent[key] and heldSent[key] ~= "2" and (a == "-") ~= (b == "-")
+        and (applyingCable[key] or 0) <= now() then
+        -- Let go or picked up without a plug change.
+        local okH, held = pcall(looseEnd, c, a, b)
+        if okH and held ~= heldSent[key] then
+            log("kabel %s: lösa änden %s", key, held == "1" and "upplockad" or "släppt")
+            sendCable(key, c, a, b)
+        end
+    end
+    last.key, last.st = key, st
+end
+
+-- One cable of the pass: through the gate, or read in full.
+function CS.pollOne(path, i)
+    local c = StaticFindObject(path)
+    if not (c and c:IsValid()) then return end
+    local p = pass
+    local last = CS.last[path]
+    -- A fingerprint that throws (c.Cable not there, say) must not take the full
+    -- read with it: that cable would drop out of the pass's states every time.
+    local okF, fp = false, nil
+    if CS.GATE then okF, fp = pcall(CS.fingerprint, c, CS.scratch) end
+    if not okF then CS.fp[path] = nil end
+    if okF then
+        local old = CS.fp[path]
+        CS.fp[path], CS.scratch = fp, old or {}
+        if not p.full and last and (p.no + i) % CS.RR ~= 0 and p.no - (last.fullAt or 0) < CS.RR
+            and not fp.moor and CS.samePrint(old, fp) and CS.quiet(last) then
+            -- Unchanged: the state of the last full read stands.
+            last.pass = p.no
+            if last.st then p.states[last.key] = last.st end
+            local e = NP.bodyIdx[path]
+            if e then e.pass = p.no end
+            CS.stats.gated = CS.stats.gated + 1
+            return
+        end
+    end
+    CS.stats.full = CS.stats.full + 1
+    CS.readCable(c, path, p, last)
 end
 
 local function pollCables()
@@ -713,154 +1049,73 @@ local function pollCables()
         if cableStates == nil and props.idsReady and not props.idsReady() then return end
         if now() - lastPoll < CABLE_POLL_SECONDS then return end
         lastPoll = now()
-        pass = { slice = 0, first = cableStates == nil, states = {}, moored = false, moorLines = {}, moorPaths = {} }
+        CS.passNo = CS.passNo + 1
+        pass = { i = 1, list = CS.snapshot(), no = CS.passNo, first = cableStates == nil, states = {},
+            moored = false, moorLines = {}, moorPaths = {}, errors = 0 }
+        pass.full = pass.first or not CS.GATE or CS.forceNext
+        CS.forceNext = false
         if pass.first then baselineAt = now() end
+        CS.ownerKey = {}
+        if CS.stats.at < 0 then CS.stats.at = now() end
     end
-    local first, states, slice = pass.first, pass.states, pass.slice
-    -- Advanced first: an error in a slice must not hold the poll on it.
-    pass.slice = slice + 1
-    local moored = pass.moored
-    local moorLines, moorPaths = pass.moorLines, pass.moorPaths
-    for _, c in ipairs(sliceCables(slice)) do
-        do
-            local okK, key = pcall(keyOf, c)
-            local okA, a, b = pcall(plugsOf, c)
-            if okA and a ~= "-" and b ~= "-" then
-                local okM, isMoor = pcall(function() return c.bMooringCable end)
-                local okS, off = false, false
-                if okM and isMoor then okS, off = pcall(stretchedOff, c, key, a, b) end
-                if okS and off then
-                    isMoor = false
-                end
-                if okM and isMoor then
-                    -- Lines the mod spawned lack bIntegratedCable, which makes the game reel
-                    -- a let-go line into its socket: they stood stiff (2026-11-30). Saved
-                    -- worlds already hold such lines, so every one is checked.
-                    pcall(function()
-                        if not c.bIntegratedCable then
-                            c.bIntegratedCable = true
-                            log("kabel %s: förtöjningslina gjord inbyggd (rullar in när den släpps)", tostring(key))
-                        end
-                    end)
-                    moored = true
-                    local okL, len = pcall(function() return c.Cable.CableLength end)
-                    moorLines[#moorLines + 1] = a .. "|" .. b .. "|" .. (okL and math.floor((len or 0) / 50) or 0)
-                    moorPaths[#moorPaths + 1] = c:GetFullName():match("%S+%s+(%S+)")
-                end
-            end
-            -- Cables without a save id are the game's temporary previews while a
-            -- cable is being placed.
-            if okK and okA and key:sub(1, 1) == "i" then
-                -- The length (in 50 cm steps) is part of the state so that a copy
-                -- shortens while the owner reels the cable in.
-                local okL, len = pcall(function() return c.Cable.CableLength end)
-                local st = a .. "|" .. b .. "|" .. (okL and math.floor((len or 0) / 50) or 0)
-                states[key] = st
-                pollDir(c, key, a, b, first)
-                local prev = not first and cableStates[key]
-                if not first and not prev and ((emptiedAt[a] and now() - emptiedAt[a] < RETURN_SECONDS)
-                    or (emptiedAt[b] and now() - emptiedAt[b] < RETURN_SECONDS)) then
-                    returned[key] = now() + RETURN_SECONDS
-                    log("kabel %s: båtens egen lina tillbaka i tömt uttag, skickas inte", key)
-                end
-                if returned[key] then
-                    if returned[key] > now() then prev = st else returned[key] = nil prev = prev or st end
-                end
-                if not first and not prev then
-                    local okN, near = pcall(nearPlayer, c)
-                    -- A cable in our own body was just plugged in by us: the
-                    -- host's charging cable laid in the first minute was taken
-                    -- for a loaded one and never reached the guest (2026-11-15).
-                    local okB, body = pcall(function() return keyOf(localPC().Pawn) .. "#" end)
-                    local inBody = okB and (a:sub(1, #body) == body or b:sub(1, #body) == body)
-                    -- Plugged at both ends near us at first sight: laid by us
-                    -- between two polls (the second mooring line, 2026-11-16).
-                    -- A saved one has the same id in the other game, which then
-                    -- only finds it there.
-                    local okE, nearEnd = pcall(endNearPlayer, c)
-                    local laidByUs = plugCount(st) == 2 and okE and nearEnd
-                    if not inBody and not laidByUs and (now() - baselineAt < LOAD_GRACE or not (okN and near)) then
-                        settling[key] = { untilT = now() + SETTLE_SECONDS, from = st }
-                        log("kabel %s: inladdad (%s), skickas inte", key, st)
-                    else
-                        -- Laid by us: sent as ours ("h"/"g" + id, props.markOwn).
-                        local pcN = c:GetComponentByClass(StaticFindObject(PERSIST_CLASS))
-                        local rawId = pcN and pcN:IsValid() and tostring(pcN.PersistentUniqueId)
-                        if rawId and not copies[rawId] then
-                            props.markOwn(rawId)
-                            local okK2, key2 = pcall(keyOf, c)
-                            if okK2 and key2 ~= key then
-                                states[key] = nil
-                                key = key2
-                                states[key] = st
-                            end
-                        end
-                    end
-                end
-                -- The boat's mooring sockets bring back a built-in line when they
-                -- are emptied; it looks loaded, and the player plugging it into
-                -- the quay within the settling seconds was swallowed: the other
-                -- game never saw the line (2026-11-16). A plug-in within reach of
-                -- the own player ends the settling.
-                local s = settling[key]
-                if s and s.untilT > now() then
-                    local okE, near = pcall(endNearPlayer, c)
-                    if plugCount(st) > plugCount(s.from) and okE and near then
-                        settling[key] = nil
-                        prev = s.from
-                        log("kabel %s: inladdad men inkopplad av mig (%s -> %s)", key, s.from, st)
-                    else
-                        prev = st
-                    end
-                elseif s then
-                    settling[key] = nil
-                end
-                local plugsChanged = not prev or prev:match("^(.*)|[^|]*$") ~= a .. "|" .. b
-                local pc = c:GetComponentByClass(StaticFindObject(PERSIST_CLASS))
-                local isCopy = pc and pc:IsValid() and copies[tostring(pc.PersistentUniqueId)]
-                -- Copies only report plug changes; their length follows the owner's.
-                if not first and prev and plugsChanged and not isCopy and plugCount(st) > plugCount(prev)
-                    and (applyingCable[key] or 0) <= now() then
-                    local okE, near = pcall(endNearPlayer, c)
-                    if okE and not near then
-                        log("kabel %s: kopplades in långt från spelaren (%s -> %s), skickas inte", key, prev, st)
-                        prev = st
-                        plugsChanged = false
-                    end
-                end
-                if not first and prev ~= st and (applyingCable[key] or 0) <= now() and (plugsChanged or not isCopy) then
-                    if plugsChanged then
-                        log("kabel %s (%s): %s -> %s", key, className(c), tostring(prev), st)
-                        if not isCopy then claimBoatForMooring(c, key) end
-                    end
-                    sendCable(key, c, a, b)
-                elseif not first and not isCopy and heldSent[key] and heldSent[key] ~= "2" and (a == "-") ~= (b == "-")
-                    and (applyingCable[key] or 0) <= now() then
-                    -- Let go or picked up without a plug change.
-                    local okH, held = pcall(looseEnd, c, a, b)
-                    if okH and held ~= heldSent[key] then
-                        log("kabel %s: lösa änden %s", key, held == "1" and "upplockad" or "släppt")
-                        sendCable(key, c, a, b)
-                    end
-                end
-            end
+    NP.heavy = NP.tickNo
+    -- Read each tick, as a pass runs over several: the pawn, the puppets'
+    -- sockets or the names changed, and what was learnt about socket owners
+    -- goes; the rest of this pass and the next are read in full.
+    local pawn, addr, isChar, sockSig, version = CS.context()
+    if addr ~= CS.pawnAddr or sockSig ~= CS.sockSig or version ~= CS.version then
+        CS.ownerKey = {}
+        if pass.i > 1 then CS.forceNext = true end
+        pass.full = true
+    end
+    CS.pawn, CS.pawnAddr, CS.pawnIsChar, CS.sockSig, CS.version = pawn, addr, isChar, sockSig, version
+    CS.memoOn = true
+    local t0 = os.clock()
+    local list = pass.list
+    while pass.i <= #list do
+        local i = pass.i
+        -- Advanced first: an error in a cable must not hold the poll on it.
+        pass.i = i + 1
+        local ok, err = pcall(CS.pollOne, list[i], i)
+        if not ok then
+            pass.errors = pass.errors + 1
+            pass.err = pass.err or tostring(err)
         end
+        if os.clock() - t0 >= CS.BUDGET then break end
     end
-    pass.moored = moored
-    if pass.slice < CABLE_SLICES then return end
+    CS.memoOn, CS.pawn = false, nil
+    NP.bodyAt = now()
+    if pass.i <= #list then return end
+    local done = pass
     pass = nil
-    if first then
+    if done.errors > 0 then log("kabel-fel: %d kablar, första: %s", done.errors, done.err) end
+    -- Gone from the world: what was kept for their paths goes too.
+    for path, e in pairs(NP.bodyIdx) do
+        if e.pass ~= done.no then NP.bodyIdx[path] = nil end
+    end
+    for path, e in pairs(CS.last) do
+        if e.pass ~= done.no then CS.last[path] = nil end
+    end
+    for path in pairs(CS.fp) do
+        if not CS.last[path] then CS.fp[path] = nil end
+    end
+    local st = CS.stats
+    if now() - st.at >= 60 then
+        log("kabelsvep: %d lästa i sin helhet, %d oförändrade på %.0f s", st.full, st.gated, now() - st.at)
+        st.full, st.gated, st.at = 0, 0, now()
+    end
+    if done.first then
         local n = 0
-        for _ in pairs(states) do n = n + 1 end
+        for _ in pairs(done.states) do n = n + 1 end
         log("kablar: %d", n)
     end
-    cableStates = states
-    table.sort(moorLines)
+    cableStates = done.states
+    table.sort(done.moorLines)
     pcall(function()
         local boat = require("boat")
-        boat.moored = moored
-        boat.mooringLines = table.concat(moorLines, ";")
-        boat.mooringCables = moorPaths
+        boat.moored = done.moored
+        boat.mooringLines = table.concat(done.moorLines, ";")
+        boat.mooringCables = done.moorPaths
     end)
 end
 
@@ -1000,6 +1255,7 @@ function NP.REG.step()
         R.census = { slice = 0, full = #R.list == 0 or R.round % R.FULL_EVERY == 0 }
     end
     local cs = R.census
+    NP.heavy = NP.tickNo
     local ok, found = pcall(FindObjects, 0, "VoyageModuleComponent", "", 0, 0x30, false)
     local character = StaticFindObject("/Script/Engine.Character")
     found = (ok and found) or {}
@@ -1098,6 +1354,7 @@ local function sendCharges()
     end
     local slice = chargeSlice
     chargeSlice = slice + 1 < CHARGE_SLICES and slice + 1 or nil
+    NP.heavy = NP.tickNo
     -- The guests where they stand; the host's own pawn is no centre (its own
     -- modules are its own). A guest without a puppet (respawning) gets nothing
     -- until it stands again.
@@ -1230,6 +1487,7 @@ local function listModuleStates()
     end
     local slice = MS.slice
     MS.slice = slice + 1 < MS.SLICES and slice + 1 or nil
+    NP.heavy = NP.tickNo
     local me
     pcall(function()
         local pawn = localPC().Pawn
@@ -1269,6 +1527,7 @@ local function pollModuleStates()
     end
     local slice = MS.pollSlice
     MS.pollSlice = slice + 1 < MS.SLICES and slice + 1 or nil
+    NP.heavy = NP.tickNo
     local list = MS.list
     for i = slice + 1, #list, MS.SLICES do
         local e = list[i]
@@ -1290,6 +1549,8 @@ local function handleModuleState(msg)
     if not st then return end
     local a = resolve(key)
     local m = a and a:GetComponentByClass(StaticFindObject(MODULE_CLASS))
+    -- Here but not indexed yet: set once props' next index pass is done (P18).
+    if not a and props.parkIfUnsure and props.parkIfUnsure("mstate", key:sub(2), function() handleModuleState(msg) end) then return end
     if not (m and m:IsValid()) then log("maskin %s finns inte här", key) return end
     MS.seen[key] = st
     if m:GetDesiredModuleState() == st then return end
@@ -1324,7 +1585,11 @@ local function receiveCharges(msg)
             if chargeMiss[key] and now() - chargeMiss[key] < MISS_SECONDS then return end
             local a = resolve(key)
             local m = a and a:GetComponentByClass(cls)
-            if not (m and m:IsValid()) then chargeMiss[key] = now() return end
+            -- Not yet indexed is no miss: asked again with the next line (P18).
+            if not (m and m:IsValid()) then
+                if not (props.missUnsure and props.missUnsure(key:sub(2))) then chargeMiss[key] = now() end
+                return
+            end
             chargeMiss[key] = nil
             for ts, v in list:gmatch("(%d+):([%d%.%-]+)") do
                 local t, host = tonumber(ts), tonumber(v)
@@ -1959,6 +2224,14 @@ local function handleCable(msg)
     local cable = resolve(key)
     if cable then deferred[key] = nil applyCable(cable, key, sockA, sockB, class, maxLen, len, from) return end
     if key:sub(1, 1) ~= "i" then log("kabel %s finns inte här", key) return end
+    -- Maybe here and not indexed yet (props' index pass runs over ticks,
+    -- P18): a copy made now would sit next to the real cable. Asked again
+    -- in half a second, until a pass has looked.
+    if props.missUnsure and props.missUnsure(key:sub(2)) then
+        limited[key] = { msg = msg, at = now() + 0.5, quiet = true }
+        pcall(props.hurry)
+        return
+    end
     if sockA == "-" and sockB == "-" then return end
     -- Right after loading, the cable may be in a part of the world that has not
     -- streamed in yet; a copy now would sit next to the real one. When every
@@ -2045,19 +2318,35 @@ end
 -- own each time somebody joined.
 local snapshotWanted = {}
 
-local function sendSnapshot(to)
-    local cablesSent = 0
-    for _, c in ipairs(allCables()) do
-        local okK, key = pcall(keyOf, c)
-        local okA, a, b = pcall(plugsOf, c)
-        if okK and okA and key:sub(1, 1) == "i" then
-            sendCable(key, c, a, b, to)
-            sendDir(c, key, a, b, to)
-            cablesSent = cablesSent + 1
+-- Sent as one pass spread over ticks (P6): the whole snapshot in one tick
+-- was about 120 ms, once per guest on consecutive ticks when the host
+-- changed world and every guest said ready together. The players waiting
+-- when a pass starts share it (each line is read once and sent to each);
+-- one that says ready during a pass waits for the next. Phases: the cables
+-- over SNAP.CABLE_SLICES ticks, the switches in one, the machines' paths in
+-- one and their states over SNAP.MODULE_SLICES. The lines are read fresh as
+-- before, only over about a second. A slice runs only in a tick where no
+-- other heavy part of this module ran (NP.heavy), or after SNAP.WAIT ticks.
+-- Odd slice counts: see the module registry.
+local SNAP = { CABLE_SLICES = 9, MODULE_SLICES = 7, WAIT = 3 }
+
+local function snapCables(P)
+    for i = P.slice + 1, #P.cables, SNAP.CABLE_SLICES do
+        local c = StaticFindObject(P.cables[i])
+        if c and c:IsValid() then
+            local okK, key = pcall(keyOf, c)
+            local okA, a, b = pcall(plugsOf, c)
+            if okK and okA and key:sub(1, 1) == "i" then
+                sendCable(key, c, a, b, P.slots)
+                sendDir(c, key, a, b, P.slots)
+                P.nCables = P.nCables + 1
+            end
         end
     end
+end
+
+local function snapSwitches(P)
     local okF, found = pcall(FindObjects, 0, "VoyageModuleGenericSwitchActor", "", 0, 0, false)
-    local n = 0
     for _, sw in ipairs((okF and found) or {}) do
         local okS, key, on = pcall(function()
             if not sw:IsValid() or sw:GetFullName():find("Default__", 1, true) then return nil end
@@ -2069,37 +2358,122 @@ local function sendSnapshot(to)
             return switchKey(sw), sw:IsOn()
         end)
         if okS and key then
-            net.sendTo(to, "switch", key, on and 1 or 0)
-            n = n + 1
+            for _, slot in ipairs(P.slots) do net.sendTo(slot, "switch", key, on and 1 or 0) end
+            P.nSwitches = P.nSwitches + 1
         end
     end
-    -- Machines too (user 2026-12-01: everything the host turned on before 2an
-    -- joined should be on for 2an), in batches like the charges.
+end
+
+-- The machines' component paths, taken once: index slices over a walk taken
+-- again in every slice could miss one when the object array shifted, and a
+-- missed machine would stay off for the newcomer.
+local function snapModulePaths(P)
     local okM, mods = pcall(FindObjects, 0, "VoyageModuleComponent", "", 0, 0x30, false)
-    local batch, machines = {}, 0
-    local bodies, bodyN = NP.sockets()
+    local list = {}
     for _, m in ipairs((okM and mods) or {}) do
+        local okP, path = pcall(CS.cablePath, m)
+        if okP and path then list[#list + 1] = path end
+    end
+    P.modules = list
+end
+
+-- Machines too (user 2026-12-01: everything the host turned on before 2an
+-- joined should be on for 2an), in batches like the charges.
+local function snapModules(P)
+    local batch = {}
+    local bodies, bodyN = NP.sockets()
+    local function flush()
+        if #batch == 0 then return end
+        local line = table.concat(batch, ";")
+        for _, slot in ipairs(P.slots) do net.sendTo(slot, "mstates", line) end
+        batch = {}
+    end
+    for i = P.slice + 1, #P.modules, SNAP.MODULE_SLICES do
+        local path = P.modules[i]
         pcall(function()
-            if not m:IsValid() then return end
+            local m = StaticFindObject(path)
+            if not (m and m:IsValid()) then return end
             local a = m:GetOwner()
-            if not (a and a:IsValid()) or m:GetFullName():find("Default__", 1, true) then return end
+            if not (a and a:IsValid()) then return end
             local cls = a:GetClass():GetFName():ToString()
             if cls:find("Generic_Switch", 1, true) or cls:find("BP_Throttle", 1, true) or cls:find("BP_Steering", 1, true)
                 or cls:find("FirstPersonCharacter", 1, true) then return end
             if bodyN > 0 and bodies[pathOf(a)] then return end   -- a puppet's body battery (see sendCharges)
             batch[#batch + 1] = keyOf(a) .. "=" .. m:GetDesiredModuleState()
-            machines = machines + 1
-            if #batch >= 25 then net.sendTo(to, "mstates", table.concat(batch, ";")) batch = {} end
+            P.nMachines = P.nMachines + 1
+            if #batch >= 25 then flush() end
         end)
     end
-    if #batch > 0 then net.sendTo(to, "mstates", table.concat(batch, ";")) end
-    log("läge skickat till spelare %d: %d kablar, %d brytare, %d maskinlägen", to, cablesSent, n, machines)
+    flush()
+end
+
+-- One step of the snapshot pass; starts one for the players waiting.
+function NP.snapStep()
+    local P = NP.snap
+    if not P then
+        if not next(snapshotWanted) then return end
+        local slots = {}
+        for slot in pairs(snapshotWanted) do slots[#slots + 1] = slot end
+        table.sort(slots)
+        snapshotWanted = {}
+        P = { slots = slots, phase = "cable", slice = 0, cables = CS.paths(1), nCables = 0, nSwitches = 0, nMachines = 0,
+            waited = 0, steps = 0, maxMs = 0, t0 = now() }
+        NP.snap = P
+        log("läge till spelare %s: %d kablar att gå igenom", table.concat(slots, ","), #P.cables)
+    end
+    if NP.heavy == NP.tickNo and P.waited < SNAP.WAIT then
+        P.waited = P.waited + 1
+        return
+    end
+    P.waited = 0
+    local c0 = os.clock()
+    if P.phase == "cable" then
+        snapCables(P)
+        P.slice = P.slice + 1
+        if P.slice >= SNAP.CABLE_SLICES then P.phase = "switch" end
+    elseif P.phase == "switch" then
+        snapSwitches(P)
+        P.phase = "paths"
+    elseif P.phase == "paths" then
+        snapModulePaths(P)
+        P.phase, P.slice = "module", 0
+    else
+        snapModules(P)
+        P.slice = P.slice + 1
+        if P.slice >= SNAP.MODULE_SLICES then P.phase = "done" end
+    end
+    NP.heavy = NP.tickNo
+    local ms = (os.clock() - c0) * 1000
+    P.steps = P.steps + 1
+    if ms > P.maxMs then P.maxMs = ms end
+    if P.phase ~= "done" then return end
+    NP.snap = nil
+    log("läge skickat till spelare %s: %d kablar, %d brytare, %d maskinlägen (%d steg på %.1f s, längsta %.1f ms)",
+        table.concat(P.slots, ","), P.nCables, P.nSwitches, P.nMachines, P.steps, now() - P.t0, P.maxMs)
+end
+
+-- A player left: off the pass under way (the slot may be the next player's).
+function NP.snapDrop(slot)
+    local P = NP.snap
+    if not P then return end
+    for i = #P.slots, 1, -1 do
+        if P.slots[i] == slot then table.remove(P.slots, i) end
+    end
+    if #P.slots == 0 then
+        NP.snap = nil
+        log("läge: ingen väntar längre, avbrutet")
+    end
 end
 
 -- Module interface ----------------------------------------------------------
 
 -- fn(slot) -> path of the body socket actor on that player's puppet (peerpower.lua).
 function M.setPuppetSocket(fn) puppetSocketPath = fn end
+
+-- For peerpower (P8): cable path -> { a, b } socket keys of every cable with
+-- a player's body at an end, as of the poll, and when the poll last added to
+-- it. peerpower checks the ends live before it acts on an entry.
+function M.bodyCables() return NP.bodyIdx, NP.bodyAt end
 
 -- They unplugged our cable through their copy while we hold ours (props.lua ignores
 -- their removal): the copy here is now the real cable and sends its shape.
@@ -2220,7 +2594,8 @@ local function sendShapes()
     if #shapeQueue == 0 then
         if now() - lastShapeRound < SHAPE_EVERY then return end
         lastShapeRound = now()
-        for _, c in ipairs(allCables()) do shapeQueue[#shapeQueue + 1] = pathOf(c) end
+        -- The poll's walk (P7): its own walk every 3 s read every cable's name again.
+        for _, path in ipairs(CS.paths(3)) do shapeQueue[#shapeQueue + 1] = path end
     end
     for _ = 1, SHAPE_PER_TICK do
         local path = table.remove(shapeQueue)
@@ -2408,7 +2783,9 @@ function FLOW.send()
     if now() - FLOW.last < FLOW.SECONDS then return end
     FLOW.last = now()
     local parts, centres = {}, NP.centres()   -- near any player
-    for _, c in ipairs(allCables()) do
+    -- Over the poll's walk (P7), at most 3 s old: its own walk a second was
+    -- a whole object-array walk and a name check per cable in one tick.
+    CS.each(3, function(c)
         pcall(function()
             local st = c.FlowStrength
             if not st or math.abs(st) < FLOW.MIN then return end
@@ -2422,7 +2799,7 @@ function FLOW.send()
             local q = math.floor(st / FLOW.STEP + 0.5) * FLOW.STEP
             parts[#parts + 1] = string.format("%s=%.2f=%d", key, q, c.FlowDirection or 0)
         end)
-    end
+    end)
     table.sort(parts)
     local str = table.concat(parts, ";")
     if str == FLOW.sentStr and (str == "" or now() - FLOW.sentAt < FLOW.REFRESH) then return end
@@ -2477,7 +2854,11 @@ function FLOW.receive(msg)
             if not f then
                 if FLOW.miss[key] and t - FLOW.miss[key] < MISS_SECONDS then return end
                 local c = resolve(key)
-                if not (c and c:IsValid()) then FLOW.miss[key] = t return end
+                if not (c and c:IsValid()) then
+                    -- Not yet indexed is no miss (P18): looked up again with the next line.
+                    if not (props.missUnsure and props.missUnsure(key:sub(2))) then FLOW.miss[key] = t end
+                    return
+                end
                 FLOW.miss[key] = nil
                 f = { path = pathOf(c), obj = c }
                 FLOW.forced[key] = f
@@ -2500,6 +2881,7 @@ end
 -- for its slot is dropped, the next player in that slot is somebody else.
 function NP.left(slot)
     snapshotWanted[slot] = nil
+    NP.snapDrop(slot)
     -- An end that player held stays where it is instead of waiting, pinned to
     -- nothing, for a puppet that never comes back.
     for key, f in pairs(follow) do
@@ -2523,7 +2905,18 @@ function NP.newcomer()
     FLOW.sentStr = nil
 end
 
+-- The join snapshot's step, last in the tick so it can see whether a heavy
+-- part ran in it (NP.snapStep).
+local function snapPart()
+    local okSn, errSn = part("läge", NP.snapStep)
+    if not okSn then
+        log("läges-fel: %s", tostring(errSn))
+        NP.snap = nil
+    end
+end
+
 function M.tick()
+    NP.tickNo = NP.tickNo + 1
     worldSince = worldSince or now()
     tryHookSwitch()
     sendReady()
@@ -2539,23 +2932,16 @@ function M.tick()
     end
     local okR, errR = part("omförsök", runRetries)
     if not okR then log("kabel-omförsök fel: %s", tostring(errR)) end
-    -- One guest's snapshot per tick, the lowest slot first.
-    local wants
-    for slot in pairs(snapshotWanted) do
-        if not wants or slot < wants then wants = slot end
-    end
-    if wants then
-        snapshotWanted[wants] = nil
-        local okSn, errSn = pcall(sendSnapshot, wants)
-        if not okSn then log("läges-fel: %s", tostring(errSn)) end
-    end
     local q = switchQueue
     switchQueue = {}
     for _, sw in ipairs(q) do
         local okS, errS = pcall(processSwitch, sw)
         if not okS then log("brytar-fel: %s", tostring(errS)) end
     end
-    if now() - worldSince < 3 then return end
+    if now() - worldSince < 3 then
+        snapPart()
+        return
+    end
     local due = {}
     for key, l in pairs(limited) do
         if now() >= l.at then due[#due + 1] = { key = key, msg = l.msg, quiet = l.quiet } end
@@ -2630,6 +3016,7 @@ function M.tick()
         local okC, errC = part("laddning", sendCharges)
         if not okC then log("el-fel: %s", tostring(errC)) end
     end
+    snapPart()
     logParts()
 end
 
@@ -2637,6 +3024,7 @@ M.findSocket, M.stateOf, M.keyOf, M.resolve = findSocket, stateOf, keyOf, resolv
 -- For the offline tests (luatests): the flow stream, the module registry and
 -- the per-guest charge and machine-state rounds.
 M.FLOW, M.NP, M.sendCharges, M.MS = FLOW, NP, sendCharges, MS
+M.CS, M.pollCables = CS, pollCables
 M.listModuleStates, M.pollModuleStates = listModuleStates, pollModuleStates
 
 -- For the boat's jolt log: cables with an end within radius cm of loc, how many are
@@ -2644,7 +3032,7 @@ M.listModuleStates, M.pollModuleStates = listModuleStates, pollModuleStates
 function M.cablesNear(loc, radius)
     local n, copy, loose, off, straight = 0, 0, 0, 0, 0
     local r2 = radius * radius
-    for _, c in ipairs(allCables()) do
+    CS.each(3, function(c)
         pcall(function()
             local near = false
             for _, s in ipairs({ c.SphereA, c.SphereB }) do
@@ -2659,7 +3047,7 @@ function M.cablesNear(loc, radius)
             if not c:IsConnected() then off = off + 1 end
             if (shapeSkip[keyOf(c)] or 0) > now() then straight = straight + 1 end
         end)
-    end
+    end)
     return string.format("kablar %d (kopior %d, lös ände %d, ej kopplade %d, raka utan form %d)", n, copy, loose, off, straight)
 end
 
@@ -2735,6 +3123,12 @@ function M.reset()
     lastShapeRound, shapeQueue, shapeSent, shapeWanted, shapeLast, shapeLogged, shapeBuilt, shapeSkip = -100, {}, {}, {}, {}, {}, {}, {}
     snapshotWanted, worldSince, readySent = {}, nil, false
     pass, chargeSlice = nil, nil
+    -- The old world's cable paths, fingerprints and addresses mean nothing in
+    -- the next one; a snapshot under way is for a world that is gone.
+    CS.list, CS.at, CS.ownerKey, CS.fp, CS.last, CS.scratch = {}, -100, {}, {}, {}, {}
+    CS.pawnAddr, CS.sockSig, CS.sockTab, CS.version, CS.forceNext = nil, nil, nil, nil, false
+    CS.stats = { full = 0, gated = 0, at = -100 }
+    NP.bodyIdx, NP.bodyAt, NP.snap = {}, -100, nil
     resetModuleStates()
     FLOW.forced, FLOW.last, FLOW.miss = {}, -100, {}
     FLOW.sentStr, FLOW.sentAt, FLOW.parts, FLOW.top = nil, -100, {}, {}

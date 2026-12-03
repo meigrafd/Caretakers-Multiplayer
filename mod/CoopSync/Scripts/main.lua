@@ -766,6 +766,15 @@ local worldModules = {
 local WORLD_BUDGET = 4
 local worldTurn, worldNext = 0, 0
 
+-- The stream lane (P13): npc and vehicle positions go out every tick, after
+-- the messages are in (ownership applied) and before the heavy parts, not
+-- on those modules' turn in the rotation. On their turn the rate fell with
+-- the length of the round (more players, more per-puppet work) and the
+-- copies ran past their 0.10-0.15 s buffer and jumped. EVERY is 0.04, under
+-- the 50 ms tick, so a tick that comes a little early is never skipped.
+-- runs, gapMax: lane runs and the longest gap between two, per 5 s.
+local lane = { EVERY = 0.04, last = -100, runs = 0, gapMax = 0 }
+
 -- Lua's own heap (P4), so a log shows whether the stalls come from a large
 -- live heap or from much garbage: sampled after every tick and frame (cheap,
 -- no game call), logged with the 5 s diagnosis. The lowest value seen is about
@@ -836,7 +845,7 @@ local function tick()
         settledAt, calmSince, lastTickAt = nil, nil, nil
         -- GetRealTimeSeconds starts over with each world: with the old stamps kept, no own
         -- position was sent and the other's new ones were dropped as older (user 2026-11-27).
-        lastPosSent = -100 posGate = gate.newPos() peers.worldLeft()
+        lastPosSent = -100 posGate = gate.newPos() peers.worldLeft() lane.last = -100
         worldSince = nil posReady = false death.reset() inv.reset() build.reset() boat.reset() weather.reset() ocean.reset() swarms.reset() npc.reset() loading.reset() boxes.reset() machines.reset() repair.reset() vehicles.reset() lamp.reset() phone.reset() paint.reset() gear.reset() zap.reset() drone.reset() mapicons.reset() terminals.reset() peerinv.reset() peerpower.reset() hostlost.reset()
         if leftWorld then collectAtSafePoint("världsbyte") end
         return
@@ -871,6 +880,16 @@ local function tick()
     posReady = true
     -- Sent from the frame hook; here only when that has stopped running.
     if realTime() - lastPosSent > 0.1 then timed("pos", sendOwnPosition) end
+    local laneT = realTime()
+    if curLevel == "VoyageWorld2" and (laneT - lane.last >= lane.EVERY or laneT < lane.last) then
+        local t = laneT
+        if lane.last > 0 and t - lane.last > lane.gapMax then lane.gapMax = t - lane.last end
+        lane.last, lane.runs = t, lane.runs + 1
+        local o1, e1 = timed("npc-ström", npc.sendStreams)
+        if not o1 then log("npc-fel: %s", tostring(e1)) end
+        local o2, e2 = timed("fordon-ström", vehicles.sendOwned)
+        if not o2 then log("fordons-fel: %s", tostring(e2)) end
+    end
     local okProps, errProps = timed("props", props.tick)
     if not okProps then log("props-fel: %s", tostring(errProps)) end
     local okDrops, errDrops = true, nil
@@ -1022,6 +1041,8 @@ end
 zap.init(net, log, localPC, realTime)
 drone.init(net, log, localPC, realTime)
 power.setPuppetSocket(peerpower.socketPath)
+-- peerpower finds the cables at the players' bodies in power.lua's poll (P8).
+peerpower.setCableIndex(power.bodyCables)
 ExecuteInGameThread(function() pcall(peers.removeOld) end)
 
 -- Test bench hook: Mods/CoopSync/test_<role>.lua runs once per (re)load on the
@@ -1143,6 +1164,13 @@ LoopInGameThreadWithDelay(50, function()
         end
         sectionCost = {}
         log("diagnos: modens tick %.1f ms snitt, %.1f ms max (%d tick) %s", tickCost.sum / tickCost.n, tickCost.max, tickCost.n, table.concat(parts, ", "))
+        -- The stream lane (P13): how often it ran, its longest gap, the lines it sent.
+        if lane.runs > 0 then
+            log("diagnos: strömmar %d körningar, längsta glapp %.0f ms, %d npc- och %d fordonsrader", lane.runs, lane.gapMax * 1000,
+                npc.lines or 0, vehicles.lines or 0)
+        end
+        lane.runs, lane.gapMax = 0, 0
+        npc.lines, vehicles.lines = 0, 0
         tickCost = { at = os.time(), n = 0, sum = 0, max = 0 }
         -- The heap (P4) and the stream lines coalesced away after a hitch (P10):
         -- a pos gap in peers.lua's log right after such a burst is no loss.

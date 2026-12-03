@@ -19,7 +19,9 @@ local BOAT_CLASS = "/Script/Voyage.VoyageBoatPawn"
 local DRONE_CLASS = "/Script/Voyage.VoyageVehicleCameraDronePawn"
 local PERSIST_CLASS = "/Script/Voyage.VoyagePersistentActorComponent"
 local SCAN_EVERY = 5
-local SEND_EVERY = 0.05
+-- Under main.lua's stream lane (0.04 s): at 0.05 a tick 48 ms after the
+-- last send was skipped and the rate halved.
+local SEND_EVERY = 0.04
 local REST_SPEED = 5        -- cm/s
 local REST_SECONDS = 2
 local DELAY = 0.1
@@ -174,6 +176,7 @@ local function send(key, a)
     end
     local drv = driving == key and "1" or "0"
     sent[key] = { t = t, l = { X = l.X, Y = l.Y, Z = l.Z }, still = still, drv = drv }
+    M.lines = M.lines + 1
     -- veh goes unreliable, and the copies have no physics of their own: the
     -- line after which nothing more is sent (the vehicle has come to rest,
     -- M.tick) and the first one after the driver got out go reliably, or a
@@ -313,6 +316,24 @@ function M.reset()
     handles = {}
 end
 
+-- veh lines sent (main.lua's 5 s diagnosis reads and clears it).
+M.lines = 0
+
+-- The stream (P13), from main.lua's stream lane every tick instead of on
+-- this module's turn in the world rotation: owned vehicles, the one driven
+-- and those still moving. Ownership and driving are kept by M.tick.
+function M.sendOwned()
+    for key, who in pairs(owner) do
+        if who == "me" then
+            local a = actorOf(key)
+            if a then
+                local s = sent[key]
+                if key == driving or not s or s.still < REST_SECONDS then pcall(send, key, a) end
+            end
+        end
+    end
+end
+
 function M.tick()
     if now() - lastScan >= SCAN_EVERY then scan() end
     local pawn = localPC().Pawn
@@ -348,15 +369,6 @@ function M.tick()
     end
     local okD, errD = pcall(sendDurability)
     if not okD then log("fordon-skick: %s", tostring(errD)) end
-    for key, who in pairs(owner) do
-        if who == "me" then
-            local a = actorOf(key)
-            if a then
-                local s = sent[key]
-                if key == driving or not s or s.still < REST_SECONDS then pcall(send, key, a) end
-            end
-        end
-    end
     -- A driver that fell silent without leaving its seat (its game crashed or
     -- hangs): the seat is given free. Its next line, if it comes, takes it again.
     for key, d in pairs(peerDrives) do

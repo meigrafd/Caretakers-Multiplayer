@@ -182,6 +182,7 @@ local function sendOne(key, a)
     s = s or {}
     s.x, s.y, s.z, s.yaw, s.pitch, s.roll, s.h = l.X, l.Y, l.Z, yaw, pitch, roll, h
     g.last = s
+    M.lines = M.lines + 1
     gate.emit(g, net.send, "npc", send, preroll)
 end
 
@@ -895,12 +896,33 @@ function M.reset()
     clearedAt, clearSince = nil, nil
 end
 
+-- npc lines sent (main.lua's 5 s diagnosis reads and clears it).
+M.lines = 0
+
+-- The stream (P13): main.lua's stream lane calls this every tick, outside
+-- the world modules' turns. Sent on npc's own turn, the rate fell with the
+-- length of the round (more players, more module work) and the copies ran
+-- past their buffer and jumped. What is owned and where it is comes from
+-- the last tick (scan, decideOwners); sendAll checks each actor.
+function M.sendStreams()
+    if isHost then
+        sendAll()
+        return
+    end
+    -- Owned here: position and health go to the host and the other guests.
+    for key, who in pairs(owner) do
+        if who == mySlot() and not deadKeys[key] then
+            local a = localFor(key)
+            if a then pcall(sendOne, key, a) end
+        end
+    end
+end
+
 local lastMirror = -100
 function M.tick()
     scan()
     if isHost then
         clearNearBoat()
-        sendAll()
         local ok, err = pcall(hunt)
         if not ok then log("npc-jakt-fel: %s", tostring(err)) end
         local okO, errO = pcall(decideOwners)
@@ -913,13 +935,6 @@ function M.tick()
             lastMirror = now()
             mirror()
             hookDamage()
-        end
-        -- Owned here: position and health go to the host and the other guests.
-        for key, who in pairs(owner) do
-            if who == mySlot() and not deadKeys[key] then
-                local a = localFor(key)
-                if a then pcall(sendOne, key, a) end
-            end
         end
     end
 end

@@ -28,8 +28,20 @@ local MACHINE_RADIUS = 400
 -- found by halving a downward trace (the hit point is an out parameter), and
 -- the piece's bounds give how far its bottom is from its origin.
 local FLOOR_DEPTH, FLOOR_STEPS = 300, 8
+-- Classes and function libraries looked up by path once per world (P27):
+-- every drop, copy and examined actor asked for the same few again.
+local consts = {}
+local function const(path)
+    local o = consts[path]
+    if o and o:IsValid() then return o end
+    o = StaticFindObject(path)
+    consts[path] = o
+    return o
+end
+local KML = "/Script/Engine.Default__KismetMathLibrary"
+
 local function onFloor(actor, l)
-    local ksl = StaticFindObject("/Script/Engine.Default__KismetSystemLibrary")
+    local ksl = const("/Script/Engine.Default__KismetSystemLibrary")
     local col = { R = 0, G = 0, B = 0, A = 0 }
     local function hits(depth)
         local ok, hit = pcall(function()
@@ -55,13 +67,14 @@ local worldSince
 local queue = {}            -- actors that began play, checked on the next tick
 local pendingPeer = {}      -- spawns requested by other players (from = slot), waiting for their actor
 local following = {}        -- own drops whose landing is streamed: { comp, id, untilT }
--- The pending drop whose copy is being spawned right now (spawnForPeer). An
+-- The pending drop whose copy is being spawned right now (spawnNow). An
 -- actor that begins play inside that call is the copy and is tied to it
 -- (entry.pending, pending.bound). By item and place alone, with several players
 -- dropping the same material at one spot, a player's own drop was taken for
 -- the copy and the copy then sent on as a new drop of its own.
 local spawning
 local BOUND_TIMEOUT = 60
+local spawnQueued           -- the paced spawns of other players' drops (below)
 
 local armed = false
 
@@ -103,8 +116,8 @@ local PAWN = "/Script/Engine.Pawn"
 local function isModule(actor)
     local cls = actor:GetClass():GetFName():ToString()
     if not (cls:find("^BP_Module_") or cls:find("^BP_SUModule_")) then return false end
-    if actor:IsA(StaticFindObject(PAWN)) then return false end
-    local m = actor:GetComponentByClass(StaticFindObject(MODULE_CLASS))
+    if actor:IsA(const(PAWN)) then return false end
+    local m = actor:GetComponentByClass(const(MODULE_CLASS))
     return m ~= nil and m:IsValid()
 end
 
@@ -126,17 +139,43 @@ end
 -- a second time (2026-11-21).
 local loaded, held = false, false
 function M.pause() loaded, held = false, true end
+-- What an actor's class is to this hook, by the class's address (P27):
+-- "dyn" a dynamic mesh actor, "mod" a module class name (the actor itself
+-- is still checked), "none" neither. Most actors that stream in are none,
+-- and asking their class's name each time was three calls more per actor.
+local classVerdict = {}
+local function verdictOf(actor)
+    local cls = actor:GetClass()
+    local addr = cls:GetAddress()
+    local v = classVerdict[addr]
+    if v then return v end
+    if isDynamic(actor) then
+        v = "dyn"
+    else
+        local name = cls:GetFName():ToString()
+        v = (name:find("^BP_Module_") or name:find("^BP_SUModule_")) and "mod" or "none"
+    end
+    classVerdict[addr] = v
+    return v
+end
+
 local function onBeginPlay(ctx)
     if not armed or not loaded then return end
     local actor = ctx:get()
     -- Test bench spies get every actor: a second BeginPlay hook never fired.
     if M.spy then M.spy(pathOf(actor)) end
+    local okV, verdict = pcall(verdictOf, actor)
+    if not okV or verdict == "none" then return end
     local module = false
-    if not isDynamic(actor) then
+    if verdict ~= "dyn" then
         local okM, m = pcall(isModule, actor)
         if not (okM and m) then return end
         module = true
     end
+    -- Something with a save id came into the world: props' index pass may
+    -- find what it missed (P18). No game call. (This hook is registered
+    -- once, arm(): twice, every count would double.)
+    pcall(props.noteBegin)
     local entry = { path = pathOf(actor), module = module }
     if spawning then
         -- The copy of another player's drop: never crafted, never an own drop,
@@ -180,13 +219,13 @@ end
 local function itemOf(actor)
     local ok, item = pcall(function() return actor.CurrentVisualizeItem end)
     if ok and item and item:IsValid() then return item end
-    local utils = StaticFindObject(UTILS)
+    local utils = const(UTILS)
     ok, item = pcall(function() return utils:FindItemForActor(actor) end)
     if ok and item and item:IsValid() then return item end
 end
 
 local function saveId(actor)
-    local pc = actor:GetComponentByClass(StaticFindObject(PERSIST_CLASS))
+    local pc = actor:GetComponentByClass(const(PERSIST_CLASS))
     if not (pc and pc:IsValid()) then return nil end
     local id = pc.PersistentUniqueId
     if not id or id == 0 then return nil end
@@ -205,7 +244,7 @@ local INV_CLASS = "/Script/Voyage.VoyageBaseInventoryComponent"
 -- A dropped stack (a cable roll is one item with the length as its count)
 -- keeps its items in the actor's own inventory.
 local function inventoryOf(actor)
-    local inv = actor:GetComponentByClass(StaticFindObject(INV_CLASS))
+    local inv = actor:GetComponentByClass(const(INV_CLASS))
     if inv and inv:IsValid() then return inv end
 end
 
@@ -335,7 +374,7 @@ local function claimForPeer(actor, item, loc, bound)
             -- The boat sailed on between spawn and claim: placed where it was, the
             -- copy stood frozen in the world ahead of the hull (user 2026-11-27).
             if p.boat and p.boat:IsValid() then
-                p.loc = StaticFindObject("/Script/Engine.Default__KismetMathLibrary"):TransformLocation(p.boat:GetTransform(), p.rel)
+                p.loc = const(KML):TransformLocation(p.boat:GetTransform(), p.rel)
             end
             actor:K2_SetActorLocationAndRotation(p.loc, p.rot, false, {}, true)
             if id then props.alias(p.peerId, id, pc) end
@@ -378,13 +417,15 @@ local function claimForPeer(actor, item, loc, bound)
                 local okA, n = pcall(applyState, actor, p.state, p.flags, p.map)
                 log("släpp från andra: tillstånd %s", okA and (n .. " byte") or tostring(n))
             end
+            -- Read once (P27): topped up, it holds p.count.
             local have = item and countOf(actor, item) or p.count
             if p.count > have then
                 local ok, err = pcall(function() inventoryOf(actor):AddItems({ [item] = p.count - have }, true, true, 0) end)
                 if not ok then log("släpp från andra: kunde inte fylla på antal: %s", tostring(err)) end
+                if ok then have = p.count end
             end
             log("släpp från spelare %s: %s som %s (id %s = deras %s), antal %d av %d%s", tostring(p.from), p.item, actor:GetFullName(),
-                tostring(id), p.peerId, countOf(actor, item), p.count, p.machineOut and ", maskinutmatning" or "")
+                tostring(id), p.peerId, have, p.count, p.machineOut and ", maskinutmatning" or "")
             pcall(props.claimed, p.peerId)
             return true
         end
@@ -522,7 +563,7 @@ local function examine(entry)
     local b = props.deckBoat(loc, actor)
     if b then
         bkey = require("boat").keyOf(b)
-        rel = StaticFindObject("/Script/Engine.Default__KismetMathLibrary"):InverseTransformLocation(b:GetTransform(), loc)
+        rel = const(KML):InverseTransformLocation(b:GetTransform(), loc)
     end
     -- "m": frozen output of this game's machine. The game that moves the boat lets
     -- its copy fall and streams it back (claimForPeer); welded at the outlet in both
@@ -708,6 +749,8 @@ function M.tick()
             end
         end
     end
+    local okQ, errQ = pcall(spawnQueued)
+    if not okQ then log("släpp-fel (kö): %s", tostring(errQ)) end
     local okM, errM = pcall(releaseMachineOutput)
     if not okM then log("släpp-fel (maskin): %s", tostring(errM)) end
     local okO, errO = pcall(putDownOrphans)
@@ -724,30 +767,63 @@ function M.tick()
     end
 end
 
+-- Other players' drops are spawned from a queue in the tick (P27): each
+-- spawn ran in the message handler, and a burst (seven players dropping,
+-- or the loot of a new area) filled every tick's message budget with spawns
+-- and held other kinds back; the budget is checked between messages, so one
+-- spawn that started late ran over it. Now at most SPAWNS_PER_TICK a tick,
+-- the nearest to the player first, or the oldest once one has waited
+-- MAX_WAIT s. One picked up (gone) before its turn is not made at all.
+local SPAWNS_PER_TICK, SPAWN_MAX_WAIT, MISSING_TTL = 2, 3, 30
+local spawnQueue = {}
+-- path -> when its item could not be loaded: the next drop of it within
+-- MISSING_TTL is dropped at once instead of loading again.
+local missingItem = {}
+
+-- The item, if it is loaded. A miss loads it (LoadAsset can take a while)
+-- and says so: the spawn waits for the next tick, which has its own budget.
 local function findItem(path)
     local item = StaticFindObject(path)
     if item and item:IsValid() then return item end
+    local t = missingItem[path]
+    if t and now() - t < MISSING_TTL and now() >= t then return nil, "missing" end
     local ok, loaded = pcall(LoadAsset, path)
-    if ok and loaded and loaded:IsValid() then return loaded end
+    if ok and loaded and loaded:IsValid() then return nil, "loaded" end
+    item = StaticFindObject(path)
+    if item and item:IsValid() then return nil, "loaded" end
+    missingItem[path] = now()
+    return nil, "missing"
 end
 
-local function spawnForPeer(msg)
-    local peerId, path = msg[3], msg[4]
-    local loc = { X = tonumber(msg[5]), Y = tonumber(msg[6]), Z = tonumber(msg[7]) }
-    local b = msg[13] and msg[13] ~= "" and require("boat").find(msg[13])
+-- A drop line as it came; no game call (boat.find waits for the spawn too:
+-- the boat moves on while the drop waits).
+local function parseDrop(msg)
+    local rec = { from = msg.from, peerId = msg[3], path = msg[4], tq = now(),
+        loc = { X = tonumber(msg[5]), Y = tonumber(msg[6]), Z = tonumber(msg[7]) },
+        rot = Rot(tonumber(msg[8]), tonumber(msg[9]), tonumber(msg[10])), count = tonumber(msg[11]) or 1,
+        mode = msg[12], boatKey = msg[13], state = msg[17] or "", flags = msg[18] or "", map = msg[19] or "" }
+    if tonumber(msg[16]) then rec.rel = { X = tonumber(msg[14]), Y = tonumber(msg[15]), Z = tonumber(msg[16]) } end
+    return rec
+end
+
+local function spawnNow(rec)
+    local loc = rec.loc
+    local b = rec.boatKey and rec.boatKey ~= "" and require("boat").find(rec.boatKey)
     local rel
-    if b and tonumber(msg[16]) then
-        rel = { X = tonumber(msg[14]), Y = tonumber(msg[15]), Z = tonumber(msg[16]) + ((msg[12] == "f" or msg[12] == "m") and 0 or DROP_LIFT) }
-        loc = StaticFindObject("/Script/Engine.Default__KismetMathLibrary"):TransformLocation(b:GetTransform(), rel)
+    if b and rec.rel then
+        rel = { X = rec.rel.X, Y = rec.rel.Y, Z = rec.rel.Z + ((rec.mode == "f" or rec.mode == "m") and 0 or DROP_LIFT) }
+        loc = const(KML):TransformLocation(b:GetTransform(), rel)
     else
         b = nil
     end
-    local rot = Rot(tonumber(msg[8]), tonumber(msg[9]), tonumber(msg[10]))
-    local item = findItem(path)
-    if not item then log("släpp från spelare %s: hittar inte föremålet %s", tostring(msg.from), path) return end
+    local item = StaticFindObject(rec.path)
+    if not (item and item:IsValid()) then log("släpp från spelare %s: hittar inte föremålet %s", tostring(rec.from), rec.path) return end
     -- from: who dropped it (for the log; the copy is found by the spawn itself
     -- or by item and place, and peerId is that player's id for it, kept as sent).
-    local pending = { from = msg.from, peerId = peerId, item = path, loc = loc, rel = rel, boat = b, rot = rot, t = now(), count = tonumber(msg[11]) or 1, world = msg[12] == "w", frozen = msg[12] == "f" or msg[12] == "m", machineOut = msg[12] == "m", state = msg[17] or "", flags = msg[18] or "", map = msg[19] or "" }
+    -- t is the spawn, not the receipt: PENDING_TIMEOUT counts from here.
+    local pending = { from = rec.from, peerId = rec.peerId, item = rec.path, loc = loc, rel = rel, boat = b, rot = rec.rot, t = now(),
+        count = rec.count, world = rec.mode == "w", frozen = rec.mode == "f" or rec.mode == "m", machineOut = rec.mode == "m",
+        state = rec.state, flags = rec.flags, map = rec.map }
     pendingPeer[#pendingPeer + 1] = pending
     local transform = {
         Translation = loc,
@@ -762,7 +838,7 @@ local function spawnForPeer(msg)
         -- Without physics until claimForPeer decides: spawned with it inside the
         -- grinder (the drop often arrives seconds late), copies were shot out, bounced
         -- about and hit the hull until the boat rolled over (2026-11-19).
-        StaticFindObject(UTILS):SpawnActorsForItems(localPC():GetWorld(), transform, items,
+        const(UTILS):SpawnActorsForItems(localPC():GetWorld(), transform, items,
             { bSimulatePhysics = false, bAwake = true }, 0)
     end)
     spawning = nil
@@ -773,14 +849,64 @@ local function spawnForPeer(msg)
             if pendingPeer[i] == pending then table.remove(pendingPeer, i) end
         end
     end
-    log("släpp från spelare %s: SpawnActorsForItems(%s) -> %s", tostring(msg.from), path, ok and "ok" or tostring(err))
+    log("släpp från spelare %s: SpawnActorsForItems(%s) -> %s%s", tostring(rec.from), rec.path, ok and "ok" or tostring(err),
+        now() - rec.tq >= 0.5 and string.format(" (väntade %.1f s)", now() - rec.tq) or "")
+end
+
+-- Up to SPAWNS_PER_TICK queued drops, from M.tick.
+spawnQueued = function()
+    if #spawnQueue == 0 then return end
+    local here
+    pcall(function()
+        local pawn = localPC().Pawn
+        if pawn and pawn:IsValid() then here = pawn:K2_GetActorLocation() end
+    end)
+    local spawned = 0
+    while spawned < SPAWNS_PER_TICK and #spawnQueue > 0 do
+        -- Picked up or ground at its owner before its turn: never made here.
+        for i = #spawnQueue, 1, -1 do
+            local r = spawnQueue[i]
+            local gone = props.goneSince and props.goneSince(r.peerId)
+            if gone and gone >= r.tq then
+                table.remove(spawnQueue, i)
+                log("släpp från spelare %s: %s borta före kopian, skapas inte", tostring(r.from), r.peerId)
+            end
+        end
+        if #spawnQueue == 0 then break end
+        -- The oldest when it has waited too long, else the nearest.
+        local pick = 1
+        if now() - spawnQueue[1].tq <= SPAWN_MAX_WAIT and here then
+            local best
+            for i, r in ipairs(spawnQueue) do
+                local l = r.loc
+                local d = (l.X and l.Y and l.Z) and ((l.X - here.X) ^ 2 + (l.Y - here.Y) ^ 2 + (l.Z - here.Z) ^ 2) or math.huge
+                if not best or d < best then best, pick = d, i end
+            end
+        end
+        local rec = spawnQueue[pick]
+        local item, why = findItem(rec.path)
+        if not item and why == "missing" then
+            table.remove(spawnQueue, pick)
+            log("släpp från spelare %s: hittar inte föremålet %s", tostring(rec.from), rec.path)
+        elseif not item then
+            -- Loaded now: spawned from the next tick, this one has had its load.
+            break
+        else
+            table.remove(spawnQueue, pick)
+            local ok, err = pcall(spawnNow, rec)
+            if not ok then log("släpp-fel (kopia): %s", tostring(err)) end
+            spawned = spawned + 1
+        end
+    end
 end
 
 function M.handle(msg)
     if msg[1] ~= "drop" then return false end
-    spawnForPeer(msg)
+    spawnQueue[#spawnQueue + 1] = parseDrop(msg)
     return true
 end
+
+M.spawnQueue = function() return spawnQueue end
 
 -- A new world in the same game run; the hooks stay registered.
 function M.reset()
@@ -788,6 +914,8 @@ function M.reset()
     worldSince, lastCrafting, lastMachineDrop = nil, -100, -100
     queue, pendingPeer, following, waiting, machineQueue = {}, {}, {}, {}, {}
     spawning = nil
+    -- Drops of the old world are not made in the next; nothing of it is kept.
+    spawnQueue, missingItem, consts, classVerdict = {}, {}, {}, {}
 end
 
 return M
