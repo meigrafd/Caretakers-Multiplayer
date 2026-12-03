@@ -31,6 +31,7 @@
 -- and needs no cutoff.
 local M = {}
 local T = require("text")
+local MAX_PLAYERS = require("maxplayers")
 local dlog = require("dbg").log
 
 M.SEND_EVERY = 10
@@ -164,14 +165,14 @@ end
 -- replays it after the load, so the moment it came is the right cutoff.
 function M.saw(slot)
     slot = tonumber(slot)
-    if slot and slot >= 2 and slot <= 8 and not joinedAt[slot] then joinedAt[slot] = now() end
+    if slot and slot >= 2 and slot <= MAX_PLAYERS and not joinedAt[slot] then joinedAt[slot] = now() end
 end
 
 -- Host: when this guest's save was asked for (lobby.lua, with props.noteSave).
 local savedAt = {}
 function M.savedFor(slot)
     slot = tonumber(slot)
-    if slot and slot >= 2 and slot <= 8 then savedAt[slot] = now() end
+    if slot and slot >= 2 and slot <= MAX_PLAYERS then savedAt[slot] = now() end
 end
 
 -- A hello this long after the guest's last save is a new join round, not a

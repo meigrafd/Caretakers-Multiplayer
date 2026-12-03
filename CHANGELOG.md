@@ -11,6 +11,7 @@ Works with game Update 7.0 (beta); the game now shows its own "mods detected" no
 - The UE4SS text console showed å, ä, ö as broken characters; it now gets a, a, o (the log files keep the real letters). The README says how to turn on UE4SS's console, which UE4SS ships switched off
 - Multiplayer menu on the title screen: no longer in capitals, like the pause menu, and the debug row is shorter, so the menu no longer grows wide
 - A harmless "pcall-fel props.lua" line on loading a world is gone (a part without an owner yet is no error)
+- The most players per session (8) is set in one place, `Scripts/maxplayers.lua`; every Lua module and coopnet read it from there (before: a constant in coopnet and in lobby.lua, plus 8 written into a dozen modules). A test fails if the number turns up elsewhere again
 - README: where multiplayer worlds are kept (`Saved\CoopWorlds` between sessions; `SaveGames\Coop` only exists during one)
 
 ## 0.3.0 — up to 8 players

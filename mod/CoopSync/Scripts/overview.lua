@@ -15,6 +15,7 @@
 -- toggle overlay.
 local M = {}
 local T = require("text")
+local MAX_PLAYERS = require("maxplayers")
 local latency = require("latency")
 local drift = require("drift")
 
@@ -60,7 +61,7 @@ local function heardFresh() return now() - heardAt <= latency.STALE end
 -- lobby: coopnet's linklost (why: "congested" or "session").
 function M.linkLost(slot, why)
     slot = tonumber(slot)
-    if not slot or slot < 1 or slot > 8 then return end
+    if not slot or slot < 1 or slot > MAX_PLAYERS then return end
     -- Guest, its broken session to the host: no mark. lobby hands it to
     -- hostlost.linkLost, which counts it as full silence and is undone by the
     -- host's next line (a Steam session may come back by itself); the silence
@@ -83,7 +84,7 @@ end
 -- lose it (a later player in the slot starts at zero).
 local function scan()
     if not lobby then return end
-    for slot = 1, 8 do
+    for slot = 1, MAX_PLAYERS do
         local p = lobby.players[slot]
         if p then M.saw(slot, p.epoch) else seen[slot] = nil end
     end
@@ -148,7 +149,7 @@ end
 function M.wire()
     scan()
     local st, ag = {}, {}
-    for slot = 1, 8 do
+    for slot = 1, MAX_PLAYERS do
         if lobby.players[slot] then
             local code = CODE[M.state(slot)]
             if code then st[#st + 1] = slot .. "=" .. code end
@@ -166,11 +167,11 @@ function M.apply(msg)
     local st, ag = {}, {}
     for slot, code in (msg[4] or ""):gmatch("(%d+)=(%a)") do
         slot = tonumber(slot)
-        if slot >= 1 and slot <= 8 and FROM_CODE[code] then st[slot] = FROM_CODE[code] end
+        if slot >= 1 and slot <= MAX_PLAYERS and FROM_CODE[code] then st[slot] = FROM_CODE[code] end
     end
     for slot, a in (msg[5] or ""):gmatch("(%d+)=(%d+)") do
         slot, a = tonumber(slot), tonumber(a)
-        if slot >= 1 and slot <= 8 and a <= 1e7 then ag[slot] = a end
+        if slot >= 1 and slot <= MAX_PLAYERS and a <= 1e7 then ag[slot] = a end
     end
     heardStates, heardAges, heardAt = st, ag, now()
     builtAt = -100
@@ -213,7 +214,7 @@ function M.row(slot)
         builtAt = now()
         rows = {}
         scan()
-        for s = 1, 8 do
+        for s = 1, MAX_PLAYERS do
             if lobby.players[s] then rows[s] = build(s) end
         end
     end

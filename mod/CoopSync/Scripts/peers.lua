@@ -2,7 +2,7 @@
 -- player character mesh on a SkeletalMeshActor placed at the positions that
 -- player sends. It has no controller, so no game systems react to it.
 --
--- A player is known by its slot (net.lua: the host is 1, guests 2..8), the
+-- A player is known by its slot (net.lua: the host is 1, guests 2..MAX_PLAYERS), the
 -- msg.from of everything it sends. Until 0.2.29 there was one "other player"
 -- and all of this lived in main.lua as single variables; every piece of state
 -- is now kept per player in M.list[slot].
@@ -12,6 +12,7 @@ local UEHelpers = require("UEHelpers")
 local anim = require("anim")
 local boat = require("boat")
 local dbg = require("dbg")
+local MAX_PLAYERS = require("maxplayers")
 local dlog = dbg.log
 
 local log, localPC, realTime, console
@@ -131,7 +132,7 @@ function M.onPuppet(fn) puppetListeners[#puppetListeners + 1] = fn end
 -- position from a player that has left must not bring it back.
 function M.ensure(id)
     id = tonumber(id)
-    if not id or id < 1 or id > 8 then return nil end
+    if not id or id < 1 or id > MAX_PLAYERS then return nil end
     local p = M.list[id]
     if not p then
         p = newPlayer(id)
@@ -818,7 +819,7 @@ local function updatePuppet(p, ownLoc)
             p.puppet:K2_DetachFromActor(1, 1, 1)
             dlog("docka %d lossad från båten", p.id)
         end
-        p.attAddr, p.attCheckAt = deckAddr, t + ATTACH_RECHECK + (p.id % 8) * 0.05
+        p.attAddr, p.attCheckAt = deckAddr, t + ATTACH_RECHECK + (p.id % MAX_PLAYERS) * 0.05
         -- The boat table's entry for the deck attached to, which placePuppet
         -- compares before it places relative to it.
         p.attRaw = deck and boat.raw(p.target.boat) or nil

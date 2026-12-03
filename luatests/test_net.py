@@ -1,3 +1,5 @@
+import pytest
+
 from conftest import table
 
 
@@ -85,6 +87,18 @@ def test_only_slots_one_to_eight_count_as_senders(game):
     game.write_in("9>door|1|x\n0>door|2|x\n12>door|3|x\n")
     # Not a sender prefix: the whole text is the first field, which no handler knows.
     assert [f for f, _ in _msgs(net)] == [None, None, None]
+
+
+@pytest.mark.parametrize("most", [3, 9])
+def test_sender_slots_follow_maxplayers(game, most):
+    # The limit comes from maxplayers.lua alone: the last slot is a sender,
+    # the one after it is none, and nothing can be sent to it.
+    game.run("package.loaded.net = nil package.loaded.maxplayers = %d" % most)
+    net = _net(game)
+    game.write_in("%d>door|1|x\n" % most + ("%d>door|2|x\n" % (most + 1) if most < 9 else ""))
+    assert [f for f, _ in _msgs(net)] == ([most, None] if most < 9 else [most])
+    assert net.sendTo(most, "x") is not False
+    assert net.sendTo(most + 1, "x") is False
 
 
 def test_half_written_line_waits_for_its_end(game):

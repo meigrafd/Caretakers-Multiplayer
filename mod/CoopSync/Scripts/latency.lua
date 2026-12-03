@@ -11,6 +11,7 @@
 -- every other guest (star topology); the host has none of its own.
 local M = {}
 local T = require("text")
+local MAX_PLAYERS = require("maxplayers")
 
 -- Weight of a new answer: smooth enough that one late frame does not jump the
 -- list, quick enough that a link going bad shows within a few seconds.
@@ -43,7 +44,7 @@ end
 -- Host: a guest's answer, rtt in ms.
 function M.pong(slot, ms)
     slot = slot and tonumber(slot)
-    if not slot or slot < 2 or slot > 8 or type(ms) ~= "number" or ms ~= ms then return end
+    if not slot or slot < 2 or slot > MAX_PLAYERS or type(ms) ~= "number" or ms ~= ms then return end
     if ms < 0 or ms > M.OUTLIER_MS then return end
     local e = est[slot]
     if not e then
@@ -73,7 +74,7 @@ end
 -- The known values in slot order: { {slot, ms}, ... }.
 local function known()
     local out = {}
-    for slot = 2, 8 do
+    for slot = 2, MAX_PLAYERS do
         local ms = M.of(slot)
         if ms then out[#out + 1] = { slot, ms } end
     end
@@ -119,7 +120,7 @@ function M.hostTick()
     loggedAt = now
     -- The counters start over either way; the line is built only for debug.
     local parts = dbg.on and {} or nil
-    for slot = 2, 8 do
+    for slot = 2, MAX_PLAYERS do
         local e = est[slot]
         if e and e.n > 0 then
             if parts then parts[#parts + 1] = string.format("%d: %.0f ms (max %.0f, %d svar)", slot, e.ms, e.max, e.n) end
@@ -136,7 +137,7 @@ function M.apply(msg)
     local t = {}
     for slot, ms in (msg[3] or ""):gmatch("(%d+)=(%d+)") do
         slot, ms = tonumber(slot), tonumber(ms)
-        if slot >= 2 and slot <= 8 and ms <= M.OUTLIER_MS then t[slot] = ms end
+        if slot >= 2 and slot <= MAX_PLAYERS and ms <= M.OUTLIER_MS then t[slot] = ms end
     end
     heard, heardAt = t, os.clock()
 end

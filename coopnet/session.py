@@ -1,7 +1,7 @@
 """The game session between coopnet instances: one host, up to seven guests.
 
 Guests only talk to the host. The host gives each guest a slot (the host is 1,
-guests 2..8) and relays what a guest sends to the other guests, so every game
+guests 2..MAX_PLAYERS, set in the mod's maxplayers.lua) and relays what a guest sends to the other guests, so every game
 hears every other game without the guests knowing each other's addresses.
 
 Lines from Lua may start with `@<dest>|`: `@*|` everyone (the default without
@@ -45,10 +45,12 @@ import zlib
 
 import inspect
 
+import limits
 import rudp
 import wire
 
-MAX_PLAYERS = 8
+# Set in the mod's Scripts/maxplayers.lua, the one place (limits.py).
+MAX_PLAYERS = limits.MAX_PLAYERS
 HOST_SLOT = 1
 # State streams: every line is the whole state of its object (or of its
 # sender), sent again and again, and the next one replaces it. Sent without
@@ -135,7 +137,9 @@ WHO_EVERY = 1.0
 # session: forgotten when the host hosts anew or leaves.
 KICK_GRACE = 1.0
 KICK_BLOCK = 60.0
-DESTS = frozenset(b"*12345678")
+# "*" (everyone) or a slot: one digit, 1..MAX_PLAYERS.
+SLOT_DIGITS = frozenset(b"123456789"[:MAX_PLAYERS])
+DESTS = SLOT_DIGITS | frozenset(b"*")
 
 
 def kind_of(line):
@@ -928,6 +932,6 @@ class Session:
                 elif line.startswith((b"!file|", b"!fileack|")) and self.on_file:
                     self._file(addr, line[1:])
                 continue
-            if len(line) < 3 or line[0] not in DESTS or not (49 <= line[1] <= 56):
+            if len(line) < 3 or line[0] not in DESTS or line[1] not in SLOT_DIGITS:
                 continue
             lua.append(line[1:2] + b">" + line[2:])

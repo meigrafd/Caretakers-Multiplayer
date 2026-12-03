@@ -4,6 +4,7 @@
 -- guards the singleplayer saves (see coopnet/saves.py).
 local M = {}
 local T = require("text")
+local MAX_PLAYERS = require("maxplayers")
 
 -- 0.5-mp8 (upstream 0.4; one step per release, not per change): up to eight
 -- players over a star session; coopnet compresses large frames and splits
@@ -27,8 +28,8 @@ M.VERSION = "0.5-mp8"
 -- reads it: a reminder to raise VERSION, not something compared on the wire.
 M.WIRE_SIG = "ae7eccc318ffeec9"
 -- Up to eight players: the host and seven guests (coopnet/session.py gives
--- every game a slot, the host 1 and guests 2..8).
-M.MAX_PLAYERS = 8
+-- every game a slot, the host 1 and guests 2..MAX_PLAYERS from maxplayers.lua).
+M.MAX_PLAYERS = MAX_PLAYERS
 -- The limit this game asks coopnet for when it hosts (a host setting,
 -- hostset.lua; MAX_PLAYERS by default). The player list and roster still go
 -- by slot up to MAX_PLAYERS: who is in stays when the host lowers it.
@@ -305,7 +306,7 @@ local function refreshPeerName()
         return
     end
     M.peerName = nil
-    for id = 2, 8 do
+    for id = 2, MAX_PLAYERS do
         if M.players[id] and M.players[id].name then M.peerName = M.players[id].name break end
     end
 end
@@ -343,7 +344,7 @@ end
 local function sendRoster()
     lastRoster, rosterDirty = os.time(), false
     local f = { 1, 0, M.playerName ~= "" and M.playerName or "-" }
-    for id = 2, 8 do
+    for id = 2, MAX_PLAYERS do
         local p = M.players[id]
         if p then
             f[#f + 1] = id
@@ -1148,7 +1149,7 @@ function M.handle(msg)
             for i = 3, #msg - 2, 3 do
                 local id, epoch = tonumber(msg[i]), tonumber(msg[i + 1])
                 local name = msg[i + 2] ~= "-" and msg[i + 2] or nil
-                if id and id >= 1 and id <= 8 then
+                if id and id >= 1 and id <= MAX_PLAYERS then
                     seen[id] = true
                     if id == net.me then
                         -- A record of another epoch is the player that had

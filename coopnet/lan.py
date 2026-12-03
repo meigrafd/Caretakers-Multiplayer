@@ -13,6 +13,7 @@ Delivery (resending, order) is rudp.py's.
 import socket
 import time
 
+import limits
 import rudp
 
 GAME_PORT = 47020
@@ -31,7 +32,7 @@ class LanLink(rudp.DatagramLink):
         self.game_port = game_port
         self.announce_to = announce_to
         self.hosting = None
-        self.players = (1, 8)
+        self.players = (1, limits.MAX_PLAYERS)
         self.last_announce = 0.0
         self.events = []
         self.disc = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)

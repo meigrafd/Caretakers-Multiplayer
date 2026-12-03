@@ -1,8 +1,8 @@
 -- Line-based link to coopnet.py through append-only files.
 -- out.log: written here, read by coopnet. in.log: written by coopnet, read here.
 --
--- Up to eight players: every game has a slot, the host 1 and guests 2..8
--- (coopnet/session.py). A line from another game arrives as "<slot>><line>";
+-- Up to MAX_PLAYERS (maxplayers.lua): every game has a slot, the host 1 and
+-- guests 2..MAX_PLAYERS (coopnet/session.py). A line from another game arrives as "<slot>><line>";
 -- the slot is kept in msg.from, and msg[1], msg[2], ... are the line's own
 -- fields as before. coopnet's own lines (sequence 0) have no msg.from.
 --
@@ -11,6 +11,7 @@
 -- M.sendSure is M.send for the line that ends a state stream (see GUARD_KEY),
 -- M.sendToSure the same for one player.
 local M = {}
+local MAX_PLAYERS = require("maxplayers")
 
 local DIR, OUT, IN
 local inOffset = 0
@@ -21,8 +22,12 @@ local outFile, inFile
 
 M.HOST = 1
 -- The own slot, once coopnet has said it (steam|0|slot): 1 while hosting,
--- 2..8 as a guest that the host has let in. M.max is the host's player limit.
-M.me, M.max = nil, 8
+-- 2..MAX_PLAYERS as a guest that the host has let in. M.max is the host's player limit.
+M.me, M.max = nil, MAX_PLAYERS
+-- "<slot>>" in front of a line from another game: the slot is one digit,
+-- "1" up to the last slot (byte values, the reader works on bytes).
+local DIGIT_0 = string.byte("0")
+local DIGIT_1, DIGIT_MAX = DIGIT_0 + 1, DIGIT_0 + MAX_PLAYERS
 
 -- Kinds only the own coopnet may say. From another player they would pass for
 -- its word (a made-up "savefile" loads a world, "steam|..|clipcode" joins a
@@ -211,7 +216,7 @@ end
 -- To one player by slot (msg.from of what is being answered).
 function M.sendTo(slot, kind, ...)
     slot = tonumber(slot)
-    if not slot or slot < 1 or slot > 8 or slot % 1 ~= 0 then return false end
+    if not slot or slot < 1 or slot > MAX_PLAYERS or slot % 1 ~= 0 then return false end
     if slot == M.me then return true end
     return write(string.format("%d", slot), kind, ...)
 end
@@ -220,7 +225,7 @@ end
 -- charge batch with a level fallen to 0 for one guest, power.lua).
 function M.sendToSure(slot, kind, ...)
     slot = tonumber(slot)
-    if not slot or slot < 1 or slot > 8 or slot % 1 ~= 0 then return false end
+    if not slot or slot < 1 or slot > MAX_PLAYERS or slot % 1 ~= 0 then return false end
     if slot == M.me then return true end
     return write(string.format("%dR", slot), kind, ...)
 end
@@ -569,8 +574,8 @@ function M.receive()
         n = n + 1
         local a, from = pos, nil
         local b1, b2 = string.byte(data, pos, pos + 1)
-        if b2 == 62 and b1 and b1 >= 49 and b1 <= 56 then
-            from = b1 - 48
+        if b2 == 62 and b1 and b1 >= DIGIT_1 and b1 <= DIGIT_MAX then
+            from = b1 - DIGIT_0
             a = pos + 2
         end
         lineA[n], lineE[n], lineFrom[n] = a, nl - 1, from

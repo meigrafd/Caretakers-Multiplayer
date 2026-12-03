@@ -13,7 +13,7 @@
 --            this many ms for LAG_SECONDS; 0 = never.
 --   silence  kick a guest that has not answered the host's pings for this
 --            many s; 0 = never.
---   max      players coopnet lets in from now on (2..8); who is in stays.
+--   max      players coopnet lets in from now on (2..maxplayers.lua); who is in stays.
 --
 -- The host keeps its values in a small file in its io folder, like the
 -- player name (lobby.lua). They go to the guests as "hset" when one changes
@@ -26,13 +26,14 @@
 -- reliably, and leaves without a rejoin, lobby.lua); here only when.
 local M = {}
 local T = require("text")
+local MAX_PLAYERS = require("maxplayers")
 local latency = require("latency")
 local faults = require("faults")
 local drift = require("drift")
 
 M.PING_STEPS = { 0, 500, 1000, 2000 }
 M.SILENCE_STEPS = { 0, 30, 60, 120 }
-M.MAX_MIN, M.MAX_MAX = 2, 8
+M.MAX_MIN, M.MAX_MAX = 2, MAX_PLAYERS
 -- How long the round trip must stay over the limit: a single save or a
 -- world streaming in on the guest lifts it for a few seconds, which is no
 -- reason to throw anyone out.
@@ -46,7 +47,7 @@ M.STEP_MAX = 1
 -- The second click on a player row must come within this to kick.
 M.KICK_CONFIRM = 5
 
-M.DEFAULTS = { debuglog = false, hints = true, ping = 0, silence = 0, max = 8 }
+M.DEFAULTS = { debuglog = false, hints = true, ping = 0, silence = 0, max = MAX_PLAYERS }
 -- The order of the hset fields and of the page's rows.
 local KEYS = { "debuglog", "hints", "ping", "silence", "max" }
 local function isBool(key) return key == "debuglog" or key == "hints" end
@@ -209,7 +210,7 @@ end
 -- start over: it is on its way through a world load, where it answers no ping.
 function M.hello(slot)
     slot = tonumber(slot)
-    if not slot or slot < 2 or slot > 8 then return end
+    if not slot or slot < 2 or slot > MAX_PLAYERS then return end
     watch[slot] = nil
     if lobby and lobby.role() == "host" then net.sendTo(slot, "hset", fields()) end
 end
@@ -250,7 +251,7 @@ end
 -- within KICK_CONFIRM kicks. True when it kicked.
 function M.click(slot)
     slot = tonumber(slot)
-    if not (lobby and lobby.role() == "host") or not slot or slot < 2 or slot > 8 then return false end
+    if not (lobby and lobby.role() == "host") or not slot or slot < 2 or slot > MAX_PLAYERS then return false end
     if not lobby.players[slot] or kicked[slot] then return false end
     local t = now()
     if armedSlot == slot and t - armedAt <= M.KICK_CONFIRM and t >= armedAt then
@@ -279,7 +280,7 @@ function M.hostTick()
     if dt < 0 then dt = 0 end
     if dt > M.STEP_MAX then dt = M.STEP_MAX end
     local limit, silence = cur.ping, cur.silence
-    for slot = 2, 8 do
+    for slot = 2, MAX_PLAYERS do
         local w = watch[slot]
         if not lobby.players[slot] or kicked[slot] then
             if w then watch[slot] = nil end

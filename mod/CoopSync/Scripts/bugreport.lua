@@ -5,6 +5,7 @@
 local M = {}
 local T = require("text")
 local net = require("net")
+local MAX_PLAYERS = require("maxplayers")
 local lobby = require("lobby")
 local hostlost = require("hostlost")
 local okRelease, RELEASE = pcall(require, "release")
@@ -91,7 +92,7 @@ end
 -- The own name and everyone's in the session, for coopnet to clean out of the logs.
 local function sessionNames()
     local names = { clean(lobby.playerName) }
-    for id = 1, 8 do
+    for id = 1, MAX_PLAYERS do
         local p = id ~= net.me and lobby.players[id]
         if p and p.name and p.name ~= "" then names[#names + 1] = clean(p.name) end
     end
