@@ -1574,7 +1574,8 @@ local function diagnose(t, dt, luaMs)
     end) end
     if t - diag.at >= 5 then
         if diag.at > 0 then M.fps = diag.frames / (t - diag.at) end
-        if diag.frames > 0 then
+        -- The two lines only with debug output on (dbg.lua); M.fps above always.
+        if diag.frames > 0 and require("dbg").on then
             log("diagnos: %d bildrutor, längsta %.0f ms, %d över 25 ms, mod %.2f ms snitt %.2f max per bildruta, gubbe mot båt max %.1f cm/bildruta, bas %s, %s",
                 diag.frames, diag.maxDt * 1000, diag.slow, diag.luaSum / diag.frames, diag.luaMax, diag.relMax, diag.base,
                 next(remote) and "följer" or "styr")

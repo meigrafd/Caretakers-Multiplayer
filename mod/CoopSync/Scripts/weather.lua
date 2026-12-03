@@ -97,7 +97,9 @@ end
 
 local spawnerLogged = {}
 
+-- Only for the debug log (dbg.lua): a search of the world every 30 s.
 local function probe()
+    if not require("dbg").on then return end
     if now() - lastProbe < 30 then return end
     lastProbe = now()
     -- Each spawner only when it changed: seven lines every 30 s filled the reports.

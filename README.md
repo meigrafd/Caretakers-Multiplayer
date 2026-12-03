@@ -83,8 +83,7 @@ The files end up in `dist\`.
 
 In a session, open the pause menu and click **Host settings…**. The host clicks a row to change it; guests see the same page read only. The host's values are kept in `ue4ss\Mods\CoopSync\io\main\vardinstallningar.txt` and sent to each guest when it joins.
 
-- **Mod messages in UE4SS console/log:** echo the mod's log lines to the UE4SS console and `ue4ss\UE4SS.log`. UE4SS ships with its console switched off; to see it, set `ConsoleEnabled = 1` (a text window) or `GuiConsoleEnabled = 1` and `GuiConsoleVisible = 1` (UE4SS's own window) in `ue4ss\UE4SS-settings.ini`.
-- **Debug entries in the mod's log file:** the routine lines in `ue4ss\Mods\CoopSync\coopsync_main.log` (timings, memory, position, weather and menu traces every few seconds, about three in four lines). Off, only errors and events are written; bug reports then have less to go on. Errors are always written.
+- **Debug messages (console and log):** off by default. On, the mod also writes its debugging lines (timings, memory, positions, weather and menu traces every few seconds) to the UE4SS console and to `ue4ss\Mods\CoopSync\coopsync_main.log`, and does the extra work only they need. Useful when hunting a bug; with many players leave it off. Important messages (errors, joins, saves, events) are always written, whatever this says. UE4SS ships with its console switched off; to see it, set `ConsoleEnabled = 1` (a text window) or `GuiConsoleEnabled = 1` and `GuiConsoleVisible = 1` (UE4SS's own window) in `ue4ss\UE4SS-settings.ini`.
 - **Desync hints:** show a row in the pause menu when the worlds drift apart.
 - **Kick at ping over:** off, 500, 1000 or 2000 ms, held for 20 s.
 - **Kick after no response for:** off, 30, 60 or 120 s without an answer.

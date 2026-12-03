@@ -124,15 +124,12 @@ crumb.init("ue4ss/Mods/CoopSync/coopsync_" .. ioName .. ".crumb.log")
 -- A line about an error ("fel") is flushed at once, so it is on disk if the
 -- game goes down right after it.
 local logFile, logDirty = nil, false
--- The echo of every log line to the UE4SS console and UE4SS.log: a host
--- setting ("debug", hostset.lua), on by default.
-local echo = true
--- The routine lines (timings, memory, position, weather and menu traces every
--- few seconds), about three in four lines of a session: a host setting
--- ("logdebug", hostset.lua, user 2026-12-03), on by default because a bug
--- report carries them. Off, they are neither written nor echoed; errors,
--- session events and everything else still are.
-local logDebug = true
+-- Debug output (dbg.lua, the host setting "debuglog"), off by default: the
+-- routine debug lines below (timings, memory, position, weather and menu
+-- traces every few seconds, about three in four lines of a session) go to
+-- neither the UE4SS console nor the file then. Every other line (errors,
+-- joins, saves, events) always goes to both.
+local dbg = require("dbg")
 local DEBUG_LINES = {
     "diagnos:", "minne:", "bildrutedelar ms:", "jag ", "meny: hover", "meny: mus", "väder: här nu",
     "väder: volym", "väder: världstid", "väder: spawner", "kabelsvep:", "lagning-ab:", "pausmeny: klick",
@@ -157,8 +154,8 @@ end
 
 local function log(fmt, ...)
     local line = string.format(fmt, ...)
-    if not logDebug and isDebugLine(line) then return end
-    if echo then print("[CoopSync] " .. line .. "\n") end
+    if not dbg.on and isDebugLine(line) then return end
+    print("[CoopSync] " .. line .. "\n")
     if not logFile then
         logFile = io.open(logPath, "a")
         if logFile then logFile:setvbuf("full", 16384) end
@@ -537,7 +534,8 @@ local function sendOwnPosition()
     end
     zap.frame()
     local now = os.time()
-    if now - lastPosLog >= 5 then
+    -- Only for the debug log (dbg.lua): the peers' positions are read just for it.
+    if dbg.on and now - lastPosLog >= 5 then
         lastPosLog = now
         local parts = {}
         peers.each(function(id, actor)
@@ -1127,7 +1125,7 @@ drift.init(net, log, {
     idsReady = function() return props.idsReady() end,
 })
 -- After lobby (it sets lobby.playerLimit) and drift (it sets drift.hints).
-hostset.init(net, log, lobby, ioName, function(on) echo = on ~= false end, function(on) logDebug = on ~= false end)
+hostset.init(net, log, lobby, ioName)
 reportstate.init(localPC, peers, function() return role end, levelName)
 prog.init(net, log, localPC, realTime)
 inv.init(log, localPC, lobby, ioName, props)
@@ -1286,12 +1284,14 @@ LoopInGameThreadWithDelay(50, function()
         -- beside another; nil when none asked (not in a world).
         local slotDiag = slots.diag()
         if slotDiag then parts[#parts + 1] = slotDiag end
-        log("diagnos: modens tick %.1f ms snitt, %.1f ms max (%d tick) %s", tickCost.sum / tickCost.n, tickCost.max, tickCost.n, table.concat(parts, ", "))
+        -- The routine lines below only with debug output on (dbg.lua): no
+        -- formatting for nothing; the counters start over either way.
+        if dbg.on then log("diagnos: modens tick %.1f ms snitt, %.1f ms max (%d tick) %s", tickCost.sum / tickCost.n, tickCost.max, tickCost.n, table.concat(parts, ", ")) end
         -- The errors counted, not logged, in these 5 s (faults.lua).
         local reps = faults.repeats()
         if reps then log("diagnos: upprepade fel: %s", reps) end
         -- The stream lane (P13): how often it ran, its longest gap, the lines it sent.
-        if lane.runs > 0 then
+        if dbg.on and lane.runs > 0 then
             -- glesade: steps the distance tiers (tiers.lua) skipped for far objects.
             log("diagnos: strömmar %d körningar, längsta glapp %.0f ms, %d npc- och %d fordonsrader, glesade %d npc och %d fordon",
                 lane.runs, lane.gapMax * 1000, npc.lines or 0, vehicles.lines or 0, npc.thinned or 0, vehicles.thinned or 0)
@@ -1302,18 +1302,20 @@ LoopInGameThreadWithDelay(50, function()
         -- The heap (P4) and the stream lines coalesced away after a hitch (P10):
         -- a pos gap in peers.lua's log right after such a burst is no loss.
         local h = heap
-        log("minne: %.1f MB nu, lägst %.1f, högst %.1f, %d stora städningar, %d stopp över 10 ms (längsta %.0f ms), %d rader sammanslagna",
+        if dbg.on then log("minne: %.1f MB nu, lägst %.1f, högst %.1f, %d stora städningar, %d stopp över 10 ms (längsta %.0f ms), %d rader sammanslagna",
             (h.last or 0) / 1024, (h.low < math.huge and h.low or 0) / 1024, h.high / 1024, h.majors, h.stalls, h.stallMax,
-            net.coalesced)
+            net.coalesced) end
         heap = { low = math.huge, high = 0, last = h.last, majors = 0, stalls = 0, stallMax = 0 }
         net.coalesced = 0
         if os.time() - hookLogAt >= 60 then
-            local list = {}
-            for name, n in pairs(hookCalls) do list[#list + 1] = { name = name, n = n } end
-            table.sort(list, function(a, b) return a.n > b.n end)
-            local top = {}
-            for i = 1, math.min(8, #list) do top[i] = string.format("%s %d", list[i].name, list[i].n) end
-            if #top > 0 then log("diagnos: krokar senaste %d s: %s", os.time() - hookLogAt, table.concat(top, ", ")) end
+            if dbg.on then
+                local list = {}
+                for name, n in pairs(hookCalls) do list[#list + 1] = { name = name, n = n } end
+                table.sort(list, function(a, b) return a.n > b.n end)
+                local top = {}
+                for i = 1, math.min(8, #list) do top[i] = string.format("%s %d", list[i].name, list[i].n) end
+                if #top > 0 then log("diagnos: krokar senaste %d s: %s", os.time() - hookLogAt, table.concat(top, ", ")) end
+            end
             hookCalls, hookLogAt = {}, os.time()
         end
     end

@@ -7,8 +7,7 @@ Works with game Update 7.0 (beta); the game now shows its own "mods detected" no
 - Host: an empty slot now offers "Use a singleplayer save…", which copies that save into the slot to play it with others (before, the import was hidden under "Other worlds…", which did not show while no other world existed)
 - "Other worlds…" also shows when there are singleplayer saves to import
 - Host settings: clearer texts for "Kick after no response for" and "Modules paused after errors", in all languages
-- Host settings: "Debug messages (console)" is now "Mod messages in UE4SS console/log", which is what it switches (UE4SS ships with its console off; the README says how to turn it on)
-- Host settings: new "Debug entries in the mod's log file" to leave out the routine lines (timings, memory, position, weather, menu traces; about three in four lines). Errors and events are always written. A 0.3.0 host or guest simply does not have it
+- Host settings: "Debug messages (console and log)" now switches only the debugging lines (timings, memory, positions, weather and menu traces; about three in four lines), in the UE4SS console and the log file alike, and the extra work done only for them (a weather search every 30 s, a repair comparison). Off by default, for performance with many players. Important messages (errors, joins, saves, events) are always written. The README says how to turn on UE4SS's console, which UE4SS ships switched off
 - README: where multiplayer worlds are kept (`Saved\CoopWorlds` between sessions; `SaveGames\Coop` only exists during one)
 
 ## 0.3.0 — up to 8 players

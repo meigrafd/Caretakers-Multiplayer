@@ -18,8 +18,10 @@ local T = require("text")
 -- not again for further changes before that release: a kind added, removed
 -- or made unreliable (luatests/test_protocol.py fails until WIRE_SIG below
 -- is taken again), and also a field added, dropped or moved inside a kind,
--- which no test sees. Not raised for a field appended that both sides can do
--- without: hset's logdebug (0.3.1, hostset.lua OPTIONAL).
+-- which no test sees. Not raised in 0.3.1 for hset's first field, which now
+-- switches debug output (hostset.lua debuglog) instead of the echo of every
+-- line: a 0.3.0 game still reads it as its echo, which only shows or hides
+-- lines in its UE4SS console, so the two still play together.
 M.VERSION = "0.5-mp8"
 -- Hash of the kinds sent and handled (luatests/wire_kinds.txt). Only the test
 -- reads it: a reminder to raise VERSION, not something compared on the wire.

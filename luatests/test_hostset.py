@@ -3,7 +3,7 @@
 from conftest import SCRIPTS, table
 from test_lobby import _lobby, _sent
 
-KEYS = ("host_settings", "hs_debug", "hs_logdebug", "hs_hints", "hs_ping", "hs_silence", "hs_max", "hs_on", "hs_off", "hs_ms_for",
+KEYS = ("host_settings", "hs_debug", "hs_hints", "hs_ping", "hs_silence", "hs_max", "hs_on", "hs_off", "hs_ms_for",
         "hs_seconds", "hs_parked", "hs_none", "hs_retry", "hs_drift", "hs_drift_host", "hs_drift_wait",
         "hs_drift_none", "hs_readonly", "kick_hint", "kick_confirm", "kicked")
 
@@ -17,7 +17,7 @@ def _hostset(game, slot, players=(1, 2, 3)):
     game.require("latency")
     game.require("hostset")
     game.run('''
-        HS_LOG, ECHO, LOGDBG = {}, "unset", "unset"
+        HS_LOG = {}
         FAKE_LOBBY = { players = {}, ROLE = %s, playerLimit = 8, resent = 0 }
         function FAKE_LOBBY.role() return FAKE_LOBBY.ROLE end
         function FAKE_LOBBY.resendHost() FAKE_LOBBY.resent = FAKE_LOBBY.resent + 1 end
@@ -25,7 +25,7 @@ def _hostset(game, slot, players=(1, 2, 3)):
         for _, s in ipairs({ %s }) do FAKE_LOBBY.players[s] = { name = "p" .. s } end
         package.loaded.latency.init(package.loaded.net, function() end)
         package.loaded.hostset.init(package.loaded.net, function(fmt, ...) HS_LOG[#HS_LOG + 1] = string.format(fmt, ...) end,
-            FAKE_LOBBY, "main", function(on) ECHO = on end, function(on) LOGDBG = on end)
+            FAKE_LOBBY, "main")
     ''' % ('"host"' if slot == 1 else '"guest"', ", ".join(str(p) for p in players)))
     return net, game.require("hostset")
 
@@ -36,10 +36,9 @@ def _hset_lines(game):
 
 def test_defaults_keep_todays_behaviour(game):
     _, hs = _hostset(game, 1)
-    assert hs.get("debug") is True and hs.get("hints") is True
+    assert hs.get("debuglog") is False and hs.get("hints") is True
     assert hs.get("ping") == 0 and hs.get("silence") == 0 and hs.get("max") == 8
-    assert game.eval("ECHO") is True and game.eval("package.loaded.drift.hints") is True
-    assert hs.get("logdebug") is True and game.eval("LOGDBG") is True
+    assert game.eval("package.loaded.dbg.on") is False and game.eval("package.loaded.drift.hints") is True
     assert game.eval("FAKE_LOBBY.playerLimit") == 8
     # No file is written until something is changed.
     assert not (game.io / "vardinstallningar.txt").exists()
@@ -58,13 +57,13 @@ def test_host_cycles_saves_and_sends(game):
     assert hs.cycle("max") and hs.get("max") == 2            # 8 wraps to 2
     assert game.eval("FAKE_LOBBY.playerLimit") == 2 and net.max == 2
     assert game.eval("FAKE_LOBBY.resent") == 1               # coopnet hears the new limit
-    hs.cycle("debug")
-    assert game.eval("ECHO") is False
+    hs.cycle("debuglog")
+    assert game.eval("package.loaded.dbg.on") is True
     lines = _hset_lines(game)
-    assert lines[-1].split("|")[2:] == ["0", "0", "0", "0", "2", "1"]
+    assert lines[-1].split("|")[2:] == ["1", "0", "0", "0", "2"]
     assert not hs.cycle("nonsense")
     text = (game.io / "vardinstallningar.txt").read_text(encoding="utf-8")
-    assert "hints=0" in text and "max=2" in text and "debug=0" in text
+    assert "hints=0" in text and "max=2" in text and "debuglog=1" in text and "\ndebug=" not in text
     # A new start reads them back.
     hs.init(net, None, game.eval("FAKE_LOBBY"), "main", None)
     assert hs.get("hints") is False and hs.get("max") == 2
@@ -83,11 +82,11 @@ def test_guest_cannot_change_and_applies_the_hosts_values_for_the_session(game):
     for m in net.receive().values():
         hs.apply(m)
     assert hs.get("hints") is True and not hs.fromHost()
-    game.write_in("1>hset|5|0|0|1000|60|4\n")
+    game.write_in("1>hset|5|1|0|1000|60|4\n")
     for m in net.receive().values():
         hs.apply(m)
     assert hs.fromHost() and hs.get("hints") is False and hs.get("ping") == 1000 and hs.get("max") == 4
-    assert game.eval("ECHO") is False and game.eval("package.loaded.drift.hints") is False
+    assert game.eval("package.loaded.dbg.on") is True and game.eval("package.loaded.drift.hints") is False
     assert net.max == 4
     assert "(från värden)" in hs.describe()
     # A value this game cannot take: the whole line is ignored.
@@ -97,13 +96,13 @@ def test_guest_cannot_change_and_applies_the_hosts_values_for_the_session(game):
     assert hs.get("hints") is False
     # The session ends: its own values are back.
     hs.reset()
-    assert hs.get("hints") is True and game.eval("ECHO") is True and not hs.fromHost()
+    assert hs.get("hints") is True and game.eval("package.loaded.dbg.on") is False and not hs.fromHost()
 
 
 def test_hello_gets_the_values(game):
     _, hs = _hostset(game, 1)
     hs.hello(3)
-    assert _hset_lines(game) == ["@3|hset|1|1|1|0|0|8|1"]
+    assert _hset_lines(game) == ["@3|hset|1|0|1|0|0|8"]
     hs.hello(1)
     hs.hello(9)
     assert len(_hset_lines(game)) == 1
@@ -331,43 +330,24 @@ def test_main_and_pausemenu_wire_the_settings():
     assert main.index('msg[1] == "hset"') < main.index("if not role then return end")
     for call in ("hostset.hostTick", "hostset.worldLeft()", "hostset.reset()", "hostset.forget(id)", "hostset.init("):
         assert call in main, call
-    assert "if echo then print(" in main
+    assert "if not dbg.on and isDebugLine(line) then return end" in main and "dbg.on = cur.debuglog" in (SCRIPTS / "hostset.lua").read_text(encoding="utf-8")
     pm = (SCRIPTS / "pausemenu.lua").read_text(encoding="utf-8")
     assert '"hset"' in pm and "hostset.click(" in pm and "faults.retry()" in pm and "hostset.cycle(" in pm
     lobby = (SCRIPTS / "lobby.lua").read_text(encoding="utf-8")
     assert 'require("hostset").hello(from)' in lobby and 'what == "kicked"' in lobby
 
 
-def test_log_debug_lines_switch_and_older_hosts(game):
-    # logdebug (0.3.1): the routine lines of the mod's own log file, last in hset.
-    net, hs = _hostset(game, 1)
-    assert hs.cycle("logdebug") and hs.get("logdebug") is False and game.eval("LOGDBG") is False
-    assert _hset_lines(game)[-1].split("|")[2:] == ["1", "1", "0", "0", "8", "0"]
-    assert "logdebug=0" in (game.io / "vardinstallningar.txt").read_text(encoding="utf-8")
-    assert game.eval('table.concat(require("hostset").rows(true), ",", 1, 2)') == "debug,logdebug"
-    assert "loggrader av" in hs.describe()
-
-
-def test_guest_takes_logdebug_from_host_and_keeps_its_own_from_an_older_host(game):
-    net, hs = _hostset(game, 3)
-    game.write_in("1>hset|5|1|1|0|0|8|0\n")
-    for m in net.receive().values():
-        hs.apply(m)
-    assert hs.get("logdebug") is False and game.eval("LOGDBG") is False
-    hs.reset()
-    assert hs.get("logdebug") is True and game.eval("LOGDBG") is True
-    game.write_in("1>hset|6|0|1|0|0|8\n")                     # a 0.3.0 host: five fields
-    for m in net.receive().values():
-        hs.apply(m)
-    assert hs.fromHost() and hs.get("debug") is False and hs.get("logdebug") is True
-    game.write_in("1>hset|7|0|1|0|0|8|x\n")                   # present but not a value: ignored
-    for m in net.receive().values():
-        hs.apply(m)
-    assert hs.get("debug") is False and hs.get("logdebug") is True
+def test_an_old_files_debug_line_does_not_turn_debug_output_on(game):
+    # Until 0.3.0 the file said debug=1 (the echo, on by default); debuglog is
+    # its own key, off by default (user 2026-12-03).
+    (game.io / "vardinstallningar.txt").write_text("debug=1\nhints=1\nmax=6\n", encoding="utf-8")
+    _, hs = _hostset(game, 1)
+    assert hs.get("debuglog") is False and game.eval("package.loaded.dbg.on") is False and hs.get("max") == 6
+    assert game.eval('table.concat(require("hostset").rows(true), ",", 1, 2)') == "debuglog,hints"
 
 
 def test_debug_lines_are_routine_lines_that_exist():
-    # main.lua's DEBUG_LINES (logdebug off drops them): each prefix must still
+    # main.lua's DEBUG_LINES (debug output off drops them): each prefix must still
     # start some log line in the scripts; a line about an error ("fel") is never dropped.
     import re
     main = (SCRIPTS / "main.lua").read_text(encoding="utf-8")
@@ -379,5 +359,5 @@ def test_debug_lines_are_routine_lines_that_exist():
     for p in prefixes:
         assert "fel" not in p
         assert re.search(r"(?m)^" + re.escape(p), calls), p
-    assert "if not logDebug and isDebugLine(line) then return end" in main
+    assert "if not dbg.on and isDebugLine(line) then return end" in main
     assert 'if line:find("fel", 1, true) then return false end' in main

@@ -187,7 +187,8 @@ local function scan()
     scanPass = nil
     near = P.found
     P.n = n
-    if OVERLAP_MODE == "shadow" then
+    -- The comparison is only for the debug log (dbg.lua): an extra overlap query.
+    if OVERLAP_MODE == "shadow" and require("dbg").on then
         local ok, err = pcall(compareOverlap, P)
         if not ok then log("lagning-ab-fel: %s", tostring(err)) end
     end
