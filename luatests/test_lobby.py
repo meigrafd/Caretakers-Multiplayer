@@ -238,6 +238,164 @@ def test_full_host_ends_the_join(game):
     assert any(l.split("|")[2] == "leave" for l in _sent(game, "steam"))
 
 
+def _timeout_text(game):
+    return game.eval('require("text")("join_timeout")')
+
+
+def test_join_without_welcome_times_out(game):
+    lobby, net = _lobby(game)
+    game.run("later(0)")                                       # the clock is ours from here
+    lobby.join("lan:192.168.1.20:47020")
+    game.run("pump() later(29) pump()")
+    assert lobby.isJoining() and lobby.role() == "guest"
+    hellos = len(_sent(game, "hello"))
+    assert hellos >= 2                                         # still asking until then
+    game.run("later(1) pump()")
+    assert not lobby.isJoining() and lobby.role() is None
+    assert any(l.split("|")[2] == "leave" for l in _sent(game, "steam"))
+    assert lobby.statusText() == _timeout_text(game) and "30" in lobby.statusText()
+    game.run("later(60) pump()")
+    assert len(_sent(game, "hello")) == hellos                 # no hello after giving up
+    assert lobby.statusText() == _timeout_text(game)           # stays until something replaces it
+    assert any("inget svar" in l for l in table(game.eval("LOG")))
+
+
+def test_welcome_before_the_timeout_keeps_the_join(game):
+    lobby, net = _lobby(game)
+    game.run("later(0)")
+    lobby.join("76561190000000001")
+    game.run("pump() later(25) pump()")
+    game.write_in("steam|0|slot|2|8\n1>welcome|1|%s||Vard|2|8\n" % lobby.VERSION)
+    game.run("pump()")
+    # The world transfer after the welcome may take minutes.
+    game.run("later(120) pump() later(120) pump()")
+    assert lobby.role() == "guest" and not lobby.isJoining() and lobby.isConnecting()
+    assert lobby.statusText() != _timeout_text(game)
+    game.write_in("savefile|0|C:/x/_klient.sav\n")
+    game.run("pump()")
+    assert lobby.role() == "guest" and lobby.statusText() == game.eval('require("text")("loading_host")')
+
+
+def test_an_old_clock_does_not_end_a_new_join(game):
+    lobby, net = _lobby(game)
+    game.run("later(0)")
+    lobby.join("76561190000000001")
+    game.run("pump() later(20) pump()")
+    lobby.cancelJoin()
+    lobby.join("76561190000000002")                            # 20 s into the first one's clock
+    game.run("pump() later(20) pump()")
+    assert lobby.isJoining()                                   # 40 s since the first, 20 since this one
+    game.run("later(10) pump()")
+    assert not lobby.isJoining() and lobby.statusText() == _timeout_text(game)
+
+
+def test_rejoin_after_a_lost_host_waits_however_long(game):
+    lobby, net = _lobby(game)
+    game.run("later(0)")
+    lobby.join("76561190000000001")
+    game.write_in("steam|0|slot|2|8\n1>welcome|1|%s||Vard|2|8\n" % lobby.VERSION)
+    game.run("pump()")
+    game.run('LEVEL = "VoyageWorld2"')
+    game.run("pump() later(30) pump()")
+    # The host is lost: back to the title, the same join again (hostlost.lua).
+    lobby.rejoinFromTitle()
+    game.run('LEVEL = "Empty"')
+    game.run("pump() later(6) pump()")
+    assert lobby.isJoining()
+    game.run("later(60) pump() later(60) pump()")
+    assert lobby.isJoining() and lobby.role() == "guest"
+    assert lobby.statusText() != _timeout_text(game)
+
+
+def test_host_gone_while_waiting_for_the_world_waits_however_long(game):
+    lobby, net = _lobby(game)
+    game.run("later(0)")
+    lobby.join("76561190000000001")
+    game.write_in("steam|0|slot|2|8\n1>welcome|1|%s||Vard|2|8\n1>hostbye|2\n" % lobby.VERSION)
+    game.run("pump()")
+    assert lobby.isJoining()                                   # saying hello again
+    game.run("later(60) pump() later(60) pump()")
+    assert lobby.isJoining() and lobby.statusText() != _timeout_text(game)
+
+
+def test_bench_guest_from_the_command_line_waits_for_the_host(game):
+    for role, join in (("guest", "udp"), ("guest", "76561190000000001"), (None, "udp")):
+        lobby, net = _lobby(game)
+        game.run("later(0)")
+        lobby.fromCommandLine(role, None, join, None)
+        game.run("pump() later(60) pump() later(60) pump()")
+        assert lobby.isJoining(), (role, join)
+        lobby.cancelJoin()
+
+
+def test_steam_join_from_the_command_line_times_out_after_the_title_screen(game):
+    # Steam starts a closed game for an invite or "Join game" with
+    # -coopJoin=<host> (coopnet's rich presence connect) and no -coopRole.
+    lobby, net = _lobby(game)
+    game.run('LEVEL = "Boot"')
+    game.run("later(0)")
+    lobby.fromCommandLine(None, None, "76561190000000001", None)
+    game.run("pump() later(45) pump()")                        # the game's own boot
+    assert lobby.isJoining()
+    game.run('LEVEL = "Empty"')
+    game.run("pump() later(29) pump()")
+    assert lobby.isJoining()
+    game.run("later(1) pump()")
+    assert not lobby.isJoining() and lobby.role() is None
+    assert lobby.statusText() == _timeout_text(game)
+
+
+def _menu(game, lobby):
+    game.run('''
+        package.loaded.menu = nil
+        MENU = require("menu")
+        MENU.init(require("lobby"), testlog, function() end, {
+            setActive = function() end, list = function() return {} end,
+            requests = function() return {} end, online = function() return false end,
+        })
+    ''')
+
+
+def _menu_texts(game):
+    game.run("LIST = MENU.entries()")
+    return [game.eval("LIST[%d].text" % i) for i in range(1, int(game.eval("#LIST")) + 1)]
+
+
+def test_join_timeout_shows_on_the_menu_after_a_join_from_the_main_page(game):
+    # Steam's "Join game" with the game running starts on the title menu's
+    # main page, which has no status line.
+    lobby, net = _lobby(game)
+    _menu(game, lobby)
+    assert game.eval('require("text")("multiplayer")') in _menu_texts(game)
+    game.run("later(0)")
+    # As friends.lua wires it, fed by coopnet's line for Steam's "Join game".
+    game.run('require("lobby").onJoinRequest = function(host) require("lobby").join(host) end')
+    game.write_in("steam|0|joinrequest|76561190000000001\n")
+    game.run("pump()")
+    assert lobby.isJoining()
+    assert _menu_texts(game)[0] == game.eval('require("text")("joining")')
+    game.run("pump() later(30) pump()")
+    assert not lobby.isJoining()
+    assert _timeout_text(game) in _menu_texts(game)
+
+
+def test_full_host_still_says_full_and_no_timeout_follows(game):
+    lobby, net = _lobby(game)
+    game.run("later(0)")
+    lobby.join("76561190000000001")
+    game.write_in("steam|0|joinfull\n")
+    game.run("pump() later(40) pump()")
+    assert lobby.role() is None
+    assert lobby.statusText() == game.eval('require("text")("full")')
+
+
+def test_every_language_has_the_join_timeout_text():
+    from conftest import SCRIPTS
+    src = (SCRIPTS / "text.lua").read_text(encoding="utf-8")
+    langs = src.count("joining = ")
+    assert langs >= 13 and src.count("join_timeout = ") == langs
+
+
 def test_new_world_from_the_esc_menu_keeps_guests_and_queue(game):
     lobby, net = _host_in_world(game)
     game.write_in("steam|0|peer|2|a\n2>hello|1|x||Anna\n")

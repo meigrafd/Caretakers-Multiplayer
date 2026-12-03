@@ -239,9 +239,15 @@ local function entries()
     local e = {}
     local function add(text, fn, sig) e[#e + 1] = { text = text, fn = fn, sig = sig } end
     local function box(hint, max) e[#e + 1] = { box = true, text = "[box]", hint = hint, max = max } end
-    -- Joining (also after following the host out of a world) waits until the
-    -- host answers, however long; only a way out is offered meanwhile.
+    -- Joining waits until the host answers (a join the player started gives
+    -- up after 30 s and says so, lobby's join_timeout; a rejoin after a lost
+    -- host or following it out of a world waits however long); only a way
+    -- out is offered meanwhile.
     if lobby.isConnecting() then
+        -- A Steam invite or "Join game" starts on the title menu's main page,
+        -- which has no status line: on the multiplayer page instead, the
+        -- join's end (join_timeout, full, ip_unknown) is said there.
+        if page == "main" then page = "mp" end
         add(lobby.statusText() ~= "" and lobby.statusText() or T("joining"), false)
         if lobby.canCancel() then add(T("cancel"), function() lobby.cancelJoin() page = "mp" end) end
         -- Who is in the session being joined, once the host's roster has come

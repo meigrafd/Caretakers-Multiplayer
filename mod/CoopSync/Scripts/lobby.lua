@@ -67,6 +67,19 @@ local ROSTER_EVERY, HOSTCMD_EVERY = 10, 3
 -- no longer knows this game.
 M.onPlayer, M.onPlayerLeft, M.onDropped = nil, nil, nil
 local joining, lastHello, joinPeer = false, 0, nil
+-- A join the player started (menu, IP, invite, Steam's "Join game") ends
+-- after JOIN_TIMEOUT s without a welcome: the hello is repeated for ever, and
+-- "Joining..." stood with no way to tell a wrong address or a host that is
+-- not hosting from a slow one. The rejoins after a lost host or a host that
+-- changed world (rejoinFromTitle, hostGoneOnTitle) and the bench's guest wait
+-- on purpose for a host that is still loading, so they get no clock. The
+-- clock names the attempt it was started for (joinAttempt): only that join
+-- can time out, never one started after it.
+local JOIN_TIMEOUT = 30
+-- joinClock = { attempt = n, at = os.time() }; at is nil until the title
+-- screen is up for a join from the command line (Steam's invite / "Join
+-- game" with the game closed), so the game's own boot uses none of the 30 s.
+local joinAttempt, joinClock = 0, nil
 local hostWorld              -- the host's world name, sent before the world file
 local pendingLoad                -- slot name to load once on the title screen
 local pendingNew                 -- world name to create once on the title screen
@@ -125,7 +138,7 @@ M.status, M.me, M.code, M.modWarning = "", nil, nil, nil
 -- One-off messages ("Deleted x", "Invite copied") fade after a few seconds;
 -- progress messages stay until something replaces them.
 local STATUS_SECONDS = 6
-local STICKY = { full = true, disk_full = true, joining = true, reconnecting = true, waiting = true, receiving = true, loading = true, loading_host = true, creating = true }
+local STICKY = { full = true, disk_full = true, join_timeout = true, joining = true, reconnecting = true, waiting = true, receiving = true, loading = true, loading_host = true, creating = true }
 local statusAt, statusSticky = 0, false
 
 local function status(key, ...)
@@ -469,6 +482,17 @@ function M.fromCommandLine(cmdRole, cmdSlot, cmdJoin, cmdHost)
         pendingLoad = "Coop/" .. cmdHost
     elseif cmdJoin then
         M.join(cmdJoin)
+        if cmdRole or cmdJoin == "udp" then
+            -- The bench's guest, started together with the host's game, which
+            -- may take longer than the join timeout to be up: waits like before.
+            joinClock = nil
+        else
+            -- Steam started the game for an invite or "Join game"
+            -- (coopnet's rich presence connect = -coopJoin=<host>): the host
+            -- is hosting already, a stale invite must end like any join. The
+            -- clock starts on the title screen, this runs at mod load.
+            if joinClock then joinClock.at = nil end
+        end
     elseif cmdRole == "host" and cmdSlot then
         becomeRole("host", cmdSlot:match("^Coop/(.+)$") or cmdSlot)
         pendingLoad = cmdSlot
@@ -479,6 +503,7 @@ function M.fromCommandLine(cmdRole, cmdSlot, cmdJoin, cmdHost)
         -- The bench's guest: through the same hello as any other (its coopnet
         -- knows the host as --peer).
         M.join("udp")
+        joinClock = nil
     end
 end
 
@@ -701,6 +726,8 @@ function M.join(peer)
     setWorld(CLIENT)
     setRole("guest")
     joining, lastHello, joinPeer = true, 0, peer
+    joinAttempt = joinAttempt + 1
+    joinClock = { attempt = joinAttempt, at = os.time() }
     status("joining")
 end
 
@@ -766,13 +793,15 @@ local function leave()
     role, world, home, hostWorld, joinPeer, M.peerName, M.hostMode = nil, nil, nil, nil, nil, nil, nil
     firstSave, saveWatch, M.saveResult = false, nil, nil
     wasInMp, onTitleSince, sentName = false, nil, nil
-    followHost, staleWorld = false, false
+    followHost, staleWorld, joinClock = false, false, nil
     if M.onLeave then M.onLeave() end
     if rejoinPeer then
         local p = rejoinPeer
         rejoinPeer = nil
         log("ansluter igen till %s", tostring(p))
         M.join(p)
+        -- The host is gone or loading its next world: waited for however long.
+        joinClock = nil
         if joining then status("reconnecting") end
     end
 end
@@ -914,6 +943,14 @@ function M.tick()
     end
 
     if joining and level == "Empty" then skipWelcome() end
+    if joining and joinClock and not joinClock.at and level == "Empty" then joinClock.at = os.time() end
+    if joining and joinClock and joinClock.at and joinClock.attempt == joinAttempt and os.time() - joinClock.at >= JOIN_TIMEOUT then
+        log("anslutning till %s: inget svar på %d s, avbruten", tostring(joinPeer), os.time() - joinClock.at)
+        joining, rejoinPeer = false, nil
+        leave()
+        status("join_timeout")
+        return
+    end
     if joining and os.time() - lastHello >= HELLO_EVERY then
         lastHello = os.time()
         -- Repeated with every hello: coopnet may have started after the first one.
@@ -991,7 +1028,9 @@ function M.handle(msg)
         return true
     elseif kind == "welcome" then
         if joining and fromHost then
-            joining, expectWorld = false, true
+            -- Let in: the world transfer that follows takes as long as it
+            -- takes, the join clock is done.
+            joining, expectWorld, joinClock = false, true, nil
             net.me = tonumber(msg[6]) or net.me
             setPlayer(1, msg[5], nil, 0)
             if joinPeer:match("^%d+$") and M.onJoinedHost then M.onJoinedHost(joinPeer) end
