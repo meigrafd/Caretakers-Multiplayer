@@ -30,6 +30,8 @@
 -- carries loot the guest's game just spawned, which no backpack gave and
 -- which therefore never comes back as boxr.
 local M = {}
+-- At most one heavy scan per tick (slots.lua): the inventory walk is one.
+local slots = require("slots")
 
 local INV_CLASS = "/Script/Voyage.VoyageBaseInventoryComponent"
 local RANGE = 1200
@@ -425,9 +427,12 @@ function M.outOf(id) return known[id] and known[id].out end
 
 function M.tick()
     local t = now()
+    -- The scan before the poll's gate: one refused its slot (slots.lua) asks
+    -- again next tick, not a poll (10 ticks) later; the poll meanwhile uses
+    -- the last scan's candidates.
+    if t - lastScan >= SCAN_EVERY and slots.take("boxes") then lastScan = t scan() end
     if t - lastPoll < POLL_EVERY then return end
     lastPoll = t
-    if t - lastScan >= SCAN_EVERY then lastScan = t scan() end
     local pawn = localPC().Pawn
     if not (pawn and pawn:IsValid()) then return end
     local me = pawn:K2_GetActorLocation()

@@ -94,6 +94,10 @@ NP.bodyIdx, NP.bodyAt = {}, -100
 -- poll tick, a charge or machine-state slice, a census slice, a snapshot
 -- step): the join snapshot takes a tick without one (P6).
 NP.tickNo, NP.heavy = 0, -1
+-- At most one heavy scan per tick across the modules (slots.lua): the census
+-- slices, the cable poll's walk and a cable shape round that must walk ask
+-- for it. In NP: the local limit.
+NP.slots = require("slots")
 
 -- A player's puppet; without a slot any one of them.
 function NP.puppet(slot)
@@ -423,9 +427,14 @@ end
 -- The latest walk when it is at most maxAge s old (the poll takes one every
 -- second), else a new one: the poll waits while copies are summoned.
 function CS.paths(maxAge)
-    local t = now()
-    if CS.at <= t and t - CS.at <= maxAge then return CS.list end
+    if not CS.stale(maxAge) then return CS.list end
     return CS.snapshot()
+end
+
+-- Would CS.paths(maxAge) walk? (A new world's clock may start below CS.at.)
+function CS.stale(maxAge)
+    local t = now()
+    return not (CS.at <= t and t - CS.at <= maxAge)
 end
 
 -- fn(cable, path) for every cable of the latest walk that is still there.
@@ -1048,6 +1057,11 @@ local function pollCables()
     if not pass then
         if cableStates == nil and props.idsReady and not props.idsReady() then return end
         if now() - lastPoll < CABLE_POLL_SECONDS then return end
+        -- The pass's start walks every cable (CS.snapshot: a FindObjects and
+        -- a name read per cable), the heaviest walk of this module: it asks
+        -- for the tick's heavy-scan slot (slots.lua). The pass's slices after
+        -- it read only their own budget and do not ask, as the census's.
+        if not NP.slots.take("cables") then return end
         lastPoll = now()
         CS.passNo = CS.passNo + 1
         pass = { i = 1, list = CS.snapshot(), no = CS.passNo, first = cableStates == nil, states = {},
@@ -1262,6 +1276,9 @@ function NP.REG.step()
         R.round = R.round + 1
         R.census = { slice = 0, full = #R.list == 0 or R.round % R.FULL_EVERY == 0 }
     end
+    -- Each slice is a walk over every module: a slice refused its slot waits
+    -- for the next tick (the census is then a tick or two longer).
+    if not NP.slots.take("census") then return end
     local cs = R.census
     NP.heavy = NP.tickNo
     local ok, found = pcall(FindObjects, 0, "VoyageModuleComponent", "", 0, 0x30, false)
@@ -2442,6 +2459,9 @@ function NP.snapStep()
     local P = NP.snap
     if not P then
         if not next(snapshotWanted) then return end
+        -- CS.paths(1) walks every cable when the poll's list is older than
+        -- a second: then it asks for the tick's heavy-scan slot (slots.lua).
+        if CS.stale(1) and not NP.slots.take("snapshot") then return end
         local slots = {}
         for slot in pairs(snapshotWanted) do slots[#slots + 1] = slot end
         table.sort(slots)
@@ -2623,6 +2643,11 @@ end
 local function sendShapes()
     if #shapeQueue == 0 then
         if now() - lastShapeRound < SHAPE_EVERY then return end
+        -- The round's start walks every cable only when the poll's list is
+        -- older than 3 s (the poll refreshes it every second, so mostly it is
+        -- a table copy): only then is it a heavy scan that asks for the slot
+        -- (slots.lua). The per-tick sends after it are SHAPE_PER_TICK only.
+        if CS.stale(3) and not NP.slots.take("shape") then return end
         lastShapeRound = now()
         -- The poll's walk (P7): its own walk every 3 s read every cable's name again.
         for _, path in ipairs(CS.paths(3)) do shapeQueue[#shapeQueue + 1] = path end
@@ -2811,6 +2836,10 @@ function FLOW.send()
         pcall(function() require("boat").addFrame(function() pcall(FLOW.frame) end) end)
     end
     if now() - FLOW.last < FLOW.SECONDS then return end
+    -- CS.each below walks every cable when the poll's list is stale (the
+    -- first second in a world, a poll held back): only then a heavy scan
+    -- that asks for the tick's slot (slots.lua); refused, again next tick.
+    if CS.stale(3) and not NP.slots.take("flow") then return end
     FLOW.last = now()
     local parts, centres = {}, NP.centres()   -- near any player
     -- Over the poll's walk (P7), at most 3 s old: its own walk a second was

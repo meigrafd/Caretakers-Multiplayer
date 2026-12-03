@@ -80,6 +80,8 @@ local latency = require("latency")
 local overview = require("overview")
 local drift = require("drift")
 local hostset = require("hostset")
+-- At most one heavy scan per tick (boxes, machines, power, npc ask it).
+local slots = require("slots")
 -- Local additions on the developer's machine (not released): lokal\ next to Scripts.
 local function localModule(name)
     local f = loadfile("ue4ss/Mods/CoopSync/lokal/" .. name .. ".lua")
@@ -866,6 +868,8 @@ local function collectAtSafePoint(why)
 end
 
 local function tick()
+    -- A new tick: the heavy-scan slot (slots.lua) is free again.
+    slots.tick()
     -- The level once per tick (P11); every check below compares this.
     do
         local c0 = os.clock()
@@ -897,7 +901,7 @@ local function tick()
             -- nothing of the old world carries over into the next one.
             early, earlyLast, earlyFullLogged = {}, {}, false
             props.reset() power.reset() drops.reset() doors.reset() ladders.reset() prog.reset()
-            faults.reset() drift.worldLeft() hostset.worldLeft()
+            faults.reset() drift.worldLeft() hostset.worldLeft() slots.reset()
         end
         settledAt, calmSince, lastTickAt = nil, nil, nil
         -- GetRealTimeSeconds starts over with each world: with the old stamps kept, no own
@@ -1051,7 +1055,7 @@ lobby.init(net, log, levelName, setRole, ioName, function() return curLevel end)
 -- on would, among other things, stop the swarm spawners in a singleplayer world).
 -- Parked modules (faults.lua) run again in the next session's world: with the
 -- role gone the tick no longer reaches the world-left reset.
-lobby.onLeave = function() role = nil peers.clear() grafik.leave() faults.reset() latency.reset() overview.reset() drift.reset() hostset.reset() boxes.forget() collectAtSafePoint("sessionens slut") end
+lobby.onLeave = function() role = nil peers.clear() grafik.leave() faults.reset() latency.reset() overview.reset() drift.reset() hostset.reset() boxes.forget() slots.reset() collectAtSafePoint("sessionens slut") end
 -- The session's players as lobby learns of them (the host from coopnet, a
 -- guest from the host's roster). The overview takes the time it first saw
 -- each one (by epoch: a new player in a freed slot starts at zero).
@@ -1259,6 +1263,10 @@ LoopInGameThreadWithDelay(50, function()
             if e.sum / tickCost.n > 0.3 or e.max > 5 then parts[#parts + 1] = string.format("%s %.1f/%.0f", name, e.sum / tickCost.n, e.max) end
         end
         sectionCost = {}
+        -- The heavy-scan slots (slots.lua): how many ran, waited and ran
+        -- beside another; nil when none asked (not in a world).
+        local slotDiag = slots.diag()
+        if slotDiag then parts[#parts + 1] = slotDiag end
         log("diagnos: modens tick %.1f ms snitt, %.1f ms max (%d tick) %s", tickCost.sum / tickCost.n, tickCost.max, tickCost.n, table.concat(parts, ", "))
         -- The errors counted, not logged, in these 5 s (faults.lua).
         local reps = faults.repeats()

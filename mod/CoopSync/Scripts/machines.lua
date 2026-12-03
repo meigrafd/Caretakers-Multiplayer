@@ -27,6 +27,8 @@
 -- (mown), in the order the claims reached it, and that is what counts. When
 -- a player leaves, its machines go back to the host in every game.
 local M = {}
+-- At most one heavy scan per tick (slots.lua): the fabricator walk is one.
+local slots = require("slots")
 
 local FAB_CLASS = "/Script/Voyage.VoyageFabricatorComponent"
 local INV_CLASS = "/Script/Voyage.VoyageBaseInventoryComponent"
@@ -335,12 +337,21 @@ local function scan()
     end
 end
 
+-- The scan when it is due and this tick's heavy-scan slot is free (slots.lua);
+-- refused, the callers use the last list for a tick or two. The first one in
+-- a world runs anyway: with no list at all a drop next to a machine would be
+-- taken for a loose one.
+local function refresh()
+    if now() - lastScan < SCAN_EVERY then return end
+    if slots.take("machines", lastScan <= -100) then scan() end
+end
+
 function M.runsJob(m) return runsJobAt(m.actor) end
 
 -- The machine within radius of a location.
 -- Where the machines stand, for a quick distance check of many items at once.
 function M.positions()
-    if now() - lastScan >= SCAN_EVERY then scan() end
+    refresh()
     local out = {}
     for _, m in ipairs(machines) do
         local a = StaticFindObject(m.actor)
@@ -350,7 +361,7 @@ function M.positions()
 end
 
 function M.nearMachine(loc, radius)
-    if now() - lastScan >= SCAN_EVERY then scan() end
+    refresh()
     for _, m in ipairs(machines) do
         local a = StaticFindObject(m.actor)
         if a and a:IsValid() then
@@ -365,7 +376,7 @@ end
 
 -- A machine whose job runs in another game never hands anything out here.
 local function emptyOutputs()
-    if now() - lastScan >= SCAN_EVERY then scan() end
+    refresh()
     for _, m in ipairs(machines) do
         if m.out and not runsJobAt(m.actor) then
             local out = StaticFindObject(m.out)

@@ -51,6 +51,7 @@ local damageType             -- defined in the hit part
 -- and a line goes out when the NPC moved, turned or its health changed, at
 -- least once a second (gate.lua).
 local gate = require("gate")
+local slots = require("slots")
 local classOf = {}           -- key -> class path, read once per key
 local classSentAt = {}       -- key -> when a line last carried it
 local npcGates = {}          -- key -> gate.lua state, with .last = the pose last sent
@@ -89,6 +90,9 @@ end
 -- Active = ticking and possessed; the level also holds idle templates.
 local function scan()
     if now() - lastScan < SCAN_SECONDS then return end
+    -- At most one heavy scan per tick (slots.lua); refused, the last list
+    -- stays for a tick or two.
+    if not slots.take("npc") then return end
     lastScan = now()
     local ok, found = pcall(FindObjects, 0, NPC_CLASS, "", 0, 0x10, false)
     local fresh = {}
