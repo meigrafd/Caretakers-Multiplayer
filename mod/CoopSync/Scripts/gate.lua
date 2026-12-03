@@ -52,14 +52,15 @@ end
 -- keeps going out after a change; trail: the same in steps; keepalive: longest
 -- time without a line (0: every step). Returns send, preroll.
 -- A forced line (a take-over) gets no pre-roll: what came before it was
--- another owner's moment.
-function M.step(g, changed, now, hold, trail, keepalive, force)
+-- another owner's moment. maxGap: the pre-roll window when the caller steps
+-- less often than every frame (npc.lua's distance tiers); PREROLL_GAP if nil.
+function M.step(g, changed, now, hold, trail, keepalive, force, maxGap)
     if changed then
         g.changedAt, g.quiet = now, 0
     else
         g.quiet = g.quiet + 1
     end
-    local recent = now - g.stepAt <= M.PREROLL_GAP + EPS
+    local recent = now - g.stepAt <= (maxGap or M.PREROLL_GAP) + EPS
     g.stepAt = now
     local send = changed or force or now - g.changedAt <= (hold or 0) or g.quiet <= (trail or 0)
         or now - g.sentAt >= (keepalive or 0) - EPS

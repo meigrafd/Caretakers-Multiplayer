@@ -53,6 +53,16 @@ local taken = {}
 -- slot -> time of that player's last veh saying it sits in a vehicle.
 local seatedAt = {}
 local leaveHooked = false
+-- The sender's distance tiers (M.sendOwned) and the receivers' delay (M.frame).
+local tiers = require("tiers")
+local interp = require("interp")
+local laneRun = 0           -- stream lane runs seen (sendOwned)
+local watchers = {}         -- peers.watchers() of this run, reused
+
+-- Is a vehicle at l within the first tier of this player (interp.lua)?
+local function nearMe(l)
+    return M.peers and M.peers.selfDist2 and tiers.near(M.peers.selfDist2(l.X, l.Y, l.Z)) or false
+end
 
 local function pathOf(obj)
     return obj:GetFullName():match("%S+%s+(%S+)")
@@ -248,7 +258,8 @@ function M.frame()
         if rem.settled and t - rem.settled >= SETTLED_RECHECK then rem.settled = nil end
         local a = not rem.settled and #rem.buf > 0 and owner[key] == rem.from and actorOf(key)
         if a then
-            local show = t - (rem.offset or 0) - DELAY
+            -- DELAY near this player, more for a thinned (far) vehicle.
+            local show = t - (rem.offset or 0) - interp.delay(rem.ip, t, nearMe(rem.buf[#rem.buf].l))
             local p0, p1 = rem.buf[1], rem.buf[#rem.buf]
             for i = 1, #rem.buf - 1 do
                 if rem.buf[i].st <= show and rem.buf[i + 1].st >= show then p0, p1 = rem.buf[i], rem.buf[i + 1] break end
@@ -314,6 +325,7 @@ function M.reset()
     physicsChecked, taken, seatedAt = {}, {}, {}
     durSeen, durSet, durAt = {}, {}, -100
     handles = {}
+    laneRun, watchers = 0, {}
 end
 
 -- veh lines sent (main.lua's 5 s diagnosis reads and clears it).
@@ -322,17 +334,38 @@ M.lines = 0
 -- The stream (P13), from main.lua's stream lane every tick instead of on
 -- this module's turn in the world rotation: owned vehicles, the one driven
 -- and those still moving. Ownership and driving are kept by M.tick.
+-- Distance tiers (tiers.lua): an owned vehicle nobody drives that is still
+-- moving (coasting, falling, pushed) and far from every other player goes on
+-- fewer lane runs; where it is comes from the line last sent (no game call
+-- when skipped). Never thinned: the driven one, the first line, a driver
+-- change, and the reliable rest line (send decides that by the time since the
+-- last line, so it still comes once the vehicle has been still REST_SECONDS).
+-- Without the player registry (offline tests) nothing is thinned.
+M.thinned = 0               -- veh steps skipped by the tiers (main.lua's diagnosis)
+
+local function onThisRun(key, s, ws)
+    if not ws or not s or key == driving then return true end
+    local every = tiers.every(M.peers.minDist2(ws, s.l.X, s.l.Y, s.l.Z))
+    if tiers.due(laneRun, key, every) then return true end
+    M.thinned = M.thinned + 1
+    return false
+end
+
 function M.sendOwned()
+    laneRun = laneRun + 1
+    local ws = M.peers and M.peers.watchers and M.peers.watchers(watchers) or nil
     for key, who in pairs(owner) do
         if who == "me" then
-            local a = actorOf(key)
-            if a then
-                local s = sent[key]
-                -- A driver change goes out too: a player who parked (at
-                -- rest) and got out sent no line at all, and the copies
-                -- stayed taken until SEAT_TIMEOUT.
-                if key == driving or not s or s.still < REST_SECONDS
-                    or s.drv ~= (key == driving and "1" or "0") then pcall(send, key, a) end
+            local s = sent[key]
+            local drv = key == driving and "1" or "0"
+            -- A driver change goes out too: a player who parked (at
+            -- rest) and got out sent no line at all, and the copies
+            -- stayed taken until SEAT_TIMEOUT.
+            local wants = key == driving or not s or s.still < REST_SECONDS or s.drv ~= drv
+            -- A driver change is an end line: never thinned.
+            if wants and (s and s.drv ~= drv or onThisRun(key, s, ws)) then
+                local a = actorOf(key)
+                if a then pcall(send, key, a) end
             end
         end
     end
@@ -453,13 +486,14 @@ function M.handle(msg)
     local st = tonumber(msg[11]) or t
     local rem = remote[key]
     if not rem then
-        rem = { from = from, buf = {} }
+        rem = { from = from, buf = {}, ip = interp.new(DELAY) }
         remote[key] = rem
     end
     local n = #rem.buf
     -- The sender loaded a world and its clock started over.
     if n > 0 and st < rem.buf[n].st - 1 then
         rem.buf, rem.offset, n = {}, nil, 0
+        interp.reset(rem.ip)
     end
     -- A sample older than the newest (it cannot happen while the lines come in
     -- order; it would put the copy back and forth) is not shown.
@@ -467,6 +501,14 @@ function M.handle(msg)
     local off = t - st
     if not rem.offset or off < rem.offset then rem.offset = off end
     rem.buf[n + 1] = { st = st, l = l, r = r }
+    -- The gap counts for the delay only inside a run of motion (interp.lua):
+    -- the lines of a vehicle coming to rest (REST_SECONDS) are no stream rate.
+    -- Near this player the base delay (DELAY). Tenth degrees on the wire:
+    -- half a tenth as the bound, 0.3 - 0.2 is 0.0999... in floating point.
+    local p = n > 0 and rem.buf[n]
+    interp.note(rem.ip, st, p and (math.abs(p.l.X - l.X) >= 1 or math.abs(p.l.Y - l.Y) >= 1 or math.abs(p.l.Z - l.Z) >= 1
+        or math.abs(wrap(p.r.Yaw - r.Yaw)) >= 0.05 or math.abs(wrap(RotP(p.r) - RotP(r))) >= 0.05
+        or math.abs(wrap(p.r.Roll - r.Roll)) >= 0.05) or false, nearMe(l))
     while #rem.buf > 20 do table.remove(rem.buf, 1) end
     rem.settled = nil
     return true

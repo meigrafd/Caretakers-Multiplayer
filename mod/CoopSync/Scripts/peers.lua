@@ -205,6 +205,56 @@ function M.nearest(loc)
     return best, bestId, bestD
 end
 
+-- The other players, for the senders' distance tiers (tiers.lua): the ones a
+-- stream line goes to. Filled into `out` (reused by the caller: this runs every
+-- stream lane run). Read by minDist2 from their last pos (wx, wy, wz): no game
+-- call per object and player.
+function M.watchers(out)
+    out = out or {}
+    local n = 0
+    for _, p in pairs(M.list) do
+        n = n + 1
+        out[n] = p
+    end
+    for i = #out, n + 1, -1 do out[i] = nil end
+    return out
+end
+
+-- The squared distance (cm^2) from x, y, z to the nearest of those players.
+-- One whose place is not known yet (joining, loading, a new world) counts as
+-- right there (0): what it is about to see goes at the full rate. Nobody
+-- else in the session: math.huge.
+function M.minDist2(ws, x, y, z)
+    local best = math.huge
+    if not (x and y and z) then return 0 end
+    for i = 1, #ws do
+        local p = ws[i]
+        if not p.wx then return 0 end
+        local dx, dy, dz = p.wx - x, p.wy - y, p.wz - z
+        local d2 = dx * dx + dy * dy + dz * dz
+        if d2 < best then best = d2 end
+    end
+    return best
+end
+
+-- This game's own body, as main.lua last read it for its pos line (no game
+-- call here). The receivers' interpolation delay (interp.lua) asks how far an
+-- object is from this player: the sender's tier is never coarser than this
+-- player's own distance gives, since the sender counts this player too.
+local selfPos = {}
+
+function M.setSelf(x, y, z)
+    selfPos.x, selfPos.y, selfPos.z = x, y, z
+end
+
+-- Squared distance (cm^2) from x, y, z to this player; math.huge while unknown
+-- (no pos read yet in this world): then nothing is taken for near.
+function M.selfDist2(x, y, z)
+    if not (selfPos.x and x and y and z) then return math.huge end
+    local dx, dy, dz = selfPos.x - x, selfPos.y - y, selfPos.z - z
+    return dx * dx + dy * dy + dz * dz
+end
+
 -- Whose puppet an actor is (by address), or nil.
 function M.idOf(actor)
     if not valid(actor) then return nil end
@@ -962,6 +1012,7 @@ end
 -- players themselves stay (their names, their slots).
 function M.worldLeft()
     findMemo, markerSrcPath = {}, nil
+    selfPos.x, selfPos.y, selfPos.z = nil, nil, nil
     for _, p in pairs(M.list) do
         p.puppet, p.marker, p.target = nil, nil, nil
         p.posBuf, p.posOffset, p.posRelaxedAt, p.jitterPeak, p.playLag, p.playLagAt = {}, nil, nil, 0, nil, nil

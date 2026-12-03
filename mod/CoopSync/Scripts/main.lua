@@ -503,6 +503,8 @@ local function sendOwnPosition()
         end
     end
     e.wx, e.wy, e.wz = l.X, l.Y, l.Z
+    -- The receivers' interpolation delay (interp.lua) needs this player's place.
+    peers.setSelf(l.X, l.Y, l.Z)
     if okF then e.g1, e.g2, e.g3, e.g4, e.g5 = a1, a2, a3, a4, a5 else e.g1, e.g2, e.g3, e.g4, e.g5 = nil, nil, nil, nil, nil end
     local send, preroll = gate.pos(posGate, e, lastPosSent)
     gate.emit(posGate, net.send, "pos", send, preroll)
@@ -1263,11 +1265,12 @@ LoopInGameThreadWithDelay(50, function()
         if reps then log("diagnos: upprepade fel: %s", reps) end
         -- The stream lane (P13): how often it ran, its longest gap, the lines it sent.
         if lane.runs > 0 then
-            log("diagnos: strömmar %d körningar, längsta glapp %.0f ms, %d npc- och %d fordonsrader", lane.runs, lane.gapMax * 1000,
-                npc.lines or 0, vehicles.lines or 0)
+            -- glesade: steps the distance tiers (tiers.lua) skipped for far objects.
+            log("diagnos: strömmar %d körningar, längsta glapp %.0f ms, %d npc- och %d fordonsrader, glesade %d npc och %d fordon",
+                lane.runs, lane.gapMax * 1000, npc.lines or 0, vehicles.lines or 0, npc.thinned or 0, vehicles.thinned or 0)
         end
         lane.runs, lane.gapMax = 0, 0
-        npc.lines, vehicles.lines = 0, 0
+        npc.lines, vehicles.lines, npc.thinned, vehicles.thinned = 0, 0, 0, 0
         tickCost = { at = os.time(), n = 0, sum = 0, max = 0 }
         -- The heap (P4) and the stream lines coalesced away after a hitch (P10):
         -- a pos gap in peers.lua's log right after such a burst is no loss.

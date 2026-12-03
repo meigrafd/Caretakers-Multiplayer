@@ -43,6 +43,7 @@ local lastSwitch = {}        -- key -> time of the last hand-over
 local healthSeen = {}        -- key -> { h, at } own health read for sending
 local deadKeys = {}          -- key -> true once dead at the owner
 local untame                 -- defined below tame
+local huntTarget             -- set in the hunt part; read by the distance tiers (sendAll)
 local damageType             -- defined in the hit part
 -- The npc line (P12): the class path was 68 of its 152 bytes and never
 -- changes, and an NPC lying still sent the same line every tick. Now the
@@ -54,6 +55,16 @@ local classOf = {}           -- key -> class path, read once per key
 local classSentAt = {}       -- key -> when a line last carried it
 local npcGates = {}          -- key -> gate.lua state, with .last = the pose last sent
 local NPC_MOVE, NPC_TURN, NPC_KEEPALIVE, NPC_TRAIL = 2, 0.5, 1.0, 2
+-- The receivers' delay follows the gaps between moving samples (interp.lua).
+local interp = require("interp")
+
+-- Did the NPC move between two received samples (whole cm, tenth degrees)?
+-- Half a step as the bound: 0.3 - 0.2 is 0.0999... in floating point.
+local function movedSince(a, b)
+    if not (a and b and a.x and b.x and a.y and b.y and a.z and b.z) then return false end
+    return math.abs(a.x - b.x) >= 0.5 or math.abs(a.y - b.y) >= 0.5 or math.abs(a.z - b.z) >= 0.5
+        or math.abs(a.yaw - b.yaw) >= 0.05 or math.abs(a.pitch - b.pitch) >= 0.5 or math.abs(a.roll - b.roll) >= 0.5
+end
 
 local function pathOf(o) return o:GetFullName():match("%S+%s+(%S+)") end
 
@@ -173,7 +184,10 @@ local function sendOne(key, a)
     -- NPC_TRAIL more ticks after the last change: npc lines go unreliable, and
     -- with the last moving one lost the copy stood a tick of motion short (25
     -- cm for a shark) until the keepalive.
-    local send, preroll = gate.step(g, changed, now(), 0, NPC_TRAIL, NPC_KEEPALIVE)
+    -- Thinned by the distance tiers, the gate steps every g.window lane runs
+    -- at most (onThisRun): the step before is still the one just before.
+    local send, preroll = gate.step(g, changed, now(), 0, NPC_TRAIL, NPC_KEEPALIVE, nil,
+        (g.window or 1) * gate.PREROLL_GAP)
     if not send then return end
     if now() - (classSentAt[key] or -100) >= LIST_SECONDS then
         classSentAt[key] = now()
@@ -186,11 +200,55 @@ local function sendOne(key, a)
     gate.emit(g, net.send, "npc", send, preroll)
 end
 
+-- Distance tiers (tiers.lua): an NPC far from every other player is stepped
+-- on fewer lane runs. Where it is comes from the pose its gate last sent (no
+-- game call for an NPC skipped this run); one never sent goes now. Never
+-- thinned: an NPC that hunts a player (huntTarget; its bites and turns must
+-- reach that player at once). Near anyone it is tier 1 anyway. Without the
+-- player registry (offline tests) nothing is thinned.
+local tiers = require("tiers")
+local laneRun = 0
+local watchers = {}
+M.thinned = 0                -- NPC steps skipped by the tiers (main.lua's diagnosis)
+
+-- Is this NPC on this lane run? ws: peers.watchers() of this run, or nil.
+-- On a run it goes, its gate learns the pre-roll window (sendOne): the step
+-- before was up to the larger of the last and this run's `every` back (the
+-- tier changes as players move), and a far NPC that starts to move needs its
+-- pre-roll as much as a near one (gate.lua's header).
+local function onThisRun(key, ws)
+    local g = npcGates[key]
+    local every = 1
+    if ws and not huntTarget[key] and g and g.last then
+        every = tiers.every(M.peers.minDist2(ws, g.last.x, g.last.y, g.last.z))
+        if not tiers.due(laneRun, key, every) then
+            M.thinned = M.thinned + 1
+            return false
+        end
+    end
+    if g then
+        g.window = math.max(every, g.every or 1)
+        g.every = every
+    end
+    return true
+end
+
+-- Is a received sample within the first tier of this player (interp.lua)?
+local function nearMe(x, y, z)
+    return M.peers and M.peers.selfDist2 and tiers.near(M.peers.selfDist2(x, y, z)) or false
+end
+
+local function laneWatchers()
+    laneRun = laneRun + 1
+    return M.peers and M.peers.watchers and M.peers.watchers(watchers) or nil
+end
+
 -- Host ---------------------------------------------------------------------
 
 local function sendAll()
+    local ws = laneWatchers()
     for key, a in pairs(npcs) do
-        if iOwn(key) then
+        if iOwn(key) and onThisRun(key, ws) then
             pcall(function()
                 if not a:IsValid() then return end
                 sendOne(key, a)
@@ -225,7 +283,7 @@ end
 local HUNT_RADIUS, WATER_Z, BITE_COOLDOWN, BITE_SLACK, HUNT_EVERY = 3000, 0, 4, 600, 0.5
 local LAND_RADIUS = 20000
 local lastBite, lastHunt = {}, -100      -- key -> time of its last bite
-local huntTarget = {}        -- key -> slot of the player it is turned to
+huntTarget = {}              -- key -> slot of the player it is turned to (declared above sendAll)
 -- Another player must be this much nearer before an NPC lets go of the one it
 -- is after: two players side by side would have it turn back and forth.
 local HUNT_STICK = 300
@@ -778,7 +836,9 @@ function M.frame()
                 local t = now()
                 clockOffset[key] = relaxOffset(clockOffset[key], buf, t - (r.relaxedAt or t))
                 r.relaxedAt = t
-                local renderT = t - clockOffset[key] - RENDER_DELAY
+                -- RENDER_DELAY near this player, more for a thinned (far) NPC.
+                local nb = buf[#buf]
+                local renderT = t - clockOffset[key] - interp.delay(r.ip, t, nearMe(nb.x, nb.y, nb.z))
                 local s
                 for i = #buf - 1, 1, -1 do
                     local x, y = buf[i], buf[i + 1]
@@ -897,6 +957,7 @@ function M.reset()
     -- had hit what must not follow along.
     lastBite, huntTarget, provokedAt, fromHost, lastHit, lastHunt = {}, {}, {}, {}, {}, -100
     clearedAt, clearSince = nil, nil
+    laneRun, watchers = 0, {}
 end
 
 -- npc lines sent (main.lua's 5 s diagnosis reads and clears it).
@@ -913,8 +974,9 @@ function M.sendStreams()
         return
     end
     -- Owned here: position and health go to the host and the other guests.
+    local ws = laneWatchers()
     for key, who in pairs(owner) do
-        if who == mySlot() and not deadKeys[key] then
+        if who == mySlot() and not deadKeys[key] and onThisRun(key, ws) then
             local a = localFor(key)
             if a then pcall(sendOne, key, a) end
         end
@@ -976,13 +1038,15 @@ function M.handle(msg)
         -- never from oneself, so an NPC owned here is not moved by anyone.
         if msg.from ~= ownerSlot(key) then return true end
         local st = tonumber(msg[10]) or now()
-        local r = remote[key] or { buf = {} }
+        local r = remote[key] or { buf = {}, ip = interp.new(RENDER_DELAY) }
         local last = r.buf[#r.buf]
         if last and st <= last.st then
             -- Unreliable lines: an older or repeated one is dropped. One far
             -- back is the sender's clock starting over (its world reloaded).
             if last.st - st < 5 then return true end
             r.buf, clockOffset[key] = {}, nil
+            interp.reset(r.ip)
+            last = nil
         end
         local off = now() - st
         if not clockOffset[key] or off < clockOffset[key] then clockOffset[key] = off end
@@ -990,9 +1054,14 @@ function M.handle(msg)
         -- The class comes every LIST_SECONDS only (sendOne); mirror waits for it.
         if msg[4] and msg[4] ~= "" then r.class = msg[4] end
         r.t = now()
-        r.buf[#r.buf + 1] = { st = st, off = off, x = tonumber(msg[5]), y = tonumber(msg[6]), z = tonumber(msg[7]),
+        local e = { st = st, off = off, x = tonumber(msg[5]), y = tonumber(msg[6]), z = tonumber(msg[7]),
             yaw = tonumber(msg[8]) or 0, pitch = tonumber(msg[9]) or 0, roll = tonumber(msg[12]) or 0 }
+        r.buf[#r.buf + 1] = e
         while #r.buf > 20 do table.remove(r.buf, 1) end
+        -- The gap to the sample before counts for the delay only inside a run
+        -- of motion (interp.lua): a still NPC's keepalive (NPC_KEEPALIVE) and
+        -- the gate's pauses are no stream rate. Near this player: base delay.
+        interp.note(r.ip, st, movedSince(last, e), nearMe(e.x, e.y, e.z))
         -- The health is in every line (20 a second for each NPC) but read anew
         -- by the sender every HEALTH_EVERY s: the copy's own health is compared
         -- when the value changed and that often, not for every line.
