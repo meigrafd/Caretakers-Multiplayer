@@ -17,6 +17,13 @@ Sessions can now hold a host and up to seven guests. Not yet tested in the game,
 - Joining gives up after 30 s without an answer from the host and says so, instead of showing "Joining…" for ever
 - Containers with several players: an item taken by two players at once is no longer doubled, and a change the host could not make (someone else was quicker) is undone in your backpack
 - Bug reports after a hard crash name the last thing the mod was doing (a small crash trace file), and list which parts of the mod failed; a part that keeps failing is paused for a while instead of filling the log
+- Pause menu, Players: each player's slot, ping, link state (ok, backed up, link lost) and time in the session
+- Worlds that drift apart (blueprints, doors, machines) are noticed: "out of sync" in the player list, an optional hint row in the pause menu and a note in bug reports (detected, not repaired yet)
+- Pause menu, Host settings: debug messages in the console, desync hints, kick at high ping or silence, max players for the next joins, and parts of the mod paused after errors with a Retry button; guests see the host's values read only
+- The host can kick a player: click its row in the Players list twice; the kicked player is told so and cannot rejoin straight away
+- Far-away creatures and vehicles are sent less often, and the others' movement is smoothed to fit each connection
+- The host's world scans are spread out (one heavy scan per tick), so fewer stutters with many machines and containers
+- A Steam invite that arrives while you are in a world is kept for two minutes: the pause menu shows it, and the title menu offers "Join <name>"
 - Includes everything from 0.2.30 and 0.2.31 below
 
 ## 0.2.31 — 2026-12-02
