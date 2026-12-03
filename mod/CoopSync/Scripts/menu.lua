@@ -223,6 +223,19 @@ local function updateEntry(add)
     end
 end
 
+-- An invite that came while in a world (friends.lua keeps it two minutes):
+-- "Join <name>" on the title screen until it runs out. Only a click joins;
+-- the button goes with the next redraw once friends.invite() says it is over
+-- (the label is part of the page signature).
+local function inviteEntry(add)
+    local inv = friends.invite()
+    if not inv then return end
+    local name = friends.inviteName(inv)
+    add(name and T("join_name", name) or T("join_invite"), function()
+        if friends.joinInvite() then page = "mp" end
+    end)
+end
+
 local SLOTS = 10
 local worldBack             -- page the world page returns to
 local function slotOf(name)
@@ -268,6 +281,7 @@ local function entries()
     end
     if page == "main" then
         add(T("multiplayer"), function() page = "mp" lobby.refresh() end)
+        inviteEntry(add)
         return e
     end
     -- The update button tops the multiplayer page; servers to join follow, then
@@ -275,6 +289,7 @@ local function entries()
     -- (user 2026-11-21).
     if page == "mp" then
         updateEntry(add)
+        inviteEntry(add)
         local joins = 0
         for _, f in ipairs(friends.list()) do
             if f.state == "ok" and friends.online(f) and f.mode == "host" then

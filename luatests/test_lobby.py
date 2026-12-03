@@ -352,6 +352,7 @@ def _menu(game, lobby):
         MENU.init(require("lobby"), testlog, function() end, {
             setActive = function() end, list = function() return {} end,
             requests = function() return {} end, online = function() return false end,
+            invite = function() return nil end,
         })
     ''')
 

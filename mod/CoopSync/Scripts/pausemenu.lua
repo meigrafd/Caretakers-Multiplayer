@@ -13,6 +13,10 @@
 -- a click on a setting steps it to its next value (the label is the value),
 -- a guest gets the same rows read only. On the host's Players page a guest's
 -- row is the kick: the first click asks, a second within a few seconds kicks.
+-- A Steam invite that came while in the world (friends.lua keeps it for the
+-- title screen) gets a row on top, the in-game notice for it: who, and how long
+-- it is still good. The row does nothing when clicked; joining is only done
+-- from the title screen's "Join <name>", never by itself.
 local M = {}
 local T = require("text")
 local net = require("net")
@@ -21,6 +25,7 @@ local overview = require("overview")
 local drift = require("drift")
 local hostset = require("hostset")
 local faults = require("faults")
+local friends = require("friends")
 
 local BTN_CLASS = "/Game/UI/Focusable/BP_FocusableButton.BP_FocusableButton_C"
 local BOX_CLASS = "/Game/UI/Focusable/BP_FocusableTextBox.BP_FocusableTextBox_C"
@@ -142,8 +147,17 @@ local function saveLabel()
     return T("save_game")
 end
 
+-- The invite row counts down (m:ss): one SetText a second at most, as
+-- pollHover writes every label once a second anyway.
+local function inviteLabel()
+    local left = friends.inviteLeft()
+    if left <= 0 then return T("invite_over") end
+    return T("invite_held", friends.inviteName() or T("invite_someone"), left // 60, left % 60)
+end
+
 local function labelOf(action)
     if action == "save" then return saveLabel() end
+    if action == "invite" then return inviteLabel() end
     if action == "load" then return T("load_list") end
     if action == "autos" then return T("autosaves") end
     if action == "noautos" then return T("no_autosaves") end
@@ -232,6 +246,9 @@ local function change(menu)
         driftText = hint
         table.insert(actions, #actions, "drift")
     end
+    -- Checked when the menu opens, like the drift row.
+    local okI, inv = pcall(friends.invite)
+    if okI and inv then table.insert(actions, 1, "invite") end
     local tail, moving = {}, false
     for _, w in ipairs(children(panel)) do
         if w:GetAddress() == save:GetAddress() then moving = true end
@@ -399,6 +416,9 @@ end
 
 -- Keys typed into the report box must not also work as the mod's key binds.
 function M.typing() return boxAddr ~= nil end
+
+-- For the offline tests (luatests/test_invite.py): a row's label.
+M.labelOf = function(action) return labelOf(action) end
 
 function M.init(logFn, localPCFn, lobbyModule)
     log, localPC, lobby = logFn, localPCFn, lobbyModule

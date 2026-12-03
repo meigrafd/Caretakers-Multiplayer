@@ -739,7 +739,8 @@ function M.join(peer)
     if levelName() == MAP then
         log("anslutning till %s nekad: inne i en värld", tostring(peer))
         status("join_in_world")
-        return
+        -- false: friends.lua keeps a Steam invite refused here for the title.
+        return false
     end
     -- On the test bench a friend's id is udp:<port>; the link is fixed there.
     if tostring(peer):match("^udp") then peer = "udp" end
@@ -756,6 +757,7 @@ function M.join(peer)
     joinAttempt = joinAttempt + 1
     joinClock = { attempt = joinAttempt, at = os.time() }
     status("joining")
+    return true
 end
 
 -- The save made for the waiting guests goes to each of them, and to nobody

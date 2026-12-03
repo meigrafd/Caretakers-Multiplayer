@@ -22,6 +22,16 @@ local lastAsk, lastResend = -100, -100
 local lastTick
 local sentState
 
+-- A Steam invite (or "Join game" in the overlay) that arrives inside a world
+-- cannot be followed there: lobby.join refuses it (loading the host's world on
+-- top of a running one crashed, 2026-11-17), and before this it was simply
+-- lost. It is kept for INVITE_SECONDS so the title screen can offer
+-- "Join <name>" once the player gets there. Never joined by itself: leaving a
+-- world for the title is not a "yes" to an invite that came minutes ago.
+-- Not cleared on leaving a session (lobby.onLeave): the point is to outlive it.
+M.INVITE_SECONDS = 120
+local held                  -- { id = host, name = shown name or nil, at = os.time() }
+
 local function save()
     local tmp = path .. ".tmp"
     local f = io.open(tmp, "w")
@@ -161,6 +171,60 @@ function M.requests()
     return out
 end
 
+-- The held invite while it is still good, else nil (and forgotten).
+function M.invite()
+    if held and os.time() - held.at >= M.INVITE_SECONDS then
+        log("inbjudan från %s gick ut", tostring(held.id))
+        held = nil
+    end
+    return held
+end
+
+-- Who the invite is from, for the menu: a friend's name, Steam's name once
+-- coopnet has told it, else nil (the menu says "Join from invite").
+function M.inviteName(inv)
+    inv = inv or held
+    if not inv then return nil end
+    local e = M.entries[inv.id]
+    return (e and e.name) or inv.name
+end
+
+-- Seconds the held invite is still good (0 when there is none).
+function M.inviteLeft()
+    local inv = M.invite()
+    return inv and math.max(0, M.INVITE_SECONDS - (os.time() - inv.at)) or 0
+end
+
+-- The player clicked "Join <name>": the one way a held invite is followed.
+function M.joinInvite()
+    local inv = M.invite()
+    if not inv then return false end
+    held = nil
+    log("går med i %s från sparad inbjudan", tostring(inv.id))
+    return lobby.join(inv.id)
+end
+
+local function keepInvite(host)
+    host = tostring(host or "")
+    if host == "" or host == lobby.me then return end
+    held = { id = host, at = os.time() }
+    -- A host who is not a friend yet has no name here: Steam is asked (the
+    -- answer is picked up in handle's "name"). The bench's udp ids have none.
+    if not M.entries[host] and not host:match("^udp") then net.send("steam", "name", host) end
+    log("inbjudan från %s sparad i %d s (inne i en värld)", host, M.INVITE_SECONDS)
+end
+
+-- lobby.onJoinRequest: on the title screen the join starts as before (the
+-- player accepted it in Steam just now); inside a world lobby refuses it and
+-- it is kept instead.
+function M.joinRequest(host)
+    if lobby.join(host) then
+        held = nil
+    else
+        keepInvite(host)
+    end
+end
+
 function M.setActive(on)
     if on and not active then lastAsk, lastTick = -100, nil end
     active = on
@@ -272,6 +336,7 @@ function M.handle(msg)
         if id == lobby.me then
             if lobby.playerName == "" and name ~= "" then lobby.setPlayerName(name) end
         else
+            if held and held.id == id and name ~= "" then held.name = name end
             local e = M.entries[id]
             if e and name ~= "" and e.auto then e.name, e.auto = name, false save() end
         end
@@ -312,8 +377,13 @@ function M.init(netModule, logFn, lobbyModule, ioName)
     end
     migrateRecent(dir)
     -- A host we joined becomes a friend (a request when not one already).
-    lobby.onJoinedHost = function(host) if not M.entries[host] then M.addId(host) end end
-    lobby.onJoinRequest = function(host) lobby.join(host) end
+    lobby.onJoinedHost = function(host)
+        -- In the invite's session after all (Join, or a join from the friend
+        -- list): nothing left to offer.
+        if held and held.id == host then held = nil end
+        if not M.entries[host] then M.addId(host) end
+    end
+    lobby.onJoinRequest = function(host) M.joinRequest(host) end
 end
 
 return M
