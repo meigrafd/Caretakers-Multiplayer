@@ -194,6 +194,8 @@ local function updateEntry(add)
     if upd.ready then
         add(T("update_restart", upd.version), function()
             log("uppdatering: avslutar för installation av %s", upd.version)
+            -- net.lua buffers its lines: out before the game goes.
+            pcall(net.flush)
             UEHelpers.GetKismetSystemLibrary():QuitGame(localPC(), localPC(), 0, false)
         end)
     elseif upd.pct then

@@ -263,6 +263,8 @@ local function addPosSample(p, t)
         buf = {}
         p.posBuf, p.posOffset, p.jitterPeak, p.playLag = buf, nil, 0, nil
         p.posGap.lastRecv = nil
+        -- A montage waiting for a moment of the old clock plays as it came.
+        if p.anim then p.anim.actionSt = nil end
     end
     notePosGap(p, t.st)
     local off = realTime() - t.st
@@ -287,6 +289,9 @@ local function wrapYaw(a) return (a + 180) % 360 - 180 end
 local function puppetSample(p)
     local buf = p.posBuf
     local n = #buf
+    -- p.renderT: the moment of the other player's clock shown this frame
+    -- (anim.lua plays a stamped montage by it).
+    p.renderT = nil
     if n == 0 or not p.posOffset then return p.target end
     local t = realTime()
     p.posOffset = boat.relaxOffset(p.posOffset, buf, t - (p.posRelaxedAt or t))
@@ -304,6 +309,7 @@ local function puppetSample(p)
     end
     p.delay = p.playLag - p.posOffset
     local renderT = t - p.playLag
+    p.renderT = renderT
     for i = n - 1, 1, -1 do
         local a, b = buf[i], buf[i + 1]
         if a.st <= renderT and renderT <= b.st then
@@ -327,7 +333,7 @@ M.seated = function() return false end
 
 local function animatePuppet(p, dt)
     local skc = p.puppet.SkeletalMeshComponent
-    if anim.apply(p.anim, skc, p.vel, p.delay, dt, M.seated(p.id)) then return end
+    if anim.apply(p.anim, skc, p.vel, p.delay, dt, M.seated(p.id), p.renderT) then return end
     local want = stateFor(p.speed)
     if want ~= p.animState then
         local a = animAsset(want)

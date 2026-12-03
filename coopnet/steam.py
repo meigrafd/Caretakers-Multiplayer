@@ -245,14 +245,20 @@ class SteamLink:
     def invite(self, friend_id, connect):
         return self.dll.SteamAPI_ISteamFriends_InviteUserToGame(self.friends_if, int(friend_id), connect.encode())
 
-    def send_to(self, addr, data, reliable=True):
+    def send_to(self, addr, data, reliable=True, flush=False):
         """Game traffic (channel 0) to one Steam id. Steam resends and orders
         reliable messages itself; who may take part is the session's call.
+        flush: a reliable message someone waits for (an event) goes without
+        Nagle's wait, and takes what waits before it along.
         Returns Steam's EResult: OK (1), LIMIT (25) when the send buffer to
         that player is full and the message was NOT taken."""
         if not addr:
             return None
-        flags = (SEND_RELIABLE if reliable else SEND_UNRELIABLE | SEND_NO_NAGLE) | SEND_AUTO_RESTART
+        if reliable:
+            flags = SEND_RELIABLE | (SEND_NO_NAGLE if flush else 0)
+        else:
+            flags = SEND_UNRELIABLE | SEND_NO_NAGLE
+        flags |= SEND_AUTO_RESTART
         ident = Identity.of(int(addr))
         result = self.dll.SteamAPI_ISteamNetworkingMessages_SendMessageToUser(self.msgs, ctypes.byref(ident), data, len(data), flags, 0)
         if result == OK:

@@ -7,7 +7,10 @@ local T = require("text")
 
 -- 0.6: coopnet compresses large frames and splits long ones on the LAN; an
 -- older coopnet cannot read them, so the versions must not mix.
-M.VERSION = "0.6-mp8"
+-- 0.7: state streams (npc, boat, prop, ...) go unreliable and net.lua drops
+-- stale ones by sequence; the last line of a stream goes reliably (@*R|),
+-- which an older coopnet drops.
+M.VERSION = "0.7-mp8"
 -- Up to eight players: the host and seven guests (coopnet/session.py gives
 -- every game a slot, the host 1 and guests 2..8).
 M.MAX_PLAYERS = 8

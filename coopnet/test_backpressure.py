@@ -267,12 +267,16 @@ def test_uncongested_frames_are_the_same_as_before():
 def test_congested_link_holds_events_in_order_and_state_latest_wins():
     g, link = _guest()
     link.queued = 100 * 1024
-    for line in (b"door|1|a", b"npc|2|A|v1", b"door|3|b", b"npc|4|A|v2", b"npc|5|B|v1",
-                 b"charge|6|x", b"swp|7|y", b"anim|8|1", b"anim|9|2", b"pos|10|0.1|1|2|3|4"):
+    # State kinds go unreliable unless the mod asks for them reliably (@*R|):
+    # those are held latest-wins like any reliable state line.
+    for line in (b"door|1|a", b"@*R|npc|2|A|v1", b"door|3|b", b"@*R|npc|4|A|v2", b"@*R|npc|5|B|v1",
+                 b"@*R|charge|6|x", b"@*R|swp|7|y", b"@*R|anim|8|1", b"@*R|anim|9|2", b"pos|10|0.1|1|2|3|4",
+                 b"npc|12|C|v1"):
         g.from_lua(line)
     g._queue("H", b"!ka", False)
     g.flush()
-    # Nothing reliable left; positions were dropped, coopnet's own went.
+    # Nothing reliable left; positions and bulk state were dropped, other
+    # unreliable state is held latest-wins, coopnet's own went.
     assert _lines(link.sent) == [] and _lines(link.sent, False) == [b"!ka"]
     link.queued = 30 * 1024         # still above half: stays closed
     g.flush()
@@ -280,10 +284,43 @@ def test_congested_link_holds_events_in_order_and_state_latest_wins():
     link.queued = 0
     g.from_lua(b"door|11|c")
     g.flush()
-    assert _lines(link.sent) == [b"*0door|1|a", b"*0door|3|b", b"*0npc|4|A|v2", b"*0npc|5|B|v1",
-                                 b"*0anim|9|2", b"*0door|11|c"]
+    assert _lines(link.sent) == [b"*0door|1|a", b"*0door|3|b", b"*Rnpc|4|A|v2", b"*Rnpc|5|B|v1",
+                                 b"*Ranim|9|2", b"*0npc|12|C|v1", b"*0door|11|c"]
     assert not g.held and not g.congested
-    assert g.stats["dropped"] == 2 and g.stats["replaced"] == 2
+    assert g.stats["dropped"] == 3 and g.stats["replaced"] == 2
+
+
+def test_congested_player_gets_the_latest_unreliable_state_once_drained():
+    # boat, npc, anim go unreliable: while the link is backed up the newest
+    # line per thing waits (latest-wins) instead of being lost, positions go.
+    g, link = _guest()
+    link.queued = 100 * 1024
+    for i in range(1, 6):
+        g.from_lua(b"boat|%d|B1|v%d" % (i, i))
+        g.from_lua(b"npc|%d|K|v%d" % (10 + i, i))
+        g.from_lua(b"anim|%d|a%d" % (20 + i, i))
+        g.from_lua(b"pos|%d|0.1|1|2|3|4" % (30 + i))
+    g.flush()
+    assert _lines(link.sent) == [] and _lines(link.sent, False) == []
+    link.queued = 0
+    g.flush()
+    assert _lines(link.sent) == [b"*0boat|5|B1|v5", b"*0npc|15|K|v5", b"*0anim|25|a5"]
+    assert not g.held and g.stats["replaced"] == 12 and g.stats["dropped"] == 5
+    # Open again: state goes unreliable as before.
+    g.from_lua(b"boat|6|B1|v6")
+    g.flush()
+    assert _lines(link.sent, False)[-1:] == [b"*0boat|6|B1|v6"]
+
+
+def test_reliable_end_replaces_the_held_unreliable_line_of_the_same_thing():
+    g, link = _guest()
+    link.queued = 100 * 1024
+    g.from_lua(b"veh|1|V|a|1")
+    g.from_lua(b"@*R|veh|2|V|b|0")
+    g.flush()
+    link.queued = 0
+    g.flush()
+    assert _lines(link.sent) == [b"*Rveh|2|V|b|0"]
 
 
 def test_long_queue_time_closes_the_gate():
@@ -360,6 +397,20 @@ def test_backlog_that_keeps_moving_is_not_lost(monkeypatch):
 
 def test_broadcast_frame_is_compressed_once(monkeypatch):
     host, guests, lua, pump = _table(3)
+    calls = []
+    real = session.wire.encode
+    monkeypatch.setattr(session.wire, "encode", lambda data, dict_id=1: calls.append(data) or real(data, dict_id))
+    host.from_lua(b"gear|1|" + b"BP_Item_Something_C," * 40)
+    host.flush()
+    assert len(calls) == 1
+    pump()
+    assert all(b"1>gear|1|" + b"BP_Item_Something_C," * 40 in lua[id(g)] for g in guests)
+
+
+def test_broadcast_frame_is_zipped_once_for_guests_without_caps(monkeypatch):
+    host, guests, lua, pump = _table(3)
+    for p in host.peers.values():
+        p.caps = set()          # an older coopnet that never said !caps
     calls = []
     real = zlib.compress
     monkeypatch.setattr(session.zlib, "compress", lambda data, level=-1: calls.append(data) or real(data, level))

@@ -986,9 +986,13 @@ local function sendCharges()
     local character = StaticFindObject("/Script/Engine.Character")
     local ok, found = pcall(FindObjects, 0, "VoyageModuleComponent", "", 0, 0x30, false)
     local bodies, bodyN = NP.sockets()
-    local batch = {}
+    -- charge goes unreliable and repeats while a level is above 0, but the
+    -- drop to 0 is sent once: a batch with one goes reliably, or a lost line
+    -- left the guests' battery charged for good.
+    local batch, sure = {}, false
     local function flush()
-        if #batch > 0 then net.send("charge", table.concat(batch, ";")) batch = {} end
+        if #batch > 0 then (sure and net.sendSure or net.send)("charge", table.concat(batch, ";")) end
+        batch, sure = {}, false
     end
     for _, m in ipairs((ok and found) or {}) do
         if inSlice(m, slice, CHARGE_SLICES) then pcall(function()
@@ -1013,6 +1017,7 @@ local function sendCharges()
                 local amount = m:GetTotalResourcesAmountForType(t)
                 local k = key .. "|" .. t
                 if amount > 0 or (chargeSent[k] and chargeSent[k] > 0) then
+                    if amount <= 0 then sure = true end
                     chargeSent[k] = amount
                     parts[#parts + 1] = string.format("%d:%.1f", t, amount)
                     any = true

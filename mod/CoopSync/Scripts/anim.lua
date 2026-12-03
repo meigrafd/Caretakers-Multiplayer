@@ -31,8 +31,14 @@ local CRAFT_WEIGHT, CRAFT_STILL = 0.3, 30
 local BLEND = { move = true, crouch = true, swim = true, dive = true, diveFast = true }
 local LADDER_RATE_REF = 100
 
-function M.init(netModule, logFn)
+-- The clock the pos stamps are on (main.lua's realTime, os.clock unless the
+-- caller passes its own): an amon carries it too, so the puppet plays the
+-- montage when its body is shown at that moment.
+local realTime = os.clock
+
+function M.init(netModule, logFn, realTimeFn)
     net, log = netModule, logFn
+    realTime = realTimeFn or os.clock
 end
 
 -- Sending: at most 10 times a second, and only when something changed
@@ -70,7 +76,9 @@ local function sendMontage(ai)
     local name = m:GetFullName():match("%S+%s+(%S+)")
     local pos = ai:Montage_GetPosition(m)
     if name ~= lastMontage or pos < lastMontagePos - 0.05 then
-        net.send("amon", name)
+        -- Stamped like pos: the others play it on the puppet's own timeline
+        -- (an older mod reads only the path).
+        net.send("amon", name, string.format("%.3f", realTime()))
     end
     lastMontage, lastMontagePos = name, pos
 end
@@ -114,6 +122,7 @@ end
 --   blend          eased blend space position
 --   action         montage path waiting to be played on the puppet
 --   actionAt       when it arrived; played as late as the puppet is shown
+--   actionSt       the sender's stamp of it (nil from an older mod)
 --   actionPlaying  montage playing, until the puppet stops
 --   stampedAt      when a state last came with a position (M.stamped)
 --   ratio          GroundSpeed per cm/s, learned (see learnRatio)
@@ -168,7 +177,7 @@ function M.handle(msg)
     if not st then return true end
     if msg[1] == "amon" then
         if msg[3] and msg[3]:find("^/Game/") then
-            st.action, st.actionAt = msg[3], os.clock()
+            st.action, st.actionAt, st.actionSt = msg[3], os.clock(), tonumber(msg[4])
             find(st.action, st.action)
             M.load()
         end
@@ -212,18 +221,38 @@ end
 -- speed-based animation.
 local function montage(path) return find(path, path) end
 
+-- How far ahead of a stamped montage's moment the shown body may be before
+-- the stamp counts as stale (another clock after a world load): played at once.
+local STAMP_AHEAD_MAX = 1
+
+-- Whether a waiting montage plays now. Stamped (and the puppet's shown moment
+-- known, on the sender's clock): when the body shown reaches the moment the
+-- sender started it, so the swing lines up with the movement whatever the
+-- line met on its way (the 50 ms tick, Nagle, the relay). Else, as before,
+-- delay after it arrived.
+local function actionDue(st, delay, show)
+    if st.actionSt and show then
+        return show >= st.actionSt or st.actionSt > show + STAMP_AHEAD_MAX
+            or os.clock() - st.actionAt > STAMP_AHEAD_MAX
+    end
+    return os.clock() - st.actionAt >= delay
+end
+
 -- The puppet plays a montage whole body, once, then goes back to locomotion.
-local function applyAction(st, skc, delay)
-    if st.action and os.clock() - st.actionAt < delay then return st.actionPlaying ~= nil end
+local function applyAction(st, skc, delay, show)
+    if st.action and not actionDue(st, delay, show) then return st.actionPlaying ~= nil end
     if st.action then
         local m = montage(st.action)
         if m then
             skc:PlayAnimation(m, false)
             pcall(function() skc:SetPlayRate(1) end)
             st.actionPlaying, st.playing = st.action, nil
-            log("docka: %s", st.action:match("([^/.]+)$"))
+            -- How far from the sender's moment it started (ms, + late), so the
+            -- first sessions show whether the stamps line up.
+            local off = (st.actionSt and show) and string.format(", %+.0f ms", (show - st.actionSt) * 1000) or ""
+            log("docka: %s%s", st.action:match("([^/.]+)$"), off)
         end
-        st.action = nil
+        st.action, st.actionSt = nil, nil
         return st.actionPlaying ~= nil
     end
     if not st.actionPlaying then return false end
@@ -255,9 +284,10 @@ end
 -- Every frame, for one puppet. st is that player's state (M.newState), vel
 -- the puppet's own movement in its own frame (cm/s, fwd/right/up), delay how
 -- far behind the other player it is shown, seated whether the player sits in
--- a vehicle (not the boat).
-function M.apply(st, skc, vel, delay, dt, seated)
-    if applyAction(st, skc, delay or 0) then return true end
+-- a vehicle (not the boat), show the moment of the other player's clock its
+-- body is shown at (peers.lua's render time; nil while unknown).
+function M.apply(st, skc, vel, delay, dt, seated, show)
+    if applyAction(st, skc, delay or 0, show) then return true end
     local want = st.want
     if not want then return false end
     if vel then learnRatio(st, vel) end
@@ -298,6 +328,7 @@ end
 function M.reset(st)
     if not st then return end
     st.playing, st.actionPlaying, st.action, st.lastRate, st.lastBlendSet = nil, nil, nil, nil, nil
+    st.actionSt = nil
 end
 
 return M

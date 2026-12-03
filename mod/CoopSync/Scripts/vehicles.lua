@@ -154,8 +154,15 @@ local function send(key, a)
         local d = math.sqrt((l.X - s.l.X) ^ 2 + (l.Y - s.l.Y) ^ 2 + (l.Z - s.l.Z) ^ 2)
         if d / math.max(t - s.t, 0.001) < REST_SPEED then still = s.still + (t - s.t) end
     end
-    sent[key] = { t = t, l = { X = l.X, Y = l.Y, Z = l.Z }, still = still }
-    net.send("veh", key, f1(l.X), f1(l.Y), f1(l.Z), f1(RotP(r)), f1(r.Yaw), f1(r.Roll), driving == key and "1" or "0",
+    local drv = driving == key and "1" or "0"
+    sent[key] = { t = t, l = { X = l.X, Y = l.Y, Z = l.Z }, still = still, drv = drv }
+    -- veh goes unreliable, and the copies have no physics of their own: the
+    -- line after which nothing more is sent (the vehicle has come to rest,
+    -- M.tick) and the first one after the driver got out go reliably, or a
+    -- lost or congested end left a copy frozen in an in-between pose.
+    local ends = (still >= REST_SECONDS and (not s or s.still < REST_SECONDS)) or (s and s.drv == "1" and drv == "0")
+    local fn = ends and net.sendSure or net.send
+    fn("veh", key, f1(l.X), f1(l.Y), f1(l.Z), f1(RotP(r)), f1(r.Yaw), f1(r.Roll), drv,
         string.format("%.3f", t))
 end
 

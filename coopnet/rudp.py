@@ -31,8 +31,20 @@ import socket
 import time
 
 WINDOW = 256            # reliable frames in flight per peer; the rest wait in a queue
+# Resend timer. Fixed at RTO_FIRST, every loss cost at least 200 ms even on a
+# LAN, and that was how long one lost datagram held back everything behind it.
+# Now from the measured round trip (Jacobson/Karels: srtt + 4 * rttvar, from
+# frames acknowledged without a resend only, Karn), at least RTO_MIN, plus a
+# fast resend of a frame the other side has skipped (its later ones SACKed).
+# On a long link (srtt over LONG_RTT: VPN, another continent) a frame took
+# two copies anyway, the fast resend only made head-of-line waits longer, so
+# there everything stays as it was: RTO_FIRST and no fast resend.
 RTO_FIRST = 0.2
+RTO_MIN = 0.03
 RTO_MAX = 2.0
+LONG_RTT = 0.15
+# Windows sleeps 2.2-2.5 ms for 2 ms: timers and the reorder threshold allow for it.
+TIMER_SLACK = 0.004
 RESENDS_PER_TICK = 64
 HELD_MAX = 2048         # out-of-order frames kept per peer
 SACK_MAX = 32
@@ -85,7 +97,12 @@ class Channel:
         self.epoch = os.urandom(4).hex().encode()
         self.next_seq = 0
         self.base = 0                           # oldest seq not yet acknowledged
-        self.unacked = {}                       # seq -> [frame, sent_at, rto, flag]
+        # seq -> [frame, sent_at, rto, flag, first_sent, tries]; in seq order
+        self.unacked = {}
+        self.srtt = self.rttvar = None
+        self.rto = RTO_FIRST
+        self.fast_resent = 0
+        self.delivered_sent = 0.0               # latest send time of a frame acknowledged
         self.unacked_bytes = 0
         self.queue = collections.deque()        # (flag, frame) waiting for room in the window
         self.queued_bytes = 0
@@ -108,6 +125,19 @@ class Channel:
         entry = self.unacked.pop(seq, None)
         if entry is not None:
             self.unacked_bytes -= len(entry[0])
+        return entry
+
+    def sample(self, r):
+        """One round trip, of a frame acknowledged without a resend."""
+        if self.srtt is None:
+            self.srtt, self.rttvar = r, r / 2
+        else:
+            self.rttvar = 0.75 * self.rttvar + 0.25 * abs(self.srtt - r)
+            self.srtt = 0.875 * self.srtt + 0.125 * r
+        self.rto = min(RTO_MAX, max(RTO_MIN, self.srtt + 4 * self.rttvar + TIMER_SLACK))
+
+    def long_link(self):
+        return self.srtt is not None and self.srtt > LONG_RTT
 
 
 class DatagramLink:
@@ -165,9 +195,10 @@ class DatagramLink:
 
     # --- sending --------------------------------------------------------
 
-    def send_to(self, addr, data, reliable=True):
+    def send_to(self, addr, data, reliable=True, flush=False):
         """OK, LIMIT (the queue to this peer is full: nothing was taken) or
-        NO_CONNECTION."""
+        NO_CONNECTION. flush (Steam's no-Nagle) changes nothing here: every
+        frame leaves at once."""
         if not self.sock or addr is None:
             return NO_CONNECTION
         now = time.monotonic()
@@ -214,7 +245,8 @@ class DatagramLink:
     def _transmit(self, ch, addr, flag, data, now):
         seq = ch.next_seq
         ch.next_seq += 1
-        ch.unacked[seq] = [data, now, RTO_FIRST, flag]
+        # The high-RTT guard: today's timer there (see LONG_RTT).
+        ch.unacked[seq] = [data, now, RTO_FIRST if ch.long_link() else ch.rto, flag, now, 0]
         ch.unacked_bytes += len(data)
         self._wire(self._header(ch, seq, flag) + data, addr)
 
@@ -352,13 +384,42 @@ class DatagramLink:
         except ValueError:
             return
         ch.used = now
+        done = []
         if cum >= 0:
             for seq in [s for s in ch.unacked if s <= cum]:
-                ch.acked(seq)
+                done.append(ch.acked(seq))
         for seq in extra:
-            ch.acked(seq)
+            done.append(ch.acked(seq))
+        for entry in done:
+            if entry is not None:
+                if entry[5] == 0:
+                    ch.sample(now - entry[4])
+                if entry[1] > ch.delivered_sent:
+                    ch.delivered_sent = entry[1]
         while ch.base < ch.next_seq and ch.base not in ch.unacked:
             ch.base += 1
+        if extra and ch.srtt is not None and not ch.long_link():
+            self._fast_resend(ch, addr, max(extra), now)
+
+    def _fast_resend(self, ch, addr, hi, now):
+        """Frames below a SACKed one that are still missing went lost: sent
+        again now instead of at their timer. Lost means sent more than the
+        reorder window before a frame that has arrived (RACK): a frame only
+        overtaken within the jitter (2 rttvar) is left alone, and so is a
+        resend that nothing sent after it has overtaken yet."""
+        window = max(ch.srtt / 8, 2 * ch.rttvar) + TIMER_SLACK
+        cutoff = ch.delivered_sent - window
+        resent = 0
+        for seq, entry in ch.unacked.items():
+            if seq >= hi or resent >= RESENDS_PER_TICK:
+                break
+            if entry[1] > cutoff:
+                continue
+            entry[1], entry[2] = now, min(RTO_MAX, ch.rto * 1.5)
+            entry[5] += 1
+            self._wire(self._header(ch, seq, entry[3]) + entry[0], addr)
+            ch.fast_resent += 1
+            resent += 1
 
     # --- upkeep ---------------------------------------------------------
 
@@ -373,7 +434,12 @@ class DatagramLink:
             resent = 0
             for seq, entry in ch.unacked.items():
                 if now - entry[1] >= entry[2]:
+                    if ch.srtt is None:
+                        # No round trip measured yet (Karn): the frames after
+                        # it start no shorter than this one has waited.
+                        ch.rto = min(RTO_MAX, max(ch.rto, 2 * (now - entry[4])))
                     entry[1], entry[2] = now, min(RTO_MAX, entry[2] * 1.5)
+                    entry[5] += 1
                     self._wire(self._header(ch, seq, entry[3]) + entry[0], addr)
                     resent += 1
                     if resent >= RESENDS_PER_TICK:

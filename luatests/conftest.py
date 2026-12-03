@@ -42,8 +42,11 @@ class Game:
         with open(self.io / name, "ab") as f:
             f.write(text.encode("utf-8"))
 
-    def out_lines(self):
-        p = self.io / "out.log"
+    def out_lines(self, name="out.log"):
+        # net.lua buffers what it writes: out to the file first, as the
+        # game's frame and tick do.
+        self.lua.execute('local n = package.loaded.net if n and n.flush then n.flush() end')
+        p = self.io / name
         return p.read_text(encoding="utf-8").splitlines() if p.exists() else []
 
 

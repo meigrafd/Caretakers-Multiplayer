@@ -701,8 +701,9 @@ function M.tick()
             -- the copy stay exactly there.
             if f.still >= REST_TICKS or now() > f.untilT then
                 table.remove(following, i)
-                -- The copies rest at the last pose sent: that must be this one.
-                if not sent then props.sendProp(f.id, f.comp) end
+                -- The copies rest at the last pose sent: that must be this one,
+                -- and it must arrive (prop lines go unreliable).
+                props.sendProp(f.id, f.comp, nil, true)
                 net.send("rest", f.id)
             end
         end

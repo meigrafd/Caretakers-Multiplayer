@@ -17,13 +17,21 @@ coopnet's own:
     !who              host -> stranger: you are not in this session (any more)
     !bye              guest -> host: leaving
     !ka               keep-alive, both ways
+    !caps|z1          both ways: this coopnet reads wire.py's frames
     !file|... !fileack|...   save file transfer (see transfer.py)
+
+A guest marks a line the mod wants sent reliably whatever its kind (`@<d>R|`
+from Lua, net.sendSure) with `R` in the place of <from>, so the host relays
+it reliably too.
 
 Several lines for the same player are sent as one frame, separated by
 newlines, which cuts the datagram count many times over when the host relays
-seven players' positions. A reliable frame of ZIP_FROM bytes or more goes as
+seven players' positions. To a player that announced z1 every frame goes as
+`\x02` + raw deflate with a preset dictionary (wire.py) when that is shorter;
+to one that did not, a reliable frame of ZIP_FROM bytes or more goes as
 `\x01` + zlib of it when that is shorter (a newline-separated frame never
-starts with that byte).
+starts with either byte). With two or more guests the host sends each guest
+at most PACE apart, so a frame carries more lines (and packs better).
 
 When the link to a player backs up (Steam's send buffer, rudp's queue), its
 reliable lines wait in a hold queue here instead: one-off events in order and
@@ -34,12 +42,27 @@ import collections
 import time
 import zlib
 
+import inspect
+
 import rudp
+import wire
 
 MAX_PLAYERS = 8
 HOST_SLOT = 1
-# Sent without resending: the next one replaces it anyway.
-UNRELIABLE = (b"pos|",)
+# State streams: every line is the whole state of its object (or of its
+# sender), sent again and again, and the next one replaces it. Sent without
+# resending: reliable and ordered, one lost datagram held back every later
+# line to that player, from every sender, until it was resent (200 ms and
+# more), and the backlog then landed in one frame. net.lua drops a line older
+# than one already handled for the same thing (its sequence number); a line
+# that ends a stream goes reliable (net.sendSure: `@<d>R|`). Kept in step
+# with net.lua's GUARD_KEY. bctl, doorpos/doorstate, npcs, rest, letgo,
+# weld, gone and every other kind stay reliable.
+STATE_KINDS = frozenset((b"pos", b"npc", b"boat", b"prop", b"veh", b"dron", b"anim", b"zap", b"swp", b"cflow", b"charge"))
+# A longer state line (a big swp/cflow/charge batch, a zap with many rays)
+# goes reliable: rudp sends no unreliable datagram over its PIECE, and one
+# split up by IP is lost whole with any piece.
+UNRELIABLE_MAX = 1000
 MAX_FRAME = 1100
 # Longest line taken at all: under Steam's 512 KB message limit and rudp's
 # FRAME_MAX. A longer one is dropped where it enters (_queue) with a log line.
@@ -49,6 +72,18 @@ ZIP = b"\x01"
 # The handshake must stay readable by an older coopnet, or it waits in
 # silence instead of showing the version warning: never compressed.
 NO_ZIP = (b"hello|", b"welcome|")
+# What this coopnet reads beyond the base protocol (!caps).
+CAPS = (wire.CAP,)
+# Host with two or more guests: frames to one guest at most this often (60 a
+# second), sooner once a frame is full or a coopnet line waits. With one
+# guest (two players), and on a guest's single link, nothing waits: it saved
+# little there and would only add delay.
+PACE = 1.0 / 60
+# Kinds that may wait for Steam's Nagle timer (a few ms, merging messages):
+# the state streams. Any other line in a reliable frame is an event someone
+# waits for (a door, a hit, a pickup), and the frame goes out at once.
+NAGLED = STATE_KINDS
+BADZIP_LOG_EVERY = 10.0
 
 # Backpressure per player. Congested above HOLD_SOFT bytes not yet sent or
 # HOLD_QUEUE_TIME s of queue, open again below half of both.
@@ -66,6 +101,9 @@ HOLD_LOST_AFTER = 5.0
 HOLD_KEYED = frozenset((b"npc", b"boat", b"bctl", b"veh", b"prop", b"wvol"))
 HOLD_PER_SENDER = frozenset((b"anim", b"dron", b"zap", b"cflow", b"wtime", b"pwrlvl"))
 HOLD_DROP = frozenset((b"charge", b"swp"))
+# Unreliable lines not held for a congested player but dropped: positions
+# (peers.lua's next one replaces them) and HOLD_DROP.
+UNHELD = HOLD_DROP | {b"pos"}
 KEEPALIVE = 1.0
 # A guest that has gone quiet keeps its slot (as the one guest did before):
 # when its lines come back, the game simply goes on. The slot goes to a
@@ -78,10 +116,46 @@ WHO_EVERY = 1.0
 DESTS = frozenset(b"*12345678")
 
 
+def kind_of(line):
+    """The kind of a wire line (`<dest><from><kind>|...`); b"" for a
+    coopnet line."""
+    if line[:1] == b"!":
+        return b""
+    end = line.find(b"|", 2)
+    return line[2:end] if end > 0 else line[2:]
+
+
+def unreliable(payload, forced=False):
+    """Whether a game line (its kind first) goes without resending."""
+    if forced or len(payload) > UNRELIABLE_MAX:
+        return False
+    end = payload.find(b"|")
+    return end > 0 and payload[:end] in STATE_KINDS
+
+
+def urgent(lines):
+    """A reliable frame with an event (or a coopnet line) in it goes past
+    Nagle's wait; one of state lines only may wait and merge."""
+    for line in lines:
+        if line[:1] == b"!" or kind_of(line) not in NAGLED:
+            return True
+    return False
+
+
+def _takes_flush(link):
+    try:
+        return "flush" in inspect.signature(link.send_to).parameters
+    except (TypeError, ValueError):
+        return False
+
+
 class Peer:
     def __init__(self, slot, addr, now):
         self.slot, self.addr = slot, addr
         self.heard = self.sent = now
+        # What its coopnet announced (!caps); cleared on every hello, since
+        # a coopnet that started over may be another build.
+        self.caps = set()
 
 
 class Session:
@@ -95,6 +169,13 @@ class Session:
         self.slot = None
         self.last_sent = 0.0
         self.outbox = {}            # (addr, reliable) -> [lines]
+        self.out_size = {}          # (addr, reliable) -> bytes of its lines
+        self.out_now = set()        # outbox keys with a coopnet line: not paced
+        self.last_flush = {}        # (addr, reliable) -> when it last went out
+        self.host_caps = set()      # guest: what the host's coopnet announced
+        self.flush_hint = False     # the link takes send_to(..., flush=True)
+        self.bytes_raw = self.bytes_wire = 0
+        self.badzip_at = -BADZIP_LOG_EVERY
         # Lines for Lua (bytes), events and game lines in the order they
         # happened: a player's last lines come before the word that it left.
         self.out = []
@@ -118,6 +199,7 @@ class Session:
             return
         self.leave()
         self.role, self.link, self.max_players, self.slot = "host", link, max_players, HOST_SLOT
+        self.flush_hint = _takes_flush(link)
         link.protected = self.is_member
         self._event(f"steam|0|slot|{HOST_SLOT}|{max_players}")
 
@@ -126,6 +208,8 @@ class Session:
             return
         self.leave()
         self.role, self.link, self.host_addr, self.slot = "guest", link, host_addr, None
+        self.host_caps = set()
+        self.flush_hint = _takes_flush(link)
         link.protected = self.is_member
         self.host_heard = time.monotonic()
 
@@ -136,7 +220,8 @@ class Session:
         # keeps resending it on its own ticks until it is acknowledged.
         self.flush(force=True)
         self.role, self.peers, self.host_addr, self.slot = None, {}, None, None
-        self.outbox, self.who_at = {}, {}
+        self.outbox, self.out_size, self.out_now, self.last_flush, self.who_at = {}, {}, set(), {}, {}
+        self.host_caps = set()
         self.held, self.congested, self.lost_told = {}, set(), set()
 
     def is_member(self, addr):
@@ -198,29 +283,44 @@ class Session:
             print(f"coopnet: rad {kind[:40]!r} på {len(line)} byte är för lång, kastas", flush=True)
             self.stats["toolong"] += 1
             return
-        self.outbox.setdefault((addr, reliable), []).append(line)
+        key = (addr, reliable)
+        box = self.outbox.get(key)
+        if box is None:
+            box = self.outbox[key] = []
+            self.out_size[key] = 0
+        box.append(line)
+        self.out_size[key] += len(line) + 1
+        if line[:1] == b"!":
+            self.out_now.add(key)
 
     def from_lua(self, line):
-        """A game line from the mod, with an optional @<dest>| prefix."""
-        dest = b"*"
+        """A game line from the mod, with an optional @<dest>| prefix
+        (`@<dest>R|`: reliable whatever its kind)."""
+        dest, forced = b"*", False
         if line[:1] == b"@":
             head, sep, rest = line.partition(b"|")
             if not sep:
                 return
             dest, line = head[1:], rest
+            if dest[-1:] == b"R":
+                dest, forced = dest[:-1], True
         if len(dest) != 1 or dest[0] not in DESTS:
             return
-        reliable = not line.startswith(UNRELIABLE)
+        reliable = not unreliable(line, forced)
         if self.role == "host":
             if dest == b"*":
+                # One object for every guest: equal frames are then
+                # compressed once per flush (_send).
+                out = b"*1" + line
                 for p in self.peers.values():
-                    self._queue(p.addr, b"*1" + line, reliable)
+                    self._queue(p.addr, out, reliable)
             elif dest != b"1":
                 p = self.by_slot(int(dest))
                 if p:
                     self._queue(p.addr, dest + b"1" + line, reliable)
         elif self.role == "guest" and self.host_addr is not None:
-            self._queue(self.host_addr, dest + b"0" + line, reliable)
+            # <from> is the host's to fill in; R asks it to relay reliably.
+            self._queue(self.host_addr, dest + (b"R" if forced else b"0") + line, reliable)
 
     def send_control(self, addr, line, reliable=True):
         self._queue(addr, b"!" + line, reliable)
@@ -242,19 +342,42 @@ class Session:
     def _send(self, addr, lines, reliable):
         """Sends the lines as frames. Returns how many were taken: fewer than
         all when the link refused a frame (LIMIT), from that frame on."""
+        coded = wire.CAP in self._caps(addr)
         for a, b in self._frames(lines):
             frame = lines[a] if b - a == 1 else b"\n".join(lines[a:b])
-            if reliable and len(frame) >= ZIP_FROM and not any(n in frame for n in NO_ZIP):
+            raw_len = len(frame)
+            if any(n in frame for n in NO_ZIP):
+                pass
+            elif coded and raw_len <= wire.OUT_MAX:
                 # The host sends the same broadcast or relayed frame to up to
                 # seven guests: compressed once per flush, not once per guest.
+                z = self._zipped.get((2, frame))
+                if z is None:
+                    z = self._zipped[(2, frame)] = wire.encode(frame)
+                frame = z
+            elif reliable and raw_len >= ZIP_FROM:
                 z = self._zipped.get(frame)
                 if z is None:
                     z = zlib.compress(frame, 6)
                     z = self._zipped[frame] = ZIP + z if len(z) + 1 < len(frame) else frame
                 frame = z
-            if self.link.send_to(addr, frame, reliable) == rudp.LIMIT and reliable:
+            if reliable and self.flush_hint and urgent(lines[a:b]):
+                # An event: past Steam's Nagle wait (twice on a relayed line).
+                # The flag flushes what waits before it on that link too.
+                res = self.link.send_to(addr, frame, reliable, flush=True)
+            else:
+                res = self.link.send_to(addr, frame, reliable)
+            if res == rudp.LIMIT and reliable:
                 return a
+            self.bytes_raw += raw_len
+            self.bytes_wire += len(frame)
         return len(lines)
+
+    def _caps(self, addr):
+        if self.role == "host":
+            p = self.peers.get(addr)
+            return p.caps if p else ()
+        return self.host_caps if addr == self.host_addr else ()
 
     def _status(self, addr):
         fn = getattr(self.link, "link_status", None)
@@ -287,15 +410,18 @@ class Session:
             if line[:1] != b"!":
                 parts = line[2:].split(b"|", 3)
                 kind = parts[0]
+                # A guest's own line says 0, or R when sent reliably: the same
+                # sender, so its reliable end and unreliable stream share a key.
+                who = b"0" if line[1:2] == b"R" else line[1:2]
                 if kind in HOLD_DROP:
                     if congested:
                         self.stats["dropped"] += 1
                         continue
                 elif kind in HOLD_KEYED:
                     if len(parts) >= 3:
-                        key = (line[1:2], kind, parts[2])
+                        key = (who, kind, parts[2])
                 elif kind in HOLD_PER_SENDER:
-                    key = (line[1:2], kind)
+                    key = (who, kind)
             if key is None:
                 self.held_seq += 1
                 key = self.held_seq
@@ -331,17 +457,63 @@ class Session:
         self.held.pop(addr, None)
         self.lost_told.discard(addr)
 
-    def flush(self, force=False):
+    def _due(self, key, now):
+        """Whether an outbox entry goes out in this flush (pacing). On one
+        grid of PACE shared by every guest: due once a grid line has passed
+        since the entry last went out. Timed from each entry's own last
+        flush, one early flush (a coopnet line, a full frame) moved that
+        guest's turn away from the others for good, and a frame sent to
+        several guests was no longer encoded once for all (_zipped)."""
+        if key in self.out_now or self.out_size.get(key, 0) >= MAX_FRAME:
+            return True
+        return now // PACE > self.last_flush.get(key, -PACE) // PACE
+
+    def flush(self, force=False, now=None):
         if not self.link:
-            self.outbox = {}
+            self.outbox, self.out_size, self.out_now = {}, {}, set()
             return
-        now = time.monotonic()
-        for (addr, reliable), lines in self.outbox.items():
+        now = time.monotonic() if now is None else now
+        outbox = self.outbox
+        if not force and PACE > 0 and self.role == "host" and len(self.peers) >= 2:
+            # Paced: what is not due waits in the outbox for a later flush,
+            # behind nothing (each (addr, reliable) keeps its own order).
+            waiting = {k: v for k, v in outbox.items() if not self._due(k, now)}
+            if waiting:
+                outbox = {k: v for k, v in outbox.items() if k not in waiting}
+            self.outbox = waiting
+            self.out_size = {k: self.out_size[k] for k in waiting}
+            self.out_now = set()
+        else:
+            self.outbox, self.out_size, self.out_now = {}, {}, set()
+        for (addr, reliable), lines in outbox.items():
+            self.last_flush[(addr, reliable)] = now
             if not reliable:
-                # Positions to a backed-up player only add to its queue, and
-                # the next one replaces them anyway; coopnet's own (!ka) go.
-                if addr in self.congested and not force:
-                    lines = [l for l in lines if l[:1] == b"!"]
+                # To a backed-up player only coopnet's own (!ka) go now. The
+                # other state lines wait in the hold queue latest-wins (HOLD_KEYED,
+                # HOLD_PER_SENDER) and go once the link drains, as they did when
+                # they were reliable: dropped, a congested player's boat, NPCs
+                # and carried crates stood still for the whole congestion.
+                # Positions and HOLD_DROP come again anyway and are dropped.
+                # While older lines still wait there (draining), the state
+                # lines queue up behind them too, so a held line never lands
+                # after a newer one of the same thing.
+                # The gate is asked here too (as for reliable lines), so a
+                # player that only gets state still has its congestion seen.
+                if not force and (addr in self.held or self._gate(addr, now)):
+                    congested = addr in self.congested
+                    keep, state = [], []
+                    for l in lines:
+                        if l[:1] == b"!":
+                            keep.append(l)
+                        elif kind_of(l) not in UNHELD:
+                            state.append(l)
+                        elif not congested:
+                            keep.append(l)
+                        else:
+                            self.stats["dropped"] += 1
+                    if state:
+                        self._hold(addr, state, now)
+                    lines = keep
                 if lines:
                     self._send(addr, lines, False)
             elif force:
@@ -363,7 +535,6 @@ class Session:
                 p.sent = now
             elif addr == self.host_addr:
                 self.last_sent = now
-        self.outbox = {}
         self._zipped.clear()
         for addr in list(self.held):
             if force or not self._gate(addr, now):
@@ -417,7 +588,7 @@ class Session:
             for addr, frame in frames:
                 if addr == self.host_addr:
                     self.host_heard = now
-                    self._guest_frame(addr, frame, lua)
+                    self._guest_frame(addr, frame, lua, now)
             if self.host_addr is not None and now - self.last_sent >= KEEPALIVE:
                 self.last_sent = now
                 self._queue(self.host_addr, b"!ka", False)
@@ -465,6 +636,10 @@ class Session:
         self.peers.pop(peer.addr, None)
         for key in [k for k in self.outbox if k[0] == peer.addr]:
             del self.outbox[key]
+            self.out_size.pop(key, None)
+            self.out_now.discard(key)
+        for key in [k for k in self.last_flush if k[0] == peer.addr]:
+            del self.last_flush[key]
         self.held.pop(peer.addr, None)
         self.congested.discard(peer.addr)
         self.lost_told.discard(peer.addr)
@@ -473,17 +648,26 @@ class Session:
         self._event(f"steam|0|peerleft|{peer.slot}|{why}")
         print(f"coopnet: spelare {peer.slot} borta ({why}), {len(self.peers) + 1}/{self.max_players}", flush=True)
 
+    def _bad_frame(self, addr, now, why):
+        self.stats["badzip"] += 1
+        if now - self.badzip_at >= BADZIP_LOG_EVERY:
+            self.badzip_at = now
+            print(f"coopnet: packad ram från {self.link.addr_id(addr)} kastas ({why})", flush=True)
+
     def _host_frame(self, addr, frame, now, lua):
         peer = self.peers.get(addr)
-        if frame[:1] == ZIP:
+        if frame[:1] == ZIP or frame[:1] == wire.MARK:
             if peer is None:
                 # Not unpacked for a stranger; a guest the host has dropped
                 # still learns that it is out (as for a plain frame below).
                 self._unknown(addr, now)
                 return
-            frame = self._unzip(frame)
+            # A player's coded frame is read whatever its caps say now: after
+            # a repeated hello the host forgets them until the next !caps,
+            # while the guest still codes what it sends.
+            frame = self._unzip(frame) if frame[:1] == ZIP else wire.decode(frame)
             if frame is None:
-                self.stats["badzip"] += 1
+                self._bad_frame(addr, now, "trasig")
                 return
         for line in frame.split(b"\n"):
             if not line:
@@ -495,6 +679,8 @@ class Session:
                 if line == b"!bye":
                     self._drop(peer, "bye")
                     peer = None
+                elif line.startswith(b"!caps|"):
+                    peer.caps = set(line.split(b"|")[1:]) & set(CAPS)
                 elif line.startswith((b"!file|", b"!fileack|")) and self.on_file:
                     self._file(addr, line[1:])
                 continue
@@ -513,18 +699,25 @@ class Session:
                     return
             peer.heard = now
             if hello:
-                # Every hello: the guest's coopnet may have started over.
+                # Every hello: the guest's coopnet may have started over, as
+                # another build: plain frames until it announces itself again.
+                peer.caps = set()
                 self._queue(addr, b"!slot|%d|%d" % (peer.slot, self.max_players), True)
+                self._queue(addr, b"!caps|" + b"|".join(CAPS), True)
             tag = b"%d" % peer.slot
             if dest == b"*" or dest == b"1":
                 lua.append(tag + b">" + payload)
             if dest == b"1":
                 continue
-            reliable = not payload.startswith(UNRELIABLE)
+            # The guest's R (net.sendSure): the end of a stream, relayed
+            # reliably like the guest sent it.
+            reliable = not unreliable(payload, line[1:2] == b"R")
             if dest == b"*":
+                # Built once for every other guest (the same bytes as before).
+                relay = b"*" + tag + payload
                 for other in self.peers.values():
                     if other is not peer:
-                        self._queue(other.addr, b"*" + tag + payload, reliable)
+                        self._queue(other.addr, relay, reliable)
                         self.relayed += 1
             else:
                 other = self.by_slot(int(dest))
@@ -540,11 +733,14 @@ class Session:
                 peer.sent = now
                 self._queue(peer.addr, b"!ka", False)
 
-    def _guest_frame(self, addr, frame, lua):
-        if frame[:1] == ZIP:
-            frame = self._unzip(frame)
+    def _guest_frame(self, addr, frame, lua, now=0.0):
+        # Only the host's frames come here (step), so a coded one is read
+        # also before its !caps: a coopnet of the guest that started over
+        # has not heard it again yet.
+        if frame[:1] == ZIP or frame[:1] == wire.MARK:
+            frame = self._unzip(frame) if frame[:1] == ZIP else wire.decode(frame)
             if frame is None:
-                self.stats["badzip"] += 1
+                self._bad_frame(addr, now, "trasig")
                 return
         for line in frame.split(b"\n"):
             if not line:
@@ -559,6 +755,10 @@ class Session:
                     if slot != self.slot:
                         self.slot = slot
                         self._event(f"steam|0|slot|{slot}|{most}")
+                    # Answered every time: the host forgets it on each hello.
+                    self._queue(addr, b"!caps|" + b"|".join(CAPS), True)
+                elif line.startswith(b"!caps|"):
+                    self.host_caps = set(line.split(b"|")[1:]) & set(CAPS)
                 elif line == b"!full":
                     self._event("steam|0|joinfull")
                 elif line == b"!who":

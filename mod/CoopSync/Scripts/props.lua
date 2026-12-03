@@ -606,19 +606,23 @@ M.physState = physState
 -- inHand: the own player carries it (a last field "1"); without it the pose
 -- is a watch or a move. The others tell a carrier's stream from a leftover
 -- watch by it, and two carriers of one crate settle who keeps it.
-local function sendProp(id, comp, inHand)
+-- sure: the last pose before a rest, weld or letgo. prop lines go unreliable
+-- (a lost one is replaced by the next), but nothing replaces the last one:
+-- the copies would rest where an earlier pose put them.
+local function sendProp(id, comp, inHand, sure)
     local l = comp:K2_GetComponentLocation()
     local b = boatAt(l)
     local hand = inHand and "1" or nil
+    local send = sure and net.sendSure or net.send
     if b then
         local kml = StaticFindObject(KML)
         local rel = kml:MakeRelativeTransform(comp:K2_GetComponentToWorld(), b:GetTransform())
         local t, r = rel.Translation, kml:Quat_Rotator(rel.Rotation)
-        net.send("prop", id, f1(t.X), f1(t.Y), f1(t.Z), f1(RotP(r)), f1(r.Yaw), f1(r.Roll), require("boat").keyOf(b),
+        send("prop", id, f1(t.X), f1(t.Y), f1(t.Z), f1(RotP(r)), f1(r.Yaw), f1(r.Roll), require("boat").keyOf(b),
             string.format("%.3f", now()), hand)
     else
         local r = comp:K2_GetComponentRotation()
-        net.send("prop", id, f1(l.X), f1(l.Y), f1(l.Z), f1(RotP(r)), f1(r.Yaw), f1(r.Roll), "", string.format("%.3f", now()), hand)
+        send("prop", id, f1(l.X), f1(l.Y), f1(l.Z), f1(RotP(r)), f1(r.Yaw), f1(r.Roll), "", string.format("%.3f", now()), hand)
     end
 end
 M.sendProp = sendProp
@@ -790,6 +794,8 @@ local function handOver(id, comp, b)
     local okK, key = pcall(function() return require("boat").keyOf(b) end)
     key = okK and key or nil
     remote[id] = { comp = root, lastUpdate = now() + FREEZE_GRACE, boatKey = key, released = true, waited = true }
+    -- The pose watchTick just sent went unreliable: once more, reliably.
+    pcall(sendProp, id, comp, nil, true)
     net.send("letgo", id, f1(v.X), f1(v.Y), f1(v.Z), key or "")
     log("låda %s kom in över en båt som en annan spelare kör, lämnas över: %s", id, where(root))
 end
@@ -843,7 +849,7 @@ local function watchTick(id, w)
     watching[id] = nil
     if floating then
         log("låda %s ligger fortfarande i luften efter bevakningen, svetsas inte: %s", id, where(comp))
-        sendProp(id, comp)
+        sendProp(id, comp, nil, true)
         net.send("rest", id)
         return
     end
@@ -855,7 +861,7 @@ local function watchTick(id, w)
         sendWeld(comp, id)
         log("den andras låda %s ligger still och är svetsad", id)
     else
-        sendProp(id, comp)
+        sendProp(id, comp, nil, true)
         net.send("rest", id)
         log("den andras låda %s ligger still %s", id, hull and "men svetsades inte" or "utanför båten")
     end
@@ -1072,7 +1078,7 @@ local function checkBack()
             onBack[w] = nil
         elseif not onMyBody(root) then
             onBack[w] = nil
-            sendProp(w, root)
+            sendProp(w, root, nil, true)
             held, heldId, weldSent = root, localId, false
             releasedAt = now()
             log("låda %s av ryggen", tostring(localId))
@@ -1151,7 +1157,7 @@ local function pollBoxes()
             local pc = e.actor:GetComponentByClass(StaticFindObject(PERSIST_CLASS))
             local id = pc and pc:IsValid() and idOf(pc)
             if not id then return end
-            sendProp(wire(id), root)
+            sendProp(wire(id), root, nil, true)
             local pa = root:GetAttachParent()
             if pa and pa:IsValid() then sendWeld(root, id) else net.send("rest", wire(id)) end
             log("låda %s flyttad med F (%.0f cm), skickad: %s", id, d, where(root))
@@ -1264,7 +1270,7 @@ function M.tick()
             return StaticFindObject(MISC):IsPrimitiveWelded(held) or (pa ~= nil and pa:IsValid())
         end)
         if heldId and held:IsValid() and okF and fixed then
-            sendProp(wire(heldId), held)
+            sendProp(wire(heldId), held, nil, true)
             local okS, errS = pcall(sendWeld, held, heldId)
             if not okS then log("svets-fel: %s", tostring(errS)) end
             log("släppt id %s, fast hos mig (%s), svetsen skickas", tostring(heldId), where(held))
@@ -1285,6 +1291,9 @@ function M.tick()
             end)
             key = okK and key or nil
             remote[wire(heldId)] = { comp = root, lastUpdate = now() + FREEZE_GRACE, boatKey = key, released = true, waited = true }
+            -- The carry stream's last pose, reliably: the others take the
+            -- throw from where their copy is (props were unreliable).
+            pcall(sendProp, wire(heldId), held, true, true)
             net.send("letgo", wire(heldId), f1(v.X), f1(v.Y), f1(v.Z), key or "")
             sendLevels(held, wire(heldId))
             log("släpper id %s: %s", tostring(heldId), where(root))

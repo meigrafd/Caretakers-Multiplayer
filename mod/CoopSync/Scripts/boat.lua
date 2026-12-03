@@ -1711,6 +1711,9 @@ local function onFrame(fromHook)
         if not okF then log("bildrute-fel: %s", tostring(errF)) end
     end
     if not ok then log("båt-loop-fel: %s", tostring(err)) end
+    -- What this frame sent (pos, carried crates, the boat) out to coopnet
+    -- now, not when the next line or the next frame comes (net.lua buffers).
+    if net and net.flush then net.flush() end
     local cd = os.clock()
     if dt < 1 then diagnose(t, dt, (cd - c0) * 1000) end
     parts[0] = (parts[0] or 0) + (os.clock() - cd)

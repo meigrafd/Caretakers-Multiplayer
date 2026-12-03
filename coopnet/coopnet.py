@@ -42,6 +42,15 @@ IN_FLIGHT_BYTES = 160_000
 FILE_RATE = 150 * 1024
 FILE_BURST = 32 * 1024
 ROTATE_BYTES = 32 << 20
+# Loop cadence. In a session, or just after any traffic, the loop comes round
+# every BUSY_SLEEP: the bench showed host-direct p50 7.6 -> 19 ms at 5 ms.
+# Otherwise (menus, single player, a host waiting for joiners with nothing
+# else going on) every IDLE_SLEEP: 400 idle wake-ups a second cost 1.5-2 %
+# of a core for nothing. select() is no help: on Windows it idles ~15.5 ms
+# with a 2 ms timeout, and out.log has no handle to wake on anyway.
+BUSY_SLEEP = 0.002
+IDLE_SLEEP = 0.02
+ACTIVE_HOLD = 0.25
 ACCEPTED_FILE = (saves.CLIENT + ".sav").encode()
 # Steam session states that lost what the session held: ClosedByPeer and
 # ProblemDetectedLocally. None (0) and Connecting/FindingRoute (1, 2) lose
@@ -209,14 +218,14 @@ class Bridge:
         self.session = session.Session()
         self.session.on_file = self.file_packet
         self.io_dir = io_dir
-        self.out_path = os.path.join(io_dir, "out.log")
         self.in_index, self.in_bytes, self.in_file = 0, 0, None
         self.in_path = self.in_name(0)
-        for p in (self.out_path, self.in_path):
-            open(p, "wb").close()
+        open(self.in_path, "wb").close()
         self.clear_rotated()
-        self.out_offset = 0
         self.out_file = None
+        self.out_pending = None     # the out file net.lua said it moved on to
+        self.open_out()
+        self.last_activity = float("-inf")
         self.rx = transfer.Receiver(savedir)
         os.makedirs(savedir, exist_ok=True)
         self.saves = saves.Saves(savedir)
@@ -243,6 +252,31 @@ class Bridge:
 
     def in_name(self, index):
         return os.path.join(self.io_dir, "in.log" if index == 0 else f"in.{index}.log")
+
+    def out_name(self, index):
+        return os.path.join(self.io_dir, "out.log" if index == 0 else f"out.{index}.log")
+
+    def open_out(self):
+        """At the start: the out file net.lua writes now (out.cur), read from
+        its end, so nothing a mod wrote before this coopnet is sent (as when
+        out.log was emptied here). Not emptied: the mod may move on to a new
+        file (rotate) at any time, and a file emptied under it lost lines.
+        The others are leftovers and removed."""
+        index = 0
+        try:
+            with open(os.path.join(self.io_dir, "out.cur")) as f:
+                index = int(f.read().strip() or 0)
+        except (OSError, ValueError):
+            index = 0
+        self.out_index, self.out_path = index, self.out_name(index)
+        with open(self.out_path, "ab") as f:
+            self.out_offset = f.seek(0, os.SEEK_END)
+        for f in os.listdir(self.io_dir):
+            if f.startswith("out.") and f.endswith(".log") and os.path.join(self.io_dir, f) != self.out_path:
+                try:
+                    os.remove(os.path.join(self.io_dir, f))
+                except OSError:
+                    pass    # still held by a mod: it moves on by rotate or out.cur
 
     def clear_rotated(self):
         """A fresh start writes in.log again. A mod still reading a rotated
@@ -293,6 +327,8 @@ class Bridge:
         # The size comes from an open handle: os.path.getsize reads the
         # directory entry, which Windows updates late while the game holds the
         # file open, and messages waited up to 2 s.
+        if self.out_pending is not None and not self.switch_out():
+            return []
         if self.out_file is None:
             self.out_file = open(self.out_path, "rb")
         f = self.out_file
@@ -305,7 +341,34 @@ class Bridge:
         data = f.read(size - self.out_offset)
         end = data.rfind(b"\n") + 1
         self.out_offset += end
-        return data[:end].splitlines()
+        lines = data[:end].splitlines()
+        # net.lua moves on to out.<n>.log past ROTATE_BYTES (as in.log does
+        # here): its last line in the old file says which. Only coopnet's
+        # own form counts (sequence 0, no @ prefix): no game line looks so.
+        for i, line in enumerate(lines):
+            if line.startswith(b"rotate|0|") and line[9:].isdigit():
+                self.out_pending = int(line[9:])
+                self.switch_out()
+                return lines[:i]
+        return lines
+
+    def switch_out(self):
+        """On to the out file net.lua named; False while it is not there yet."""
+        path = self.out_name(self.out_pending)
+        try:
+            new = open(path, "rb")
+        except FileNotFoundError:
+            return False
+        if self.out_file is not None:
+            self.out_file.close()
+        old, self.out_file = self.out_path, new
+        if old != path:
+            try:
+                os.remove(old)
+            except OSError:
+                pass
+        self.out_index, self.out_path, self.out_offset, self.out_pending = self.out_pending, path, 0, None
+        return True
 
     def control(self, args):
         """steam|<seq>|<cmd>|... from Lua; returns lines for Lua."""
@@ -615,6 +678,12 @@ class Bridge:
                     # one still held is lost.
                     o.link_down = False
                     o.requeue()
+            if self.session.outbox.get((o.addr, True)):
+                # Lines paced for this player (session.PACE) go now: they
+                # must arrive before the chunks, but need not wait for their
+                # turn; with a steady flow of events the pump never ran.
+                self.session.out_now.add((o.addr, True))
+                self.session.flush()
             if self._file_waits(o.addr):
                 continue
             if st is not None:
@@ -656,8 +725,20 @@ class Bridge:
                 if budget <= 0:
                     return
 
+    def busy(self, now):
+        """Whether the loop should come round every BUSY_SLEEP: in a session,
+        a file going either way, the updater at work, or traffic of any kind
+        within ACTIVE_HOLD."""
+        s = self.session
+        return bool(s.peers or s.host_addr is not None or self.outgoing or self.rx.pending
+                    or (self.updater is not None and self.updater.busy)
+                    or now - self.last_activity < ACTIVE_HOLD)
+
     def step(self):
-        for line in self.read_lua():
+        lines = self.read_lua()
+        if lines:
+            self.last_activity = time.monotonic()
+        for line in lines:
             self.from_lua(line)
         lua_lines = []
         if self.session.link is not self.link:
@@ -701,6 +782,7 @@ class Bridge:
             self.lan.tick()
             lua_lines.extend(e.encode("utf-8") for e in self.lan.take_events())
         if lua_lines:
+            self.last_activity = time.monotonic()
             self.to_lua(lua_lines)
         self.link.tick()
 
@@ -806,6 +888,9 @@ def main():
                   f"roll {s.role or '-'}, spelare {s.player_count() or '-'}", flush=True)
             if s.stats:
                 print(f"coopnet: köer {dict(s.stats)}, hålls {sum(len(h) for h in s.held.values())}", flush=True)
+            if s.bytes_raw:
+                print(f"coopnet: ramar {s.bytes_raw // 1024} KB som {s.bytes_wire // 1024} KB "
+                      f"({s.bytes_wire * 100 // s.bytes_raw} %)", flush=True)
             # The numbers the gates go by, so the first real sessions show
             # how full Steam's buffers get and whether it ever refuses.
             if hasattr(bridge.game, "diag"):
@@ -816,8 +901,9 @@ def main():
                         print(f"coopnet: länk {s.slot_of(a)}: {e!r}", flush=True)
             last_report = now
         # Each loop is a file seek and a socket poll; 2 ms keeps the wait
-        # between the game and the link short without busy-looping.
-        time.sleep(0.002)
+        # between the game and the link short without busy-looping. Nothing
+        # going on: 20 ms (see BUSY_SLEEP).
+        time.sleep(BUSY_SLEEP if bridge.busy(time.monotonic()) else IDLE_SLEEP)
 
 
 if __name__ == "__main__":

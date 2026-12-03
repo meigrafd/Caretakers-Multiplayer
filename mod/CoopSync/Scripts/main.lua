@@ -101,9 +101,38 @@ do
     os.rename(logPath, prev)
 end
 
+-- One handle with a buffer, flushed at the end of every tick (flushLog):
+-- opened and closed per line, a log line cost 120 us, a burst of 50 lines 6 ms.
+-- A line about an error ("fel") is flushed at once, so it is on disk if the
+-- game goes down right after it.
+local logFile, logDirty = nil, false
+
+local function flushLog()
+    if not (logDirty and logFile) then return end
+    logDirty = false
+    if not logFile:flush() then
+        logFile:close()
+        logFile = nil
+    end
+end
+
 local function log(fmt, ...)
     local line = string.format(fmt, ...)
     print("[CoopSync] " .. line .. "\n")
+    if not logFile then
+        logFile = io.open(logPath, "a")
+        if logFile then logFile:setvbuf("full", 16384) end
+    end
+    if logFile and logFile:write(os.date("%H:%M:%S "), line, "\n") then
+        logDirty = true
+        if line:find("fel", 1, true) then flushLog() end
+        return
+    end
+    if logFile then
+        logFile:close()
+        logFile = nil
+    end
+    -- As before, one open per line, while the handle cannot be had.
     local f = io.open(logPath, "a")
     if f then
         f:write(os.date("%H:%M:%S "), line, "\n")
@@ -824,7 +853,7 @@ boxes.skip = peerinv.isPuppetBox
 peerpower.init(net, log, localPC, realTime, anyPuppet, peerinv, text, console)
 lamp.init(net, log, localPC, realTime, console, anyPuppet)
 phone.init(net, log, realTime, function() return role == "host" end)
-anim.init(net, log)
+anim.init(net, log, realTime)
 anim.stateOf = function(id) local q = peers.find(id) return q and q.anim end
 peers.seated = function(id) return vehicles.peerSeated(id) end
 paint.init(net, log, realTime, function() return role == "host" end)
@@ -947,6 +976,10 @@ LoopInGameThreadWithDelay(50, function()
     end
     local c0 = os.clock()
     local ok, err = pcall(tick)
+    -- What the tick sent out to coopnet now (net.lua buffers the lines),
+    -- and what it logged to disk.
+    pcall(net.flush)
+    pcall(flushLog)
     local ms = (os.clock() - c0) * 1000
     tickCost.n, tickCost.sum = tickCost.n + 1, tickCost.sum + ms
     if ms > tickCost.max then tickCost.max = ms end

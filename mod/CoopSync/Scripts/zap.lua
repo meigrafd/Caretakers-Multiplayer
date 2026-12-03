@@ -45,7 +45,9 @@ end
 local function poll()
     if now() - lastRefresh >= REFRESH_SECONDS then refresh() end
     if #rays == 0 then
-        if wasVisible then net.send("zap", "-", "-", "") end
+        -- The end of a shot goes reliably: zap lines go unreliable, and a
+        -- lost last one left the rays drawn at the others.
+        if wasVisible then net.sendSure("zap", "-", "-", "") end
         wasVisible = false
         return
     end
@@ -71,10 +73,14 @@ local function poll()
     -- A new shot, or the rays moved while the trigger is held.
     if visible and (not wasVisible or now() - lastSentAt >= 0.1) then
         lastSentAt = now()
-        net.send("zap", mesh or "-", material or "-", table.concat(parts, ";"))
+        -- The first line of a shot goes reliably: a short shot (one poll) is
+        -- that line alone, and nothing repeats it. The 10 Hz refresh while
+        -- the trigger is held may be lost (the next one replaces it).
+        local send = wasVisible and net.send or net.sendSure
+        send("zap", mesh or "-", material or "-", table.concat(parts, ";"))
     elseif wasVisible and not visible then
-        -- The shot is over: the others hide the rays now, as here.
-        net.send("zap", "-", "-", "")
+        -- The shot is over: the others hide the rays now, as here (reliably).
+        net.sendSure("zap", "-", "-", "")
     end
     wasVisible = visible
 end
