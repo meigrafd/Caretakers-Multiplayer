@@ -12,10 +12,12 @@ local T = require("text")
 -- which an older coopnet drops.
 -- 0.8: pings (round trip table), boxr and the seq/ack fields of boxd/boxs,
 -- which an 0.7 game ignores or reads wrong.
+-- 0.9: pings carries two more fields, the host's view of every link and each
+-- player's time in the session (overview.lua).
 -- Raise it for every wire change: a kind added, removed or made unreliable
 -- (luatests/test_protocol.py fails until WIRE_SIG below is taken again), and
 -- also a field added, dropped or moved inside a kind, which no test sees.
-M.VERSION = "0.8-mp8"
+M.VERSION = "0.9-mp8"
 -- Hash of the kinds sent and handled (luatests/wire_kinds.txt). Only the test
 -- reads it: a reminder to raise VERSION, not something compared on the wire.
 M.WIRE_SIG = "2685f213037d906f"
@@ -74,6 +76,8 @@ local ROSTER_EVERY, HOSTCMD_EVERY = 10, 3
 -- Set by main.lua: a player is (still) in the session / has gone / the host
 -- no longer knows this game.
 M.onPlayer, M.onPlayerLeft, M.onDropped = nil, nil, nil
+-- Set by main.lua: coopnet's linklost for a slot, (slot, why).
+M.onLinkEvent = nil
 local joining, lastHello, joinPeer = false, 0, nil
 -- A join the player started (menu, IP, invite, Steam's "Join game") ends
 -- after JOIN_TIMEOUT s without a welcome: the hello is repeated for ever, and
@@ -1233,6 +1237,8 @@ function M.handle(msg)
             -- only when the session broke: "congested" is this guest's own
             -- upload backing up while the host's lines may still come in.
             log("länken till spelare %s bruten (%s)", tostring(msg[4]), tostring(msg[5]))
+            -- Shown in the pause menu's player overview (overview.lua), both kinds.
+            if M.onLinkEvent then pcall(M.onLinkEvent, msg[4], msg[5]) end
             if role == "guest" and tonumber(msg[4]) == 1 and msg[5] == "session" and M.onLinkLost then
                 pcall(M.onLinkLost)
             end

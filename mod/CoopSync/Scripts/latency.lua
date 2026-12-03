@@ -1,6 +1,7 @@
 -- Round trip per player (needle idea 3). The host pings every 0.5 s (main.lua)
 -- and each guest answers; the host keeps a smoothed value per guest slot and
--- sends the whole table to everyone every SEND_EVERY s ("pings|<seq>|2=45,3=120").
+-- sends the whole table to everyone every SEND_EVERY s ("pings|<seq>|2=45,3=120",
+-- since 0.9 followed by overview.lua's link states and times in the session).
 -- Before this the host averaged all guests' answers together: with seven
 -- guests that number said nothing about who lags, and a guest's bug report
 -- had no round trip at all. Now the player list shows each player's value and
@@ -50,7 +51,9 @@ function M.pong(slot, ms)
         e.ms = e.ms + M.ALPHA * (ms - e.ms)
         if ms > e.max then e.max = ms end
     end
-    e.n, e.at = e.n + 1, os.clock()
+    -- The raw value too: overview.lua must tell a healthy answer from a late
+    -- one that waited in a backlog, and the smoothed value hides that.
+    e.n, e.at, e.last = e.n + 1, os.clock(), ms
 end
 
 local function fresh(at) return at ~= nil and os.clock() - at <= M.STALE end
@@ -83,13 +86,31 @@ function M.line()
     return #parts > 0 and table.concat(parts, ",") or "-"
 end
 
+-- Host: when the guest in slot last answered (os.clock) and that answer's raw
+-- round trip in ms, nil when never. overview.lua takes a quick answer after a
+-- linklost as the link being back.
+function M.answeredAt(slot)
+    local e = est[tonumber(slot) or -1]
+    if not e then return nil end
+    return e.at, e.last
+end
+
+-- Set by main.lua: overview.wire, the host's link states and times in the
+-- session, which ride along in the same line (two more fields since 0.9).
+M.extra = nil
+
 -- Host, every tick in the world: the table out every SEND_EVERY s and a log
 -- line per LOG_EVERY s with each guest's value.
 function M.hostTick()
     local now = os.clock()
     if now - sentAt >= M.SEND_EVERY or now < sentAt then
         sentAt = now
-        net.send("pings", M.line())
+        local states, ages = "-", "-"
+        if M.extra then
+            local ok, s, a = pcall(M.extra)
+            if ok then states, ages = s or "-", a or "-" end
+        end
+        net.send("pings", M.line(), states, ages)
     end
     loggedAt = loggedAt or now
     if now - loggedAt < M.LOG_EVERY and now >= loggedAt then return end

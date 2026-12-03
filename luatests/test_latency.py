@@ -53,7 +53,7 @@ def test_outliers_and_bad_senders_are_dropped(game):
 def test_host_sends_table_every_two_seconds_and_logs_per_slot(game):
     _, lat = _latency(game, 1)
     lat.hostTick()
-    assert _pings(game) == ["pings|1|-"]
+    assert _pings(game) == ["pings|1|-|-|-"]
     lat.pong(2, 30.0)
     lat.pong(5, 300.0)
     game.clock += 1
@@ -61,7 +61,7 @@ def test_host_sends_table_every_two_seconds_and_logs_per_slot(game):
     assert len(_pings(game)) == 1
     game.clock += 1
     lat.hostTick()
-    assert _pings(game)[-1].endswith("|2=30,5=300")
+    assert _pings(game)[-1].split("|")[2] == "2=30,5=300"
     assert _log(game) == []
     game.clock += 8
     lat.hostTick()
@@ -136,7 +136,7 @@ def test_pings_pass_the_quiet_mode(game):
     net, lat = _latency(game, 1)
     net.quietUntil = game.clock + 100
     lat.hostTick()
-    assert _pings(game) == ["pings|1|-"]
+    assert _pings(game) == ["pings|1|-|-|-"]
 
 
 def test_every_language_has_the_ping_texts():
@@ -151,7 +151,7 @@ def test_main_wires_the_table():
     # Counted by the crash crumbs, handled before the role check, fed by pongs.
     counted = next(l for l in src.splitlines() if l.startswith("local COUNTED"))
     assert "pings = true" in counted
-    assert 'if msg[1] == "pings" then latency.apply(msg) return end' in src
+    assert 'if msg[1] == "pings" then latency.apply(msg) overview.apply(msg) return end' in src
     assert "latency.pong(msg.from" in src and "latency.forget(id)" in src and "latency.reset()" in src
     assert pathlib.Path(SCRIPTS / "latency.lua").exists()
 

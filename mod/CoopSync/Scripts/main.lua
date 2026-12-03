@@ -77,6 +77,7 @@ local reportstate = require("reportstate")
 local crumb = require("crumb")
 local faults = require("faults")
 local latency = require("latency")
+local overview = require("overview")
 -- Local additions on the developer's machine (not released): lokal\ next to Scripts.
 local function localModule(name)
     local f = loadfile("ue4ss/Mods/CoopSync/lokal/" .. name .. ".lua")
@@ -620,8 +621,9 @@ local function handle(msg, inWorld)
     if bugreport.handle(msg) or menu.handle(msg) or friends.handle(msg) or lobby.handle(msg) then return end
     -- The host's round trip table only stores numbers: taken before the role
     -- and the settled world, so a guest still joining or loading sees the
-    -- others' values in its player list (never kept in early).
-    if msg[1] == "pings" then latency.apply(msg) return end
+    -- others' values in its player list (never kept in early). The same line
+    -- carries the host's link states and times in the session (overview.lua).
+    if msg[1] == "pings" then latency.apply(msg) overview.apply(msg) return end
     if not role then return end
     if role == "guest" and not guestSettled(inWorld) then
         keepEarly(msg)
@@ -1030,10 +1032,11 @@ lobby.init(net, log, levelName, setRole, ioName, function() return curLevel end)
 -- on would, among other things, stop the swarm spawners in a singleplayer world).
 -- Parked modules (faults.lua) run again in the next session's world: with the
 -- role gone the tick no longer reaches the world-left reset.
-lobby.onLeave = function() role = nil peers.clear() grafik.leave() faults.reset() latency.reset() boxes.forget() collectAtSafePoint("sessionens slut") end
+lobby.onLeave = function() role = nil peers.clear() grafik.leave() faults.reset() latency.reset() overview.reset() boxes.forget() collectAtSafePoint("sessionens slut") end
 -- The session's players as lobby learns of them (the host from coopnet, a
--- guest from the host's roster).
-lobby.onPlayer = function(id, name) peers.ensure(id) peers.setName(id, name) end
+-- guest from the host's roster). The overview takes the time it first saw
+-- each one (by epoch: a new player in a freed slot starts at zero).
+lobby.onPlayer = function(id, name, epoch) peers.ensure(id) peers.setName(id, name) overview.saw(id, epoch) end
 -- What a player who has gone still has waiting here (a guest loading the
 -- world, or the tick's backlog) is dropped before the modules forget it:
 -- replayed afterwards it built that player's state up again, for an empty
@@ -1054,12 +1057,14 @@ lobby.onPlayerLeft = function(id)
         end
         backlog = keep
         latency.forget(id)
+        overview.forget(id)
         boxes.forget(id)
     end
     peers.remove(id)
 end
 lobby.onDropped = function() hostlost.hostBye() end
 lobby.onLinkLost = function() hostlost.linkLost() end
+lobby.onLinkEvent = function(slot, why) overview.linkLost(slot, why) end
 friends.init(net, log, lobby, ioName)
 hostlost.init(log, localPC, lobby)
 menu.init(lobby, log, localPC, friends)
@@ -1068,6 +1073,10 @@ pausemenu.init(log, localPC, lobby)
 bugreport.init(log)
 faults.init(log)
 latency.init(net, log)
+-- The host's link states and times in the session go out with its round
+-- trip table; a guest's own link is judged by how long the host is silent.
+overview.init(net, lobby, function() return hostlost.since() end)
+latency.extra = overview.wire
 reportstate.init(localPC, peers, function() return role end, levelName)
 prog.init(net, log, localPC, realTime)
 inv.init(log, localPC, lobby, ioName, props)

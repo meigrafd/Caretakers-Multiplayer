@@ -3,12 +3,13 @@
 -- world; both are hidden. The host gets Save…, a page with the ten multiplayer
 -- slots to save into (user 2026-11-30), and Load world…, the slots and the
 -- autosaves. A guest saves nothing: the host's world is the one that counts.
--- Everyone gets Players, the list of who is in the session (lobby's roster).
+-- Everyone gets Players, the list of who is in the session (lobby's roster)
+-- with each player's round trip, link state and time in the session.
 local M = {}
 local T = require("text")
 local net = require("net")
 local bugreport = require("bugreport")
-local latency = require("latency")
+local overview = require("overview")
 
 local BTN_CLASS = "/Game/UI/Focusable/BP_FocusableButton.BP_FocusableButton_C"
 local BOX_CLASS = "/Game/UI/Focusable/BP_FocusableTextBox.BP_FocusableTextBox_C"
@@ -139,14 +140,11 @@ local function labelOf(action)
     if action == "players" then return T("players", lobby.playerCount(), net.max or lobby.MAX_PLAYERS) end
     local slot = tonumber(action:match("^p:(%d+)$"))
     if slot then
-        local name = lobby.nameOf(slot)
-        if not name or name == "" then name = T("player_n", slot) end
-        -- With the round trip (latency.lua): pollHover writes a label only
-        -- when it changed: a SetText per new value (a guest's table comes
-        -- every 2 s, the host's own values move with each answer).
-        if slot == net.me then return latency.label(T("player_you", name), slot) end
-        if slot == net.HOST then return T("player_host", name) end
-        return latency.label(name, slot)
+        -- Slot, name, round trip, link state and time in the session
+        -- (overview.lua). The row is rebuilt at most once a second and
+        -- pollHover writes a label only when its text changed, so this is at
+        -- most one SetText per row and second.
+        return overview.row(slot)
     end
     if action == "send" then return bugreport.status() ~= "" and bugreport.status() or T("send") end
     local empty = tonumber(action:match("^e:(%d+)$"))
