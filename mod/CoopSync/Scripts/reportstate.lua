@@ -8,8 +8,9 @@ local boat = require("boat")
 local gear = require("gear")
 local vehicles = require("vehicles")
 local faults = require("faults")
+local latency = require("latency")
 
-local localPC, peers, roleFn, levelFn, rttFn
+local localPC, peers, roleFn, levelFn
 local WINDOW_MODES = { [0] = "fullscreen", [1] = "borderless", [2] = "windowed" }
 local GRAB = "/Script/Voyage.PhysicsGrabComponent"
 
@@ -93,12 +94,15 @@ function M.tick()
     mooredWas = boat.moored
 end
 
-function M.init(localPCFn, peersModule, roleFunc, levelFunc, rttFunc)
-    localPC, peers, roleFn, levelFn, rttFn = localPCFn, peersModule, roleFunc, levelFunc, rttFunc
+function M.init(localPCFn, peersModule, roleFunc, levelFunc)
+    localPC, peers, roleFn, levelFn = localPCFn, peersModule, roleFunc, levelFunc
     bugreport.addHeader(function() return boat.fps and string.format("fps=%.0f", boat.fps) end)
+    -- Every guest's round trip by slot (latency.lua), in the host's report
+    -- and, from the host's table, in each guest's: the old rtt= was the
+    -- host's average over all guests and only in the host's report.
     bugreport.addHeader(function()
-        local r = rttFn()
-        return r and string.format("rtt=%.0f/%.0fms", r.avg, r.max)
+        local p = latency.describe()
+        return p and ("pings=" .. p)
     end)
     bugreport.addHeader(function()
         local s = StaticFindObject("/Script/Engine.Default__GameUserSettings"):GetGameUserSettings()

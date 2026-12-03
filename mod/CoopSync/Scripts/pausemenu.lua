@@ -8,6 +8,7 @@ local M = {}
 local T = require("text")
 local net = require("net")
 local bugreport = require("bugreport")
+local latency = require("latency")
 
 local BTN_CLASS = "/Game/UI/Focusable/BP_FocusableButton.BP_FocusableButton_C"
 local BOX_CLASS = "/Game/UI/Focusable/BP_FocusableTextBox.BP_FocusableTextBox_C"
@@ -140,9 +141,12 @@ local function labelOf(action)
     if slot then
         local name = lobby.nameOf(slot)
         if not name or name == "" then name = T("player_n", slot) end
-        if slot == net.me then return T("player_you", name) end
+        -- With the round trip (latency.lua): pollHover writes a label only
+        -- when it changed: a SetText per new value (a guest's table comes
+        -- every 2 s, the host's own values move with each answer).
+        if slot == net.me then return latency.label(T("player_you", name), slot) end
         if slot == net.HOST then return T("player_host", name) end
-        return name
+        return latency.label(name, slot)
     end
     if action == "send" then return bugreport.status() ~= "" and bugreport.status() or T("send") end
     local empty = tonumber(action:match("^e:(%d+)$"))

@@ -76,6 +76,7 @@ local bugreport = require("bugreport")
 local reportstate = require("reportstate")
 local crumb = require("crumb")
 local faults = require("faults")
+local latency = require("latency")
 -- Local additions on the developer's machine (not released): lokal\ next to Scripts.
 local function localModule(name)
     local f = loadfile("ue4ss/Mods/CoopSync/lokal/" .. name .. ".lua")
@@ -518,9 +519,9 @@ local function sendOwnPosition()
     end
 end
 
--- Echo test: the host pings, the guest answers, the host reports round trips.
-local pingSent, pongs, rttSum, rttMax, lastPing = 0, 0, 0, 0, 0
-local rttLast
+-- Echo test: the host pings, each guest answers, latency.lua keeps the round
+-- trip per guest and sends the table to everyone.
+local pingSent, lastPing = 0, 0
 
 local worldSince
 -- The level name, read once at the top of each tick (P11): the tick asked it
@@ -617,6 +618,10 @@ local function handle(msg, inWorld)
     -- this game's slot is dropped before any module sees it.
     if msg.from and msg.from == net.me then return end
     if bugreport.handle(msg) or menu.handle(msg) or friends.handle(msg) or lobby.handle(msg) then return end
+    -- The host's round trip table only stores numbers: taken before the role
+    -- and the settled world, so a guest still joining or loading sees the
+    -- others' values in its player list (never kept in early).
+    if msg[1] == "pings" then latency.apply(msg) return end
     if not role then return end
     if role == "guest" and not guestSettled(inWorld) then
         keepEarly(msg)
@@ -629,15 +634,11 @@ local function handle(msg, inWorld)
     elseif kind == "ping" and role == "guest" and msg.from == net.HOST then
         net.sendHost("pong", msg[3], msg[4])
     elseif kind == "pong" and role == "host" then
-        local rtt = (realTime() - tonumber(msg[4])) * 1000
-        pongs = pongs + 1
-        rttSum = rttSum + rtt
-        if rtt > rttMax then rttMax = rtt end
-        if pongs % 20 == 0 then
-            log("eko: %d skickade, %d svar, snitt %.0f ms, max %.0f ms (senaste 20)", pingSent, pongs, rttSum / 20, rttMax)
-            rttLast = { avg = rttSum / 20, max = rttMax }
-            rttSum, rttMax = 0, 0
-        end
+        -- Per sender: averaged over all guests, one lagging player hid among
+        -- the others. latency.pong drops answers to a stamp of the world
+        -- before (realTime starts over with each world).
+        local stamp = tonumber(msg[4])
+        if stamp then latency.pong(msg.from, (realTime() - stamp) * 1000) end
     end
 end
 
@@ -680,7 +681,8 @@ local FRAME_KINDS = { pos = true, prop = true, boat = true, bctl = true, npc = t
 -- likeliest hard crashes, so they get a crumb line. zap is counted except its
 -- header line ("H"), which sets mesh and material; a new ray component on
 -- the lines between is crumbed in zap.lua.
-local COUNTED = { swp = true, cflow = true, charge = true, npcs = true, wvols = true, wtime = true, wvol = true, bctl = true, dron = true, anim = true }
+-- pings: the host's round trip table every 2 s, only stored (latency.lua).
+local COUNTED = { swp = true, cflow = true, charge = true, npcs = true, wvols = true, wtime = true, wvol = true, bctl = true, dron = true, anim = true, pings = true }
 local function counted(msg)
     local kind = msg[1]
     if FRAME_KINDS[kind] or COUNTED[kind] then return true end
@@ -973,6 +975,7 @@ local function tick()
             pingSent = pingSent + 1
             net.send("ping", pingSent, string.format("%.3f", now))
         end
+        timed("eko", latency.hostTick)
     end
 end
 
@@ -1027,7 +1030,7 @@ lobby.init(net, log, levelName, setRole, ioName, function() return curLevel end)
 -- on would, among other things, stop the swarm spawners in a singleplayer world).
 -- Parked modules (faults.lua) run again in the next session's world: with the
 -- role gone the tick no longer reaches the world-left reset.
-lobby.onLeave = function() role = nil peers.clear() grafik.leave() faults.reset() collectAtSafePoint("sessionens slut") end
+lobby.onLeave = function() role = nil peers.clear() grafik.leave() faults.reset() latency.reset() collectAtSafePoint("sessionens slut") end
 -- The session's players as lobby learns of them (the host from coopnet, a
 -- guest from the host's roster).
 lobby.onPlayer = function(id, name) peers.ensure(id) peers.setName(id, name) end
@@ -1050,6 +1053,7 @@ lobby.onPlayerLeft = function(id)
             if not fromLeaver(m, id) then keep[#keep + 1] = m end
         end
         backlog = keep
+        latency.forget(id)
     end
     peers.remove(id)
 end
@@ -1062,7 +1066,8 @@ death.init(log, localPC, anyPuppet)
 pausemenu.init(log, localPC, lobby)
 bugreport.init(log)
 faults.init(log)
-reportstate.init(localPC, peers, function() return role end, levelName, function() return rttLast end)
+latency.init(net, log)
+reportstate.init(localPC, peers, function() return role end, levelName)
 prog.init(net, log, localPC, realTime)
 inv.init(log, localPC, lobby, ioName, props)
 build.init(net, log, realTime, props, console, localPC)

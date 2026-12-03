@@ -8,6 +8,7 @@ local M = {}
 local T = require("text")
 local net = require("net")
 local bugreport = require("bugreport")
+local latency = require("latency")
 local UEHelpers = require("UEHelpers")
 
 local BTN_CLASS = "/Game/UI/Focusable/BP_FocusableButton.BP_FocusableButton_C"
@@ -31,6 +32,9 @@ local reportWhich, reportBack = "last", "mp"
 local ours = {}          -- address -> action (false for the status line)
 local origVis = {}       -- address of a game button -> its visibility
 local renderedFor, renderedSig = nil, nil
+-- Rows whose text changes without the page changing (a player's round trip):
+-- list index -> button address, and address -> the text it shows.
+local liveAt, liveText = {}, {}
 local clicked = {}
 local hooked = false
 local mouseWas = false
@@ -144,13 +148,24 @@ local function sameVersion(v)
     return v == nil or v == "" or v == lobby.VERSION
 end
 
--- One row of the list of players in the session (lobby's roster).
+-- One row of the list of players in the session (lobby's roster), with the
+-- player's round trip to the host once the host's table has it (latency.lua).
+-- The second value is the row without the round trip: the page's signature
+-- is built from it, since the value moves with nearly every table (every
+-- 2 s) and a redraw creates every button again (drops hover, focus and a
+-- click on Cancel queued by the old button's address).
 local function playerRow(slot)
     local name = lobby.nameOf(slot)
     if not name or name == "" then name = T("player_n", slot) end
-    if slot == net.me then return T("player_you", name) end
-    if slot == net.HOST then return T("player_host", name) end
-    return name
+    if slot == net.me then
+        local row = T("player_you", name)
+        return latency.label(row, slot), row
+    end
+    if slot == net.HOST then
+        local row = T("player_host", name)
+        return row, row
+    end
+    return latency.label(name, slot), name
 end
 
 local function boxWidget(menu)
@@ -222,7 +237,7 @@ end
 
 local function entries()
     local e = {}
-    local function add(text, fn) e[#e + 1] = { text = text, fn = fn } end
+    local function add(text, fn, sig) e[#e + 1] = { text = text, fn = fn, sig = sig } end
     local function box(hint, max) e[#e + 1] = { box = true, text = "[box]", hint = hint, max = max } end
     -- Joining (also after following the host out of a world) waits until the
     -- host answers, however long; only a way out is offered meanwhile.
@@ -234,7 +249,10 @@ local function entries()
         if net.me and lobby.players[net.me] then
             add(T("players", lobby.playerCount(), net.max or lobby.MAX_PLAYERS), false)
             for slot = 1, lobby.MAX_PLAYERS do
-                if lobby.players[slot] then add(playerRow(slot), false) end
+                if lobby.players[slot] then
+                    local text, sig = playerRow(slot)
+                    add(text, false, sig)
+                end
             end
         end
         return e
@@ -449,9 +467,12 @@ local function entries()
     return e
 end
 
+-- What redraws the page when it changes. An entry's sig stands in for its
+-- text where the text changes on its own (a round trip); tick writes those
+-- labels in place instead.
 local function signature(list)
     local t = { page }
-    for _, x in ipairs(list) do t[#t + 1] = x.text end
+    for _, x in ipairs(list) do t[#t + 1] = x.sig or x.text end
     return table.concat(t, "\n")
 end
 
@@ -501,6 +522,7 @@ local function render(menu, list)
     stillPlace = hoverWas and addrPlace[hoverWas]
     stillAt = stillPlace and mousePos()
     placeAddr, addrPlace = {}, {}
+    liveAt, liveText = {}, {}
     local root = buttonPanel(menu)
     for _, w in ipairs(children(root)) do
         local a = w:GetAddress()
@@ -552,10 +574,37 @@ local function render(menu, list)
             local a = btn:GetAddress()
             ours[a] = x.fn or false
             if not boxSeen then placeAddr[i], addrPlace[a] = a, i end
+            if x.sig then liveAt[i], liveText[a] = a, x.text end
         end
         ::continue::
     end
     for _, t in ipairs(tail) do applySlot(root:AddChild(t.w), t.slot) end
+end
+
+-- Same page: only rows whose text moves on its own (liveAt) may differ.
+-- Reflection only when one did (about every 2 s while a guest joins), then a
+-- SetText on just those buttons, as pausemenu's pollHover does.
+local function updateLive(menu, list)
+    local stale = false
+    for i, a in pairs(liveAt) do
+        if list[i] and list[i].text ~= liveText[a] then stale = true break end
+    end
+    if not stale then return end
+    local want = {}
+    for i, a in pairs(liveAt) do
+        if list[i] then want[a] = list[i].text end
+    end
+    local ok, err = pcall(function()
+        for _, w in ipairs(children(buttonPanel(menu))) do
+            local a = w:GetAddress()
+            local text = want[a]
+            if text and text ~= liveText[a] then
+                w:SetText(FText(text), 0)
+                liveText[a] = text
+            end
+        end
+    end)
+    if not ok then log("meny-ritfel: %s", tostring(err)) end
 end
 
 local function onActivated(widget)
@@ -658,6 +707,11 @@ function M.handle(msg)
     return true
 end
 
+-- For the offline tests (luatests/test_latency.py): the page's entries and
+-- the signature that decides a redraw.
+M.entries = function() return entries() end
+M.signature = function(list) return signature(list) end
+
 function M.init(lobbyModule, logFn, localPCFn, friendsModule)
     lobby, log, localPC, friends = lobbyModule, logFn, localPCFn, friendsModule
 end
@@ -705,6 +759,8 @@ function M.tick()
         local ok, err = pcall(render, menu, list)
         if not ok then log("meny-ritfel: %s", tostring(err)) end
         renderedFor, renderedSig = addr, sig
+    else
+        updateLive(menu, list)
     end
 end
 
