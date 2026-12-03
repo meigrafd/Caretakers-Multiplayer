@@ -45,7 +45,6 @@ local DRIFT = 1500            -- cm a copy may be off before it is made again
 local REMAKE_GAP = 5          -- seconds between remakes of one copy
 local POS_BATCH = 40
 local POS_PER_SCAN = 100
-local posTurn = 0
 local CAUSED_RADIUS = 1000    -- a guest's own new particle this near it was its doing
 -- Two guests near the same thing may each get a particle of their own for it,
 -- and each sent as its doing became one more real creature at the host. The
@@ -156,11 +155,31 @@ end
 
 -- Guest: is a place near enough to a player for a copy to be made there? The
 -- players' places are read at most ten times a second: swn and swp come in bursts.
+-- Only around the own player and the puppets near it (P17): far from here the
+-- world is not loaded, a copy made there is destroyed at once
+-- (bDestroyOnUnload) and was made again every REMAKE_GAP s, for every
+-- particle around every far player.
 local reach, reachAt = nil, -100
 local function withinReach(loc)
     if not reach or now() - reachAt > 0.1 then
         reach, reachAt = {}, now()
-        for i, c in ipairs(centres()) do reach[i] = { X = c.X, Y = c.Y, Z = c.Z } end
+        local me = myPlace()
+        if me then
+            reach[1] = { X = me.X, Y = me.Y, Z = me.Z }
+            local far = (2 * REACH) ^ 2
+            if M.peers then
+                M.peers.each(function(_, actor)
+                    pcall(function()
+                        local c = actor:K2_GetActorLocation()
+                        if (c.X - me.X) ^ 2 + (c.Y - me.Y) ^ 2 + (c.Z - me.Z) ^ 2 <= far then
+                            reach[#reach + 1] = { X = c.X, Y = c.Y, Z = c.Z }
+                        end
+                    end)
+                end)
+            end
+        else
+            for i, c in ipairs(centres()) do reach[i] = { X = c.X, Y = c.Y, Z = c.Z } end
+        end
     end
     for _, c in ipairs(reach) do
         if (c.X - loc.X) ^ 2 + (c.Y - loc.Y) ^ 2 + (c.Z - loc.Z) ^ 2 <= REACH ^ 2 then return true end
@@ -168,18 +187,99 @@ local function withinReach(loc)
     return false
 end
 
-local function keysAround(h, places, radius)
+-- places: vectors, or areas { v = vector, r = radius } (M.areas). With
+-- lists, lists[i] gets the keys found around places[i]. Only a Lua table is
+-- asked for v and r: a game vector (the guest's centres) is UE4SS userdata,
+-- whose unknown fields may raise, and the sphere query was then never made.
+local function keysAround(h, places, radius, lists)
     local set = {}
-    for _, c in ipairs(places) do
+    for i, c in ipairs(places) do
         local out = {}
-        pcall(function() h:GetParticlesInSphere(c, radius, out, true) end)
+        local v, r = c, radius
+        if type(c) == "table" and c.v then v, r = c.v, c.r or radius end
+        pcall(function() h:GetParticlesInSphere(v, r, out, true) end)
+        local list = lists and {}
         for _, k in ipairs(out) do
             local kk = k
             pcall(function() kk = k:get() end)
             set[kk] = true
+            if list then list[#list + 1] = kk end
         end
+        if lists then lists[i] = list end
     end
     return set
+end
+
+M.keysAround = keysAround   -- for the offline tests
+
+-- Host: players closer than MERGE_CM share one sphere, a little larger, that
+-- holds both of theirs: a crew together asked the handler once per player
+-- for the same particles (P17).
+local MERGE_CM = 2000
+function M.areas(list, radius)
+    local areas = {}
+    for _, c in ipairs(list) do
+        local hit = false
+        for _, a in ipairs(areas) do
+            local d = math.sqrt((a.v.X - c.X) ^ 2 + (a.v.Y - c.Y) ^ 2 + (a.v.Z - c.Z) ^ 2)
+            if d < MERGE_CM then
+                a.r = math.max(a.r, radius + d)
+                hit = true
+                break
+            end
+        end
+        if not hit then areas[#areas + 1] = { v = { X = c.X, Y = c.Y, Z = c.Z }, r = radius } end
+    end
+    return areas
+end
+
+-- Host: which particles' places to read this scan (POS_PER_SCAN at most).
+-- Every area gets its share, its least recently read first and of those the
+-- nearest to its centre: with one global turn, the particles of eight areas
+-- were each read every 3.6 s instead of 0.5 s, the near ones as rarely as
+-- the far. readAt: key -> scan it was last read in; lastPos: key -> place.
+local readAt, lastPos, scanNo = {}, {}, 0
+function M.posTurns(areas, lists, perScan, scan)
+    local picked, done, orders = {}, {}, {}
+    local quota = math.max(1, math.floor(perScan / math.max(1, #lists)))
+    for i, list in ipairs(lists) do
+        local c = areas[i].v
+        local function d2(k)
+            local p = lastPos[k]
+            if not p then return -1 end
+            return (p.X - c.X) ^ 2 + (p.Y - c.Y) ^ 2 + (p.Z - c.Z) ^ 2
+        end
+        local order = {}
+        for _, k in ipairs(list) do if not done[k] then order[#order + 1] = k end end
+        local dist = {}
+        for _, k in ipairs(order) do dist[k] = d2(k) end
+        table.sort(order, function(a, b)
+            local ra, rb = readAt[a] or -1, readAt[b] or -1
+            if ra ~= rb then return ra < rb end
+            if dist[a] ~= dist[b] then return dist[a] < dist[b] end
+            return a < b
+        end)
+        for j = 1, math.min(quota, #order) do
+            local k = order[j]
+            done[k] = true
+            picked[#picked + 1] = k
+            readAt[k] = scan
+        end
+        orders[i] = order
+    end
+    -- What a small area left of its share goes to the others, in the same order.
+    for _, order in ipairs(orders) do
+        for j = quota + 1, #order do
+            if #picked >= perScan then return picked end
+            local k = order[j]
+            if not done[k] then
+                done[k] = true
+                picked[#picked + 1] = k
+                readAt[k] = scan
+            end
+        end
+    end
+    return picked
 end
 
 local function particleFields(h, k)
@@ -220,7 +320,8 @@ end
 -- Host ---------------------------------------------------------------------
 
 local function hostScan(h)
-    local near = keysAround(h, centres(), RADIUS)
+    local areas, lists = M.areas(centres(), RADIUS), {}
+    local near = keysAround(h, areas, RADIUS, lists)
     for k in pairs(near) do
         if not known[k] then
             known[k] = true
@@ -232,6 +333,7 @@ local function hostScan(h)
     for k in pairs(known) do
         if not near[k] then
             known[k] = nil
+            readAt[k], lastPos[k] = nil, nil
             net.send("swd", tostring(k))
         end
     end
@@ -252,20 +354,16 @@ local function hostScan(h)
         if not more then joiners[slot] = nil end
     end
     -- Reading every particle each scan made 30-40 ms stalls among large swarms
-    -- (2026-11-24): over POS_PER_SCAN they take turns.
-    local n = 0
-    for _ in pairs(near) do n = n + 1 end
-    local parts = math.max(1, math.ceil(n / POS_PER_SCAN))
-    posTurn = (posTurn + 1) % parts
+    -- (2026-11-24): over POS_PER_SCAN they take turns, per area (M.posTurns).
+    scanNo = scanNo + 1
     local batch = {}
-    for k in pairs(near) do
-        if k % parts == posTurn then
-            pcall(function()
-                local l = h:GetParticle(k).Location
-                batch[#batch + 1] = string.format("%d=%.0f,%.0f,%.0f", k, l.X, l.Y, l.Z)
-            end)
-            if #batch >= POS_BATCH then net.send("swp", table.concat(batch, ";")) batch = {} end
-        end
+    for _, k in ipairs(M.posTurns(areas, lists, POS_PER_SCAN, scanNo)) do
+        pcall(function()
+            local l = h:GetParticle(k).Location
+            lastPos[k] = { X = l.X, Y = l.Y, Z = l.Z }
+            batch[#batch + 1] = string.format("%d=%.0f,%.0f,%.0f", k, l.X, l.Y, l.Z)
+        end)
+        if #batch >= POS_BATCH then net.send("swp", table.concat(batch, ";")) batch = {} end
     end
     if #batch > 0 then net.send("swp", table.concat(batch, ";")) end
 end
@@ -500,6 +598,7 @@ function M.reset()
     spawnerPlaces = {}
     meta, killedAt, remadeAt, lastAround = {}, {}, {}, {}
     joiners, adopted, eggHitAt, reach, handlerTry = {}, {}, {}, nil, -100
+    readAt, lastPos, scanNo = {}, {}, 0
 end
 
 function M.tick()
@@ -667,7 +766,7 @@ function M.handle(msg)
         -- or a late one, would hit a key that is free or another creature's by
         -- now), and the other guests are told: their copies must go too.
         if k and h and known[k] then
-            known[k] = nil
+            known[k], readAt[k], lastPos[k] = nil, nil, nil
             pcall(function() h:KillParticle(k) end)
             net.send("swd", tostring(k))
             log("svärm: djur %d dödat av spelare %s", k, tostring(msg.from))

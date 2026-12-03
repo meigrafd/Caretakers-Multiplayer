@@ -89,6 +89,23 @@ def test_sender_stamps_its_montage(game):
                      Montage_GetPosition = function() return 0.0 end,
                      IsValid = function() return true end }
         local pawn = { Mesh = { GetAnimInstance = function() return ai end } }
-        anim.send(pawn, 0)
+        anim.send(pawn)
+        anim.send(pawn, ai)        -- the same montage again: nothing new
     ''')
     assert g.sent[1] == "amon|/Game/A/AM_Swing.AM_Swing|42.500"
+    # Only the montage: the gait goes with pos (P15), no "anim" line.
+    assert g.sent[2] is None
+
+
+def test_sender_sends_no_gait_line(game):
+    g = _setup(game)
+    game.run('''
+        local ai = { GetCurrentActiveMontage = function() return nil end, IsValid = function() return true end,
+                     GroundSpeedForward = 300, GroundSpeedRight = 0, GroundSpeedUp = 0, IsAlive = true }
+        local pawn = { Mesh = { GetAnimInstance = function() return ai end } }
+        for i = 1, 20 do anim.send(pawn, ai) end
+        f1, f2, f3, f4, f5, f6 = anim.fields(pawn)
+        sameAi = (f6 == ai)
+    ''')
+    assert g.sent[1] is None
+    assert g.f1 == "300" and g.f4 == "-" and g.sameAi

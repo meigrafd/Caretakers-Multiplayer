@@ -1,0 +1,157 @@
+"""npc.lua's npc line (P12): slim (class every 2 s), change-gated, health
+changes reliably (npchp); the receiver drops stale lines and waits for the
+class before it makes a copy."""
+
+SETUP = '''
+clock = 100
+sent, consoled = {}, {}
+FindObjects = function() return found or {} end
+StaticFindObject = function(path) return nil end
+LoadAsset = function() end
+RegisterHook = function() end
+RotP = function(r) return r.Pitch end
+Rot = function(p, y, r) return { Pitch = p, Yaw = y, Roll = r } end
+FindFirstOf = function() return nil end
+fakeNet = { HOST = 1, me = 1 }
+function fakeNet.send(kind, ...) sent[#sent + 1] = table.concat({ kind, ... }, "|") end
+function fakeNet.sendHost(...) end
+function fakeNet.sendTo(...) end
+npc = require("npc")
+function makeShark(id)
+    local a = { pos = { X = 0, Y = 0, Z = 0 }, yaw = 0, health = 100 }
+    function a:IsValid() return true end
+    function a:GetFullName() return "BP_NPC_Shark_C /Game/Map.Map:PersistentLevel.Shark" .. id end
+    function a:GetAddress() return 1000 + id end
+    function a:IsActorTickEnabled() return true end
+    a.Controller = { IsValid = function() return true end }
+    function a:GetComponentByClass() return { IsValid = function() return true end, PersistentUniqueId = id } end
+    function a:GetClass()
+        return { GetFullName = function() return "BlueprintGeneratedClass /Game/NPC/BP_NPC_Shark.BP_NPC_Shark_C" end,
+                 GetFName = function() return { ToString = function() return "BP_NPC_Shark_C" end } end }
+    end
+    function a:K2_GetActorLocation() return { X = self.pos.X, Y = self.pos.Y, Z = self.pos.Z } end
+    function a:K2_GetActorRotation() return { Pitch = 0, Yaw = self.yaw, Roll = 0 } end
+    function a:GetHealth(h, m) h.Health = self.health m.MaxHealth = 100 return true end
+    return a
+end
+'''
+
+
+def _host(game):
+    game.run(SETUP)
+    game.run('npc.init(fakeNet, function() end, function() return {} end, function() return clock end,'
+             ' function(c) consoled[#consoled + 1] = c end, true)')
+    return game.lua.globals()
+
+
+def _lines(g, kind):
+    out, i = [], 1
+    while g.sent[i] is not None:
+        if g.sent[i].split("|")[0] == kind:
+            out.append(g.sent[i].split("|"))
+        i += 1
+    return out
+
+
+def test_still_npc_sends_once_a_second_and_class_every_two(game):
+    g = _host(game)
+    game.run('shark = makeShark(7) found = { shark }')
+    for i in range(80):                      # 4 s of ticks at 20 a second
+        game.run(f'clock = {100 + i * 0.05} npc.tick()')
+    lines = _lines(g, "npc")
+    assert 4 <= len(lines) <= 6
+    assert lines[0][1] == "id7"
+    with_class = [ln for ln in lines if ln[2] != ""]
+    assert 2 <= len(with_class) <= 3
+    assert with_class[0][2] == "/Game/NPC/BP_NPC_Shark.BP_NPC_Shark_C"
+    # Whole centimetres, yaw to a tenth, health a whole number.
+    assert lines[0][3:6] == ["0", "0", "0"] and lines[0][6] == "0.0" and lines[0][9] == "100"
+
+
+def test_moving_npc_sends_every_tick_and_the_still_tick_first(game):
+    g = _host(game)
+    game.run('shark = makeShark(7) found = { shark }')
+    for i in range(30):
+        game.run(f'clock = {100 + i * 0.05} npc.tick()')
+    before = len(_lines(g, "npc"))
+    for i in range(30, 40):
+        game.run(f'clock = {100 + i * 0.05} shark.pos.X = shark.pos.X + 50 npc.tick()')
+    lines = _lines(g, "npc")[before:]
+    # The tick before the move (still, its own stamp), then all ten moving ticks.
+    assert len(lines) == 11
+    assert lines[0][3] == "0" and float(lines[0][8]) < float(lines[1][8])
+    stamps = [float(ln[8]) for ln in lines]
+    assert stamps == sorted(stamps)
+
+
+def test_still_pose_follows_the_last_moving_line(game):
+    # npc lines go unreliable: with only the last moving line about the stop,
+    # its loss left the copy a tick short until the keepalive. Two more ticks
+    # carry the still pose.
+    g = _host(game)
+    game.run('shark = makeShark(7) found = { shark }')
+    for i in range(30):
+        game.run(f'clock = {100 + i * 0.05} npc.tick()')
+    for i in range(30, 35):
+        game.run(f'clock = {100 + i * 0.05} shark.pos.X = shark.pos.X + 25 npc.tick()')
+    before = len(_lines(g, "npc"))
+    for i in range(35, 45):
+        game.run(f'clock = {100 + i * 0.05} npc.tick()')
+    after = _lines(g, "npc")[before:]
+    # The last moving line lost: the next two still carry the stop pose.
+    assert len(after) == 2 and all(ln[3] == "125" for ln in after)
+
+
+def test_no_preroll_from_before_a_gap(game):
+    # Not stepped for a while (owned by a guest meanwhile): the line kept from
+    # before is no pre-roll.
+    g = _host(game)
+    game.run('shark = makeShark(7) found = { shark }')
+    for i in range(30):
+        game.run(f'clock = {100 + i * 0.05} npc.tick()')
+    before = len(_lines(g, "npc"))
+    game.run('clock = 103 shark.pos.X = 500 npc.tick()')
+    lines = _lines(g, "npc")[before:]
+    assert lines and lines[0][3] == "500"
+
+
+def test_health_change_goes_reliably_too(game):
+    g = _host(game)
+    game.run('shark = makeShark(7) found = { shark }')
+    for i in range(10):
+        game.run(f'clock = {100 + i * 0.05} npc.tick()')
+    game.run('shark.health = 0.3')
+    for i in range(10, 30):
+        game.run(f'clock = {100 + i * 0.05} npc.tick()')
+    hp = _lines(g, "npchp")
+    assert hp[0] == ["npchp", "id7", "100"]
+    # 0.3 is alive: rounded up, never to 0.
+    assert hp[-1] == ["npchp", "id7", "1"]
+
+
+def _guest(game):
+    game.run(SETUP)
+    game.run('fakeNet.me = 2')
+    game.run('npc.init(fakeNet, function() end, function() return { Pawn = nil } end, function() return clock end,'
+             ' function(c) consoled[#consoled + 1] = c end, false)')
+    return game.lua.globals()
+
+
+def test_guest_waits_for_the_class_and_drops_stale_lines(game):
+    g = _guest(game)
+    game.run('npc.handle({ "npcs", "5", "id7", from = 1 })')
+    game.run('npc.handle({ "npc", "6", "id7", "", "10", "0", "0", "0.0", "0", "100.000", "100", "0", from = 1 })')
+    # No class yet: no copy, and no error from the mirror pass.
+    game.run('clock = 101 npc.tick()')
+    assert g.consoled[1] is None
+    game.run('npc.handle({ "npc", "7", "id7", "/Game/NPC/BP_NPC_Shark.BP_NPC_Shark_C", "20", "0", "0", "0.0", "0", "100.100", "100", "0", from = 1 })')
+    # A line older than the newest (unreliable lines may pass each other) is dropped.
+    assert game.eval('npc.handle({ "npc", "8", "id7", "", "15", "0", "0", "0.0", "0", "100.050", "100", "0", from = 1 })')
+    game.run('clock = 102.5 npc.tick()')
+    assert g.consoled[1] == "summon BP_NPC_Shark_C"
+
+
+def test_npchp_from_the_owner_only(game):
+    g = _guest(game)
+    assert game.eval('npc.handle({ "npchp", "9", "id7", "0", from = 3 })')
+    assert game.eval('npc.handle({ "npchp", "9", "id7", "0", from = 1 })')

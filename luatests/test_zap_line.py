@@ -1,0 +1,137 @@
+"""zap.lua's compact zap line (P15): a header with mesh, material and the
+rays' scales at a shot's start and every 0.5 s, the rays alone in between,
+"zap|0" at the end; the receiver sets the scales only when they change."""
+
+SETUP = '''
+clock = 10
+sent, calls = {}, {}
+package.preload.UEHelpers = function() return {} end
+package.loaded.gear = { weaponPaths = { "/W.W" } }
+local function v(x, y, z) return { X = x, Y = y, Z = z } end
+ray = { visible = false, sx = 100 }
+function ray:IsValid() return true end
+function ray:IsVisible() return self.visible end
+function ray:GetFullName() return "SplineMeshComponent /W.W:Ray1" end
+function ray:GetStartPosition() return v(self.sx, 200, 300) end
+function ray:GetStartTangent() return v(1, 0, 0) end
+function ray:GetEndPosition() return v(self.sx + 50, 210, 290) end
+function ray:GetEndTangent() return v(0, 1, 0) end
+function ray:GetStartScale() return { X = 0.5, Y = 0.5 } end
+function ray:GetEndScale() return { X = 0.25, Y = 0.25 } end
+function ray:K2_GetComponentScale() return v(1, 1, 1) end
+function ray:GetForwardAxis() return 0 end
+function ray:GetMaterial() return { IsValid = function() return true end, GetFullName = function() return "M /M.M" end } end
+ray.StaticMesh = { IsValid = function() return true end, GetFullName = function() return "SM /S.S" end }
+local weapon = { IsValid = function() return true end }
+function weapon:K2_GetComponentsByClass() return { ray } end
+StaticFindObject = function(path)
+    if path == "/W.W" then return weapon end
+    if path == "/W.W:Ray1" then return ray end
+    if path:find("^/Puppet") then return comps[path] end
+    if path == "/S.S" or path == "/M.M" then return { IsValid = function() return true end, path = path } end
+    return { IsValid = function() return true end }
+end
+LoadAsset = StaticFindObject
+FName = function(s) return s end
+local fakeNet = {}
+function fakeNet.send(kind, ...) sent[#sent + 1] = table.concat({ kind, ... }, "|") end
+function fakeNet.sendSure(kind, ...) sent[#sent + 1] = "SURE " .. table.concat({ kind, ... }, "|") end
+zap = require("zap")
+zap.init(fakeNet, function() end, function() return {} end, function() return clock end)
+
+-- Receiving side: a puppet that makes recording spline components.
+comps, made = {}, 0
+puppet = { GetAddress = function() return 77 end }
+function puppet:AddComponentByClass()
+    made = made + 1
+    local c = { path = "/Puppet.P:Ray" .. made }
+    function c:IsValid() return true end
+    function c:GetFullName() return "SplineMeshComponent " .. self.path end
+    for _, fn in ipairs({ "SetMobility", "SetCollisionEnabled", "SetStaticMesh", "SetMaterial", "SetWorldScale3D",
+            "SetForwardAxis", "SetStartScale", "SetEndScale", "SetStartAndEnd", "SetVisibility" }) do
+        c[fn] = function(self, ...) calls[#calls + 1] = { fn, ... } end
+    end
+    comps[c.path] = c
+    return c
+end
+zap.peers = { puppet = function(id) return puppet end }
+function count(fn)
+    local n = 0
+    for _, c in ipairs(calls) do if c[1] == fn then n = n + 1 end end
+    return n
+end
+function recv(line, from)
+    local fields = {}
+    for p in (line .. "|"):gmatch("([^|]*)|") do fields[#fields + 1] = p end
+    table.insert(fields, 2, "1")      -- the sequence number net.lua keeps in msg[2]
+    fields.from = from or 2
+    zap.handle(fields)
+end
+'''
+
+
+def _setup(game):
+    game.run(SETUP)
+    return game.lua.globals()
+
+
+def _sent(g):
+    out, i = [], 1
+    while g.sent[i] is not None:
+        out.append(g.sent[i])
+        i += 1
+    return out
+
+
+def test_shot_sends_header_then_rays_then_stop(game):
+    g = _setup(game)
+    game.run('ray.visible = true')
+    for i in range(20):                  # 0.66 s of frames at 30 a second
+        game.run(f'clock = {10 + i / 30} ray.sx = 100 + {i} zap.frame()')
+    game.run('ray.visible = false clock = 11 zap.frame()')
+    lines = _sent(g)
+    assert lines[0] == "SURE zap|H|/S.S|/M.M|0.5000,0.5000,0.2500,0.2500,0,1.0000,1.0000,1.0000|100,200,300,1,0,0,50,10,-10,0,1,0"
+    # The first 0.3 s every line has the header (a resent first line comes
+    # after them and is dropped as older), unreliably after the first.
+    assert lines[1].startswith("zap|H|") and lines[2].startswith("zap|H|")
+    assert lines[1].endswith(("|103,200,300,1,0,0,50,10,-10,0,1,0", "|104,200,300,1,0,0,50,10,-10,0,1,0"))
+    rays = [ln for ln in lines if ln.startswith("zap|-|")]
+    assert rays and all(ln.startswith("zap|-|") for ln in lines[lines.index(rays[0]):-1])
+    headers = [ln for ln in lines if "|H|" in ln]
+    assert 3 <= len(headers) <= 4
+    assert lines[-1] == "SURE zap|0"
+    # Much shorter than the old line with every scale in every ray.
+    assert len(rays[0]) < 60
+
+
+def test_lost_first_line_is_covered_by_the_next_header(game):
+    g = _setup(game)
+    game.run('ray.visible = true')
+    for i in range(7):
+        game.run(f'clock = {10 + i / 30} zap.frame()')
+    lines = _sent(g)
+    second = next(ln for ln in lines[1:] if ln.startswith("zap|"))
+    # The first (reliable) line lost: the next one alone draws the shot.
+    game.run(f'recv("{second}")')
+    assert game.eval('made') == 1 and game.eval('count("SetWorldScale3D")') == 1
+
+
+def test_receiver_sets_scales_once_and_moves_rays(game):
+    g = _setup(game)
+    game.run('recv("zap|-|1,2,3,1,0,0,5,5,5,0,1,0")')      # no header yet: nothing drawn
+    assert game.eval('made') == 0
+    game.run('recv("zap|H|/S.S|/M.M|0.5,0.5,0.25,0.25,0,1,1,1|100,200,300,1,0,0,50,10,-10,0,1,0")')
+    game.run('recv("zap|-|110,200,300,1,0,0,50,10,-10,0,1,0")')
+    game.run('recv("zap|-|120,200,300,1,0,0,50,10,-10,0,1,0")')
+    assert game.eval('made') == 1
+    assert game.eval('count("SetWorldScale3D")') == 1
+    assert game.eval('count("SetStartAndEnd")') == 3
+    assert game.eval('count("SetVisibility")') == 1
+    # The end is sent relative to the start.
+    last = game.eval('(function() for i = #calls, 1, -1 do if calls[i][1] == "SetStartAndEnd" then return calls[i] end end end)()')
+    assert (last[4]["X"], last[4]["Y"], last[4]["Z"]) == (170, 210, 290)
+    game.run('recv("zap|0")')
+    assert game.eval('count("SetVisibility")') == 2       # hidden at the stop
+    # The next shot's rays without its header: this shot's header is not used.
+    game.run('recv("zap|-|130,200,300,1,0,0,50,10,-10,0,1,0")')
+    assert game.eval('count("SetStartAndEnd")') == 3

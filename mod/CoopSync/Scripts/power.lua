@@ -928,7 +928,7 @@ local INV_CLASS = "/Script/Voyage.VoyageBaseInventoryComponent"
 -- other types the side that changed a tank more since the last agreed level
 -- (pumping, filling) wins; the guest sends its level back to the host then.
 local MODULE_CLASS = "/Script/Voyage.VoyageModuleComponent"
-local CHARGE_SECONDS, CHARGE_RADIUS, CHARGE_BATCH = 2, 6000, 25
+local CHARGE_SECONDS, CHARGE_RADIUS = 2, 6000
 local lastCharge, chargeSent = -100, {}
 local typesOf = {}   -- module key -> resource types with a capacity (fixed per module)
 local agreed = {}    -- guest: "key|type" -> level both games last had
@@ -967,11 +967,130 @@ local function setLevel(m, t, want)
     end
 end
 
+-- Module registry (P17). sendCharges and listModuleStates each walked every
+-- module of the world (about 757) with several game calls per module, in
+-- every slice: 22-29 ms per slice tick. Now a census every CENSUS_EVERY s,
+-- spread over SLICES ticks, keeps per module path its owner's path, place
+-- and whether it rides on something (mobile: a boat's modules move with it);
+-- a module already known costs one call (its name). Key, resource types and
+-- class are read only once a module is wanted near a player, at most
+-- LAZY_PER_TICK new ones per tick, so the first census after a load does not
+-- stall the game. Index slicing (every SLICES-th entry) instead of
+-- inSlice's GetAddress per module. In NP: the file is near 200 locals.
+NP.REG = { CENSUS_EVERY = 10, SLICES = 5, LAZY_PER_TICK = 20, FULL_EVERY = 6 }
+-- Host: slot -> { "key|type" -> level last sent to that guest } (the drop to
+-- 0 goes once to each guest that had a level above it or was never sent one).
+NP.chargeTo = {}
+
+function NP.REG.reset()
+    local R = NP.REG
+    R.byPath, R.list, R.census, R.at, R.round, R.lazyLeft = {}, {}, nil, -100, 0, R.LAZY_PER_TICK
+    R.stats = { at = now and now() or 0, cand = 0, lines = 0, rounds = 0 }
+end
+NP.REG.reset()
+
+-- One census tick. Every FULL_EVERY-th census reads the known modules' place
+-- and mobility again too (a module moved without a new path).
+function NP.REG.step()
+    local R = NP.REG
+    if not R.census then
+        if now() - R.at < R.CENSUS_EVERY then return end
+        R.at = now()
+        R.round = R.round + 1
+        R.census = { slice = 0, full = #R.list == 0 or R.round % R.FULL_EVERY == 0 }
+    end
+    local cs = R.census
+    local ok, found = pcall(FindObjects, 0, "VoyageModuleComponent", "", 0, 0x30, false)
+    local character = StaticFindObject("/Script/Engine.Character")
+    found = (ok and found) or {}
+    for i = cs.slice + 1, #found, R.SLICES do
+        local m = found[i]
+        pcall(function()
+            local path = pathOf(m)
+            if not path or path:find("Default__", 1, true) then return end
+            local e = R.byPath[path]
+            if e and not cs.full then
+                e.seen = R.round
+                return
+            end
+            if not m:IsValid() then return end
+            local a = m:GetOwner()
+            if not (a and a:IsValid()) then return end
+            local l = a:K2_GetActorLocation()
+            local mobile = false
+            pcall(function()
+                local p = a.RootComponent:GetAttachParent()
+                mobile = p ~= nil and p:IsValid()
+            end)
+            if not e then
+                e = { path = path, owner = pathOf(a), char = character ~= nil and a:IsA(character) or false }
+                R.byPath[path] = e
+                R.list[#R.list + 1] = e
+            end
+            e.x, e.y, e.z, e.mobile, e.seen = l.X, l.Y, l.Z, mobile, R.round
+        end)
+    end
+    cs.slice = cs.slice + 1
+    if cs.slice < R.SLICES then return end
+    R.census = nil
+    -- Gone: not seen in this census nor the last (one missed by a shifted
+    -- object array is kept).
+    local keep = {}
+    for _, e in ipairs(R.list) do
+        if R.round - (e.seen or 0) <= 1 then keep[#keep + 1] = e else R.byPath[e.path] = nil end
+    end
+    R.list = keep
+end
+
+-- A mobile module's place now (it rides on a boat); false when it is gone.
+function NP.REG.place(e)
+    if not e.mobile then return true end
+    local a = StaticFindObject(e.owner)
+    if not (a and a:IsValid()) then return false end
+    local l = a:K2_GetActorLocation()
+    e.x, e.y, e.z = l.X, l.Y, l.Z
+    return true
+end
+
+-- Key and class (and with types, the resource types) of a module wanted near
+-- a player, read the first time within the tick's budget. nil: not yet.
+function NP.REG.info(e, types)
+    local R = NP.REG
+    if not e.key then
+        if R.lazyLeft <= 0 then return nil end
+        R.lazyLeft = R.lazyLeft - 1
+        local a = StaticFindObject(e.owner)
+        if not (a and a:IsValid()) then return nil end
+        e.key = keyOf(a)
+        e.cls = a:GetClass():GetFName():ToString()
+    end
+    if types and not e.types then
+        if R.lazyLeft <= 0 then return nil end
+        R.lazyLeft = R.lazyLeft - 1
+        local m = StaticFindObject(e.path)
+        if not (m and m:IsValid()) then return nil end
+        e.types = resourceTypes(e.key, m)
+        -- Nothing to store: never a charge candidate again.
+        e.noStore = #e.types == 0
+    end
+    return e
+end
+
 -- Spread like the cable poll: 757 modules in one tick were 29 ms every 2 s.
 local CHARGE_SLICES = 5
+-- A charge line stays under this (a line over coopnet's MAX_FRAME goes as
+-- one large datagram; 25 entries with level paths were 2.5 KB).
+local CHARGE_BYTES = 900
 local chargeSlice
 
+-- Every guest gets the levels of the modules within CHARGE_RADIUS of its own
+-- puppet only (P17): sent near any player, every guest got every area's
+-- modules. One near every guest goes in one line to all (net.send), the
+-- rest to each guest that wants it (net.sendTo). Every level is sent again
+-- each round (no delta): a lost line costs one round, and receiveCharges
+-- corrects drift and finds a guest's own changes only when a line comes.
 local function sendCharges()
+    local R = NP.REG
     if not chargeSlice then
         if now() - lastCharge < CHARGE_SECONDS then return end
         lastCharge = now()
@@ -979,56 +1098,109 @@ local function sendCharges()
     end
     local slice = chargeSlice
     chargeSlice = slice + 1 < CHARGE_SLICES and slice + 1 or nil
-    -- Near any player: with only one puppet looked at, modules near the third
-    -- player and on never got the host's levels.
-    local centres = NP.centres()
-    if #centres == 0 then return end
-    local character = StaticFindObject("/Script/Engine.Character")
-    local ok, found = pcall(FindObjects, 0, "VoyageModuleComponent", "", 0, 0x30, false)
-    local bodies, bodyN = NP.sockets()
-    -- charge goes unreliable and repeats while a level is above 0, but the
-    -- drop to 0 is sent once: a batch with one goes reliably, or a lost line
-    -- left the guests' battery charged for good.
-    local batch, sure = {}, false
-    local function flush()
-        if #batch > 0 then (sure and net.sendSure or net.send)("charge", table.concat(batch, ";")) end
-        batch, sure = {}, false
+    -- The guests where they stand; the host's own pawn is no centre (its own
+    -- modules are its own). A guest without a puppet (respawning) gets nothing
+    -- until it stands again.
+    local guests = {}
+    if M.peers then
+        M.peers.each(function(slot, actor)
+            local okL, l = pcall(function() return actor:K2_GetActorLocation() end)
+            if okL and l then guests[#guests + 1] = { slot = slot, x = l.X, y = l.Y, z = l.Z } end
+        end)
     end
-    for _, m in ipairs((ok and found) or {}) do
-        if inSlice(m, slice, CHARGE_SLICES) then pcall(function()
-            -- Distance first: the name check on every module of the world
-            -- made this a 30 ms stall every 2 s (2026-11-17).
-            if not m:IsValid() then return end
-            local a = m:GetOwner()
-            if not (a and a:IsValid()) then return end
-            local l = a:K2_GetActorLocation()
-            local near = false
-            for _, c in ipairs(centres) do
-                if (c.X - l.X) ^ 2 + (c.Y - l.Y) ^ 2 + (c.Z - l.Z) ^ 2 < CHARGE_RADIUS ^ 2 then near = true break end
+    if #guests == 0 then return end
+    local bodies, bodyN = NP.sockets()
+    local r2 = CHARGE_RADIUS ^ 2
+    -- dest ("*" or a slot) -> { parts, size, sure }. A batch with a level of 0
+    -- goes reliably: charge goes unreliable and repeats while a level is above
+    -- 0, but the drop to 0 is sent once, and a lost one left a guest's
+    -- battery charged for good.
+    local batches = {}
+    local lines = 0
+    local function flush(dest, b)
+        if #b.parts == 0 then return end
+        local line = table.concat(b.parts, ";")
+        if dest == "*" then
+            (b.sure and net.sendSure or net.send)("charge", line)
+        else
+            (b.sure and net.sendToSure or net.sendTo)(dest, "charge", line)
+        end
+        lines = lines + 1
+        b.parts, b.size, b.sure = {}, 0, false
+    end
+    local function add(dest, entry, sure)
+        local b = batches[dest]
+        if not b then
+            b = { parts = {}, size = 0, sure = false }
+            batches[dest] = b
+        end
+        if b.size > 0 and b.size + #entry + 1 > CHARGE_BYTES then flush(dest, b) end
+        b.parts[#b.parts + 1] = entry
+        b.size = b.size + #entry + 1
+        b.sure = b.sure or sure
+    end
+    local cand = 0
+    for i = slice + 1, #R.list, CHARGE_SLICES do
+        local e = R.list[i]
+        -- The battery on a puppet (peerpower's body socket) is no module of
+        -- the world: each game has its own, one per player, made in its own
+        -- order, and its name here can be another player's there.
+        if not e.char and not e.noStore and not (bodyN > 0 and bodies[e.owner]) then pcall(function()
+            if not R.place(e) then return end
+            local wanted = {}
+            for _, g in ipairs(guests) do
+                if (g.x - e.x) ^ 2 + (g.y - e.y) ^ 2 + (g.z - e.z) ^ 2 < r2 then wanted[#wanted + 1] = g.slot end
             end
-            if not near or a:IsA(character) or m:GetFullName():find("Default__", 1, true) then return end
-            -- The battery on a puppet (peerpower's body socket) is no module of
-            -- the world: each game has its own, one per player, made in its
-            -- own order, and its name here can be another player's there.
-            if bodyN > 0 and bodies[pathOf(a)] then return end
-            local key = keyOf(a)
-            local parts, any = {}, false
-            for _, t in ipairs(resourceTypes(key, m)) do
+            if #wanted == 0 then return end
+            if not R.info(e, true) or e.noStore then return end
+            local m = StaticFindObject(e.path)
+            if not (m and m:IsValid()) then return end
+            cand = cand + 1
+            local parts, sure = {}, false
+            for _, t in ipairs(e.types) do
                 local amount = m:GetTotalResourcesAmountForType(t)
-                local k = key .. "|" .. t
-                if amount > 0 or (chargeSent[k] and chargeSent[k] > 0) then
+                local k = e.key .. "|" .. t
+                -- A level never sent to that guest counts as had: it may have
+                -- fallen to 0 while the guest was away (the host draining a
+                -- battery 60 m from it), and the guest still shows the old one.
+                -- Its 0 then goes once; to[k] = 0 stops the repeats.
+                local had = false
+                for _, s in ipairs(wanted) do
+                    local to = NP.chargeTo[s]
+                    if not to or to[k] == nil or to[k] > 0 then had = true break end
+                end
+                if amount > 0 or had then
                     if amount <= 0 then sure = true end
                     chargeSent[k] = amount
                     parts[#parts + 1] = string.format("%d:%.1f", t, amount)
-                    any = true
+                    for _, s in ipairs(wanted) do
+                        local to = NP.chargeTo[s]
+                        if not to then
+                            to = {}
+                            NP.chargeTo[s] = to
+                        end
+                        to[k] = amount
+                    end
                 end
             end
-            if not any then return end
-            batch[#batch + 1] = key .. "=" .. table.concat(parts, ",")
-            if #batch >= CHARGE_BATCH then flush() end
+            if #parts == 0 then return end
+            local entry = e.key .. "=" .. table.concat(parts, ",")
+            if #wanted == #guests then
+                add("*", entry, sure)
+            else
+                for _, s in ipairs(wanted) do add(s, entry, sure) end
+            end
         end) end
     end
-    flush()
+    for dest, b in pairs(batches) do flush(dest, b) end
+    -- What a round costs, for the in-game sessions (with "laddning" in power-delar).
+    local st = R.stats
+    st.cand, st.lines = st.cand + cand, st.lines + lines
+    if not chargeSlice then st.rounds = st.rounds + 1 end
+    if now() - st.at >= 60 then
+        log("laddning: %d moduler i registret, %d kandidater och %d rader på %d varv", #R.list, st.cand, st.lines, st.rounds)
+        st.at, st.cand, st.lines, st.rounds = now(), 0, 0, 0
+    end
 end
 
 -- Machine on/off ----------------------------------------------------------
@@ -1038,52 +1210,68 @@ end
 -- machines were not synced for the user although every button flipped from a
 -- script was (user 2026-12-01). So the desired state of modules near the
 -- players is read once a second and a change is sent as mstate.
+-- Each game reads only the modules near its own player (P17): a machine is
+-- switched by a player standing at it, and every game looked around every
+-- player before. The list comes from NP.REG; the reads are spread over SLICES
+-- ticks, a full pass once a second.
 -- seen: module key -> desired state last seen or set here
 local MS = { RADIUS = 6000, SECONDS = 1, LIST_SECONDS = 10, SLICES = 5 }
 local function resetModuleStates()
-    MS.list, MS.building, MS.slice, MS.lastList, MS.lastPoll, MS.seen = {}, nil, nil, -100, -100, {}
+    MS.list, MS.building, MS.slice, MS.lastList, MS.lastPoll, MS.seen, MS.pollSlice = {}, nil, nil, -100, -100, {}, nil
 end
 resetModuleStates()
 
 local function listModuleStates()
+    local R = NP.REG
     if not MS.slice then
         if now() - MS.lastList < MS.LIST_SECONDS then return end
         MS.lastList = now()
-        MS.slice, MS.building = 0, {}
+        MS.slice, MS.building, MS.short = 0, {}, false
     end
     local slice = MS.slice
     MS.slice = slice + 1 < MS.SLICES and slice + 1 or nil
-    local centres = NP.centres()   -- the own player and every other one
-    local character = StaticFindObject("/Script/Engine.Character")
-    local ok, found = pcall(FindObjects, 0, "VoyageModuleComponent", "", 0, 0x30, false)
-    local bodies, bodyN = NP.sockets()
-    for _, m in ipairs((ok and found) or {}) do
-        if inSlice(m, slice, MS.SLICES) then pcall(function()
-            if not m:IsValid() then return end
-            local a = m:GetOwner()
-            if not (a and a:IsValid()) then return end
-            local l = a:K2_GetActorLocation()
-            local near = false
-            for _, c in ipairs(centres) do
-                if (c.X - l.X) ^ 2 + (c.Y - l.Y) ^ 2 + (c.Z - l.Z) ^ 2 < MS.RADIUS ^ 2 then near = true break end
-            end
-            if not near or a:IsA(character) then return end
-            -- Levers, throttle and wheel have their own sync (switch, boat.lua).
-            local cls = a:GetClass():GetFName():ToString()
-            if cls:find("Generic_Switch", 1, true) or cls:find("BP_Throttle", 1, true) or cls:find("BP_Steering", 1, true) then return end
-            local path = pathOf(m)
-            if path:find("Default__", 1, true) then return end
-            if bodyN > 0 and bodies[pathOf(a)] then return end   -- a puppet's body battery (see sendCharges)
-            MS.building[#MS.building + 1] = { path = path, key = keyOf(a) }
-        end) end
+    local me
+    pcall(function()
+        local pawn = localPC().Pawn
+        if pawn and pawn:IsValid() then me = pawn:K2_GetActorLocation() end
+    end)
+    if me then
+        local bodies, bodyN = NP.sockets()
+        local r2 = MS.RADIUS ^ 2
+        for i = slice + 1, #R.list, MS.SLICES do
+            local e = R.list[i]
+            if not e.char and not (bodyN > 0 and bodies[e.owner]) then pcall(function()   -- a puppet's body battery (see sendCharges)
+                if not R.place(e) then return end
+                if (me.X - e.x) ^ 2 + (me.Y - e.y) ^ 2 + (me.Z - e.z) ^ 2 >= r2 then return end
+                if not R.info(e, false) then
+                    MS.short = true
+                    return
+                end
+                -- Levers, throttle and wheel have their own sync (switch, boat.lua).
+                local cls = e.cls or ""
+                if cls:find("Generic_Switch", 1, true) or cls:find("BP_Throttle", 1, true) or cls:find("BP_Steering", 1, true) then return end
+                MS.building[#MS.building + 1] = { path = e.path, key = e.key }
+            end) end
+        end
     end
-    if not MS.slice then MS.list, MS.building = MS.building, nil end
+    if not MS.slice then
+        MS.list, MS.building = MS.building, nil
+        -- Some were left for the next tick's budget (a fresh census): again in a second.
+        if MS.short then MS.lastList = now() - MS.LIST_SECONDS + 1 end
+    end
 end
 
 local function pollModuleStates()
-    if now() - MS.lastPoll < MS.SECONDS then return end
-    MS.lastPoll = now()
-    for _, e in ipairs(MS.list) do
+    if not MS.pollSlice then
+        if now() - MS.lastPoll < MS.SECONDS then return end
+        MS.lastPoll = now()
+        MS.pollSlice = 0
+    end
+    local slice = MS.pollSlice
+    MS.pollSlice = slice + 1 < MS.SLICES and slice + 1 or nil
+    local list = MS.list
+    for i = slice + 1, #list, MS.SLICES do
+        local e = list[i]
         pcall(function()
             local m = StaticFindObject(e.path)
             if not (m and m:IsValid()) then return end
@@ -1901,7 +2089,7 @@ local function sendSnapshot(to)
             if bodyN > 0 and bodies[pathOf(a)] then return end   -- a puppet's body battery (see sendCharges)
             batch[#batch + 1] = keyOf(a) .. "=" .. m:GetDesiredModuleState()
             machines = machines + 1
-            if #batch >= CHARGE_BATCH then net.sendTo(to, "mstates", table.concat(batch, ";")) batch = {} end
+            if #batch >= 25 then net.sendTo(to, "mstates", table.concat(batch, ";")) batch = {} end
         end)
     end
     if #batch > 0 then net.sendTo(to, "mstates", table.concat(batch, ";")) end
@@ -2172,7 +2360,20 @@ end
 -- not sent back.
 -- A cable not found here is left alone for a while: looking it up again every
 -- second scanned every saved object and the guest lagged 300 ms (2026-12-01).
-local FLOW = { SECONDS = 1, HOLD = 1.6, MIN = 0.02, last = -100, forced = {}, hooked = false, miss = {} }
+-- The line is the sender's whole set of flowing cables (P15): every game sent
+-- it once a second whether it changed or not, one line of about 26 bytes per
+-- cable with no limit. Now it goes when the set changed (strengths in steps
+-- of STEP), every REFRESH s, and at once for a player who just came; split in
+-- parts of at most PART bytes: cflow|<snapshot>|<i>/<n>|<cables>. A receiver
+-- that has every part of a snapshot drops what that sender said before and
+-- is not in it; an empty set goes once, reliably (the end of the stream).
+-- HOLD outlives two REFRESHes: cflow goes unreliable, and with HOLD just over
+-- one REFRESH a single lost refresh stopped the cables for 4 s. A cable that
+-- went out of a set stops with the next whole snapshot, the empty set goes
+-- reliably and NP.left clears a leaver, so the long HOLD only covers losses
+-- and a sender that crashed.
+local FLOW = { SECONDS = 1, HOLD = 11, MIN = 0.02, last = -100, forced = {}, hooked = false, miss = {},
+    STEP = 0.05, REFRESH = 5, PART = 900, sentStr = nil, sentAt = -100, snap = 0, parts = {}, top = {} }
 
 function FLOW.frame()
     local t = now()
@@ -2210,15 +2411,55 @@ function FLOW.send()
             if not near then return end
             local key = keyOf(c)
             if FLOW.forced[key] then return end
-            parts[#parts + 1] = string.format("%s=%.2f=%d", key, st, c.FlowDirection or 0)
+            local q = math.floor(st / FLOW.STEP + 0.5) * FLOW.STEP
+            parts[#parts + 1] = string.format("%s=%.2f=%d", key, q, c.FlowDirection or 0)
         end)
     end
-    if #parts > 0 then net.send("cflow", table.concat(parts, ";")) end
+    table.sort(parts)
+    local str = table.concat(parts, ";")
+    if str == FLOW.sentStr and (str == "" or now() - FLOW.sentAt < FLOW.REFRESH) then return end
+    FLOW.sentStr, FLOW.sentAt = str, now()
+    FLOW.snap = FLOW.snap + 1
+    if str == "" then
+        net.sendSure("cflow", FLOW.snap, "1/1", "")
+        return
+    end
+    local lines, cur, size = {}, {}, 0
+    for _, p in ipairs(parts) do
+        if size > 0 and size + #p + 1 > FLOW.PART then
+            lines[#lines + 1] = table.concat(cur, ";")
+            cur, size = {}, 0
+        end
+        cur[#cur + 1] = p
+        size = size + #p + 1
+    end
+    lines[#lines + 1] = table.concat(cur, ";")
+    for i, l in ipairs(lines) do net.send("cflow", FLOW.snap, i .. "/" .. #lines, l) end
 end
 
+-- One sender's snapshot is complete once all n parts have come: entries of
+-- that sender from an older snapshot then stop. With a part lost they stay
+-- until HOLD runs out or a later snapshot comes whole.
 function FLOW.receive(msg)
     local t = now()
-    for key, st, d in (msg[3] or ""):gmatch("([^;=]+)=([%d%.%-]+)=([%d%-]+)") do
+    local from = msg.from
+    local snap = tonumber(msg[3])
+    local i, n = (msg[4] or ""):match("^(%d+)/(%d+)$")
+    i, n = tonumber(i), tonumber(n)
+    if not (snap and i and n and from) then return end
+    -- An older snapshot than one already taken (unreliable lines may pass
+    -- each other, within milliseconds) is dropped. Older ones for 3 s are a
+    -- sender that started over (a hot reload): its counter is taken anew.
+    local top = FLOW.top[from]
+    if top and snap < top.snap and t - top.at < 3 then return end
+    FLOW.top[from] = { snap = snap, at = t }
+    local got = FLOW.parts[from]
+    if not got or got.snap ~= snap then
+        got = { snap = snap, n = n, seen = {}, count = 0 }
+        FLOW.parts[from] = got
+    end
+    if not got.seen[i] then got.seen[i], got.count = true, got.count + 1 end
+    for key, st, d in (msg[5] or ""):gmatch("([^;=]+)=([%d%.%-]+)=([%d%-]+)") do
         pcall(function()
             local f = FLOW.forced[key]
             -- One source per cable: two games with flow of their own on the
@@ -2233,8 +2474,13 @@ function FLOW.receive(msg)
                 f = { path = pathOf(c) }
                 FLOW.forced[key] = f
             end
-            f.s, f.d, f.untilT, f.from = tonumber(st), tonumber(d), t + FLOW.HOLD, msg.from
+            f.s, f.d, f.untilT, f.from, f.snap = tonumber(st), tonumber(d), t + FLOW.HOLD, msg.from, snap
         end)
+    end
+    if got.count >= got.n then
+        for key, f in pairs(FLOW.forced) do
+            if f.from == from and f.snap ~= snap then FLOW.forced[key] = nil end
+        end
     end
 end
 
@@ -2253,12 +2499,16 @@ function NP.left(slot)
     for key, f in pairs(FLOW.forced) do
         if f.from == slot then FLOW.forced[key] = nil end
     end
+    FLOW.parts[slot], FLOW.top[slot] = nil, nil
+    NP.chargeTo[slot] = nil
     NP.sockAt = -100
 end
 
 function NP.newcomer()
     shapeSent = {}
     NP.sockAt = -100
+    -- The newcomer has none of the flow: the set goes again at once.
+    FLOW.sentStr = nil
 end
 
 function M.tick()
@@ -2358,6 +2608,9 @@ function M.tick()
     if together then
         local okFl, errFl = part("kabelflöde", FLOW.send)
         if not okFl then log("kabelflödes-fel: %s", tostring(errFl)) end
+        NP.REG.lazyLeft = NP.REG.LAZY_PER_TICK
+        local okR, errR = part("modulregister", NP.REG.step)
+        if not okR then log("modulregister-fel: %s", tostring(errR)) end
         local okMs, errMs = part("maskinlägen", function() listModuleStates() pollModuleStates() end)
         if not okMs then log("maskinläges-fel: %s", tostring(errMs)) end
     end
@@ -2369,6 +2622,10 @@ function M.tick()
 end
 
 M.findSocket, M.stateOf, M.keyOf, M.resolve = findSocket, stateOf, keyOf, resolve
+-- For the offline tests (luatests): the flow stream, the module registry and
+-- the per-guest charge and machine-state rounds.
+M.FLOW, M.NP, M.sendCharges, M.MS = FLOW, NP, sendCharges, MS
+M.listModuleStates, M.pollModuleStates = listModuleStates, pollModuleStates
 
 -- For the boat's jolt log: cables with an end within radius cm of loc, how many are
 -- copies, loose, unplugged or made again without a shape in the last minute.
@@ -2438,11 +2695,13 @@ function M.handle(msg)
     if msg[1] == "ready" then
         if isHost and msg.from then
             snapshotWanted[msg.from] = true
-            -- Levels that had fallen to 0 are sent once more: the newcomer has
-            -- the save's levels, and a 0 is otherwise only sent after a level.
+            -- Levels that had fallen to 0 are sent once more to the newcomer: it
+            -- has the save's levels (a fresh table: nothing sent to it yet).
+            local to = {}
             for k, v in pairs(chargeSent) do
-                if v <= 0 then chargeSent[k] = 1 end
+                if v <= 0 then to[k] = 1 end
             end
+            NP.chargeTo[msg.from] = to
             log("spelare %d redo", msg.from)
         end
         -- Not consumed: handlers later in main.lua's chain (lamp.lua) answer it too.
@@ -2466,6 +2725,9 @@ function M.reset()
     pass, chargeSlice = nil, nil
     resetModuleStates()
     FLOW.forced, FLOW.last, FLOW.miss = {}, -100, {}
+    FLOW.sentStr, FLOW.sentAt, FLOW.parts, FLOW.top = nil, -100, {}, {}
+    NP.REG.reset()
+    NP.chargeTo = {}
 end
 
 return M

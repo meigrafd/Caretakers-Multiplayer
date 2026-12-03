@@ -44,6 +44,16 @@ local healthSeen = {}        -- key -> { h, at } own health read for sending
 local deadKeys = {}          -- key -> true once dead at the owner
 local untame                 -- defined below tame
 local damageType             -- defined in the hit part
+-- The npc line (P12): the class path was 68 of its 152 bytes and never
+-- changes, and an NPC lying still sent the same line every tick. Now the
+-- class rides along every LIST_SECONDS (a receiver makes its copy from it),
+-- and a line goes out when the NPC moved, turned or its health changed, at
+-- least once a second (gate.lua).
+local gate = require("gate")
+local classOf = {}           -- key -> class path, read once per key
+local classSentAt = {}       -- key -> when a line last carried it
+local npcGates = {}          -- key -> gate.lua state, with .last = the pose last sent
+local NPC_MOVE, NPC_TURN, NPC_KEEPALIVE, NPC_TRAIL = 2, 0.5, 1.0, 2
 
 local function pathOf(o) return o:GetFullName():match("%S+%s+(%S+)") end
 
@@ -80,7 +90,19 @@ local function scan()
         end)
     end
     for key in pairs(fresh) do
-        if not npcs[key] then log("npc: %s (%s) aktiv", key, fresh[key]:GetClass():GetFName():ToString()) end
+        if not npcs[key] then
+            pcall(function()
+                local cls = fresh[key]:GetClass()
+                classOf[key] = classOf[key] or pathOf(cls)
+                log("npc: %s (%s) aktiv", key, cls:GetFName():ToString())
+            end)
+        end
+    end
+    -- Gone here: the next one with this key starts over (class, gate).
+    for key in pairs(npcGates) do
+        if not fresh[key] and not (owner[key] and owner[key] ~= net.HOST) then
+            npcGates[key], classOf[key], classSentAt[key] = nil, nil, nil
+        end
     end
     npcs = fresh
 end
@@ -115,16 +137,52 @@ local function actorFor(key)
     return localFor(key)
 end
 
+local function int(v) return string.format("%d", math.floor((v or 0) + 0.5)) end
+-- Health up to a whole point: a creature at 0.3 must not read as dead (0).
+local function hp(h) return string.format("%d", math.ceil(h)) end
+local function wrapDeg(a) return (a + 180) % 360 - 180 end
+
+-- Fields: 3 key, 4 class path or "" (see classOf), 5-7 x y z (cm), 8 yaw,
+-- 9 pitch, 10 the sender's clock, 11 health or "", 12 roll.
 local function sendOne(key, a)
     local l, r = a:K2_GetActorLocation(), a:K2_GetActorRotation()
     local hs = healthSeen[key]
     if not hs or now() - hs.at >= HEALTH_EVERY then
         local okH, h = pcall(healthOf, a)
-        hs = { h = okH and h or (hs and hs.h), at = now() }
+        local was = hs and hs.h
+        hs = { h = okH and h or was, at = now() }
         healthSeen[key] = hs
+        -- A change of health also goes reliably: the npc line may be lost, and
+        -- a death lost with it left a living copy at the others.
+        if hs.h and (not was or hp(hs.h) ~= hp(was)) then net.send("npchp", key, hp(hs.h)) end
     end
-    net.send("npc", key, pathOf(a:GetClass()), f1(l.X), f1(l.Y), f1(l.Z), f1(r.Yaw), f1(RotP(r)),
-        string.format("%.3f", now()), hs.h and f1(hs.h) or "", f1(r.Roll))
+    if not classOf[key] then classOf[key] = pathOf(a:GetClass()) end
+    local g = npcGates[key]
+    if not g then
+        g = gate.new()
+        npcGates[key] = g
+    end
+    local pitch, yaw, roll = RotP(r) or 0, r.Yaw or 0, r.Roll or 0
+    local h = hs.h and hp(hs.h) or ""
+    local s = g.last
+    local changed = not s or math.abs(l.X - s.x) >= NPC_MOVE or math.abs(l.Y - s.y) >= NPC_MOVE
+        or math.abs(l.Z - s.z) >= NPC_MOVE or math.abs(wrapDeg(yaw - s.yaw)) >= NPC_TURN
+        or math.abs(wrapDeg(pitch - s.pitch)) >= NPC_TURN or math.abs(wrapDeg(roll - s.roll)) >= NPC_TURN or h ~= s.h
+    gate.put(g, key, "", int(l.X), int(l.Y), int(l.Z), string.format("%.1f", yaw), int(pitch),
+        string.format("%.3f", now()), h, int(roll))
+    -- NPC_TRAIL more ticks after the last change: npc lines go unreliable, and
+    -- with the last moving one lost the copy stood a tick of motion short (25
+    -- cm for a shark) until the keepalive.
+    local send, preroll = gate.step(g, changed, now(), 0, NPC_TRAIL, NPC_KEEPALIVE)
+    if not send then return end
+    if now() - (classSentAt[key] or -100) >= LIST_SECONDS then
+        classSentAt[key] = now()
+        g.cur[2] = classOf[key]
+    end
+    s = s or {}
+    s.x, s.y, s.z, s.yaw, s.pitch, s.roll, s.h = l.X, l.Y, l.Z, yaw, pitch, roll, h
+    g.last = s
+    gate.emit(g, net.send, "npc", send, preroll)
 end
 
 -- Host ---------------------------------------------------------------------
@@ -433,7 +491,8 @@ local function mirror()
         if a then
             if iOwn(key) then untame(a, key) else tame(a, key) end
             wanted[a:GetAddress()] = true
-        elseif r and not pending then
+        elseif r and r.class and not pending then
+            -- r.class: a line with the class has come (every LIST_SECONDS).
             local className = r.class:match("%.([^%.]+)$") or r.class
             local before = {}
             local ok, found = pcall(FindObjects, 0, className, "", 0, 0x10, false)
@@ -484,6 +543,8 @@ local function decideOwners()
             end
             if want == cur then return end
             owner[key], lastSwitch[key] = want, now()
+            -- What the gate kept is from before the hand-over (gate.lua).
+            npcGates[key] = nil
             local l, r = al, a:K2_GetActorRotation()
             net.send("npcown", key, want, f1(l.X), f1(l.Y), f1(l.Z), f1(r.Yaw))
             if want ~= net.HOST then tame(a, key) else untame(a, key) end
@@ -749,7 +810,7 @@ local function playerLeft(slot)
     for key, who in pairs(owner) do
         if who == slot then
             owner[key], lastSwitch[key] = nil, now()
-            remote[key], clockOffset[key] = nil, nil
+            remote[key], clockOffset[key], npcGates[key] = nil, nil, nil
             pcall(function()
                 local a = npcs[key]
                 if not (a and a:IsValid()) then return end
@@ -776,6 +837,7 @@ function M.reset()
     npcs, lastScan, lastList, remote, hostList, hostListAt = {}, -100, -100, {}, nil, nil
     copies, copyOf, tamed, hidden, pending, clockOffset = {}, {}, {}, {}, nil, {}
     owner, lastSwitch, healthSeen, deadKeys = {}, {}, {}, {}
+    classOf, classSentAt, npcGates = {}, {}, {}
     -- The keys are save ids, the same in the next world: who was hunted and who
     -- had hit what must not follow along.
     lastBite, huntTarget, provokedAt, fromHost, lastHit, lastHunt = {}, {}, {}, {}, {}, -100
@@ -820,8 +882,9 @@ function M.handle(msg)
         local key = msg[3]
         local who = tonumber(msg[4]) or net.HOST
         if who ~= ownerSlot(key) then
-            -- The positions now come from another game, with another clock.
-            remote[key], clockOffset[key] = nil, nil
+            -- The positions now come from another game, with another clock;
+            -- this game's gate, if it sent before, is from before the hand-over.
+            remote[key], clockOffset[key], npcGates[key] = nil, nil, nil
         end
         owner[key] = who
         local a = localFor(key)
@@ -844,11 +907,20 @@ function M.handle(msg)
         -- never from oneself, so an NPC owned here is not moved by anyone.
         if msg.from ~= ownerSlot(key) then return true end
         local st = tonumber(msg[10]) or now()
+        local r = remote[key] or { buf = {} }
+        local last = r.buf[#r.buf]
+        if last and st <= last.st then
+            -- Unreliable lines: an older or repeated one is dropped. One far
+            -- back is the sender's clock starting over (its world reloaded).
+            if last.st - st < 5 then return true end
+            r.buf, clockOffset[key] = {}, nil
+        end
         local off = now() - st
         if not clockOffset[key] or off < clockOffset[key] then clockOffset[key] = off end
-        local r = remote[key] or { buf = {}, class = msg[4] }
         remote[key] = r
-        r.class, r.t = msg[4], now()
+        -- The class comes every LIST_SECONDS only (sendOne); mirror waits for it.
+        if msg[4] and msg[4] ~= "" then r.class = msg[4] end
+        r.t = now()
         r.buf[#r.buf + 1] = { st = st, off = off, x = tonumber(msg[5]), y = tonumber(msg[6]), z = tonumber(msg[7]),
             yaw = tonumber(msg[8]) or 0, pitch = tonumber(msg[9]) or 0, roll = tonumber(msg[12]) or 0 }
         while #r.buf > 20 do table.remove(r.buf, 1) end
@@ -861,6 +933,16 @@ function M.handle(msg)
             local a = actorFor(key)
             if a then followHealth(key, a, h) end
         end
+        return true
+    elseif kind == "npchp" then
+        -- The owner's health on a change, reliably (sendOne): handled on the
+        -- tick. followHealth only looks the damage type up, never loads it.
+        local key, h = msg[3], tonumber(msg[4])
+        if not (key and h) or msg.from ~= ownerSlot(key) then return true end
+        local r = remote[key]
+        if r then r.h, r.hAt = h, now() end
+        local a = actorFor(key)
+        if a then followHealth(key, a, h) end
         return true
     elseif kind == "npchit" then
         -- msg[5]: "1" the sender's own hit, "0" something else hit its copy.

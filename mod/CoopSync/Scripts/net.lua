@@ -8,7 +8,8 @@
 --
 -- M.send goes to every other player. M.sendHost goes to the host only (a
 -- question only the host answers); M.sendTo(slot, ...) to one player.
--- M.sendSure is M.send for the line that ends a state stream (see GUARD_KEY).
+-- M.sendSure is M.send for the line that ends a state stream (see GUARD_KEY),
+-- M.sendToSure the same for one player.
 local M = {}
 
 local DIR, OUT, IN
@@ -212,6 +213,15 @@ function M.sendTo(slot, kind, ...)
     if not slot or slot < 1 or slot > 8 or slot % 1 ~= 0 then return false end
     if slot == M.me then return true end
     return write(string.format("%d", slot), kind, ...)
+end
+
+-- To one player, reliably whatever the kind (sendSure for one player: a
+-- charge batch with a level fallen to 0 for one guest, power.lua).
+function M.sendToSure(slot, kind, ...)
+    slot = tonumber(slot)
+    if not slot or slot < 1 or slot > 8 or slot % 1 ~= 0 then return false end
+    if slot == M.me then return true end
+    return write(string.format("%dR", slot), kind, ...)
 end
 
 function M.isHost() return M.me == M.HOST end

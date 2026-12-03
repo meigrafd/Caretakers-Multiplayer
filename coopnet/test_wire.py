@@ -135,6 +135,35 @@ def test_host_sure_line_to_everyone_and_to_one():
     assert b"1>npc|2|k|c|1|2|3" in lua[id(guests[0])]
 
 
+def test_npc_line_unreliable_its_events_reliable():
+    # P12: the slim npc line is a state stream; the list, the health on a
+    # change (npchp), hits and owners are events.
+    assert session.unreliable(b"npc|5|id7||10|0|0|0.0|0|100.000|100|0")
+    for kind in (b"npcs", b"npchp", b"npchit", b"npcown", b"npcbite"):
+        assert not session.unreliable(kind + b"|5|id7|0")
+
+
+def test_host_charges_per_guest_and_to_all():
+    # P17: a batch for one guest goes to that guest only, unreliable; one
+    # with a level fallen to 0 reliably (net.sendToSure); one for all to all.
+    host, guests, lua, pump = _table(3)
+    Spy, sent = _sent()
+    host.link.__class__ = Spy
+    host.from_lua(b"@2|charge|1|pA=0:50.0")
+    host.from_lua(b"@3R|charge|2|pB=0:0.0")
+    host.from_lua(b"charge|3|pC=0:70.0")
+    host.flush()
+    lines = _lines(sent)
+    assert ("G0", b"21charge|1|pA=0:50.0", False) in lines
+    assert not any(l[1].startswith(b"21charge") and l[0] != "G0" for l in lines)
+    assert ("G1", b"31charge|2|pB=0:0.0", True) in lines
+    for g in ("G0", "G1", "G2"):
+        assert (g, b"*1charge|3|pC=0:70.0", False) in lines
+    pump()
+    assert b"1>charge|1|pA=0:50.0" in lua[id(guests[0])]
+    assert b"1>charge|2|pB=0:0.0" in lua[id(guests[1])]
+
+
 def test_relayed_lines_keep_their_class():
     host, guests, lua, pump = _table(3)
     Spy, sent = _sent()
@@ -420,7 +449,10 @@ def test_net_lua_guards_the_keyed_state_kinds():
 
 def test_streams_that_end_once_end_reliably():
     zap = _lua("zap.lua")
-    assert 'net.send("zap", "-", "-", "")' not in zap and zap.count('net.sendSure("zap", "-", "-", "")') == 2
+    # The end of a shot (zap|0, P15's compact line) only ever goes sure.
+    assert 'net.send("zap", "0")' not in zap and zap.count('net.sendSure("zap", "0")') == 2
+    # So does the empty flow set that ends a game's cflow stream (P15).
+    assert 'net.sendSure("cflow", FLOW.snap, "1/1", "")' in _lua("power.lua")
     # Every rest after a pose: the pose goes sure.
     import re
     for name in ("props.lua", "drops.lua"):

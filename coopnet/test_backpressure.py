@@ -275,8 +275,9 @@ def test_congested_link_holds_events_in_order_and_state_latest_wins():
         g.from_lua(line)
     g._queue("H", b"!ka", False)
     g.flush()
-    # Nothing reliable left; positions and bulk state were dropped, other
-    # unreliable state is held latest-wins, coopnet's own went.
+    # Nothing reliable left; positions were dropped, other unreliable state is
+    # held latest-wins, coopnet's own went. Bulk state sent reliably (a charge
+    # drop to 0, sent once) is an event.
     assert _lines(link.sent) == [] and _lines(link.sent, False) == [b"!ka"]
     link.queued = 30 * 1024         # still above half: stays closed
     g.flush()
@@ -285,9 +286,59 @@ def test_congested_link_holds_events_in_order_and_state_latest_wins():
     g.from_lua(b"door|11|c")
     g.flush()
     assert _lines(link.sent) == [b"*0door|1|a", b"*0door|3|b", b"*Rnpc|4|A|v2", b"*Rnpc|5|B|v1",
-                                 b"*Ranim|9|2", b"*0npc|12|C|v1", b"*0door|11|c"]
+                                 b"*Rcharge|6|x", b"*Rswp|7|y", b"*Ranim|9|2", b"*0npc|12|C|v1", b"*0door|11|c"]
     assert not g.held and not g.congested
-    assert g.stats["dropped"] == 3 and g.stats["replaced"] == 2
+    assert g.stats["dropped"] == 1 and g.stats["replaced"] == 2
+
+
+def test_unreliable_bulk_state_is_dropped_while_congested():
+    g, link = _guest()
+    link.queued = 100 * 1024
+    g.from_lua(b"door|1|a")
+    g.flush()
+    g.from_lua(b"charge|2|k=0:5.0")
+    g.from_lua(b"swp|3|y")
+    g.flush()
+    link.queued = 0
+    g.flush()
+    assert _lines(link.sent) == [b"*0door|1|a"] and g.stats["dropped"] == 2
+
+
+def test_each_cflow_part_is_held_on_its_own():
+    # A snapshot in parts is applied only once every part has come: latest-wins
+    # per sender left a congested player the last part alone.
+    g, link = _guest()
+    link.queued = 100 * 1024
+    for snap, seq in ((1, 1), (2, 4)):
+        for i in (1, 2, 3):
+            g.from_lua(b"cflow|%d|%d|%d/3|c%d" % (seq + i - 1, snap, i, i))
+    g.flush()
+    link.queued = 0
+    g.flush()
+    assert _lines(link.sent) == [b"*0cflow|4|2|1/3|c1", b"*0cflow|5|2|2/3|c2", b"*0cflow|6|2|3/3|c3"]
+
+
+def test_zap_header_is_not_replaced_by_ray_lines():
+    g, link = _guest()
+    link.queued = 100 * 1024
+    g.from_lua(b"@*R|zap|1|H|mesh|mat|hdr|r1")
+    g.flush()
+    for seq in (2, 3, 4):
+        g.from_lua(b"zap|%d|-|r%d" % (seq, seq))
+    g.flush()
+    link.queued = 0
+    g.flush()
+    # Both survive, in the order they were sent (net.lua drops an older seq).
+    assert _lines(link.sent) == [b"*Rzap|1|H|mesh|mat|hdr|r1", b"*0zap|4|-|r4"]
+    # A later header replaces the earlier one and goes after the rays before it.
+    link.queued = 100 * 1024
+    g.from_lua(b"zap|5|-|r5")
+    g.from_lua(b"zap|6|H|mesh|mat|hdr|r6")
+    g.from_lua(b"@*R|zap|7|0")
+    g.flush()
+    link.queued = 0
+    g.flush()
+    assert _lines(link.sent)[2:] == [b"*0zap|5|-|r5", b"*0zap|6|H|mesh|mat|hdr|r6", b"*Rzap|7|0"]
 
 
 def test_congested_player_gets_the_latest_unreliable_state_once_drained():

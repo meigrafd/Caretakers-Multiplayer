@@ -200,7 +200,12 @@ end
 -- keeps one per player slot with its own positions, clock and animation.
 -- Own positions go out POS_INTERVAL apart, from the frame hook.
 local POS_INTERVAL = 1 / 30
+-- lastPosSent: the last frame the position was looked at (drone, montages and
+-- rays hang off the same call and keep its rate); whether a pos line went out
+-- is gate.lua's (posGate), with this frame's pose in posPose.
 local lastPosSent, posReady = -100, false
+local gate = require("gate")
+local posGate, posPose = gate.newPos(), {}
 
 local lastPosLog = 0
 local lastBaseName, lastStanding
@@ -403,25 +408,37 @@ local function sendOwnPosition()
     -- was logged every frame (2026-11-18).
     local isChar = pawnIsChar or not bodyIsPawn or driver
     -- The gait goes with the position (fields 13-17), stamped like it.
-    local okF, a1, a2, a3, a4, a5 = false
-    if isChar then okF, a1, a2, a3, a4, a5 = pcall(anim.fields, pawn) end
-    if not (okF and a1) then okF = false end
-    if okD and d then
+    local okF, a1, a2, a3, a4, a5, ai = false
+    if isChar then okF, a1, a2, a3, a4, a5, ai = pcall(anim.fields, pawn) end
+    if not (okF and a1) then okF, ai = false, nil end
+    -- The line is built every frame but sent only when the pose changed
+    -- (gate.lua, P14): still, one line every 0.25 s instead of 30 a second.
+    local e = posPose
+    local deck = okD and d or nil
+    if deck then
+        e.x, e.y, e.z, e.yaw, e.key = deck.x, deck.y, deck.z, deck.yaw, deck.key
         if okF then
-            net.send("pos", st, f1(l.X), f1(l.Y), f1(l.Z), f1(r.Yaw), d.key, f1(d.x), f1(d.y), f1(d.z), f1(d.yaw), a1, a2, a3, a4, a5)
+            gate.put(posGate, st, f1(l.X), f1(l.Y), f1(l.Z), f1(r.Yaw), deck.key, f1(deck.x), f1(deck.y), f1(deck.z), f1(deck.yaw), a1, a2, a3, a4, a5)
         else
-            net.send("pos", st, f1(l.X), f1(l.Y), f1(l.Z), f1(r.Yaw), d.key, f1(d.x), f1(d.y), f1(d.z), f1(d.yaw))
+            gate.put(posGate, st, f1(l.X), f1(l.Y), f1(l.Z), f1(r.Yaw), deck.key, f1(deck.x), f1(deck.y), f1(deck.z), f1(deck.yaw))
         end
     else
+        e.x, e.y, e.z, e.yaw, e.key = l.X, l.Y, l.Z, r.Yaw, ""
         if not okD then log("däck-fel: %s", tostring(d)) end
         if okF then
-            net.send("pos", st, f1(l.X), f1(l.Y), f1(l.Z), f1(r.Yaw), "", "", "", "", "", a1, a2, a3, a4, a5)
+            gate.put(posGate, st, f1(l.X), f1(l.Y), f1(l.Z), f1(r.Yaw), "", "", "", "", "", a1, a2, a3, a4, a5)
         else
-            net.send("pos", st, f1(l.X), f1(l.Y), f1(l.Z), f1(r.Yaw))
+            gate.put(posGate, st, f1(l.X), f1(l.Y), f1(l.Z), f1(r.Yaw))
         end
     end
+    e.wx, e.wy, e.wz = l.X, l.Y, l.Z
+    if okF then e.g1, e.g2, e.g3, e.g4, e.g5 = a1, a2, a3, a4, a5 else e.g1, e.g2, e.g3, e.g4, e.g5 = nil, nil, nil, nil, nil end
+    local send, preroll = gate.pos(posGate, e, lastPosSent)
+    gate.emit(posGate, net.send, "pos", send, preroll)
+    -- Montages only: the gait goes with pos (P15). The anim instance read for
+    -- the gait above is passed on, not looked up a second time.
     if isChar then
-        local okN, errN = pcall(anim.send, pawn, lastPosSent)
+        local okN, errN = pcall(anim.send, pawn, ai)
         if not okN then log("anim-sändfel: %s", tostring(errN)) end
     end
     zap.frame()
@@ -690,7 +707,7 @@ local function tick()
     if levelName() == "Empty" then settledAt, calmSince, lastTickAt = nil, nil, nil end
     -- GetRealTimeSeconds starts over with each world: with the old stamps kept, no own
     -- position was sent and the other's new ones were dropped as older (user 2026-11-27).
-    if levelName() == "Empty" then lastPosSent = -100 peers.worldLeft() end
+    if levelName() == "Empty" then lastPosSent = -100 posGate = gate.newPos() peers.worldLeft() end
     if levelName() == "Empty" then worldSince = nil posReady = false death.reset() inv.reset() build.reset() boat.reset() weather.reset() ocean.reset() swarms.reset() npc.reset() loading.reset() boxes.reset() machines.reset() repair.reset() vehicles.reset() lamp.reset() phone.reset() paint.reset() gear.reset() zap.reset() drone.reset() mapicons.reset() terminals.reset() peerinv.reset() peerpower.reset() hostlost.reset() return end
     worldSince = worldSince or realTime()
     updateSettle()

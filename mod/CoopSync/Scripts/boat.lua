@@ -165,9 +165,19 @@ local function moduleAnchors(key, actor)
     return table.concat(out, ",")
 end
 
+-- Read at most every MODULES_REFRESH s (own.modCache): a StaticFindObject per
+-- anchor module with every state line, 20 a second, for a list that changes
+-- when someone winds an anchor. The receiver follows a module anchor only once
+-- it has kept its state ANCHOR_STEADY (1 s), so half a second late is never seen.
+own.MODULES_REFRESH = 0.5
+own.modCache = {}           -- key -> { s, t }
 local function modulesOrEmpty(key, actor)
+    local c = own.modCache[key]
+    if c and now() - c.t < own.MODULES_REFRESH and now() >= c.t then return c.s end
     local ok, list = pcall(moduleAnchors, key, actor)
-    return ok and list or ""
+    list = ok and list or ""
+    own.modCache[key] = { s = list, t = now() }
+    return list
 end
 
 -- The game that moves the boat. Raised anchors hang with physics under their spool,
@@ -458,7 +468,24 @@ local function heldPose(h)
     return h.px + (h.x - h.px) * f, h.py + (h.y - h.py) * f, h.pyaw + wrap(h.yaw - h.pyaw) * f
 end
 
-local function sendState(key, actor, driving)
+-- The state line goes out when anything in it but the stamp changed (P16):
+-- a moored, held or still boat sent the same 20 lines a second, reliable, to
+-- every player. After a change it keeps going out for STATE_TRAIL ticks (the
+-- receiver's 0.3 s extrapolation in rawSample and its 0.6 s FIT_WINDOW then
+-- see the still poses), at least every STATE_KEEPALIVE s (well under the
+-- receivers' 1.0 s "no states" limits and own.SILENT), and the first change
+-- after skipped ticks is preceded by the last skipped one (gate.lua).
+own.STATE_TRAIL, own.STATE_KEEPALIVE = 8, 0.25
+own.gate = require("gate")
+own.gates = {}              -- key -> gate state
+own.placeholderLogged = {}
+-- "-0.0" and "0.0" say the same: a speed easing to 0 must not count as a change.
+function own.z(s)
+    if s:find("^%-0%.0*$") then return s:sub(2) end
+    return s
+end
+
+local function sendState(key, actor, driving, force)
     local root = body(actor) or actor.RootComponent
     local l = root:K2_GetComponentLocation()
     local r = root:K2_GetComponentRotation()
@@ -493,13 +520,33 @@ local function sendState(key, actor, driving)
         end
     end
     local okA, anch = pcall(function() return actor.AnchorsDropped end)
-    net.send("boat", key, f1(l.X), f1(l.Y), f1(l.Z), string.format("%.2f", RotP(r) or 0), string.format("%.2f", r.Yaw or 0),
-        string.format("%.2f", r.Roll or 0), f1(v.X), f1(v.Y), f1(v.Z), f1(w.Z), (okA and anch) and 1 or 0, driving and 1 or 0,
-        string.format("%.3f", now()), string.format("%.3f", control(actor, "GetThrottleActual")),
-        string.format("%.3f", control(actor, "GetSteeringActual")), h and 1 or 0, modulesOrEmpty(key, actor),
+    local z = own.z
+    local G = own.gate
+    local g = own.gates[key]
+    if not g then
+        g = G.new()
+        own.gates[key] = g
+    end
+    G.put(g, key, z(f1(l.X)), z(f1(l.Y)), z(f1(l.Z)), z(string.format("%.2f", RotP(r) or 0)), z(string.format("%.2f", r.Yaw or 0)),
+        z(string.format("%.2f", r.Roll or 0)), z(f1(v.X)), z(f1(v.Y)), z(f1(v.Z)), z(f1(w.Z)), (okA and anch) and 1 or 0, driving and 1 or 0,
+        string.format("%.3f", now()), z(string.format("%.3f", control(actor, "GetThrottleActual"))),
+        z(string.format("%.3f", control(actor, "GetSteeringActual"))), h and 1 or 0, modulesOrEmpty(key, actor),
         -- 21: the round this game owns the boat in; 22: taken from an owner that
         -- went away, so the throttle sent is not a driver's.
         epochOf(key), own.forced[key] and 1 or 0)
+    -- Everything but the stamp (14th here, field 16 on the wire).
+    local c = g.cur
+    local k = table.concat(c, "|", 1, 13) .. "|" .. table.concat(c, "|", 15, c.n)
+    local changed = k ~= g.k
+    g.k = k
+    local send, preroll = G.step(g, changed, now(), 0, own.STATE_TRAIL, own.STATE_KEEPALIVE, force)
+    if send and key:sub(1, 2) ~= "id" and not own.placeholderLogged[key] then
+        -- Whether the level's placeholder barge is streamed at all (P16 leaves
+        -- it in until a log shows it).
+        own.placeholderLogged[key] = true
+        log("båt %s: skickar tillstånd för icke-sparad båt", key)
+    end
+    G.emit(g, net.send, "boat", send, preroll)
 end
 
 local lastFollowLog = 0
@@ -1115,6 +1162,8 @@ local function keepAnchorsUp(key, actor, why)
         end)
     end
     if lifted > 0 then
+        -- Wound up here: the next state says so at once (modulesOrEmpty).
+        own.modCache[key] = nil
         anchorLiftAt[key] = now()
         log("båt %s: ankarna upp (%s, %s)", key, why, table.concat(what, ", "))
         local list = liftTimes[key] or {}
@@ -1802,7 +1851,9 @@ local function adopt(key, id, epoch)
     if epoch == curEpoch and id == curId then return true end
     owner[key] = { id = id, epoch = epoch }
     if id == curId then return true end
-    own.quiet[key], own.forced[key] = 0, nil
+    -- This game's gate kept its line from before (gate.lua): a stale pose and
+    -- round as pre-roll when it takes the boat again.
+    own.quiet[key], own.forced[key], own.gates[key] = 0, nil, nil
     -- What was kept of the stream is the previous owner's: its clock, its
     -- anchors. (This game's hold is dropped by holdAll.)
     local r = remote[key]
@@ -1818,7 +1869,7 @@ end
 -- state it sends next carries the round, a bclaim does where no state follows.
 local function take(key)
     owner[key] = { id = me(), epoch = epochOf(key) + 1 }
-    own.quiet[key], own.forced[key] = nil, nil
+    own.quiet[key], own.forced[key], own.gates[key] = nil, nil, nil
     -- Lever values the previous owner sent are not for a boat this game steers.
     wantControls = {}
 end
@@ -1848,7 +1899,7 @@ function own.hostSays(key, from, epoch)
     log("båt %s: spelare %d är tyst och värden styr i omgång %d, omgång %d här gällde en annan värld",
         key, ownerId(key), epoch, epochOf(key))
     owner[key] = { id = from, epoch = epoch }
-    own.quiet[key], own.forced[key] = 0, nil
+    own.quiet[key], own.forced[key], own.gates[key] = 0, nil, nil
     remote[key], clockOffset[key], anchorHeld[key], moduleHeld[key] = nil, nil, nil, nil
     return true
 end
@@ -1901,6 +1952,9 @@ function M.find(key)
     local b = boats[key]
     if b and usable(key, b) then return b end
 end
+-- The table entry alone, no game call: peers.lua's memo of M.find checks that
+-- the boat behind a key is still the same object (another world, a rescan).
+function M.raw(key) return boats[key] end
 
 -- For bug reports: each boat's tilt, speed, anchors and who moves it.
 function M.describe()
@@ -1995,7 +2049,7 @@ function own.pin(key, actor, why)
         inheritMotion(key, actor)
         if #M.mooringCables == 0 then restartRaisedAnchors(key) end
     end
-    sendState(key, actor, false)
+    sendState(key, actor, false, true)
     log("båt %s: %s, jag styr nu (gas %.3f här%s)", key, why, thr,
         (hold[key] and hold[key].forced) and ", båten hålls fast tills någon kör" or "")
 end
@@ -2097,10 +2151,11 @@ function M.tick()
                 end
                 setOwnMovement(key, actor, true)
                 -- The state sent below carries the new round: that is the claim.
-                if not iOwn(key) then take(key) end
+                local took = not iOwn(key)
+                if took then take(key) end
                 own.forced[key] = nil
                 if usable(key, actor) then pcall(updateHold, key, actor, true) end
-                sendState(key, actor, true)
+                sendState(key, actor, true, took)
             elseif not M.peerControls(key) then
                 -- Taken from an owner that went away while the boat was not
                 -- loaded here: pinned now, before the first state goes out.
@@ -2169,7 +2224,7 @@ function M.claim(why)
                     if #M.mooringCables == 0 then restartRaisedAnchors(key) end
                 end
                 net.send("bclaim", key, epochOf(key))
-                sendState(key, actor, false)
+                sendState(key, actor, false, true)
                 log("båt %s: %s, jag styr nu", key, why)
             end
         end
@@ -2277,6 +2332,7 @@ function M.reset()
     movementOff, clockOffset, catchup, orderedBoats, hold, rest, hulls = {}, {}, {}, {}, {}, {}, {}
     boats, lastScan, remote, owner, described, lastPawnClass, bodies, bodySearch, lastSent = {}, -100, {}, {}, {}, nil, {}, {}, {}
     own.forced, own.quiet, own.corrected, own.tickAt = {}, {}, {}, nil
+    own.gates, own.modCache = {}, {}
     anchorParts, soft, throttleOn, anchorLiftAt, lastSet, trapLast, restartAnchors = {}, {}, {}, {}, {}, {}, {}
     liftTimes, anchorRestUntil, anchorHeld, moduleHeld = {}, {}, {}, {}
     wantControls, lastControls, lastControlSend, orderedPawn, lastRel = {}, {}, 0, nil, nil

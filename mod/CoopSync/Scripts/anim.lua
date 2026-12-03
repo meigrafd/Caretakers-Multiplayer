@@ -41,10 +41,11 @@ function M.init(netModule, logFn, realTimeFn)
     realTime = realTimeFn or os.clock
 end
 
--- Sending: at most 10 times a second, and only when something changed
--- (or once a second, so a lost message does not leave the puppet wrong).
-local SEND_EVERY, KEEPALIVE, SPEED_STEP = 0.1, 1.0, 5
-local lastSent, lastSentAt = nil, 0
+-- Sending: the gait goes with every pos line (M.fields, stamped like the
+-- position). A separate "anim" line said the same up to 10 times a second,
+-- reliable and relayed to every player, and every receiver dropped it while
+-- pos lines came (P15); it is no longer sent. Only montages (amon) are.
+local gearMod
 
 local function flagsOf(ai)
     local f = ""
@@ -57,8 +58,11 @@ local function flagsOf(ai)
     if not ai.IsAlive then f = f .. "X" end
     if (ai.CraftWeight or 0) > CRAFT_WEIGHT then f = f .. "B" end
     -- A weapon in the hand (gear.lua sees it at the hand bone).
-    local okG, gear = pcall(require, "gear")
-    if okG and gear.weaponInHand then f = f .. "G" end
+    if not gearMod then
+        local okG, gear = pcall(require, "gear")
+        gearMod = okG and gear or nil
+    end
+    if gearMod and gearMod.weaponInHand then f = f .. "G" end
     return f == "" and "-" or f
 end
 
@@ -85,34 +89,31 @@ end
 
 -- The same state for the pos message (30 a second, stamped with the sender's
 -- clock), so the puppet changes gait with the body and not ahead of it.
+-- The anim instance comes last, for M.send (one lookup per frame, not two).
+-- "-0" is written "0": the pos line goes out only when something in it
+-- changed (gate.lua), and a speed wobbling around 0 is no change.
+local function whole(v)
+    local s = string.format("%.0f", v or 0)
+    return s == "-0" and "0" or s
+end
+
 function M.fields(pawn)
     local ai = pawn.Mesh:GetAnimInstance()
     if not (ai and ai:IsValid()) then return nil end
-    return string.format("%.0f", ai.GroundSpeedForward or 0), string.format("%.0f", ai.GroundSpeedRight or 0),
-        string.format("%.0f", ai.GroundSpeedUp or 0), flagsOf(ai), string.format("%.0f", ai.ClimbLadderSpeed or 0)
+    return whole(ai.GroundSpeedForward), whole(ai.GroundSpeedRight), whole(ai.GroundSpeedUp), flagsOf(ai),
+        whole(ai.ClimbLadderSpeed), ai
 end
 
-function M.send(pawn, now)
-    local okM, ai0 = pcall(function() return pawn.Mesh:GetAnimInstance() end)
-    if okM and ai0 and ai0:IsValid() then
-        local ok, err = pcall(sendMontage, ai0)
+-- ai: the anim instance M.fields read this frame, or nil to look it up here.
+function M.send(pawn, ai)
+    if not ai then
+        local okM, ai0 = pcall(function() return pawn.Mesh:GetAnimInstance() end)
+        ai = okM and ai0 or nil
+    end
+    if ai and ai:IsValid() then
+        local ok, err = pcall(sendMontage, ai)
         if not ok then log("montage-sändfel: %s", tostring(err)) end
     end
-    if now - lastSentAt < SEND_EVERY then return end
-    local ai = pawn.Mesh:GetAnimInstance()
-    if not (ai and ai:IsValid()) then return end
-    local s = {
-        fwd = ai.GroundSpeedForward or 0, right = ai.GroundSpeedRight or 0, up = ai.GroundSpeedUp or 0,
-        flags = flagsOf(ai), ladder = ai.ClimbLadderSpeed or 0,
-    }
-    local p = lastSent
-    local changed = not p or p.flags ~= s.flags or math.abs(p.fwd - s.fwd) > SPEED_STEP
-        or math.abs(p.right - s.right) > SPEED_STEP or math.abs(p.up - s.up) > SPEED_STEP
-        or math.abs(p.ladder - s.ladder) > SPEED_STEP
-    if not changed and now - lastSentAt < KEEPALIVE then return end
-    lastSent, lastSentAt = s, now
-    net.send("anim", string.format("%.0f", s.fwd), string.format("%.0f", s.right), string.format("%.0f", s.up), s.flags,
-        string.format("%.0f", s.ladder))
 end
 
 -- Receiving and playing. One state per other player (peers.lua keeps it with
@@ -183,6 +184,8 @@ function M.handle(msg)
         end
         return true
     end
+    -- No game sends "anim" any more (the gait comes with pos); one from a
+    -- development build still sets the gait while no pos has carried it.
     if os.clock() - st.stampedAt < 1 then return true end
     st.want = {
         fwd = tonumber(msg[3]) or 0, right = tonumber(msg[4]) or 0, up = tonumber(msg[5]) or 0,

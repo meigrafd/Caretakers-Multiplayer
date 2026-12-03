@@ -41,48 +41,90 @@ local function refresh()
     end
 end
 
--- Sending: every frame, cheap (a visibility read per ray).
+-- The zap line (P15). A shot was about 450 bytes 10 times a second per
+-- shooter, the mesh and material paths and every ray's scales in each line
+-- although they stay the same for the whole shot. Now:
+--   zap|H|<mesh>|<material>|<header per ray>|<rays>   at a shot's start and
+--                                                     every HEADER_EVERY s
+--   zap|-|<rays>                                      in between
+--   zap|0                                             the shot is over
+-- A header is "ssX,ssY,esX,esY,axis,wsX,wsY,wsZ" (start and end scale, the
+-- forward axis, the component's world scale), a ray "sx,sy,sz,stx,sty,stz,
+-- dx,dy,dz,etx,ety,etz" in whole cm: start, start tangent, end minus start,
+-- end tangent. Rays and headers are separated by ";".
+-- Every line of the first HEADER_START s of a shot carries the header: the
+-- first one goes reliably, and resent (about 0.2 s later) it comes after the
+-- unreliable lines sent since and net.lua drops it as older. Without a header
+-- in those, a receiver that had none drew nothing until HEADER_EVERY.
+local HEADER_EVERY, HEADER_START = 0.5, 0.3
+local lastHeaderAt, shotAt = -100, -100
+local visibleNow = {}       -- reused: the ray components visible in this poll
+
+local function rayLine(c)
+    local s, st, e, et = c:GetStartPosition(), c:GetStartTangent(), c:GetEndPosition(), c:GetEndTangent()
+    return string.format("%.0f,%.0f,%.0f,%.0f,%.0f,%.0f,%.0f,%.0f,%.0f,%.0f,%.0f,%.0f", s.X, s.Y, s.Z, st.X, st.Y, st.Z,
+        e.X - s.X, e.Y - s.Y, e.Z - s.Z, et.X, et.Y, et.Z)
+end
+
+-- The rays' thickness and axis: without them the copies were drawn at scale
+-- 1, a broad sheet out of the puppet (2026-11-18).
+local function rayHeader(c)
+    local ss, es, ws = c:GetStartScale(), c:GetEndScale(), c:K2_GetComponentScale()
+    return string.format("%.4f,%.4f,%.4f,%.4f,%d,%.4f,%.4f,%.4f", ss.X, ss.Y, es.X, es.Y, c:GetForwardAxis(), ws.X, ws.Y, ws.Z)
+end
+
+-- Sending: every frame, cheap (a visibility read per ray); the geometry only
+-- when a line is due.
 local function poll()
     if now() - lastRefresh >= REFRESH_SECONDS then refresh() end
     if #rays == 0 then
         -- The end of a shot goes reliably: zap lines go unreliable, and a
         -- lost last one left the rays drawn at the others.
-        if wasVisible then net.sendSure("zap", "-", "-", "") end
+        if wasVisible then net.sendSure("zap", "0") end
         wasVisible = false
         return
     end
-    local visible, parts, material, mesh = false, {}, nil, nil
+    local vis = visibleNow
+    local n = 0
     for _, path in ipairs(rays) do
         local c = StaticFindObject(path)
         if c and c:IsValid() and c:IsVisible() then
-            visible = true
-            -- The rays' thickness and axis too: without them the copies were
-            -- drawn at scale 1, a broad sheet out of the puppet (2026-11-18).
-            local ss, es, ws = c:GetStartScale(), c:GetEndScale(), c:K2_GetComponentScale()
-            parts[#parts + 1] = table.concat({ v3(c:GetStartPosition()), v3(c:GetStartTangent()),
-                v3(c:GetEndPosition()), v3(c:GetEndTangent()),
-                string.format("%.4f,%.4f,%.4f,%.4f,%d", ss.X, ss.Y, es.X, es.Y, c:GetForwardAxis()),
-                string.format("%.4f,%.4f,%.4f", ws.X, ws.Y, ws.Z) }, ",")
-            if not mesh then
-                mesh = c.StaticMesh and c.StaticMesh:IsValid() and pathOf(c.StaticMesh)
-                local m = c:GetMaterial(0)
-                material = m and m:IsValid() and pathOf(m)
-            end
+            n = n + 1
+            vis[n] = c
         end
     end
+    for i = n + 1, #vis do vis[i] = nil end
+    local visible = n > 0
     -- A new shot, or the rays moved while the trigger is held.
     if visible and (not wasVisible or now() - lastSentAt >= 0.1) then
         lastSentAt = now()
-        -- The first line of a shot goes reliably: a short shot (one poll) is
-        -- that line alone, and nothing repeats it. The 10 Hz refresh while
-        -- the trigger is held may be lost (the next one replaces it).
-        local send = wasVisible and net.send or net.sendSure
-        send("zap", mesh or "-", material or "-", table.concat(parts, ";"))
+        local geo = {}
+        for i = 1, n do geo[i] = rayLine(vis[i]) end
+        if not wasVisible then shotAt = now() end
+        if not wasVisible or now() - shotAt < HEADER_START or now() - lastHeaderAt >= HEADER_EVERY then
+            lastHeaderAt = now()
+            local hdr = {}
+            for i = 1, n do hdr[i] = rayHeader(vis[i]) end
+            local c = vis[1]
+            local mesh = c.StaticMesh and c.StaticMesh:IsValid() and pathOf(c.StaticMesh)
+            local m = c:GetMaterial(0)
+            local material = m and m:IsValid() and pathOf(m)
+            -- The first line of a shot goes reliably: a short shot (one poll)
+            -- is that line alone, and nothing repeats it, and it carries the
+            -- header every later line needs. The 10 Hz refresh while the
+            -- trigger is held may be lost (the next one replaces it).
+            local send = wasVisible and net.send or net.sendSure
+            send("zap", "H", mesh or "-", material or "-", table.concat(hdr, ";"), table.concat(geo, ";"))
+        else
+            net.send("zap", "-", table.concat(geo, ";"))
+        end
     elseif wasVisible and not visible then
         -- The shot is over: the others hide the rays now, as here (reliably).
-        net.sendSure("zap", "-", "-", "")
+        net.sendSure("zap", "0")
     end
     wasVisible = visible
+    -- No game object is kept to a later frame (they crashed UE4SS, boat.lua).
+    for i = 1, n do vis[i] = nil end
 end
 
 -- Muzzle flashes of the projectile weapons. Each shot adds a sound component
@@ -246,7 +288,7 @@ local cache = {}
 local function stateOf(id)
     local st = rx[id]
     if not st then
-        st = { drawn = {}, drawnFor = nil, hideAt = 0, fx = {}, fxFor = nil, want = {} }
+        st = { drawn = {}, drawnFor = nil, hideAt = 0, fx = {}, fxFor = nil, want = {}, applied = {}, vis = {}, hdr = nil }
         rx[id] = st
     end
     return st
@@ -291,6 +333,9 @@ local function rayComponent(st, puppet, i, mesh, material)
     if mesh then c:SetStaticMesh(mesh) end
     if material then c:SetMaterial(0, material) end
     st.drawn[i] = pathOf(c)
+    -- A new component: header and visibility are set on it anew.
+    if st.applied then st.applied[i] = nil end
+    if st.vis then st.vis[i] = nil end
     return c
 end
 
@@ -375,32 +420,70 @@ local function handleZap(msg)
     local addr = puppet:GetAddress()
     if st.drawnFor ~= addr then
         destroyAll(st.drawn)
-        st.drawn, st.drawnFor = {}, addr
+        st.drawn, st.drawnFor, st.applied, st.vis = {}, addr, {}, {}
     end
-    local mesh, material = load(msg[3]), load(msg[4])
+    st.applied, st.vis = st.applied or {}, st.vis or {}
+    -- See poll for the format. The header (mesh, material, per-ray scales)
+    -- is kept per sender and set on a component only when it changed or the
+    -- component is new; a line between headers moves the rays only.
+    local mode, rayField = msg[3], ""
+    if mode == "H" then
+        st.mesh, st.material = msg[4], msg[5]
+        local hdr = {}
+        for h in (msg[6] or ""):gmatch("[^;]+") do hdr[#hdr + 1] = h end
+        st.hdr = hdr
+        rayField = msg[7] or ""
+    elseif mode == "-" then
+        -- Without a header yet (its line was lost, or this game came mid-shot)
+        -- nothing is drawn until the next one, at most HEADER_EVERY later.
+        if not st.hdr then return end
+        rayField = msg[4] or ""
+    elseif mode == "0" then
+        -- The shot is over: the next one brings its own header, and one left
+        -- from this shot would draw the next with this one's mesh and scales.
+        st.hdr = nil
+    else
+        return
+    end
+    local mesh, material = load(st.mesh), load(st.material)
     local i = 0
-    for ray in (msg[5] or ""):gmatch("[^;]+") do
+    for ray in rayField:gmatch("[^;]+") do
         local n = nums(ray)
         if #n >= 12 then
             i = i + 1
             local ok, err = pcall(function()
                 local c = rayComponent(st, puppet, i, mesh, material)
-                if #n >= 20 then
-                    c:SetWorldScale3D({ X = n[18], Y = n[19], Z = n[20] })
-                    c:SetForwardAxis(math.floor(n[17]), false)
-                    c:SetStartScale({ X = n[13], Y = n[14] }, false)
-                    c:SetEndScale({ X = n[15], Y = n[16] }, false)
+                -- A ray past the header's count (one more lit since) is drawn like the last.
+                local h = st.hdr[i] or st.hdr[#st.hdr]
+                local want = h and (h .. "|" .. tostring(st.mesh) .. "|" .. tostring(st.material))
+                if want and st.applied[i] ~= want then
+                    local s = nums(h)
+                    if mesh then c:SetStaticMesh(mesh) end
+                    if material then c:SetMaterial(0, material) end
+                    if #s >= 8 then
+                        c:SetWorldScale3D({ X = s[6], Y = s[7], Z = s[8] })
+                        c:SetForwardAxis(math.floor(s[5]), false)
+                        c:SetStartScale({ X = s[1], Y = s[2] }, false)
+                        c:SetEndScale({ X = s[3], Y = s[4] }, false)
+                    end
+                    st.applied[i] = want
                 end
                 c:SetStartAndEnd({ X = n[1], Y = n[2], Z = n[3] }, { X = n[4], Y = n[5], Z = n[6] },
-                    { X = n[7], Y = n[8], Z = n[9] }, { X = n[10], Y = n[11], Z = n[12] }, true)
-                c:SetVisibility(true, false)
+                    { X = n[1] + n[7], Y = n[2] + n[8], Z = n[3] + n[9] }, { X = n[10], Y = n[11], Z = n[12] }, true)
+                if not st.vis[i] then
+                    c:SetVisibility(true, false)
+                    st.vis[i] = true
+                end
             end)
             if not ok then log("blixt-fel: %s", tostring(err)) end
         end
     end
     -- Fewer rays than last time: the rest kept their old place and stayed
     -- lit while the trigger was held. None at all: the shot is over.
-    for j = i + 1, #st.drawn do hide(st.drawn[j]) end
+    for j = i + 1, #st.drawn do
+        if st.vis[j] ~= false then hide(st.drawn[j]) end
+        st.vis[j] = false
+    end
     st.hideAt = (i > 0) and (now() + SHOW_SECONDS) or 0
 end
 
@@ -489,6 +572,7 @@ function M.frame()
         if st.hideAt > 0 and t >= st.hideAt then
             st.hideAt = 0
             for _, path in pairs(st.drawn) do hide(path) end
+            st.vis = {}
         end
     end
 end

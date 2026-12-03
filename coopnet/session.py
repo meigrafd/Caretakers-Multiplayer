@@ -95,11 +95,17 @@ HOLD_LOST_AFTER = 5.0
 # object): npc.lua npc, boat.lua boat/bctl, vehicles.lua veh, props.lua prop,
 # weather.lua wvol. Keyed by sender: anim.lua anim, drone.lua dron, zap.lua
 # zap, power.lua cflow, weather.lua wtime, peerpower.lua pwrlvl (pos goes
-# unreliable and is never held). Dropped while congested, sent again in full
-# on the next round anyway: power.lua charge, swarms.lua swp. Every other
+# unreliable and is never held). Dropped while congested when unreliable, sent
+# again in full on the next round anyway: power.lua charge, swarms.lua swp
+# (a reliable charge line carries a drop to 0, sent once: an event). Every other
 # kind, and every coopnet line, is an event: kept, in order.
 HOLD_KEYED = frozenset((b"npc", b"boat", b"bctl", b"veh", b"prop", b"wvol"))
 HOLD_PER_SENDER = frozenset((b"anim", b"dron", b"zap", b"cflow", b"wtime", b"pwrlvl"))
+# Of those, kinds whose lines of one sender need each other, kept per this
+# field (the kind is 0, the sequence 1): power.lua's cflow|<snap>|<i>/<n>|...
+# per part, zap.lua's zap|<H, - or 0>|... per mode.
+HOLD_SUBKEYED = {b"cflow": 3, b"zap": 2}
+# Dropped while congested when unreliable; a reliable one is an event.
 HOLD_DROP = frozenset((b"charge", b"swp"))
 # Unreliable lines not held for a congested player but dropped: positions
 # (peers.lua's next one replaces them) and HOLD_DROP.
@@ -398,7 +404,7 @@ class Session:
             print(f"coopnet: länken till {self.link.addr_id(addr)} är full ({st.queued} B, {st.queue_time * 1000:.0f} ms), rader hålls", flush=True)
         return addr in self.congested
 
-    def _hold(self, addr, lines, now):
+    def _hold(self, addr, lines, now, reliable=True):
         """Into the hold queue: events in order, state latest-wins, bulk
         state dropped while congested. Never reorders two lines that both stay."""
         held = self.held.get(addr)
@@ -408,18 +414,28 @@ class Session:
         for line in lines:
             key = None
             if line[:1] != b"!":
-                parts = line[2:].split(b"|", 3)
+                parts = line[2:].split(b"|", 4)
                 kind = parts[0]
                 # A guest's own line says 0, or R when sent reliably: the same
                 # sender, so its reliable end and unreliable stream share a key.
                 who = b"0" if line[1:2] == b"R" else line[1:2]
                 if kind in HOLD_DROP:
-                    if congested:
+                    # Only an unreliable one comes again: a reliable charge
+                    # batch carries a drop to 0 that power.lua sends once.
+                    if congested and not reliable:
                         self.stats["dropped"] += 1
                         continue
                 elif kind in HOLD_KEYED:
                     if len(parts) >= 3:
                         key = (who, kind, parts[2])
+                elif kind in HOLD_SUBKEYED:
+                    # Lines of one sender that need each other: each part of a
+                    # cflow snapshot (a receiver applies a snapshot only once it
+                    # has every part), and a zap header apart from the ray lines
+                    # that need it. Each latest-wins on its own; reinserted at
+                    # the end, they still drain in the order they were sent.
+                    field = HOLD_SUBKEYED[kind]
+                    key = (who, kind, parts[field] if len(parts) > field else b"")
                 elif kind in HOLD_PER_SENDER:
                     key = (who, kind)
             if key is None:
@@ -512,7 +528,7 @@ class Session:
                         else:
                             self.stats["dropped"] += 1
                     if state:
-                        self._hold(addr, state, now)
+                        self._hold(addr, state, now, False)
                     lines = keep
                 if lines:
                     self._send(addr, lines, False)

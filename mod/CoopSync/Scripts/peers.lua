@@ -51,7 +51,10 @@ local ANIM_SPEED = { walk = 160, run = 380, sprint = 600 }
 -- arrived), from PUPPET_DELAY up to PUPPET_DELAY_MAX.
 local PUPPET_DELAY = 0.16
 local PUPPET_DELAY_MAX = 0.5
-local JITTER_DECAY = 0.98   -- per position (30 a second): the peak fades over a few seconds
+-- Per 1/30 s of the sender's clock: the peak fades over a few seconds. By time,
+-- not per position: a still player sends 4 a second (gate.lua), and counted
+-- per position a peak stayed seven times as long.
+local JITTER_DECAY = 0.98
 local MAX_EXTRAPOLATE = 0.2
 -- How far behind the receiver's clock a puppet is shown (offset + delay),
 -- eased toward its target: set at once, a grown delay put the puppet back
@@ -246,7 +249,9 @@ local function notePosGap(p, st)
     local g = p.posGap
     if g.lastRecv then
         local dr, ds = r - g.lastRecv, st - g.lastSt
-        if dr > 0.1 or ds > 0.1 then g.n = g.n + 1 end
+        -- A still sender's planned gaps (one line per 0.25 s, gate.lua) are no
+        -- gaps: counted is a send gap past that, or arriving 0.1 s later than sent.
+        if ds > 0.3 or dr - math.max(ds, 0) > 0.1 then g.n = g.n + 1 end
         g.recvMax, g.sendMax = math.max(g.recvMax, dr), math.max(g.sendMax, ds)
     end
     g.lastRecv, g.lastSt = r, st
@@ -266,13 +271,16 @@ local function addPosSample(p, t)
         -- A montage waiting for a moment of the old clock plays as it came.
         if p.anim then p.anim.actionSt = nil end
     end
+    local prevSt = p.posGap.lastSt
     notePosGap(p, t.st)
     local off = realTime() - t.st
     -- The smallest offset is the one with the least delay; a much larger one
     -- means the other game restarted and its clock with it.
     if not p.posOffset or off < p.posOffset or off - p.posOffset > 1 then p.posOffset = off end
     t.off = off
-    p.jitterPeak = math.max(p.jitterPeak * JITTER_DECAY, off - p.posOffset)
+    local decay = JITTER_DECAY
+    if prevSt then decay = math.min(1, JITTER_DECAY ^ math.max(0, (t.st - prevSt) * 30)) end
+    p.jitterPeak = math.max(p.jitterPeak * decay, off - p.posOffset)
     -- Positions go unreliable: one arriving after a newer one is dropped. Appended in
     -- arrival order, it put the puppet back and forth.
     if #buf > 0 and t.st <= buf[#buf].st and buf[#buf].boat == t.boat then return end
@@ -645,7 +653,27 @@ function M.frame()
     end
 end
 
--- A "pos" message: the sender's place, 30 a second.
+-- boat.find for onPos, kept FIND_MEMO s: it is 3 game calls, and with seven
+-- players the pos lines asked it some 600 times a second. Only whether the
+-- boat is here is used from it, nothing is called on it. A boat swapped
+-- in boat.lua's table (another world, a rescan) is looked up again.
+local FIND_MEMO = 0.05
+local findMemo = {}         -- key -> { b, raw, at }
+local function findBoat(key)
+    local t = realTime()
+    local m = findMemo[key]
+    if m and t - m.at < FIND_MEMO and t >= m.at and boat.raw(key) == m.raw then return m.b end
+    local b = boat.find(key)
+    if not m then
+        m = {}
+        findMemo[key] = m
+    end
+    m.b, m.raw, m.at = b, boat.raw(key), t
+    return b
+end
+
+-- A "pos" message: the sender's place, 30 a second while moving, 4 a second
+-- while still (gate.lua).
 --   msg[3] sender's clock; 4-7 world x y z yaw; 8 boat key and 9-12 the place
 --   in that boat's frame; 13-17 the gait (anim.fields).
 function M.onPos(msg)
@@ -657,7 +685,7 @@ function M.onPos(msg)
     local st = tonumber(msg[3])
     local t = { x = tonumber(msg[4]), y = tonumber(msg[5]), z = tonumber(msg[6]), yaw = tonumber(msg[7]) }
     local rel = { x = tonumber(msg[9]), y = tonumber(msg[10]), z = tonumber(msg[11]), yaw = tonumber(msg[12]) }
-    if msg[8] and msg[8] ~= "" and rel.x and rel.y and rel.z and rel.yaw and boat.find(msg[8]) then
+    if msg[8] and msg[8] ~= "" and rel.x and rel.y and rel.z and rel.yaw and findBoat(msg[8]) then
         rel.boat = msg[8]
         t = rel
     end
@@ -711,6 +739,7 @@ end
 -- clock starts over with the next world, so the old stamps mean nothing. The
 -- players themselves stay (their names, their slots).
 function M.worldLeft()
+    findMemo = {}
     for _, p in pairs(M.list) do
         p.puppet, p.marker, p.target = nil, nil, nil
         p.posBuf, p.posOffset, p.posRelaxedAt, p.jitterPeak, p.playLag, p.playLagAt = {}, nil, nil, 0, nil, nil
