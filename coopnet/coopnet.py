@@ -419,6 +419,13 @@ class Bridge:
                 self.game = link
             self.session.join(link, addr)
             return []
+        if cmd == "kick":
+            # Host: steam|<seq>|kick|<slot> (a host setting or the Kick in the
+            # pause menu's player list). The game hears peerleft|<slot>|kicked.
+            slot = args[1] if len(args) > 1 else ""
+            if not self.session.kick(slot):
+                print(f"coopnet: ingen spelare {slot} att sparka ut", flush=True)
+            return []
         if cmd == "leave":
             self.session.leave()
             if self.lan:

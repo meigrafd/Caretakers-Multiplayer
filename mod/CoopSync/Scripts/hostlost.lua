@@ -115,6 +115,13 @@ end
 -- settled: the guest's world has been running long enough for the sync.
 function M.tick(settled)
     if lobby.role() ~= "guest" or not settled then return end
+    -- Kicked by the host (lobby.lua): the host's silence that follows is
+    -- expected, and lobby takes the game to the title without a rejoin.
+    if lobby.kicked then
+        if shownPath then close() end
+        answer = nil
+        return
+    end
     local silent = gone or os.time() - lastHeard >= LOST_SECONDS
     if answer then
         local a = answer

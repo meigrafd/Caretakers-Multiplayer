@@ -16,6 +16,7 @@ coopnet's own:
     !full             host -> joiner: no free slot
     !who              host -> stranger: you are not in this session (any more)
     !bye              guest -> host: leaving
+    !kicked           host -> guest: the host removed you (kick); do not rejoin
     !ka               keep-alive, both ways
     !caps|z1          both ways: this coopnet reads wire.py's frames
     !file|... !fileack|...   save file transfer (see transfer.py)
@@ -125,6 +126,15 @@ KEEPALIVE = 1.0
 PEER_QUIET = 10.0
 PEER_TIMEOUT = 300.0
 WHO_EVERY = 1.0
+# Kick (needle idea 8, without bans): the host tells the guest !kicked, and
+# only after KICK_GRACE s forgets its link, so the notice is not thrown away
+# with the channel. Until then nothing the guest sends is handed on. For
+# KICK_BLOCK s the same address is answered !kicked instead of a slot: a
+# hello already on its way (lobby repeats it every 3 s) or the guest's
+# rejoin after a missed notice must not bring it straight back in. Per
+# session: forgotten when the host hosts anew or leaves.
+KICK_GRACE = 1.0
+KICK_BLOCK = 60.0
 DESTS = frozenset(b"*12345678")
 
 
@@ -187,6 +197,8 @@ class Peer:
         # What its coopnet announced (!caps); cleared on every hello, since
         # a coopnet that started over may be another build.
         self.caps = set()
+        # When the host kicked it (monotonic), None while it is welcome.
+        self.kicked = None
 
 
 class Session:
@@ -221,6 +233,7 @@ class Session:
         self.held_unheld = {}       # addr -> {(sender, kind) -> UNHELD lines held}
         self.stats = collections.Counter()
         self._zipped = {}           # frame -> compressed, within one flush
+        self.kicked = {}            # host: addr_id -> when kicked (KICK_BLOCK)
 
     # --- roles ----------------------------------------------------------
 
@@ -256,6 +269,45 @@ class Session:
         self.host_caps = set()
         self.held, self.congested, self.lost_told = {}, set(), set()
         self.held_unheld = {}
+        self.kicked = {}
+
+    def kick(self, slot, now=None):
+        """Host: removes the guest in slot. It hears !kicked at once (past
+        any held backlog: the notice must not wait behind seconds of state)
+        and is dropped as "kicked" KICK_GRACE s later (_host_upkeep). True
+        when there was such a guest."""
+        if self.role != "host":
+            return False
+        try:
+            slot = int(slot)
+        except (TypeError, ValueError):
+            return False
+        peer = self.by_slot(slot)
+        if peer is None or slot == HOST_SLOT:
+            return False
+        now = time.monotonic() if now is None else now
+        if peer.kicked is None:
+            peer.kicked = now
+            self.kicked[self.link.addr_id(peer.addr)] = now
+            print(f"coopnet: spelare {slot} sparkas ut av värden ({self.link.addr_id(peer.addr)})", flush=True)
+        self._send_kicked(peer.addr)
+        return True
+
+    def _send_kicked(self, addr):
+        if self.flush_hint:
+            self.link.send_to(addr, b"!kicked", True, flush=True)
+        else:
+            self.link.send_to(addr, b"!kicked", True)
+
+    def _blocked(self, addr, now):
+        """Host: an address kicked less than KICK_BLOCK s ago."""
+        at = self.kicked.get(self.link.addr_id(addr))
+        if at is None:
+            return False
+        if now - at >= KICK_BLOCK or now < at:
+            del self.kicked[self.link.addr_id(addr)]
+            return False
+        return True
 
     def is_member(self, addr):
         """An address of this session (its channel is never evicted for a stranger)."""
@@ -696,10 +748,17 @@ class Session:
     def _admit(self, addr, now):
         used = {p.slot for p in self.peers.values()}
         free = [s for s in range(HOST_SLOT + 1, self.max_players + 1) if s not in used]
+        if len(self.peers) >= self.max_players - 1:
+            # The host lowered its limit during the session (a host setting):
+            # the players in high slots stay, but a free low slot is no room.
+            free = []
         if not free:
             # The slot of the player quiet longest, if any has been for a while.
+            # Only when that makes room: with the limit lowered below the
+            # players already in, one eviction frees nothing and the retry
+            # would drop every quiet guest for a newcomer still refused.
             quiet = [p for p in self.peers.values() if now - p.heard > PEER_QUIET]
-            if quiet:
+            if quiet and len(self.peers) <= self.max_players - 1:
                 self._drop(min(quiet, key=lambda p: p.heard), "timeout")
                 return self._admit(addr, now)
             if now - self.who_at.get(addr, -WHO_EVERY) >= WHO_EVERY:
@@ -736,6 +795,16 @@ class Session:
 
     def _host_frame(self, addr, frame, now, lua):
         peer = self.peers.get(addr)
+        if peer is not None and peer.kicked is not None:
+            # Kicked, waiting for KICK_GRACE: nothing it says goes on.
+            return
+        if peer is None and self._blocked(addr, now):
+            # Kicked a moment ago and saying hello again: the notice once more
+            # (as often as !who), never a slot.
+            if now - self.who_at.get(addr, -WHO_EVERY) >= WHO_EVERY:
+                self.who_at[addr] = now
+                self._send_kicked(addr)
+            return
         if frame[:1] == ZIP or frame[:1] == wire.MARK:
             if peer is None:
                 # Not unpacked for a stranger; a guest the host has dropped
@@ -807,7 +876,10 @@ class Session:
 
     def _host_upkeep(self, now):
         for peer in list(self.peers.values()):
-            if now - peer.heard > PEER_TIMEOUT:
+            if peer.kicked is not None:
+                if now - peer.kicked >= KICK_GRACE or now < peer.kicked:
+                    self._drop(peer, "kicked")
+            elif now - peer.heard > PEER_TIMEOUT:
                 self._drop(peer, "timeout")
             elif now - peer.sent >= KEEPALIVE:
                 peer.sent = now
@@ -847,6 +919,12 @@ class Session:
                     if self.slot is not None:
                         self.slot = None
                         self._event("steam|0|dropped")
+                elif line == b"!kicked":
+                    # Told to the game every time (also to one still saying
+                    # hello: that join must end, not wait for a slot). The game
+                    # leaves the session itself (steam|leave), without a rejoin.
+                    self.slot = None
+                    self._event("steam|0|kicked")
                 elif line.startswith((b"!file|", b"!fileack|")) and self.on_file:
                     self._file(addr, line[1:])
                 continue

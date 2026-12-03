@@ -42,7 +42,7 @@ M.ARM_DELAY = 10
 -- No digest from the host for this long: nothing is being compared.
 M.STALE = 35
 -- The pause menu's hint when the worlds drift apart (pausemenu.lua). On by
--- default; the next package makes it a host setting.
+-- default; a host setting (hostset.lua sets it, on a guest from the host's hset).
 M.hints = true
 
 M.DOMAINS = { "build", "doors", "machines" }

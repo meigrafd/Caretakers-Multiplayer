@@ -9,12 +9,18 @@
 -- above Report says so; clicking it opens the report page. The pause menu is
 -- the only place the mod shows text in a world (see overview.lua), so the hint
 -- is there and nowhere else.
+-- Host settings… (hostset.lua) is a page of rows like the others: on the host
+-- a click on a setting steps it to its next value (the label is the value),
+-- a guest gets the same rows read only. On the host's Players page a guest's
+-- row is the kick: the first click asks, a second within a few seconds kicks.
 local M = {}
 local T = require("text")
 local net = require("net")
 local bugreport = require("bugreport")
 local overview = require("overview")
 local drift = require("drift")
+local hostset = require("hostset")
+local faults = require("faults")
 
 local BTN_CLASS = "/Game/UI/Focusable/BP_FocusableButton.BP_FocusableButton_C"
 local BOX_CLASS = "/Game/UI/Focusable/BP_FocusableTextBox.BP_FocusableTextBox_C"
@@ -150,7 +156,15 @@ local function labelOf(action)
         return T("drift_hint", driftText)
     end
     if action == "players" then return T("players", lobby.playerCount(), net.max or lobby.MAX_PLAYERS) end
+    if action == "hset" then return T("host_settings") end
+    local key = action:match("^hs:(%w+)$")
+    if key then return hostset.label(key) end
+    if action == "khint" then return T("kick_hint") end
     local slot = tonumber(action:match("^p:(%d+)$"))
+    if slot and hostset.armed(slot) then
+        local name = lobby.nameOf(slot)
+        return T("kick_confirm", (name and name ~= "") and name or T("player_n", slot))
+    end
     if slot then
         -- Slot, name, round trip, link state and time in the session
         -- (overview.lua). The row is rebuilt at most once a second and
@@ -210,7 +224,7 @@ local function change(menu)
     page = "main"
     save:SetVisibility(COLLAPSED)
     pcall(function() menu.LoadFromFileBtn:SetVisibility(COLLAPSED) end)
-    local actions = lobby.role() == "host" and { "save", "load", "players", "report" } or { "players", "report" }
+    local actions = lobby.role() == "host" and { "save", "load", "players", "hset", "report" } or { "players", "hset", "report" }
     -- Checked when the menu opens: a drift is no news that must appear while
     -- the menu is up.
     local okD, hint = pcall(drift.hint)
@@ -258,16 +272,29 @@ local function saveList()
 end
 
 -- Who is in the session, by slot (the host first): a row each, this game's
--- own too. The rows do nothing when clicked.
+-- own too. On a guest the rows do nothing when clicked; on the host a guest's
+-- row kicks after a second click, which the last line says.
 local function playerList()
     local out = {}
+    local guests = false
     for slot = 1, lobby.MAX_PLAYERS do
-        if lobby.players[slot] then out[#out + 1] = "p:" .. slot end
+        if lobby.players[slot] then
+            out[#out + 1] = "p:" .. slot
+            if slot ~= net.HOST then guests = true end
+        end
     end
+    if guests and lobby.role() == "host" then out[#out + 1] = "khint" end
     return out
 end
 
-local LISTS = { list = worldList, autos = autoList, save = saveList, players = playerList }
+-- Host settings…: the rows hostset.lua names.
+local function settingsList()
+    local out = {}
+    for i, k in ipairs(hostset.rows(lobby.role() == "host")) do out[i] = "hs:" .. k end
+    return out
+end
+
+local LISTS = { list = worldList, autos = autoList, save = saveList, players = playerList, hset = settingsList }
 
 local function hideAll(panel)
     for _, w in ipairs(children(panel)) do
@@ -450,9 +477,19 @@ function M.tick()
         local which = act == "save" and "save" or act == "load" and "list" or "autos"
         local ok, err = pcall(showList, menu, which)
         if not ok then log("pausmeny-lista-fel: %s", tostring(err)) end
-    elseif act == "players" then
-        local ok, err = pcall(showList, menu, "players")
+    elseif act == "players" or act == "hset" then
+        local ok, err = pcall(showList, menu, act)
         if not ok then log("pausmeny-lista-fel: %s", tostring(err)) end
+    elseif act and act:sub(1, 3) == "hs:" then
+        -- The label shows the new value with the next pollHover below.
+        local key = act:sub(4)
+        if key == "retry" then
+            faults.retry()
+        else
+            hostset.cycle(key)
+        end
+    elseif act and act:sub(1, 2) == "p:" then
+        if lobby.role() == "host" then hostset.click(act:sub(3)) end
     elseif act and act:sub(1, 2) == "s:" then
         lobby.saveNow("Slot" .. act:sub(3))
         local ok, err = pcall(change, menu)

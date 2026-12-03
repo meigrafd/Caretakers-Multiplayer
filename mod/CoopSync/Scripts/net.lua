@@ -96,7 +96,8 @@ end
 -- While the test bench replays a recording here (uppspela.lua), nothing that
 -- changes the world reaches the other game: replayed recycler output was
 -- sent on as drops and threw the host's boat about (2026-11-15).
-local QUIET_ALLOWED = { pos = true, ping = true, pong = true, pings = true, hello = true, welcome = true }
+-- hset (the host's settings, hostset.lua) changes nothing in a world.
+local QUIET_ALLOWED = { pos = true, ping = true, pong = true, pings = true, hello = true, welcome = true, hset = true }
 M.quietUntil = 0
 
 local function openOut(path, mode)

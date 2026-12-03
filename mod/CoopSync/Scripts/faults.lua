@@ -147,6 +147,18 @@ function M.reset()
     parked, streak, folded = {}, {}, {}
 end
 
+-- The pause menu's "retry" (host settings page): every parked module runs
+-- again now, from a clean count, as after a world change. True when any was.
+function M.retry()
+    local names = M.parkedNames()
+    if #names == 0 then return false end
+    log("parkerade moduler körs igen på spelarens begäran: %s", table.concat(names, ", "))
+    for _, k in ipairs(names) do
+        parked[k], streak[k], folded[k] = nil, nil, nil
+    end
+    return true
+end
+
 local function oneLine(s) return (tostring(s):gsub("[\r\n]+", " ")) end
 
 -- For the bug report: the keys that failed this run, most failures first.
@@ -162,6 +174,14 @@ function M.describeErrors()
     end
     if #list > REPORT_MAX then out[#out + 1] = string.format("och %d till", #list - REPORT_MAX) end
     return table.concat(out, "; ")
+end
+
+-- The parked keys, sorted (the host settings page lists them by name).
+function M.parkedNames()
+    local names = {}
+    for k in pairs(parked) do names[#names + 1] = k end
+    table.sort(names)
+    return names
 end
 
 function M.describeParked()

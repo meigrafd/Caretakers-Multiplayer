@@ -14,17 +14,26 @@ local T = require("text")
 -- which an 0.7 game ignores or reads wrong.
 -- 0.9: pings carries two more fields, the host's view of every link and each
 -- player's time in the session (overview.lua).
--- Still 0.9 (no release between): sum, the host's ledger digests (drift.lua).
+-- Still 0.9 (no release between): sum, the host's ledger digests (drift.lua);
+-- hset, the host's settings (hostset.lua), and coopnet's !kicked
+-- (steam|0|kicked, session.py kick).
 -- Raise it for every wire change: a kind added, removed or made unreliable
 -- (luatests/test_protocol.py fails until WIRE_SIG below is taken again), and
 -- also a field added, dropped or moved inside a kind, which no test sees.
 M.VERSION = "0.9-mp8"
 -- Hash of the kinds sent and handled (luatests/wire_kinds.txt). Only the test
 -- reads it: a reminder to raise VERSION, not something compared on the wire.
-M.WIRE_SIG = "f8be9a419e427f9e"
+M.WIRE_SIG = "ae7eccc318ffeec9"
 -- Up to eight players: the host and seven guests (coopnet/session.py gives
 -- every game a slot, the host 1 and guests 2..8).
 M.MAX_PLAYERS = 8
+-- The limit this game asks coopnet for when it hosts (a host setting,
+-- hostset.lua; MAX_PLAYERS by default). The player list and roster still go
+-- by slot up to MAX_PLAYERS: who is in stays when the host lowers it.
+M.playerLimit = M.MAX_PLAYERS
+-- Guest: the host has kicked us (coopnet's steam|0|kicked). The session ends
+-- through the title screen with no rejoin and no lost-host dialog.
+M.kicked = false
 -- The game autosaves after 5 min without a save (AutoSaveInterval, into the
 -- singleplayer slot). Saving every 4 min to stay ahead stalled the game too often
 -- (user 2026-11-27): every 10 min now, with the game's interval set to 15 in memory
@@ -151,7 +160,7 @@ M.status, M.me, M.code, M.modWarning = "", nil, nil, nil
 -- One-off messages ("Deleted x", "Invite copied") fade after a few seconds;
 -- progress messages stay until something replaces them.
 local STATUS_SECONDS = 6
-local STICKY = { full = true, disk_full = true, join_timeout = true, joining = true, reconnecting = true, waiting = true, receiving = true, loading = true, loading_host = true, creating = true }
+local STICKY = { kicked = true, full = true, disk_full = true, join_timeout = true, joining = true, reconnecting = true, waiting = true, receiving = true, loading = true, loading_host = true, creating = true }
 local statusAt, statusSticky = 0, false
 
 local function status(key, ...)
@@ -376,6 +385,7 @@ end
 local function becomeRole(r, w)
     local was = role
     role = r
+    M.kicked = false
     if r == "host" then
         -- Slot 1 at once: coopnet says so too (steam|0|slot), but not again
         -- when it is already hosting.
@@ -532,11 +542,14 @@ end
 local function hostCommand()
     lastHostCmd = os.time()
     if M.hostMode == "lan" then
-        net.send("steam", "lanhost", home or world or "", M.playerName, M.VERSION, M.MAX_PLAYERS)
+        net.send("steam", "lanhost", home or world or "", M.playerName, M.VERSION, M.playerLimit)
     else
-        net.send("steam", "host", M.MAX_PLAYERS, M.VERSION)
+        net.send("steam", "host", M.playerLimit, M.VERSION)
     end
 end
+
+-- The host command again with the next tick (a new player limit).
+function M.resendHost() lastHostCmd = 0 end
 
 local function startHosting(name, mode)
     M.hostMode = mode or "online"
@@ -733,6 +746,7 @@ function M.join(peer)
     -- The slot of a session hosted before is not ours any more: with it left
     -- at 1 the hello (to the host only) was never written.
     net.reset()
+    M.kicked = false
     M.players, waiting, sendJob, expectWorld = {}, {}, nil, false
     staleWorld, M.progress = false, nil
     role = "guest"
@@ -842,6 +856,8 @@ end
 -- us in, and Cancel still ends it. Returns true when that was the case.
 local function hostGoneOnTitle(why)
     if role ~= "guest" or joining or not expectWorld or levelName() == MAP then return false end
+    -- Kicked: the host's !who and hostbye that follow are no reason to come back.
+    if M.kicked then return false end
     log("värden %s medan vi väntade på världen: ansluter igen", why)
     joining, lastHello, expectWorld, M.progress = true, 0, false, nil
     -- The roster goes too, as in leave(): slots are handed out anew in hello
@@ -856,6 +872,36 @@ local function hostGoneOnTitle(why)
     end
     status("reconnecting")
     return true
+end
+
+-- Guest: the host kicked us. Off the title screen (joining, waiting for the
+-- world) the session ends at once; in a world, or with the world loading,
+-- tick() takes the game to the title and leave() follows there, as for a
+-- guest that quits from the lost-host dialog. Never a rejoin: a hello would
+-- only be answered !kicked again.
+local kickedGoAt = -100
+local function guestKicked()
+    if role ~= "guest" then return end
+    local first = not M.kicked
+    M.kicked = true
+    rejoinPeer, followHost, staleWorld = nil, false, false
+    status("kicked")
+    if not first then return end
+    log("värden sparkade ut oss: sessionen slutar, ingen ny anslutning")
+    pcall(function() require("bugreport").note("utsparkad av värden") end)
+    local loading = travelingSince and os.time() - travelingSince < TRAVEL_LIMIT
+    if levelName() ~= MAP and not loading then
+        joining, expectWorld, pendingLoad, M.progress = false, false, nil, nil
+        leave()
+    else
+        -- The load runs on, but nothing may start it again (the stuck-load
+        -- retry would reload the host's world after the kick), and the
+        -- title-screen leave in tick() must fire even on a first join that
+        -- never reached the world (wasInMp was still false then).
+        kickedGoAt = -100
+        travelSlot, travelRetries, pendingLoad, pendingNew = nil, 0, nil, nil
+        joining, wasInMp = false, true
+    end
 end
 
 -- The guest stops waiting for a host (menu): the session ends here.
@@ -906,6 +952,13 @@ function M.tick()
         log("laddningen kom aldrig igång (%d s på titeln), försök %d", os.time() - travelingSince, travelRetries)
         loadSlot(travelSlot)
     end
+    -- Kicked with a load that never left the title: a load normally leaves
+    -- "Empty" within 10 s, so after TRAVEL_RETRY_AFTER it is not waited for
+    -- the whole TRAVEL_LIMIT; the session ends on the title below.
+    if M.kicked and role == "guest" and level == "Empty" and travelingSince
+        and os.time() - travelingSince >= TRAVEL_RETRY_AFTER then
+        travelingSince = nil
+    end
     local traveling = (travelingSince and os.time() - travelingSince < TRAVEL_LIMIT) or os.time() < creatingUntil
     if level == MAP then
         moveSent = false
@@ -914,6 +967,13 @@ function M.tick()
         moveSent = true
         net.send("hostmove")
         log("värden lämnar världen: gästen följer med")
+    end
+    if M.kicked and role == "guest" and level == MAP and os.time() - kickedGoAt >= 5 then
+        -- Repeated now and then: a GotoInitialState asked during a load is lost.
+        kickedGoAt = os.time()
+        log("utsparkad: till titelskärmen")
+        pcall(function() require("props").pause() require("drops").pause() end)
+        pcall(function() UEHelpers.GetGameInstance():GotoInitialState() end)
     end
     if followHost and role == "guest" and level ~= MAP then followHost = false end
     if staleWorld and role == "guest" and level == MAP then staleWorld, followHost = false, true end
@@ -1039,7 +1099,10 @@ function M.handle(msg)
             p.mods = compareMods(msg[4], msg[3])
             rebuildWarning()
             -- Only to the one who asked: any welcome ends a guest's hello.
-            net.sendTo(from, "welcome", M.VERSION, readModList(), M.playerName, from, M.MAX_PLAYERS)
+            net.sendTo(from, "welcome", M.VERSION, readModList(), M.playerName, from, M.playerLimit)
+            -- The host's settings (hostset.lua) to the one who came, and its
+            -- kick counters start over: it is loading a world again.
+            pcall(function() require("hostset").hello(from) end)
             -- Always remembered, also during a transfer to someone else.
             if not (sendJob and sendJob.targets[from]) then waiting[from] = true end
             rosterDirty = true
@@ -1260,7 +1323,12 @@ function M.handle(msg)
             -- The host no longer knows us (it timed us out or hosts anew): the
             -- way back in is over the title, like a lost host.
             log("värden känner inte längre igen oss")
-            if role == "guest" and not joining and not hostGoneOnTitle("släppte oss") and M.onDropped then pcall(M.onDropped) end
+            if role == "guest" and not joining and not M.kicked and not hostGoneOnTitle("släppte oss") and M.onDropped then pcall(M.onDropped) end
+        elseif what == "kicked" then
+            -- coopnet: the host kicked us (session.py, !kicked), repeated for
+            -- every hello that still reaches it.
+            log("värden har sparkat ut oss")
+            guestKicked()
         elseif what == "joinfail" then
             log("anslutning: hittar inte %s", tostring(msg[4]))
             joining = false

@@ -1,0 +1,337 @@
+"""hostset.lua: the host's settings page, sent to the guests (hset), and the kick
+(needle idea 8) as lobby.lua and the pause menu use it."""
+from conftest import SCRIPTS, table
+from test_lobby import _lobby, _sent
+
+KEYS = ("host_settings", "hs_debug", "hs_hints", "hs_ping", "hs_silence", "hs_max", "hs_on", "hs_off", "hs_ms_for",
+        "hs_seconds", "hs_parked", "hs_none", "hs_retry", "hs_drift", "hs_drift_host", "hs_drift_wait",
+        "hs_drift_none", "hs_readonly", "kick_hint", "kick_confirm", "kicked")
+
+
+def _hostset(game, slot, players=(1, 2, 3)):
+    """hostset with the real net.lua, latency, drift and faults, and a stub lobby."""
+    net = game.require("net")
+    net.init("main")
+    game.write_in("steam|0|slot|%d|8\n" % slot)
+    net.receive()
+    game.require("latency")
+    game.require("hostset")
+    game.run('''
+        HS_LOG, ECHO = {}, "unset"
+        FAKE_LOBBY = { players = {}, ROLE = %s, playerLimit = 8, resent = 0 }
+        function FAKE_LOBBY.role() return FAKE_LOBBY.ROLE end
+        function FAKE_LOBBY.resendHost() FAKE_LOBBY.resent = FAKE_LOBBY.resent + 1 end
+        function FAKE_LOBBY.nameOf(s) return ({ "Vard", "Anna", "Bo" })[s] end
+        for _, s in ipairs({ %s }) do FAKE_LOBBY.players[s] = { name = "p" .. s } end
+        package.loaded.latency.init(package.loaded.net, function() end)
+        package.loaded.hostset.init(package.loaded.net, function(fmt, ...) HS_LOG[#HS_LOG + 1] = string.format(fmt, ...) end,
+            FAKE_LOBBY, "main", function(on) ECHO = on end)
+    ''' % ('"host"' if slot == 1 else '"guest"', ", ".join(str(p) for p in players)))
+    return net, game.require("hostset")
+
+
+def _hset_lines(game):
+    return [l for l in game.out_lines() if l.split("|")[0 if not l.startswith("@") else 1] == "hset"]
+
+
+def test_defaults_keep_todays_behaviour(game):
+    _, hs = _hostset(game, 1)
+    assert hs.get("debug") is True and hs.get("hints") is True
+    assert hs.get("ping") == 0 and hs.get("silence") == 0 and hs.get("max") == 8
+    assert game.eval("ECHO") is True and game.eval("package.loaded.drift.hints") is True
+    assert game.eval("FAKE_LOBBY.playerLimit") == 8
+    # No file is written until something is changed.
+    assert not (game.io / "vardinstallningar.txt").exists()
+
+
+def test_host_cycles_saves_and_sends(game):
+    net, hs = _hostset(game, 1)
+    assert hs.cycle("hints") and hs.get("hints") is False
+    assert game.eval("package.loaded.drift.hints") is False
+    assert hs.cycle("ping") and hs.get("ping") == 500
+    hs.cycle("ping")
+    hs.cycle("ping")
+    assert hs.get("ping") == 2000
+    hs.cycle("ping")
+    assert hs.get("ping") == 0                               # back to off
+    assert hs.cycle("max") and hs.get("max") == 2            # 8 wraps to 2
+    assert game.eval("FAKE_LOBBY.playerLimit") == 2 and net.max == 2
+    assert game.eval("FAKE_LOBBY.resent") == 1               # coopnet hears the new limit
+    hs.cycle("debug")
+    assert game.eval("ECHO") is False
+    lines = _hset_lines(game)
+    assert lines[-1].split("|")[2:] == ["0", "0", "0", "0", "2"]
+    assert not hs.cycle("nonsense")
+    text = (game.io / "vardinstallningar.txt").read_text(encoding="utf-8")
+    assert "hints=0" in text and "max=2" in text and "debug=0" in text
+    # A new start reads them back.
+    hs.init(net, None, game.eval("FAKE_LOBBY"), "main", None)
+    assert hs.get("hints") is False and hs.get("max") == 2
+
+
+def test_a_bad_file_line_keeps_the_default(game):
+    (game.io / "vardinstallningar.txt").write_text("ping=777\nsilence=60\nmax=12\nhints=x\n", encoding="utf-8")
+    _, hs = _hostset(game, 1)
+    assert hs.get("ping") == 0 and hs.get("silence") == 60 and hs.get("max") == 8 and hs.get("hints") is True
+
+
+def test_guest_cannot_change_and_applies_the_hosts_values_for_the_session(game):
+    net, hs = _hostset(game, 3)
+    assert not hs.cycle("hints") and hs.get("hints") is True
+    game.write_in("2>hset|5|0|0|0|0|4\n")                     # not from the host
+    for m in net.receive().values():
+        hs.apply(m)
+    assert hs.get("hints") is True and not hs.fromHost()
+    game.write_in("1>hset|5|0|0|1000|60|4\n")
+    for m in net.receive().values():
+        hs.apply(m)
+    assert hs.fromHost() and hs.get("hints") is False and hs.get("ping") == 1000 and hs.get("max") == 4
+    assert game.eval("ECHO") is False and game.eval("package.loaded.drift.hints") is False
+    assert net.max == 4
+    assert "(från värden)" in hs.describe()
+    # A value this game cannot take: the whole line is ignored.
+    game.write_in("1>hset|6|1|1|999|0|4\n")
+    for m in net.receive().values():
+        hs.apply(m)
+    assert hs.get("hints") is False
+    # The session ends: its own values are back.
+    hs.reset()
+    assert hs.get("hints") is True and game.eval("ECHO") is True and not hs.fromHost()
+
+
+def test_hello_gets_the_values(game):
+    _, hs = _hostset(game, 1)
+    hs.hello(3)
+    assert _hset_lines(game) == ["@3|hset|1|1|1|0|0|8"]
+    hs.hello(1)
+    hs.hello(9)
+    assert len(_hset_lines(game)) == 1
+
+
+def _kicks(game):
+    return [l for l in game.out_lines() if l.startswith("steam|") and l.split("|")[2] == "kick"]
+
+
+def test_silence_kicks_only_a_guest_that_answered_in_this_world(game):
+    _, hs = _hostset(game, 1)
+    lat = game.require("latency")
+    hs.cycle("silence")                                       # 30 s
+    for _ in range(80):                                       # 40 s: nobody has answered yet
+        hs.hostTick()
+        game.clock += 0.5
+    assert _kicks(game) == []
+    lat.pong(2, 40.0)                                         # slot 2 answers once, then goes quiet
+    for _ in range(50):
+        lat.pong(3, 40.0)                                     # slot 3 goes on answering
+        hs.hostTick()
+        game.clock += 0.5
+    assert _kicks(game) == []
+    for _ in range(20):
+        lat.pong(3, 40.0)
+        hs.hostTick()
+        game.clock += 0.5
+    assert [k.split("|")[3] for k in _kicks(game)] == ["2"]
+    for _ in range(80):
+        hs.hostTick()
+        game.clock += 0.5
+    assert len([k for k in _kicks(game) if k.split("|")[3] == "2"]) == 1     # once
+
+
+def test_a_host_stall_is_not_the_guests_silence(game):
+    _, hs = _hostset(game, 1, players=(1, 2))
+    lat = game.require("latency")
+    hs.cycle("silence")
+    lat.pong(2, 40.0)
+    hs.hostTick()
+    game.clock += 25                                          # the host's game froze
+    lat.pong(2, 40.0)
+    hs.hostTick()
+    assert _kicks(game) == []
+
+
+def test_ping_over_the_limit_for_lag_seconds_kicks(game):
+    _, hs = _hostset(game, 1, players=(1, 2))
+    lat = game.require("latency")
+    hs.cycle("ping")                                          # 500 ms
+    steps = int(hs.LAG_SECONDS / 0.5)
+    for _ in range(steps - 4):
+        lat.pong(2, 900.0)
+        hs.hostTick()
+        game.clock += 0.5
+    lat.pong(2, 10.0)                                         # smoothed, still over
+    for _ in range(3):
+        lat.pong(2, 10.0)
+        hs.hostTick()
+        game.clock += 0.5
+    assert _kicks(game) == []                                 # a dip under the limit starts over
+    for _ in range(steps + 4):
+        lat.pong(2, 900.0)
+        hs.hostTick()
+        game.clock += 0.5
+    assert [k.split("|")[3] for k in _kicks(game)] == ["2"]
+
+
+def test_off_limits_never_kick(game):
+    _, hs = _hostset(game, 1, players=(1, 2))
+    lat = game.require("latency")
+    lat.pong(2, 4000.0)
+    for _ in range(400):
+        hs.hostTick()
+        game.clock += 0.5
+    assert _kicks(game) == []
+
+
+def test_kick_from_the_player_list_needs_a_second_click(game):
+    _, hs = _hostset(game, 1)
+    assert not hs.click(2) and hs.armed(2) and not hs.armed(3)
+    game.clock += hs.KICK_CONFIRM + 1
+    assert not hs.armed(2)
+    assert not hs.click(2)                                    # armed again, not kicked
+    game.clock += 1
+    assert hs.click(2)
+    assert [k.split("|")[3] for k in _kicks(game)] == ["2"]
+    assert not hs.click(1) and not hs.armed(1)                # never the host
+    assert not hs.click(5)                                    # nobody there
+
+
+def test_guest_click_never_kicks(game):
+    _, hs = _hostset(game, 3)
+    assert not hs.click(2) and not hs.click(2)
+    assert _kicks(game) == []
+
+
+def test_labels_and_rows(game):
+    _, hs = _hostset(game, 1)
+    game.run('package.preload.UEHelpers = function() return {} end')
+    assert hs.label("ping") == "Kick at ping over: off"
+    hs.cycle("ping")
+    assert hs.label("ping") == "Kick at ping over: 500 ms for %d s" % hs.LAG_SECONDS
+    assert hs.label("hints") == "Desync hints: on"
+    assert hs.label("parked") == "Paused after errors: none"
+    rows = table(hs.rows(True))
+    assert rows[0] != "ro" and "retry" in rows and "parked" in rows
+    assert table(hs.rows(False))[0] == "ro"
+
+
+def test_retry_unparks(game):
+    f = game.require("faults")
+    f.init(lambda *a: None)
+    f.PARK_AFTER, f.PARK_SECONDS = 2, 0
+    f.fail("npc", "npc-fel", "x")
+    f.fail("npc", "npc-fel", "x")
+    assert list(f.parkedNames().values()) == ["npc"]
+    assert f.retry() and not f.parked("npc")
+    assert not f.retry()
+
+
+# --- lobby: a kicked guest ---------------------------------------------------
+
+def test_kicked_while_joining_ends_the_join_without_a_rejoin(game):
+    lobby, net = _lobby(game)
+    game.run("later(0)")
+    lobby.join("76561190000000001")
+    game.run("pump()")
+    game.write_in("steam|0|kicked\n")
+    game.run("pump()")
+    assert not lobby.isJoining() and lobby.role() is None and lobby.kicked
+    assert lobby.statusText() == game.eval('require("text")("kicked")')
+    hellos = len(_sent(game, "hello"))
+    game.run("later(30) pump() later(30) pump()")
+    assert len(_sent(game, "hello")) == hellos
+    # A join the player starts later is a fresh one.
+    lobby.join("76561190000000001")
+    assert not lobby.kicked
+
+
+def test_kicked_in_the_world_goes_to_the_title_and_leaves(game):
+    lobby, net = _lobby(game)
+    game.run('later(0) GOTO = 0 package.loaded.UEHelpers.GetGameInstance().GotoInitialState = function() GOTO = GOTO + 1 end')
+    lobby.join("76561190000000001")
+    game.write_in("steam|0|slot|2|8\n1>welcome|1|%s||Vard|2|8\n" % lobby.VERSION)
+    game.run("pump()")
+    game.run('LEVEL = "VoyageWorld2"')
+    game.run("pump() later(30) pump()")
+    game.write_in("steam|0|kicked\n")
+    game.run("pump()")
+    assert game.eval("GOTO") == 1 and lobby.kicked and lobby.role() == "guest"
+    # coopnet's dropped (the host forgot us) is no lost host now.
+    game.write_in("steam|0|dropped\n")
+    game.run("pump()")
+    assert "dropped" not in table(game.eval("EVENTS"))
+    game.run('LEVEL = "Empty"')
+    game.run("pump() later(6) pump()")
+    assert lobby.role() is None and not lobby.isJoining()
+    assert lobby.statusText() == game.eval('require("text")("kicked")')
+
+
+def test_kicked_while_the_first_world_loads_never_reloads_and_leaves(game):
+    lobby, net = _lobby(game)
+    game.run('later(0) TRAVELS = 0 package.loaded.UEHelpers.GetGameInstance().TravelToWorldWithSaveGame = '
+             'function() TRAVELS = TRAVELS + 1 return true end')
+    lobby.join("76561190000000001")
+    game.write_in("steam|0|slot|2|8\n1>welcome|1|%s||Vard|2|8\n" % lobby.VERSION)
+    game.run("pump()")
+    game.write_in("savefile|0|C:/x/_klient.sav\n")
+    game.run("pump() later(31) pump()")                       # the guard never answers: loads anyway
+    assert game.eval("TRAVELS") == 1
+    game.write_in("steam|0|kicked\n")
+    game.run("pump()")
+    assert lobby.kicked and lobby.role() == "guest"          # the load is still running
+    # The load never leaves the title: no retry of the host's world, and the
+    # session ends although this guest never reached a world.
+    for _ in range(12):
+        game.run("later(10) pump()")
+    assert game.eval("TRAVELS") == 1
+    assert lobby.role() is None and not lobby.isJoining()
+    assert lobby.statusText() == game.eval('require("text")("kicked")')
+    assert any(l.split("|")[0] == "steam" and "leave" in l for l in game.out_lines())
+
+
+def test_hostlost_shows_no_dialog_for_a_kicked_guest(game):
+    game.run('''
+        SHOWN = 0
+        package.preload.UEHelpers = function()
+            return { GetGameInstance = function() SHOWN = SHOWN + 1 error("no game here") end }
+        end
+        function RegisterHook() end
+        function StaticFindObject() return nil end
+        function LoadAsset() return nil end
+        KL = { kicked = true, role = function() return "guest" end, hostName = function() return "Vard" end }
+        local h = require("hostlost")
+        h.init(function() end, function() end, KL)
+        h.hostBye()
+        h.tick(true)
+    ''')
+    assert game.eval("SHOWN") == 0
+    # The same silence without the kick does try to show the dialog.
+    game.run("KL.kicked = false package.loaded.hostlost.tick(true)")
+    assert game.eval("SHOWN") == 1
+
+
+def test_host_limit_goes_to_coopnet(game):
+    lobby, net = _lobby(game)
+    lobby.playerLimit = 4
+    lobby.host("Huset", "online")
+    game.run("pump()")
+    assert any(l.split("|")[2:] == ["host", "4", lobby.VERSION] for l in _sent(game, "steam"))
+
+
+def test_every_language_has_the_host_setting_texts():
+    src = (SCRIPTS / "text.lua").read_text(encoding="utf-8")
+    langs = src.count("player_n = ")
+    assert langs >= 13
+    for k in KEYS:
+        assert src.count(" %s = " % k) == langs, k
+
+
+def test_main_and_pausemenu_wire_the_settings():
+    main = (SCRIPTS / "main.lua").read_text(encoding="utf-8")
+    assert 'if msg[1] == "hset" then hostset.apply(msg) return end' in main
+    assert main.index('msg[1] == "hset"') < main.index("if not role then return end")
+    for call in ("hostset.hostTick", "hostset.worldLeft()", "hostset.reset()", "hostset.forget(id)", "hostset.init("):
+        assert call in main, call
+    assert "if echo then print(" in main
+    pm = (SCRIPTS / "pausemenu.lua").read_text(encoding="utf-8")
+    assert '"hset"' in pm and "hostset.click(" in pm and "faults.retry()" in pm and "hostset.cycle(" in pm
+    lobby = (SCRIPTS / "lobby.lua").read_text(encoding="utf-8")
+    assert 'require("hostset").hello(from)' in lobby and 'what == "kicked"' in lobby

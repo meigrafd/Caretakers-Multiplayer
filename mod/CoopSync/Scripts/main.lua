@@ -79,6 +79,7 @@ local faults = require("faults")
 local latency = require("latency")
 local overview = require("overview")
 local drift = require("drift")
+local hostset = require("hostset")
 -- Local additions on the developer's machine (not released): lokal\ next to Scripts.
 local function localModule(name)
     local f = loadfile("ue4ss/Mods/CoopSync/lokal/" .. name .. ".lua")
@@ -121,6 +122,9 @@ crumb.init("ue4ss/Mods/CoopSync/coopsync_" .. ioName .. ".crumb.log")
 -- A line about an error ("fel") is flushed at once, so it is on disk if the
 -- game goes down right after it.
 local logFile, logDirty = nil, false
+-- The echo of every log line to the UE4SS console: a host setting
+-- ("debug", hostset.lua), on by default. The file is written either way.
+local echo = true
 
 local function flushLog()
     if not (logDirty and logFile) then return end
@@ -133,7 +137,7 @@ end
 
 local function log(fmt, ...)
     local line = string.format(fmt, ...)
-    print("[CoopSync] " .. line .. "\n")
+    if echo then print("[CoopSync] " .. line .. "\n") end
     if not logFile then
         logFile = io.open(logPath, "a")
         if logFile then logFile:setvbuf("full", 16384) end
@@ -625,6 +629,9 @@ local function handle(msg, inWorld)
     -- others' values in its player list (never kept in early). The same line
     -- carries the host's link states and times in the session (overview.lua).
     if msg[1] == "pings" then latency.apply(msg) overview.apply(msg) return end
+    -- The host's settings (hostset.lua): only values, taken at once like the
+    -- table above, so a guest still loading the world already has them.
+    if msg[1] == "hset" then hostset.apply(msg) return end
     if not role then return end
     if role == "guest" and not guestSettled(inWorld) then
         keepEarly(msg)
@@ -888,7 +895,7 @@ local function tick()
             -- nothing of the old world carries over into the next one.
             early, earlyLast, earlyFullLogged = {}, {}, false
             props.reset() power.reset() drops.reset() doors.reset() ladders.reset() prog.reset()
-            faults.reset() drift.worldLeft()
+            faults.reset() drift.worldLeft() hostset.worldLeft()
         end
         settledAt, calmSince, lastTickAt = nil, nil, nil
         -- GetRealTimeSeconds starts over with each world: with the old stamps kept, no own
@@ -986,6 +993,8 @@ local function tick()
             net.send("ping", pingSent, string.format("%.3f", now))
         end
         timed("eko", latency.hostTick)
+        -- The host settings' kick limits (ping, silence): numbers only.
+        timed("värdval", hostset.hostTick)
     end
 end
 
@@ -1040,7 +1049,7 @@ lobby.init(net, log, levelName, setRole, ioName, function() return curLevel end)
 -- on would, among other things, stop the swarm spawners in a singleplayer world).
 -- Parked modules (faults.lua) run again in the next session's world: with the
 -- role gone the tick no longer reaches the world-left reset.
-lobby.onLeave = function() role = nil peers.clear() grafik.leave() faults.reset() latency.reset() overview.reset() drift.reset() boxes.forget() collectAtSafePoint("sessionens slut") end
+lobby.onLeave = function() role = nil peers.clear() grafik.leave() faults.reset() latency.reset() overview.reset() drift.reset() hostset.reset() boxes.forget() collectAtSafePoint("sessionens slut") end
 -- The session's players as lobby learns of them (the host from coopnet, a
 -- guest from the host's roster). The overview takes the time it first saw
 -- each one (by epoch: a new player in a freed slot starts at zero).
@@ -1067,6 +1076,7 @@ lobby.onPlayerLeft = function(id)
         latency.forget(id)
         overview.forget(id)
         drift.forget(id)
+        hostset.forget(id)
         boxes.forget(id)
     end
     peers.remove(id)
@@ -1091,6 +1101,8 @@ drift.init(net, log, {
     build = build.ledger, doors = doors.ledger, machines = machines.ledger,
     idsReady = function() return props.idsReady() end,
 })
+-- After lobby (it sets lobby.playerLimit) and drift (it sets drift.hints).
+hostset.init(net, log, lobby, ioName, function(on) echo = on ~= false end)
 reportstate.init(localPC, peers, function() return role end, levelName)
 prog.init(net, log, localPC, realTime)
 inv.init(log, localPC, lobby, ioName, props)

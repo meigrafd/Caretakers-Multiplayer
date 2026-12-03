@@ -43,6 +43,7 @@ recv hello
 recv hostbye
 recv hostmove
 recv hsaved
+recv hset
 recv icon
 recv idmap
 recv ladder
@@ -149,6 +150,7 @@ send hello
 send hostbye
 send hostmove
 send hsaved
+send hset
 send icon
 send idmap
 send ladder

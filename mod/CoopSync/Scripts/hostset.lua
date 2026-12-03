@@ -1,0 +1,381 @@
+-- Host settings: what the host can see and change during the game, on a page
+-- of the pause menu (pausemenu.lua). Guests see the same page read only.
+--
+--   debug    the mod's log lines echoed to the UE4SS console (main.lua's log).
+--            The mod shows no debug text on screen (overview.lua: the pause
+--            menu is the only text it draws in a world), so the console echo
+--            is what there is to switch. The log file is always written: it
+--            is what a bug report carries.
+--   hints    drift.hints, the pause menu's row when the worlds drift apart.
+--   ping     kick a guest whose round trip (latency.lua) stays at or over
+--            this many ms for LAG_SECONDS; 0 = never.
+--   silence  kick a guest that has not answered the host's pings for this
+--            many s; 0 = never.
+--   max      players coopnet lets in from now on (2..8); who is in stays.
+--
+-- The host keeps its values in a small file in its io folder, like the
+-- player name (lobby.lua). They go to the guests as "hset" when one changes
+-- and to each guest when it says hello. A guest applies what concerns its
+-- own game (debug, hints, the limit for its player count) for the session
+-- only: when the session ends its own values (its file, the defaults) are
+-- back. The defaults are what the mod did before this page existed.
+--
+-- The kick itself is coopnet's (session.py kick: the guest hears !kicked,
+-- reliably, and leaves without a rejoin, lobby.lua); here only when.
+local M = {}
+local T = require("text")
+local latency = require("latency")
+local faults = require("faults")
+local drift = require("drift")
+
+M.PING_STEPS = { 0, 500, 1000, 2000 }
+M.SILENCE_STEPS = { 0, 30, 60, 120 }
+M.MAX_MIN, M.MAX_MAX = 2, 8
+-- How long the round trip must stay over the limit: a single save or a
+-- world streaming in on the guest lifts it for a few seconds, which is no
+-- reason to throw anyone out.
+M.LAG_SECONDS = 20
+-- An answer this recent counts as the guest answering (the host pings every
+-- 0.5 s, main.lua).
+M.FRESH = 2
+-- The longest step one tick adds to a guest's count. The host's own stall (a
+-- save, a hitch) is not the guest's silence: a 10 s freeze counts as 1 s.
+M.STEP_MAX = 1
+-- The second click on a player row must come within this to kick.
+M.KICK_CONFIRM = 5
+
+M.DEFAULTS = { debug = true, hints = true, ping = 0, silence = 0, max = 8 }
+local KEYS = { "debug", "hints", "ping", "silence", "max" }
+
+local net, log, lobby, setEcho
+local path
+-- What this game's file (or the defaults) says; changed only by this game as host.
+local own = {}
+-- What is in effect: own, or the host's while a guest is in a session.
+local cur = {}
+local fromHost = false
+-- Host: slot -> { armed (os.clock), answered, lag (s over the limit), quiet (s silent) }
+local watch = {}
+local kicked = {}            -- slot -> true once a kick went out for it
+local lastTick
+local armedSlot, armedAt = nil, -100
+
+local function now() return os.clock() end
+local function noop() end
+
+local function copy(t)
+    local out = {}
+    for k, v in pairs(t) do out[k] = v end
+    return out
+end
+
+local function inSteps(steps, v)
+    for _, s in ipairs(steps) do if s == v then return true end end
+    return false
+end
+
+-- One value from text (the file, a hset field); nil when it is not one this
+-- setting can take (an edited file, a newer host).
+local function parse(key, s)
+    if key == "debug" or key == "hints" then
+        if s == "1" then return true elseif s == "0" then return false end
+        return nil
+    end
+    local n = tonumber(s)
+    if not n or n ~= math.floor(n) then return nil end
+    if key == "ping" then return inSteps(M.PING_STEPS, n) and n or nil end
+    if key == "silence" then return inSteps(M.SILENCE_STEPS, n) and n or nil end
+    if key == "max" then return (n >= M.MAX_MIN and n <= M.MAX_MAX) and n or nil end
+end
+
+local function text(v)
+    if type(v) == "boolean" then return v and "1" or "0" end
+    return string.format("%d", v)
+end
+
+-- What the values do in this game.
+local function apply()
+    drift.hints = cur.hints
+    if setEcho then pcall(setEcho, cur.debug) end
+    if not lobby then return end
+    -- The limit coopnet gets when this game hosts (lobby's host command):
+    -- always this game's own, also before it hosts.
+    lobby.playerLimit = own.max
+    -- Hosting already: the player list shows it at once (coopnet's slot line
+    -- that set net.max is not sent again for a running session).
+    if lobby.role and lobby.role() == "host" then net.max = own.max end
+end
+
+local function load()
+    own = copy(M.DEFAULTS)
+    local f = path and io.open(path, "r")
+    if not f then return end
+    for line in f:lines() do
+        local k, v = line:match("^%s*([%w_]+)%s*=%s*(%S+)")
+        if k and M.DEFAULTS[k] ~= nil then
+            local val = parse(k, v)
+            if val ~= nil then own[k] = val end
+        end
+    end
+    f:close()
+end
+
+local function save()
+    if not path then return end
+    local tmp = path .. ".tmp"
+    local f = io.open(tmp, "w")
+    if not f then return end
+    for _, k in ipairs(KEYS) do f:write(k, "=", text(own[k]), "\n") end
+    f:close()
+    os.remove(path)
+    os.rename(tmp, path)
+end
+
+-- The fields of a hset line, in KEYS order.
+local function fields()
+    local out = {}
+    for i, k in ipairs(KEYS) do out[i] = text(cur[k]) end
+    return table.unpack(out)
+end
+
+-- ioName: the game's io folder (main, or the bench's host/guest); setEchoFn
+-- turns the console echo of main.lua's log on and off.
+function M.init(netModule, logFn, lobbyModule, ioName, setEchoFn)
+    net, log, lobby, setEcho = netModule, logFn or noop, lobbyModule, setEchoFn
+    path = ioName and ("ue4ss/Mods/CoopSync/io/" .. ioName .. "/vardinstallningar.txt") or nil
+    load()
+    cur, fromHost = copy(own), false
+    apply()
+end
+
+function M.get(key) return cur[key] end
+function M.fromHost() return fromHost end
+
+-- Host: the values to every guest.
+local function broadcast()
+    net.send("hset", fields())
+end
+
+-- Host: a setting changed on the page. Cycles to the next value; true when
+-- something changed.
+function M.cycle(key)
+    if not (lobby and lobby.role() == "host") then return false end
+    local v = cur[key]
+    if key == "debug" or key == "hints" then
+        v = not v
+    elseif key == "ping" or key == "silence" then
+        local steps = key == "ping" and M.PING_STEPS or M.SILENCE_STEPS
+        local nextV = steps[1]
+        for i, s in ipairs(steps) do
+            if s == v then nextV = steps[i % #steps + 1] break end
+        end
+        v = nextV
+    elseif key == "max" then
+        v = v >= M.MAX_MAX and M.MAX_MIN or v + 1
+    else
+        return false
+    end
+    own[key], cur[key] = v, v
+    -- A limit switched on starts counting from now, not from what the
+    -- counters saw while it was off.
+    if key == "ping" or key == "silence" then
+        for _, w in pairs(watch) do w.lag, w.quiet = 0, 0 end
+    end
+    save()
+    apply()
+    if key == "max" and lobby.resendHost then lobby.resendHost() end
+    log("värdinställning %s = %s", key, text(v))
+    broadcast()
+    return true
+end
+
+-- Host: a guest said hello (lobby.lua). It gets the values, and its counters
+-- start over: it is on its way through a world load, where it answers no ping.
+function M.hello(slot)
+    slot = tonumber(slot)
+    if not slot or slot < 2 or slot > 8 then return end
+    watch[slot] = nil
+    if lobby and lobby.role() == "host" then net.sendTo(slot, "hset", fields()) end
+end
+
+-- Guest: the host's values.
+function M.apply(msg)
+    if msg.from ~= net.HOST or net.isHost() then return end
+    local got = {}
+    for i, k in ipairs(KEYS) do
+        local v = parse(k, msg[2 + i])
+        if v == nil then return end
+        got[k] = v
+    end
+    local changed = not fromHost
+    for k, v in pairs(got) do
+        if cur[k] ~= v then changed = true end
+        cur[k] = v
+    end
+    fromHost = true
+    -- The host's limit is this session's (the player list shows n of max).
+    net.max = got.max
+    apply()
+    if changed then
+        log("värdinställningar från värden: felsökning %s, ledtrådar %s, ping %d, tystnad %d, max %d",
+            got.debug and "på" or "av", got.hints and "på" or "av", got.ping, got.silence, got.max)
+    end
+end
+
+local function kick(slot, why)
+    kicked[slot] = true
+    watch[slot] = nil
+    log("spelare %d sparkas ut: %s", slot, why)
+    pcall(function() require("bugreport").note(string.format("spelare %d utsparkad (%s)", slot, why)) end)
+    net.send("steam", "kick", slot)
+end
+
+-- Host: the pause menu's player row clicked. The first click arms, a second
+-- within KICK_CONFIRM kicks. True when it kicked.
+function M.click(slot)
+    slot = tonumber(slot)
+    if not (lobby and lobby.role() == "host") or not slot or slot < 2 or slot > 8 then return false end
+    if not lobby.players[slot] or kicked[slot] then return false end
+    local t = now()
+    if armedSlot == slot and t - armedAt <= M.KICK_CONFIRM and t >= armedAt then
+        armedSlot = nil
+        kick(slot, "värden valde det i spelarlistan")
+        return true
+    end
+    armedSlot, armedAt = slot, t
+    return false
+end
+
+-- Whether the row of slot waits for the second click.
+function M.armed(slot)
+    local t = now()
+    return armedSlot ~= nil and armedSlot == tonumber(slot) and t - armedAt <= M.KICK_CONFIRM and t >= armedAt
+end
+
+-- Host, every tick in a settled world (main.lua, beside the pings): counts
+-- how long each guest has been over the ping limit and silent, and kicks one
+-- over a limit. A guest counts as silent only once it has answered in this
+-- world (or since its last hello): one still loading answers nothing.
+function M.hostTick()
+    local t = now()
+    local dt = lastTick and t - lastTick or 0
+    lastTick = t
+    if dt < 0 then dt = 0 end
+    if dt > M.STEP_MAX then dt = M.STEP_MAX end
+    local limit, silence = cur.ping, cur.silence
+    for slot = 2, 8 do
+        local w = watch[slot]
+        if not lobby.players[slot] or kicked[slot] then
+            if w then watch[slot] = nil end
+        else
+            if not w then
+                w = { armed = t, answered = false, lag = 0, quiet = 0 }
+                watch[slot] = w
+            end
+            local at = latency.answeredAt(slot)
+            if at and at >= w.armed then w.answered = true end
+            if silence > 0 and w.answered and not (at and t - at <= M.FRESH) then
+                w.quiet = w.quiet + dt
+            else
+                w.quiet = 0
+            end
+            local ms = limit > 0 and latency.of(slot)
+            if ms and ms >= limit then w.lag = w.lag + dt else w.lag = 0 end
+            if silence > 0 and w.quiet >= silence then
+                kick(slot, string.format("inget svar på %d s", silence))
+            elseif limit > 0 and w.lag >= M.LAG_SECONDS then
+                kick(slot, string.format("ping %d ms över %d ms i %d s", ms or 0, limit, M.LAG_SECONDS))
+            end
+        end
+    end
+end
+
+-- The host left its world: the counters start over in the next one (the
+-- guests reload too, and the pings stop meanwhile).
+function M.worldLeft()
+    watch, lastTick = {}, nil
+end
+
+-- A player left (or the slot was taken anew).
+function M.forget(slot)
+    slot = tonumber(slot)
+    if not slot then return end
+    watch[slot], kicked[slot] = nil, nil
+    if armedSlot == slot then armedSlot = nil end
+end
+
+-- The session is over: this game's own values again.
+function M.reset()
+    watch, kicked, lastTick, armedSlot = {}, {}, nil, nil
+    cur, fromHost = copy(own), false
+    apply()
+end
+
+-- The page's rows (pausemenu.lua): the label of a setting or an info row.
+local function onOff(v) return T(v and "hs_on" or "hs_off") end
+
+local function driftWord()
+    local s = drift.status()
+    if s.state == "host" then return T("hs_drift_host", s.guests or 0) end
+    if s.state == "drift" then
+        local names = {}
+        for i, d in ipairs(s.drifting) do names[i] = T("drift_" .. d) end
+        return T("drift_mark") .. ": " .. table.concat(names, ", ")
+    end
+    if s.state == "ok" then return T("link_ok") end
+    if s.state == "wait" then return T("hs_drift_wait") end
+    return T("hs_drift_none")
+end
+
+local PARKED_SHOWN = 4
+local function parkedWord()
+    local names = faults.parkedNames()
+    if #names == 0 then return T("hs_none") end
+    local shown = {}
+    for i = 1, math.min(PARKED_SHOWN, #names) do shown[i] = names[i] end
+    local s = table.concat(shown, ", ")
+    if #names > PARKED_SHOWN then s = s .. string.format(" +%d", #names - PARKED_SHOWN) end
+    return s
+end
+
+function M.label(key)
+    if key == "debug" then return T("hs_debug", onOff(cur.debug)) end
+    if key == "hints" then return T("hs_hints", onOff(cur.hints)) end
+    if key == "ping" then
+        return T("hs_ping", cur.ping == 0 and T("hs_off") or T("hs_ms_for", cur.ping, M.LAG_SECONDS))
+    end
+    if key == "silence" then
+        return T("hs_silence", cur.silence == 0 and T("hs_off") or T("hs_seconds", cur.silence))
+    end
+    if key == "max" then return T("hs_max", cur.max) end
+    if key == "drift" then return T("hs_drift", driftWord()) end
+    if key == "parked" then return T("hs_parked", parkedWord()) end
+    if key == "retry" then return T("hs_retry") end
+    if key == "ro" then return T("hs_readonly") end
+    return key
+end
+
+-- The rows of the page, in order. The host's settings can be clicked; a
+-- guest sees them under a read-only line. Retry is each game's own: the
+-- parked modules are this game's.
+function M.rows(isHost)
+    local out = {}
+    if not isHost then out[#out + 1] = "ro" end
+    for _, k in ipairs(KEYS) do out[#out + 1] = k end
+    out[#out + 1] = "drift"
+    out[#out + 1] = "parked"
+    out[#out + 1] = "retry"
+    return out
+end
+
+M.KEYS = KEYS
+
+-- For the bug report: one Swedish line.
+function M.describe()
+    return string.format("felsökning %s, ledtrådar %s, ping %s, tystnad %s, max %d%s",
+        cur.debug and "på" or "av", cur.hints and "på" or "av",
+        cur.ping == 0 and "av" or (cur.ping .. " ms"), cur.silence == 0 and "av" or (cur.silence .. " s"),
+        cur.max, fromHost and " (från värden)" or "")
+end
+
+return M

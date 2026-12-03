@@ -120,6 +120,9 @@ function M.init(localPCFn, peersModule, roleFunc, levelFunc)
     -- Whether the worlds still agree (drift.lua): the guest's comparison with
     -- the host's ledger digests, the host's own digests.
     bugreport.addState("drift", drift.describe)
+    -- The host settings in effect (hostset.lua): a kick limit or the console
+    -- echo switched off explains a report's gaps.
+    bugreport.addState("värdinställningar", function() return require("hostset").describe() end)
 end
 
 return M
