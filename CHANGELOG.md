@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.3.1 (unreleased) — pick your singleplayer world when hosting
+## 0.3.1 — pick your singleplayer world when hosting
 
 Works with game Update 7.0 (beta); the game now shows its own "mods detected" note on start, click OK. The network protocol is unchanged, so 0.3.0 and 0.3.1 play together.
 
