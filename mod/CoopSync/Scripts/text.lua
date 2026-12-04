@@ -40,7 +40,7 @@ local S = {
         add_friend = "Add friend", remove_question = "Remove %s?", no_worlds = "No multiplayer worlds yet",
         player_name = "Player name: %s", player_hint = "Your name", player_n = "Player %s", st_lan = "%s  playing on LAN",
         -- A player who came or went, shown in the world for a few seconds (notice.lua).
-        ntc_joined = "%s joined the game", ntc_left = "%s left the game",
+        ntc_joined = "%s joined the game", ntc_left = "%s left the game", ntc_saved = "Saved", hs_savenote = "Autosave note: %s",
         log_lang = "Log language: %s",
         player_ping = "%s  %d ms", player_lag = "%s  %d ms (laggy)",
         player_slot = "#%d  %s", link_ok = "ok", link_slow = "backed up", link_lost = "link lost", in_session_m = "%d min", in_session_h = "%d h %02d min",
@@ -101,7 +101,7 @@ local S = {
         add_friend = "Lägg till vän", remove_question = "Ta bort %s?", no_worlds = "Inga multiplayer-världar än",
         player_name = "Spelarnamn: %s", player_hint = "Ditt namn", player_n = "Spelare %s", st_lan = "%s  spelar på LAN",
         -- A player who came or went, shown in the world for a few seconds (notice.lua).
-        ntc_joined = "%s gick med i spelet", ntc_left = "%s lämnade spelet",
+        ntc_joined = "%s gick med i spelet", ntc_left = "%s lämnade spelet", ntc_saved = "Sparat", hs_savenote = "Notis vid autosparning: %s",
         log_lang = "Loggspråk: %s",
         player_ping = "%s  %d ms", player_lag = "%s  %d ms (laggar)",
         player_slot = "#%d  %s", link_ok = "ok", link_slow = "köar", link_lost = "länken bruten", in_session_m = "%d min", in_session_h = "%d h %02d min",
@@ -158,7 +158,7 @@ local S = {
         add_friend = "Freund hinzufügen", remove_question = "%s entfernen?", no_worlds = "Noch keine Mehrspieler-Welten",
         player_name = "Spielername: %s", player_hint = "Dein Name", player_n = "Spieler %s", st_lan = "%s  spielt im LAN",
         -- A player who came or went, shown in the world for a few seconds (notice.lua).
-        ntc_joined = "%s ist dem Spiel beigetreten", ntc_left = "%s hat das Spiel verlassen",
+        ntc_joined = "%s ist dem Spiel beigetreten", ntc_left = "%s hat das Spiel verlassen", ntc_saved = "Gespeichert", hs_savenote = "Hinweis beim Autospeichern: %s",
         log_lang = "Log-Sprache: %s",
         player_ping = "%s  %d ms", player_lag = "%s  %d ms (laggt)",
         player_slot = "#%d  %s", link_ok = "ok", link_slow = "staut sich", link_lost = "Verbindung weg", in_session_m = "%d Min.", in_session_h = "%d Std. %02d Min.",
@@ -216,7 +216,7 @@ local S = {
         add_friend = "Ajouter un ami", remove_question = "Retirer %s ?", no_worlds = "Aucun monde multijoueur pour l'instant",
         player_name = "Nom du joueur : %s", player_hint = "Ton nom", player_n = "Joueur %s", st_lan = "%s  joue en LAN",
         -- A player who came or went, shown in the world for a few seconds (notice.lua).
-        ntc_joined = "%s a rejoint la partie", ntc_left = "%s a quitté la partie",
+        ntc_joined = "%s a rejoint la partie", ntc_left = "%s a quitté la partie", ntc_saved = "Sauvegardé", hs_savenote = "Avis de sauvegarde auto : %s",
         log_lang = "Langue du journal : %s",
         player_ping = "%s  %d ms", player_lag = "%s  %d ms (lag)",
         player_slot = "#%d  %s", link_ok = "ok", link_slow = "engorgé", link_lost = "liaison perdue", in_session_m = "%d min", in_session_h = "%d h %02d min",
@@ -274,7 +274,7 @@ local S = {
         add_friend = "Añadir amigo", remove_question = "¿Quitar a %s?", no_worlds = "Aún no hay mundos multijugador",
         player_name = "Nombre del jugador: %s", player_hint = "Tu nombre", player_n = "Jugador %s", st_lan = "%s  juega en LAN",
         -- A player who came or went, shown in the world for a few seconds (notice.lua).
-        ntc_joined = "%s se ha unido a la partida", ntc_left = "%s ha salido de la partida",
+        ntc_joined = "%s se ha unido a la partida", ntc_left = "%s ha salido de la partida", ntc_saved = "Guardado", hs_savenote = "Aviso de autoguardado: %s",
         log_lang = "Idioma del registro: %s",
         player_ping = "%s  %d ms", player_lag = "%s  %d ms (lag)",
         player_slot = "#%d  %s", link_ok = "ok", link_slow = "atascado", link_lost = "enlace perdido", in_session_m = "%d min", in_session_h = "%d h %02d min",
@@ -332,7 +332,7 @@ local S = {
         add_friend = "Adicionar amigo", remove_question = "Remover %s?", no_worlds = "Ainda não há mundos multijogador",
         player_name = "Nome do jogador: %s", player_hint = "Seu nome", player_n = "Jogador %s", st_lan = "%s  jogando em LAN",
         -- A player who came or went, shown in the world for a few seconds (notice.lua).
-        ntc_joined = "%s entrou no jogo", ntc_left = "%s saiu do jogo",
+        ntc_joined = "%s entrou no jogo", ntc_left = "%s saiu do jogo", ntc_saved = "Salvo", hs_savenote = "Aviso de salvamento automático: %s",
         log_lang = "Idioma do registro: %s",
         player_ping = "%s  %d ms", player_lag = "%s  %d ms (lag)",
         player_slot = "#%d  %s", link_ok = "ok", link_slow = "congestionado", link_lost = "conexão perdida", in_session_m = "%d min", in_session_h = "%d h %02d min",
@@ -390,7 +390,7 @@ local S = {
         add_friend = "Aggiungi amico", remove_question = "Rimuovere %s?", no_worlds = "Ancora nessun mondo multigiocatore",
         player_name = "Nome giocatore: %s", player_hint = "Il tuo nome", player_n = "Giocatore %s", st_lan = "%s  gioca in LAN",
         -- A player who came or went, shown in the world for a few seconds (notice.lua).
-        ntc_joined = "%s è entrato nella partita", ntc_left = "%s ha lasciato la partita",
+        ntc_joined = "%s è entrato nella partita", ntc_left = "%s ha lasciato la partita", ntc_saved = "Salvato", hs_savenote = "Avviso di salvataggio automatico: %s",
         log_lang = "Lingua del log: %s",
         player_ping = "%s  %d ms", player_lag = "%s  %d ms (lag)",
         player_slot = "#%d  %s", link_ok = "ok", link_slow = "intasato", link_lost = "connessione persa", in_session_m = "%d min", in_session_h = "%d h %02d min",
@@ -448,7 +448,7 @@ local S = {
         add_friend = "Dodaj znajomego", remove_question = "Usunąć %s?", no_worlds = "Brak światów wieloosobowych",
         player_name = "Nazwa gracza: %s", player_hint = "Twoja nazwa", player_n = "Gracz %s", st_lan = "%s  gra w sieci LAN",
         -- A player who came or went, shown in the world for a few seconds (notice.lua).
-        ntc_joined = "%s dołącza do gry", ntc_left = "%s opuszcza grę",
+        ntc_joined = "%s dołącza do gry", ntc_left = "%s opuszcza grę", ntc_saved = "Zapisano", hs_savenote = "Powiadomienie o autozapisie: %s",
         log_lang = "Język logu: %s",
         player_ping = "%s  %d ms", player_lag = "%s  %d ms (lagi)",
         player_slot = "#%d  %s", link_ok = "ok", link_slow = "zatkane", link_lost = "utracono połączenie", in_session_m = "%d min", in_session_h = "%d godz. %02d min",
@@ -506,7 +506,7 @@ local S = {
         add_friend = "Добавить друга", remove_question = "Удалить %s?", no_worlds = "Пока нет миров для совместной игры",
         player_name = "Имя игрока: %s", player_hint = "Твоё имя", player_n = "Игрок %s", st_lan = "%s  играет по LAN",
         -- A player who came or went, shown in the world for a few seconds (notice.lua).
-        ntc_joined = "%s присоединяется к игре", ntc_left = "%s покидает игру",
+        ntc_joined = "%s присоединяется к игре", ntc_left = "%s покидает игру", ntc_saved = "Сохранено", hs_savenote = "Уведомление об автосохранении: %s",
         log_lang = "Язык журнала: %s",
         player_ping = "%s  %d ms", player_lag = "%s  %d ms (лаги)",
         player_slot = "#%d  %s", link_ok = "ок", link_slow = "очередь", link_lost = "связь потеряна", in_session_m = "%d мин", in_session_h = "%d ч %02d мин",
@@ -564,7 +564,7 @@ local S = {
         add_friend = "Додати друга", remove_question = "Видалити %s?", no_worlds = "Поки немає світів для спільної гри",
         player_name = "Ім'я гравця: %s", player_hint = "Твоє ім'я", player_n = "Гравець %s", st_lan = "%s  грає по LAN",
         -- A player who came or went, shown in the world for a few seconds (notice.lua).
-        ntc_joined = "%s приєднується до гри", ntc_left = "%s залишає гру",
+        ntc_joined = "%s приєднується до гри", ntc_left = "%s залишає гру", ntc_saved = "Збережено", hs_savenote = "Сповіщення про автозбереження: %s",
         log_lang = "Мова журналу: %s",
         player_ping = "%s  %d ms", player_lag = "%s  %d ms (лаги)",
         player_slot = "#%d  %s", link_ok = "ок", link_slow = "черга", link_lost = "зв'язок втрачено", in_session_m = "%d хв", in_session_h = "%d год %02d хв",
@@ -622,7 +622,7 @@ local S = {
         add_friend = "Lisää kaveri", remove_question = "Poistetaanko %s?", no_worlds = "Ei vielä moninpelimaailmoja",
         player_name = "Pelaajan nimi: %s", player_hint = "Nimesi", player_n = "Pelaaja %s", st_lan = "%s  pelaa lähiverkossa",
         -- A player who came or went, shown in the world for a few seconds (notice.lua).
-        ntc_joined = "%s liittyi peliin", ntc_left = "%s poistui pelistä",
+        ntc_joined = "%s liittyi peliin", ntc_left = "%s poistui pelistä", ntc_saved = "Tallennettu", hs_savenote = "Ilmoitus automaattitallennuksesta: %s",
         log_lang = "Lokin kieli: %s",
         player_ping = "%s  %d ms", player_lag = "%s  %d ms (lagaa)",
         player_slot = "#%d  %s", link_ok = "ok", link_slow = "ruuhkautunut", link_lost = "yhteys katkesi", in_session_m = "%d min", in_session_h = "%d h %02d min",
@@ -680,7 +680,7 @@ local S = {
         add_friend = "フレンドを追加", remove_question = "%s を削除しますか?", no_worlds = "マルチプレイのワールドはまだありません",
         player_name = "プレイヤー名: %s", player_hint = "あなたの名前", player_n = "プレイヤー %s", st_lan = "%s  LAN でプレイ中",
         -- A player who came or went, shown in the world for a few seconds (notice.lua).
-        ntc_joined = "%sがゲームに参加しました", ntc_left = "%sがゲームから退出しました",
+        ntc_joined = "%sがゲームに参加しました", ntc_left = "%sがゲームから退出しました", ntc_saved = "保存しました", hs_savenote = "オートセーブの通知: %s",
         log_lang = "ログの言語: %s",
         player_ping = "%s  %d ms", player_lag = "%s  %d ms (遅延)",
         player_slot = "#%d  %s", link_ok = "正常", link_slow = "遅延中", link_lost = "接続切断", in_session_m = "%d 分", in_session_h = "%d 時間 %02d 分",
@@ -738,7 +738,7 @@ local S = {
         add_friend = "添加好友", remove_question = "移除 %s?", no_worlds = "还没有多人游戏世界",
         player_name = "玩家名称: %s", player_hint = "你的名字", player_n = "玩家 %s", st_lan = "%s  正在局域网游玩",
         -- A player who came or went, shown in the world for a few seconds (notice.lua).
-        ntc_joined = "%s 加入了游戏", ntc_left = "%s 离开了游戏",
+        ntc_joined = "%s 加入了游戏", ntc_left = "%s 离开了游戏", ntc_saved = "已保存", hs_savenote = "自动保存提示：%s",
         log_lang = "日志语言：%s",
         player_ping = "%s  %d ms", player_lag = "%s  %d ms (延迟高)",
         player_slot = "#%d  %s", link_ok = "正常", link_slow = "拥塞", link_lost = "连接中断", in_session_m = "%d 分钟", in_session_h = "%d 小时 %02d 分钟",

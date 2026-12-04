@@ -181,3 +181,36 @@ def test_a_notice_that_never_goes_does_not_hold_the_note_for_ever(game):
     n.tick(12, True)
     n.tick(14, True)
     assert _shown(game) == ["Anna joined the game"] and game.eval("HIDDEN") == 0
+
+
+def test_saved_is_small_short_and_gives_way_to_a_player_note(game):
+    n = _notice(game)
+    game.run('SMALL = {} local notice = require("notice") notice_ui_show = notice.ui.show '
+             'notice.ui.show = function(text, small) SMALL[#SMALL + 1] = small and "s" or "n" return notice_ui_show(text) end')
+    n.tick(0, True)
+    n.saved()
+    n.tick(1, True)
+    assert _shown(game) == ["Saved"] and table(game.eval("SMALL")) == ["s"]
+    n.tick(3, True)
+    assert game.eval("HIDDEN") == 0        # still up after 2 s
+    n.tick(3.6, True)                      # 2.5 s: gone
+    assert game.eval("HIDDEN") == 1
+    n.saved()
+    n.tick(5, True)
+    n.joined("Bo")
+    n.tick(5.5, True)                      # the player note pushes the small one away
+    assert _shown(game)[-1] == "Bo joined the game" and table(game.eval("SMALL"))[-1] == "n"
+
+
+def test_saved_waits_for_the_games_notice_and_not_before_settling(game):
+    n = _notice(game)
+    n.saved()                              # not in the world yet
+    n.tick(0, True)
+    assert _shown(game) == []
+    game.run("BUSY = true")
+    n.saved()
+    n.tick(1, True)
+    assert _shown(game) == []
+    game.run("BUSY = false")
+    n.tick(2, True)
+    assert _shown(game) == ["Saved"]

@@ -20,6 +20,10 @@ local GAME_NOTICES = { "BP_SaveGameIndicator_C", "BP_CloudSaveGameNotificationWi
 local WAIT_MAX = 10
 local BUSY_EVERY = 0.25
 local SHOW_SECONDS = 4
+-- The small note (M.saved): the same box at SMALL_SCALE in the top right
+-- corner, for SMALL_SECONDS. The host's silent autosave says with it that it
+-- saved (user 2026-12-04: a quiet sign, not the game's big notice).
+local SMALL_SECONDS, SMALL_SCALE, SMALL_MARGIN, SMALL_TOP = 2.5, 0.6, 24, 0.03
 local MAX_QUEUED = 6        -- a burst (a whole session leaving) is cut short
 -- The box fits its text: the text's own width (slate units) plus the
 -- notice's margins; CHAR_X estimates it when the text cannot be measured.
@@ -32,6 +36,8 @@ local VIEWPORT_Z = 1000     -- above the game's HUD
 local log, localPC
 local queue = {}
 local current, shownAt = nil, 0
+local small = false          -- current is the small note
+local pendingSmall           -- the small note waiting
 local waitSince
 local shownOverBusy = false     -- shown after WAIT_MAX with the game's notice up: not cut short again
 local ready = false
@@ -82,7 +88,7 @@ local function reveal(w, depth, seen)
     end
 end
 
-local function gameShow(text)
+local function gameShow(text, isSmall)
     local w = lookup(widgetPath)
     if not w then
         local cls = noticeClass()
@@ -109,8 +115,17 @@ local function gameShow(text)
     -- whole screen, blur and all.
     local vp = StaticFindObject(WLL):GetViewportSize(localPC())
     w:SetDesiredSizeInViewport({ X = sizeX, Y = SIZE_Y })
-    w:SetAlignmentInViewport({ X = 0.5, Y = 0 })
-    w:SetPositionInViewport({ X = (vp.X or 1920) / 2, Y = (vp.Y or 1080) * TOP }, true)
+    if isSmall then
+        -- Scaled about its top right corner, which sits in the screen's.
+        pcall(function() w:SetRenderTransformPivot({ X = 1, Y = 0 }) end)
+        pcall(function() w:SetRenderScale({ X = SMALL_SCALE, Y = SMALL_SCALE }) end)
+        w:SetAlignmentInViewport({ X = 1, Y = 0 })
+        w:SetPositionInViewport({ X = (vp.X or 1920) - SMALL_MARGIN, Y = (vp.Y or 1080) * SMALL_TOP }, true)
+    else
+        pcall(function() w:SetRenderScale({ X = 1, Y = 1 }) end)
+        w:SetAlignmentInViewport({ X = 0.5, Y = 0 })
+        w:SetPositionInViewport({ X = (vp.X or 1920) / 2, Y = (vp.Y or 1080) * TOP }, true)
+    end
     w:SetVisibility(HIT_TEST_INVISIBLE)
     local seen = {}
     reveal(w.WidgetTree.RootWidget, 0, seen)
@@ -159,9 +174,9 @@ local function busy(now)
     return busyNow
 end
 
-local function show(text)
-    if M.ui then return M.ui.show(text) end
-    return gameShow(text)
+local function show(text, isSmall)
+    if M.ui then return M.ui.show(text, isSmall) end
+    return gameShow(text, isSmall)
 end
 
 local function hide()
@@ -186,24 +201,45 @@ end
 function M.active() return ready and not broken end
 
 function M.joined(name) add("ntc_joined", name) end
+-- lobby.lua: the host's silent autosave is written. One waiting is enough.
+function M.saved()
+    if not ready or broken then return end
+    pendingSmall = T("ntc_saved")
+end
 function M.left(name) add("ntc_left", name) end
 
 -- Every tick. inWorld: settled in the world (main.lua); notes only then.
 function M.tick(now, inWorld)
     ready = inWorld and true or false
     if broken then return end
-    if current and (now - shownAt >= SHOW_SECONDS or not ready) then
-        current = nil
+    if current and (now - shownAt >= (small and SMALL_SECONDS or SHOW_SECONDS) or not ready) then
+        current, small = nil, false
         local ok, err = pcall(hide)
         if not ok then dlog("notis: dölja: %s", tostring(err)) end
     end
-    if not ready then queue, waitSince = {}, nil return end
+    if not ready then queue, waitSince, pendingSmall = {}, nil, nil return end
+    -- A player note comes first: the small one gives way.
+    if current and small and #queue > 0 then
+        current, small = nil, false
+        pcall(hide)
+    end
+    if current and small then return end
     if current and not shownOverBusy and busy(now) then
         -- The game's notice came up over it: again, in full, once it is gone.
         table.insert(queue, 1, current)
         current = nil
         pcall(hide)
         dlog("notis: spelets ruta kom, visas igen efteråt")
+    end
+    if not current and #queue == 0 and pendingSmall then
+        -- Not over the game's notice, and never waiting long for it.
+        if busy(now) then return end
+        current, small, pendingSmall = pendingSmall, true, nil
+        shownAt = now
+        local okS, resS = pcall(show, current, true)
+        if not okS or resS == false then current, small = nil, false end
+        dlog("notis (liten): %s", tostring(current))
+        return
     end
     if current or #queue == 0 then waitSince = nil return end
     shownOverBusy = false
@@ -229,6 +265,7 @@ end
 
 function M.reset()
     queue, current, ready, waitSince, shownOverBusy = {}, nil, false, nil, false
+    small, pendingSmall = false, nil
     pcall(hide)
 end
 

@@ -662,7 +662,8 @@ local function requestSave(sub, name, why)
     local ok, res = pcall(function() return sub:RequestSaveGame(slot) end)
     log("sparar %s%s: %s", slot, why, tostring(res))
     if ok and res then
-        saveWatch = { slot = slot, name = name, at = os.clock(), tries = 1, menu = why == " (meny)", since = okT and since or 1e9 }
+        saveWatch = { slot = slot, name = name, at = os.clock(), tries = 1, menu = why == " (meny)", quiet = why == " (tyst)",
+            since = okT and since or 1e9 }
     end
     return ok and res
 end
@@ -695,6 +696,13 @@ local function checkSave(sub)
         saveWatch = nil
         log("sparat %s efter %.1f s", w.slot, waited - since)
         if w.menu then M.saveResult = "saved" end
+        -- The silent autosave's small "Saved", unless the host turned it off.
+        if w.quiet then
+            pcall(function()
+                local hs = require("hostset")
+                if hs.get("savenote") ~= false then require("notice").saved() end
+            end)
+        end
         if M.isAuto(w.name) then net.send("save", "prune", AUTOSAVES) end
         M.refresh()
         return

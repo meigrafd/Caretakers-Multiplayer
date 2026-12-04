@@ -492,6 +492,7 @@ return {
     ["nivå för %s: ingen modul här"] = "level for %s: no module here",
     ["nivå: %s -> %s"] = "level: %s -> %s",
     ["notis: %s"] = "notice: %s",
+    ["notis (liten): %s"] = "notice (small): %s",
     ["notis: dölja: %s"] = "notice: hide: %s",
     ["notis: kan inte visas (%s), spelarnotiser av"] = "notice: cannot be shown (%s), player notices off",
     ["notis: ruta %s i vyn %s, vy %.0f x %.0f, text %.0f -> bredd %.0f (versaler av: %s), delar: %s"] = "notice: box %s in view %s, view %.0f x %.0f, text %.0f -> width %.0f (caps off: %s), parts: %s",

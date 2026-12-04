@@ -21,6 +21,8 @@
 --            without the game's save notice (user 2026-12-04; before, every
 --            10 min with the notice). Host only; sent along so a guest's
 --            page shows it.
+--   savenote a small "Saved" in the top right corner when such a save is
+--            written (notice.lua), so the host can see it works. On by default.
 --
 -- The host keeps its values in a small file in its io folder, like the
 -- player name (lobby.lua). They go to the guests as "hset" when one changes
@@ -55,10 +57,10 @@ M.STEP_MAX = 1
 -- The second click on a player row must come within this to kick.
 M.KICK_CONFIRM = 5
 
-M.DEFAULTS = { debuglog = false, hints = true, ping = 0, silence = 0, max = MAX_PLAYERS, skills = true, autosave = 10 }
+M.DEFAULTS = { debuglog = false, hints = true, ping = 0, silence = 0, max = MAX_PLAYERS, skills = true, autosave = 10, savenote = true }
 -- The order of the hset fields and of the page's rows.
-local KEYS = { "debuglog", "hints", "ping", "silence", "max", "skills", "autosave" }
-local function isBool(key) return key == "debuglog" or key == "hints" or key == "skills" end
+local KEYS = { "debuglog", "hints", "ping", "silence", "max", "skills", "autosave", "savenote" }
+local function isBool(key) return key == "debuglog" or key == "hints" or key == "skills" or key == "savenote" end
 
 local net, log, lobby
 local dbg = require("dbg")
@@ -382,6 +384,7 @@ function M.label(key)
     if key == "autosave" then
         return T("hs_autosave", cur.autosave == 0 and T("hs_off") or T("hs_every_min", cur.autosave))
     end
+    if key == "savenote" then return T("hs_savenote", onOff(cur.savenote)) end
     if key == "drift" then return T("hs_drift", driftWord()) end
     if key == "parked" then return T("hs_parked", parkedWord()) end
     if key == "retry" then return T("hs_retry") end
