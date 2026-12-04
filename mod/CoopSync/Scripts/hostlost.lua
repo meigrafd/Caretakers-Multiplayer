@@ -12,6 +12,7 @@ local dlog = require("dbg").log
 
 local LOST_SECONDS = 10
 local CONFIRM_HOOK = "/Script/Voyage.VoyageBaseDialogWidget:ConfirmDialog"
+local CLICK_HOOK = "/Script/Voyage.VoyageBaseDialogWidget:OnConfirmButtonClicked"
 local TWO_BUTTONS = "/Game/Data/UI/Dialogs/DA_Dialog_Delete_SaveGameSlot.DA_Dialog_Delete_SaveGameSlot"
 -- Yes = wait, No = quit; Cancel (Esc) waits too, so a stray Esc never quits.
 local YES, NO = 1, 2
@@ -84,6 +85,20 @@ local function hook()
         end)
     end)
     if ok then dlog("värden borta: dialogkrok %s", "ok") else log("värden borta: dialogkrok %s", tostring(err)) end
+    -- Since Update 7.0 a click no longer goes through ConfirmDialog: only
+    -- OnConfirmButtonClicked runs, with the button and no result (tested in
+    -- the game 2026-12-04; the guest's "Quit" did nothing and it played on).
+    -- The button is told by its label, which show() set.
+    local okC, errC = pcall(RegisterHook, CLICK_HOOK, function(ctx, button)
+        pcall(function()
+            local d = ctx:get()
+            if not (shownPath and d:GetFullName():find(shownPath, 1, true)) then return end
+            local label = button:get().Text:ToString()
+            if label == T("host_lost_quit") then answer = NO
+            elseif label == T("host_lost_wait") then answer = YES end
+        end)
+    end)
+    if not okC then log("värden borta: klickkrok %s", tostring(errC)) end
 end
 
 local function show()

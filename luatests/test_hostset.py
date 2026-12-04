@@ -39,6 +39,7 @@ def test_defaults_keep_todays_behaviour(game):
     assert hs.get("debuglog") is False and hs.get("hints") is True
     assert hs.get("ping") == 0 and hs.get("silence") == 0 and hs.get("max") == 8
     assert hs.get("skills") is True                          # shared, as before the setting
+    assert hs.get("autosave") == 10                          # every 10 min, as before the setting
     assert game.eval("package.loaded.dbg.on") is False and game.eval("package.loaded.drift.hints") is True
     assert game.eval("FAKE_LOBBY.playerLimit") == 8
     # No file is written until something is changed.
@@ -61,7 +62,7 @@ def test_host_cycles_saves_and_sends(game):
     hs.cycle("debuglog")
     assert game.eval("package.loaded.dbg.on") is True
     lines = _hset_lines(game)
-    assert lines[-1].split("|")[2:] == ["1", "0", "0", "0", "2", "1"]
+    assert lines[-1].split("|")[2:] == ["1", "0", "0", "0", "2", "1", "10"]
     assert not hs.cycle("nonsense")
     text = (game.io / "vardinstallningar.txt").read_text(encoding="utf-8")
     assert "hints=0" in text and "max=2" in text and "debuglog=1" in text and "\ndebug=" not in text
@@ -103,7 +104,7 @@ def test_guest_cannot_change_and_applies_the_hosts_values_for_the_session(game):
 def test_skills_setting_cycles_and_an_older_host_means_shared(game):
     net, hs = _hostset(game, 1)
     assert hs.cycle("skills") and hs.get("skills") is False
-    assert _hset_lines(game)[-1].split("|")[-1] == "0"
+    assert _hset_lines(game)[-1].split("|")[-2] == "0"
     assert "skills=0" in (game.io / "vardinstallningar.txt").read_text(encoding="utf-8")
     net2, guest = _hostset(game, 3)
     game.write_in("1>hset|5|0|1|0|0|8|0\n")
@@ -120,7 +121,7 @@ def test_skills_setting_cycles_and_an_older_host_means_shared(game):
 def test_hello_gets_the_values(game):
     _, hs = _hostset(game, 1)
     hs.hello(3)
-    assert _hset_lines(game) == ["@3|hset|1|0|1|0|0|8|1"]
+    assert _hset_lines(game) == ["@3|hset|1|0|1|0|0|8|1|10"]
     hs.hello(1)
     hs.hello(9)
     assert len(_hset_lines(game)) == 1
@@ -411,3 +412,25 @@ def test_every_log_call_is_classified_by_its_call_site():
     users = [p.name for p in SCRIPTS.glob("*.lua")
              if re.search(r'require\("dbg"\)', p.read_text(encoding="utf-8")) and p.name != "dbg.lua"]
     assert len(users) >= 20, users
+
+
+def test_autosave_setting_cycles_through_its_steps_and_an_older_host_means_ten(game):
+    net, hs = _hostset(game, 1)
+    seen = []
+    for _ in range(5):
+        assert hs.cycle("autosave")
+        seen.append(hs.get("autosave"))
+    assert seen == [30, 0, 2, 5, 10]
+    hs.cycle("autosave")
+    assert _hset_lines(game)[-1].split("|")[-1] == "30"
+    assert "autosave=30" in (game.io / "vardinstallningar.txt").read_text(encoding="utf-8")
+    net2, guest = _hostset(game, 3)
+    game.write_in("1>hset|5|0|1|0|0|8|1|0\n")
+    for m in net2.receive().values():
+        guest.apply(m)
+    assert guest.get("autosave") == 0 and "autosparning av" in guest.describe()
+    # A host without the field (0.3.0, the first 0.3.1 builds): every 10 min.
+    game.write_in("1>hset|6|0|1|0|0|8|1\n")
+    for m in net2.receive().values():
+        guest.apply(m)
+    assert guest.get("autosave") == 10

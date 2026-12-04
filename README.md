@@ -107,6 +107,7 @@ UE4SS ships with its console switched off. To see it, set `ConsoleEnabled = 1` (
 - **Kick after no response for:** off, 30, 60 or 120 s without an answer.
 - **Max players (next joins):** 2 to 8; who is in stays.
 - **Skills and enhancements:** shared (default) or separate. Shared: a skill or enhancement anyone unlocks is unlocked for everyone, and it takes everyone's points. Separate: level and experience stay shared, so everyone has the same points, but each player spends them on their own skills and enhancements; the build and craft recipes a skill unlocks go only to the player who holds it. A guest's own skills are kept on the guest's computer per host and world (`io\main\progression_*.txt`); the first time in separate mode a guest starts with none and all its points free. Switching back to shared merges everyone's skills again.
+- **Silent autosave:** every 10 min (default), every 2, 5 or 30 min, or off. The host saves the world into an autosave (`Auto-….sav`, the five newest are kept) without the game's save notice; the host's own Save in the menu and the save made for a joining player are not affected. Off means no periodic saves at all: only those two save the world then.
 - **Modules paused after errors / Retry paused modules:** parts of the mod that kept failing, and a button to run them again.
 
 To kick a player by hand, open **Players** in the pause menu and click the player's row twice within 5 s.

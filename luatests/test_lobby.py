@@ -475,3 +475,17 @@ def test_guest_is_never_alone(game):
     assert net.alone is False
     net.send("door", "d1", "open")
     assert game.out_lines()[-1].startswith("door|")
+
+
+def test_periodic_save_follows_the_autosave_setting_and_is_silent(game):
+    game.run('AUTOSAVE = 2 package.loaded.hostset = { get = function(k) if k == "autosave" then return AUTOSAVE end end }')
+    lobby, net = _host_in_world(game)
+    game.run("later(70) pump()")                  # settled for a minute: the first save
+    n = game.eval("#SAVES")
+    assert n >= 1 and game.eval('require("lobby").quietUntil') > game.eval("os.time()")
+    game.run("later(60) pump()")
+    assert game.eval("#SAVES") == n                # 2 min not yet over
+    game.run("later(61) pump()")
+    assert game.eval("#SAVES") == n + 1
+    game.run("AUTOSAVE = 0 later(4000) pump()")
+    assert game.eval("#SAVES") == n + 1            # off: no periodic saves

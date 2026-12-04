@@ -44,6 +44,18 @@ M.kicked = false
 -- during the session (never written to the ini) and the guard putting singleplayer
 -- files back if the game autosaves anyway.
 local SAVE_EVERY = 600
+-- The host's interval is a host setting since 2026-12-04 (hostset "autosave":
+-- 0 = off, 2, 5, 10, 30 min), saved without the game's notice: the notices
+-- are hidden for QUIET_SECONDS after the request (pausemenu.lua). The guest
+-- keeps SAVE_EVERY as its own fallback.
+local QUIET_SECONDS = 15
+M.quietUntil = 0
+local function hostEvery()
+    local ok, hs = pcall(require, "hostset")
+    local m = ok and hs.get and hs.get("autosave")
+    if m == nil then return SAVE_EVERY end
+    return m > 0 and m * 60 or nil
+end
 -- The ten slots are written only by the player's own Save (user 2026-11-30); the
 -- periodic saves and the save before sending the world to a guest go to
 -- autosaves, Auto-<world>-<time>, of which the newest AUTOSAVES of all worlds are kept.
@@ -637,8 +649,9 @@ function M.newWorld(name, mode)
     end)
     log("ny värld %s: %s", name, tostring(res))
     if res then creatingUntil = os.time() + CREATE_SECONDS end
-    -- The first periodic save writes Coop/<name>.sav.
-    lastSave = -SAVE_EVERY
+    -- The first periodic save writes Coop/<name>.sav (also with the
+    -- periodic saves off: the world needs its file).
+    lastSave = -1e9
     firstSave = true
     return true
 end
@@ -824,20 +837,31 @@ local function userSettings()
         if o:IsValid() and not o:GetFullName():find("Default__", 1, true) then return o end
     end
 end
+local heldAt                 -- the interval set for the session
+-- The game's own autosave must come after the mod's (it saves "after N min
+-- without a save", with its notice): 15 min, or longer than the host's
+-- setting; with the mod's saves off, an hour.
+local function sessionInterval()
+    local every = role == "host" and hostEvery() or SAVE_EVERY
+    if not every then return 60 end
+    return math.max(SESSION_AUTOSAVE, math.floor(every / 60) + 10)
+end
 local function holdAutosave(on)
     -- Asked every tick in a world: the object walk only when there is work.
-    if (on and autosaveWas) or (not on and not autosaveWas) then return end
+    local want = on and sessionInterval() or nil
+    if (on and autosaveWas and heldAt == want) or (not on and not autosaveWas) then return end
     pcall(function()
         local gus = userSettings()
         if not gus then return end
-        if on and not autosaveWas then
-            autosaveWas = gus.CustomSettings.AutoSaveInterval
-            gus.CustomSettings.AutoSaveInterval = SESSION_AUTOSAVE
-            log("spelets autosparning: %s -> %d min under sessionen", tostring(autosaveWas), SESSION_AUTOSAVE)
+        if on then
+            if not autosaveWas then autosaveWas = gus.CustomSettings.AutoSaveInterval end
+            gus.CustomSettings.AutoSaveInterval = want
+            heldAt = want
+            log("spelets autosparning: %s -> %d min under sessionen", tostring(autosaveWas), want)
         elseif not on and autosaveWas then
             gus.CustomSettings.AutoSaveInterval = autosaveWas
             log("spelets autosparning tillbaka till %s min", tostring(autosaveWas))
-            autosaveWas = nil
+            autosaveWas, heldAt = nil, nil
         end
     end)
 end
@@ -1107,14 +1131,16 @@ function M.tick()
     -- at once, and on its own only if the host's word does not come.
     if role == "guest" and not M.guestSaves then return end
     local since = os.time() - lastSave
-    local due = since >= SAVE_EVERY
+    local every = hostEvery()
+    local due = firstSave or (every ~= nil and since >= every)
     if role == "guest" then
         due = (hostSaved and since >= 60) or since >= SAVE_EVERY + 30
     end
     if due and os.time() - inWorldSince > 60 then
         lastSave, hostSaved = os.time(), false
         if role == "host" then
-            requestSave(sub, nextSaveName(), "")
+            M.quietUntil = os.time() + QUIET_SECONDS
+            requestSave(sub, nextSaveName(), " (tyst)")
             net.send("hsaved")
         else
             local ok, res = pcall(function() return sub:RequestSaveGame("Coop/" .. CLIENT) end)

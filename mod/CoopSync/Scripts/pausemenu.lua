@@ -433,7 +433,40 @@ end
 -- autosave off the singleplayer slots; the game's save notices are hidden there.
 local SAVE_NOTICES = { "BP_SaveGameIndicator_C", "BP_AutoSaveGameIndicator_C", "BP_CloudSaveGameNotificationWidget_C" }
 local lastNoticeCheck = 0
+-- The host's periodic save is silent (hostset "autosave"): for a while after
+-- it (lobby.quietUntil) the notices are collapsed, then given back what they
+-- had, so the host's own Save in the menu still shows its notice.
+local quietHidden = {}      -- widget path -> visibility before
+local function quietHost()
+    if os.time() < (lobby.quietUntil or 0) then
+        if os.clock() - lastNoticeCheck < 0.1 then return end
+        lastNoticeCheck = os.clock()
+        for _, cls in ipairs(SAVE_NOTICES) do
+            local ok, found = pcall(FindObjects, 0, cls, "", 0, RF_CLASS_DEFAULT, true)
+            for _, w in ipairs((ok and found) or {}) do
+                pcall(function()
+                    if not w:IsValid() or notice.isOwn(w) then return end
+                    local v = w:GetVisibility()
+                    if v == COLLAPSED then return end
+                    local path = w:GetFullName():match("%S+%s+(%S+)")
+                    if path and quietHidden[path] == nil then quietHidden[path] = v end
+                    w:SetVisibility(COLLAPSED)
+                end)
+            end
+        end
+    elseif next(quietHidden) then
+        for path, v in pairs(quietHidden) do
+            pcall(function()
+                local w = StaticFindObject(path)
+                if w and w:IsValid() and w:GetVisibility() == COLLAPSED then w:SetVisibility(v) end
+            end)
+        end
+        quietHidden = {}
+    end
+end
+
 local function hideSaveNotices()
+    if lobby.role() == "host" then return quietHost() end
     if lobby.role() ~= "guest" then return end
     -- Closely right after the mod's own save, otherwise now and then: three
     -- searches of every object four times a second cost 0.3 ms a tick.
