@@ -64,6 +64,32 @@ def test_no_swedish_letters_left_in_english(game, name):
     assert left == []
 
 
+# Swedish words without å, ä, ö that the letter check above cannot see.
+SWEDISH = {"och", "inte", "vid", "med", "till", "inne", "utan", "jag", "ingen", "inget",
+           "lugnt", "lutning", "luft", "glider", "spelare", "nu", "gick", "har", "ett", "en"}
+
+
+@pytest.mark.parametrize("name", ["logtext", "logwords"])
+def test_no_common_swedish_words_left_in_english(game, name):
+    left = [v for v in _table(game, name).values()
+            if SWEDISH & set(re.findall(r"[a-z]+", re.sub(r"%[-+ #0]*\d*(?:\.\d+)?[a-zA-Z%]", "", v.lower())))]
+    assert left == []
+
+
+def test_values_seen_in_a_log_are_english(game):
+    game.run('ll = require("loglang") ll.init("main") if not ll.english then ll.toggle() end')
+    for sv, en in [
+        ("0:0.00 fälla:0.00 lutning:0.00 luft:0.03", "0:0.00 trap:0.00 tilt:0.00 air:0.03"),
+        ("lugnt i 5 s", "calm for 5 s"),
+        ("inne i SaveGames", "in SaveGames"),
+        ("glider vid -1300/784", "sliding at -1300/784"),
+        ("3.2 µs (minne +1.5 KB)", "3.2 µs (memory +1.5 KB)"),
+        ("BP_luft_C", "BP_luft_C"),
+    ]:
+        assert game.eval(f'll.args("{sv}")') == en
+    game.run("ll.toggle()")
+
+
 def test_words_keep_leading_and_trailing_space(game):
     bad = [k for k, v in _table(game, "logwords").items()
            if k[:1].isspace() != v[:1].isspace() or k[-1:].isspace() != v[-1:].isspace()]

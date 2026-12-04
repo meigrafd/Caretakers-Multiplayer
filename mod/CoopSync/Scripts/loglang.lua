@@ -38,7 +38,7 @@ end
 -- formats as anchored patterns, and tails glued onto other values.
 local words, patterns, pieces
 local PH = "%%[-+ #0]*%d*%.?%d*[a-zA-Z%%]"
-local CAPTURE = { d = "(%-?%d+)", i = "(%-?%d+)", x = "(%x+)", s = "(.-)" }
+local CAPTURE = { d = "([%+%-]?%d+)", i = "([%+%-]?%d+)", x = "(%x+)", s = "(.-)" }
 
 local function escape(s)
     return (s:gsub("[%^%$%(%)%%%.%[%]%*%+%-%?]", "%%%0"))
@@ -55,7 +55,7 @@ local function compile(sv, anchored)
         if kind == "%" then
             pat[#pat + 1] = "%%"
         else
-            pat[#pat + 1] = CAPTURE[kind] or "(%-?[%d%.]+)"
+            pat[#pat + 1] = CAPTURE[kind] or "([%+%-]?[%d%.]+)"
             kinds[#kinds + 1] = kind
         end
         at = b + 1
