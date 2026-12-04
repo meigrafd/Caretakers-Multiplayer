@@ -7,12 +7,13 @@ from conftest import table
 from test_lobby import _host_in_world, _lobby
 
 UI = r'''
-SHOWN, HIDDEN, FAIL = {}, 0, false
+SHOWN, HIDDEN, FAIL, BUSY = {}, 0, false, false
 local notice = require("notice")
 notice.init(testlog or function() end, function() return nil end)
 notice.ui = {
     show = function(text) if FAIL then error("no widget") end SHOWN[#SHOWN + 1] = text return true end,
     hide = function() HIDDEN = HIDDEN + 1 end,
+    busy = function() return BUSY end,
 }
 '''
 
@@ -118,3 +119,45 @@ def test_every_language_has_the_notes():
     langs = src.count("joining = ")
     assert src.count("ntc_joined = \"%s") + src.count("ntc_joined = \"") >= langs
     assert src.count("ntc_joined = ") == langs and src.count("ntc_left = ") == langs
+
+
+def test_a_note_waits_for_the_games_save_notice(game):
+    n = _notice(game)
+    n.tick(0, True)
+    game.run("BUSY = true")                # "Backup created" as the host saves for the joiner
+    n.joined("Anna")
+    n.tick(1, True)
+    n.tick(5, True)
+    assert _shown(game) == []
+    game.run("BUSY = false")
+    n.tick(6, True)
+    assert _shown(game) == ["Anna joined the game"]
+
+
+def test_a_note_cut_short_by_the_game_comes_again_in_full(game):
+    n = _notice(game)
+    n.tick(0, True)
+    n.joined("Anna")
+    n.tick(1, True)
+    game.run("BUSY = true")
+    n.tick(2, True)                        # the game's notice over it: taken away
+    assert game.eval("HIDDEN") == 1
+    game.run("BUSY = false")
+    n.tick(3, True)
+    n.tick(6.5, True)                      # 3.5 s since shown again: still up
+    assert _shown(game) == ["Anna joined the game", "Anna joined the game"]
+    assert game.eval("HIDDEN") == 1
+
+
+def test_a_notice_that_never_goes_does_not_hold_the_note_for_ever(game):
+    n = _notice(game)
+    n.tick(0, True)
+    game.run("BUSY = true")
+    n.joined("Anna")
+    for t in (1, 5, 10.9):
+        n.tick(t, True)
+    assert _shown(game) == []
+    n.tick(11.1, True)                     # WAIT_MAX up: shown anyway, and left in place
+    n.tick(12, True)
+    n.tick(14, True)
+    assert _shown(game) == ["Anna joined the game"] and game.eval("HIDDEN") == 0

@@ -13,15 +13,27 @@ local dlog = require("dbg").log
 local WBL = "/Script/UMG.Default__WidgetBlueprintLibrary"
 local WLL = "/Script/UMG.Default__WidgetLayoutLibrary"
 local NOTICE_CLASS = "BP_SaveGameIndicator_C"
+-- The game's own save notices sit where this note does ("Backup created" as
+-- the host saves for a joining player): the note waits until they are gone,
+-- at most WAIT_MAX s, and one cut short by them is shown again in full.
+local GAME_NOTICES = { "BP_SaveGameIndicator_C", "BP_CloudSaveGameNotificationWidget_C" }
+local WAIT_MAX = 10
+local BUSY_EVERY = 0.25
 local SHOW_SECONDS = 4
 local MAX_QUEUED = 6        -- a burst (a whole session leaving) is cut short
-local SIZE_X, SIZE_Y, TOP = 560, 90, 0.12
+-- The box fits its text: the text's own width (slate units) plus the
+-- notice's margins; CHAR_X estimates it when the text cannot be measured.
+local SIZE_Y, TOP = 90, 0.12
+local PAD_X, CHAR_X, MIN_X, MAX_X = 64, 13, 200, 1400
+local TRANSFORM_NONE = 0    -- ETextTransformPolicy::None (the notice writes in capitals)
 local HIT_TEST_INVISIBLE = 3
 local VIEWPORT_Z = 1000     -- above the game's HUD
 
 local log, localPC
 local queue = {}
 local current, shownAt = nil, 0
+local waitSince
+local shownOverBusy = false     -- shown after WAIT_MAX with the game's notice up: not cut short again
 local ready = false
 local broken = false
 local widgetPath
@@ -81,19 +93,30 @@ local function gameShow(text)
         w:AddToViewport(VIEWPORT_Z)
         widgetPath = pathOf(w)
     end
+    local tb = w.StatusTB
+    tb:SetText(FText(text))
+    -- As written, like the mod's menus (the notice's style is all capitals).
+    local okT = pcall(function() tb:SetTextTransformPolicy(TRANSFORM_NONE) end)
+    if not okT then pcall(function() tb.TextTransformPolicy = TRANSFORM_NONE end) end
+    local textX = 0
+    pcall(function()
+        tb:ForceLayoutPrepass()
+        textX = tb:GetDesiredSize().X or 0
+    end)
+    if not (textX > 0) then textX = (utf8.len(text) or #text) * CHAR_X end
+    local sizeX = math.max(MIN_X, math.min(MAX_X, textX + PAD_X))
     -- A size of its own: added to the viewport it would stretch over the
     -- whole screen, blur and all.
     local vp = StaticFindObject(WLL):GetViewportSize(localPC())
-    w:SetDesiredSizeInViewport({ X = SIZE_X, Y = SIZE_Y })
+    w:SetDesiredSizeInViewport({ X = sizeX, Y = SIZE_Y })
     w:SetAlignmentInViewport({ X = 0.5, Y = 0 })
     w:SetPositionInViewport({ X = (vp.X or 1920) / 2, Y = (vp.Y or 1080) * TOP }, true)
-    w.StatusTB:SetText(FText(text))
     w:SetVisibility(HIT_TEST_INVISIBLE)
     local seen = {}
     reveal(w.WidgetTree.RootWidget, 0, seen)
     pcall(function() w:SetRenderOpacity(1) end)
-    dlog("notis: ruta %s i vyn %s, vy %.0f x %.0f, delar: %s", widgetPath, tostring(w:IsInViewport()),
-        vp.X or -1, vp.Y or -1, table.concat(seen, ", "))
+    dlog("notis: ruta %s i vyn %s, vy %.0f x %.0f, text %.0f -> bredd %.0f (versaler av: %s), delar: %s", widgetPath,
+        tostring(w:IsInViewport()), vp.X or -1, vp.Y or -1, textX, sizeX, tostring(okT), table.concat(seen, ", "))
     return true
 end
 
@@ -101,6 +124,39 @@ local function gameHide()
     local w = lookup(widgetPath)
     if w then w:RemoveFromParent() end
     widgetPath = nil
+end
+
+local function shownOnScreen(w)
+    if not (w and w:IsValid() and w:IsVisible()) then return false end
+    if (w:GetRenderOpacity() or 1) < 0.05 then return false end
+    local okR, root = pcall(function() return w.WidgetTree.RootWidget end)
+    if okR and root and root:IsValid() then
+        if not root:IsVisible() or (root:GetRenderOpacity() or 1) < 0.05 then return false end
+    end
+    return true
+end
+
+local function gameBusy()
+    for _, cls in ipairs(GAME_NOTICES) do
+        for _, w in ipairs(FindAllOf(cls) or {}) do
+            local ok, up = pcall(function()
+                if M.isOwn(w) or w:GetFullName():find("Default__", 1, true) then return false end
+                return shownOnScreen(w)
+            end)
+            if ok and up then return true end
+        end
+    end
+    return false
+end
+
+local busyAt, busyNow = -100, false
+local function busy(now)
+    if M.ui then return M.ui.busy and M.ui.busy() or false end
+    if now - busyAt < BUSY_EVERY then return busyNow end
+    busyAt = now
+    local ok, b = pcall(gameBusy)
+    busyNow = ok and b or false
+    return busyNow
 end
 
 local function show(text)
@@ -137,8 +193,23 @@ function M.tick(now, inWorld)
         local ok, err = pcall(hide)
         if not ok then dlog("notis: dölja: %s", tostring(err)) end
     end
-    if not ready then queue = {} return end
-    if current or #queue == 0 then return end
+    if not ready then queue, waitSince = {}, nil return end
+    if current and not shownOverBusy and busy(now) then
+        -- The game's notice came up over it: again, in full, once it is gone.
+        table.insert(queue, 1, current)
+        current = nil
+        pcall(hide)
+        dlog("notis: spelets ruta kom, visas igen efteråt")
+    end
+    if current or #queue == 0 then waitSince = nil return end
+    shownOverBusy = false
+    if busy(now) then
+        if not waitSince then dlog("notis: väntar tills spelets ruta är borta") end
+        waitSince = waitSince or now
+        if now - waitSince < WAIT_MAX then return end
+        shownOverBusy = true
+    end
+    waitSince = nil
     current = table.remove(queue, 1)
     shownAt = now
     local ok, res = pcall(show, current)
@@ -153,7 +224,7 @@ function M.tick(now, inWorld)
 end
 
 function M.reset()
-    queue, current, ready = {}, nil, false
+    queue, current, ready, waitSince, shownOverBusy = {}, nil, false, nil, false
     pcall(hide)
 end
 
