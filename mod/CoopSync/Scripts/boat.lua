@@ -1065,7 +1065,7 @@ local function blockedPoints(actor, cx, cy, yaw, vx, vy, w, dt, skipNear)
                     return ksl:LineTraceSingle(actor, from, to, 0, false, {}, 0, o, true, traceColor, traceColor, 0)
                 end)
                 if ok and hit == true and not hitsOwnBoat(actor, o, ownPrefix) then
-                    out[#out + 1] = { x = wp.X, y = wp.Y, px = p.x, py = p.y, nx = nx, ny = ny }
+                    out[#out + 1] = { x = wp.X, y = wp.Y, px = p.x, py = p.y, nx = nx, ny = ny, o = o }
                     break
                 end
             end
@@ -1294,6 +1294,55 @@ local function startHold(key, actor, here)
     return h
 end
 
+-- The boat would not leave the hangar with a guest aboard, as against a wall,
+-- and went once the guest had swum off (user 2026-12-04); the log could not
+-- say what held it. With throttle and hardly any speed for STUCK.seconds the
+-- moving game writes once what could: anchors, the quay hold, the speed cap,
+-- lines, and what the hull points ahead hit. Reads only.
+-- In the own table: boat.lua is at Lua's limit of 200 locals.
+own.STUCK = { throttle = 0.5, speed = 30, seconds = 3, since = {}, logged = {} }
+function own.hitName(o)
+    local name = "?"
+    pcall(function()
+        local c = (o.OutHit or o).Component:get()
+        local owner = c:GetOwner()
+        name = (owner and owner:IsValid() and owner:GetFName():ToString() or "-") .. "/" .. c:GetFName():ToString()
+    end)
+    return name
+end
+function own.checkStuck(key, actor)
+    local S = own.STUCK
+    local th = control(actor, "GetThrottleActual")
+    local sp = hullSpeed(actor)
+    if math.abs(th) < S.throttle or sp < 0 or sp > S.speed then
+        if S.logged[key] and sp > S.speed then M.dlog("båt %s: kommer loss igen (%.0f cm/s)", key, sp) end
+        S.since[key], S.logged[key] = nil, nil
+        return
+    end
+    S.since[key] = S.since[key] or now()
+    if S.logged[key] or now() - S.since[key] < S.seconds then return end
+    S.logged[key] = true
+    local okA, anch = pcall(function() return actor.AnchorsDropped end)
+    local okM, mods = pcall(moduleAnchors, key, actor)
+    local hits = {}
+    pcall(function()
+        local root = actor.RootComponent
+        local l = root:K2_GetComponentLocation()
+        local yaw = root:K2_GetComponentRotation().Yaw
+        local dir = th >= 0 and 1 or -1
+        local vx, vy = math.cos(math.rad(yaw)) * 300 * dir, math.sin(math.rad(yaw)) * 300 * dir
+        for _, p in ipairs(blockedPoints(actor, l.X, l.Y, yaw, vx, vy, 0, 1)) do
+            hits[#hits + 1] = string.format("%.0f/%.0f %s", p.px, p.py, own.hitName(p.o))
+            if #hits >= 4 then break end
+        end
+    end)
+    local h = hold[key]
+    log("båt %s: står fast med gas %.2f, %.0f cm/s i %d s: ankare %s (moduler %s), hålls %s, fartgräns %s, linor %d, egen fysik %s, framför: %s",
+        key, th, sp, S.seconds, okA and tostring(anch) or "?", okM and mods or "?",
+        h and (h.forced and "fastnålad" or "vid kajen") or "nej", soft[key] and string.format("%.0f s kvar", soft[key] - now()) or "nej",
+        #M.mooringCables, tostring(hulls[key] == nil), #hits > 0 and table.concat(hits, ", ") or "inget")
+end
+
 -- Taking the boat without driving it is refused with more throttle than this
 -- left in this game's boat (M.claim); a boat the host had to take is pinned
 -- instead (forcedTake).
@@ -1306,6 +1355,8 @@ local function updateHold(key, actor, driving)
         local okA, errA = pcall(anchorRules, key, actor)
         if not okA then log("båt %s: ankarreglerna: %s", key, tostring(errA)) end
     end
+    local okS, errS = pcall(own.checkStuck, key, actor)
+    if not okS and not own.STUCK.logged[key] then own.STUCK.logged[key] = true log("båt %s: fast-diagnos: %s", key, tostring(errS)) end
     -- Pinned (forcedTake): held where it lay although no line is in, until
     -- someone sits at this game's helm, a line is plugged, or the throttle is
     -- gone. Then it is an ordinary hold, let go below the usual way.
