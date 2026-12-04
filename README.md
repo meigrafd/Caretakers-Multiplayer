@@ -79,6 +79,18 @@ py -3.13 -m pytest -q luatests
 
 The files end up in `dist\`.
 
+### Test with bots
+
+`bench\bots.py` starts headless guests that join a session you host on the LAN, so the host's side (joining, slots, sending the world, passing lines on between players, traffic, kicking) can be tried with up to seven guests on one PC. Each bot is a coopnet from the source folder plus a stand-in for the mod: it says hello, takes the world, reports ready, sends its name and walks in a circle around the host, and answers pings. It does not load a game, so it does nothing else in the world.
+
+Host first (Multiplayer → Host on LAN), then:
+
+```
+py -3.13 bench\bots.py --host 127.0.0.1:47020 --count 3 --mods "<game>\Voyage\Binaries\Win64\ue4ss\Mods\mods.txt"
+```
+
+`--mods` gives the bots your mod list (without it the host shows a mod warning for them), `--seconds` makes them leave after a while, Ctrl+C makes them leave at once. Everything they write goes to a temp folder (`--keep` keeps it for the logs); your saves and logs are not touched.
+
 ## Host settings
 
 In a session, open the pause menu and click **Host settings…**. The host clicks a row to change it; guests see the same page read only. The host's values are kept in `ue4ss\Mods\CoopSync\io\main\vardinstallningar.txt` and sent to each guest when it joins.
