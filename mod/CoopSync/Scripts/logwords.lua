@@ -1,10 +1,10 @@
 -- English for values that go into the mod's log lines (loglang.lua): words
 -- and short phrases the code passes as a %s argument (on/off, step names,
 -- module labels), and small formats it builds with string.format first.
--- A whole argument equal to a key is replaced; a key with placeholders is
--- matched as a pattern, its pieces kept; a key starting with a space or
--- punctuation (a tail glued onto another value) is replaced wherever it
--- appears inside an argument. Anything else stays as it is.
+-- A whole value equal to a key is replaced, a key with placeholders is
+-- matched as a pattern with its pieces kept. In a value put together from
+-- several pieces, each key found in it as a whole word is replaced; names
+-- and errors from the game stay as they are.
 return {
     [" (från värden)"] = " (from the host)",
     [" (gick inte)"] = " (failed)",

@@ -70,16 +70,18 @@ local function loadWords()
     words = ok and type(t) == "table" and t or {}
     patterns, pieces = {}, {}
     for sv, en in pairs(words) do
-        local tail = sv:find("^[%s%p]") ~= nil
         if sv:find(PH) then
-            local pat, kinds = compile(sv, not tail)
-            patterns[#patterns + 1] = { pat = pat, kinds = kinds, en = en, tail = tail }
-        elseif tail then
-            pieces[#pieces + 1] = { pat = escape(sv), en = en }
+            -- Anchored for a whole value; one starting with text is also
+            -- looked for inside a longer value.
+            local pat, kinds = compile(sv, true)
+            patterns[#patterns + 1] = { pat = pat, inner = not sv:find("^" .. PH) and pat:sub(2, -2) or nil,
+                kinds = kinds, en = en }
+        elseif #sv >= 3 then
+            pieces[#pieces + 1] = { sv = sv, en = en }
         end
     end
-    -- Longer first, so a tail inside a longer one is not cut up.
-    table.sort(pieces, function(a, b) return #a.pat > #b.pat end)
+    -- Longer first, so a shorter one inside a longer one is not cut up.
+    table.sort(pieces, function(a, b) return #a.sv > #b.sv end)
     table.sort(patterns, function(a, b) return #a.pat > #b.pat end)
 end
 
@@ -96,22 +98,51 @@ local function fill(p, caps)
     end))
 end
 
+-- Whether byte position i of s is outside a word: before the start, after
+-- the end, or a space or punctuation other than "_" (a name like BP_x_C is
+-- one word). Bytes of å, ä, ö count as letters.
+local function edge(s, i)
+    if i < 1 or i > #s then return true end
+    local c = s:byte(i)
+    return c < 128 and c ~= 95 and not string.char(c):find("%w")
+end
+
+-- s with every whole occurrence of piece p replaced. A piece starting or
+-- ending with a space or punctuation needs no word edge on that side.
+local function replacePiece(s, p)
+    local sv, out, at = p.sv, {}, 1
+    local openL, openR = edge(sv, 1), edge(sv, #sv)
+    while true do
+        local a, b = s:find(sv, at, true)
+        if not a then break end
+        if (openL or edge(s, a - 1)) and (openR or edge(s, b + 1)) then
+            out[#out + 1] = s:sub(at, a - 1)
+            out[#out + 1] = p.en
+        else
+            out[#out + 1] = s:sub(at, b)
+        end
+        at = b + 1
+    end
+    if at == 1 then return s end
+    out[#out + 1] = s:sub(at)
+    return table.concat(out)
+end
+
 local function word(s)
     local w = words[s]
     if w then return w end
     for _, p in ipairs(patterns) do
-        if not p.tail then
-            local caps = { s:match(p.pat) }
-            if caps[1] ~= nil then return fill(p, caps) end
-        end
+        local caps = { s:match(p.pat) }
+        if caps[1] ~= nil then return fill(p, caps) end
     end
+    -- A value put together from several pieces: each known piece inside it.
     for _, p in ipairs(patterns) do
-        if p.tail and s:find(p.pat) then
-            s = s:gsub(p.pat, function(...) return fill(p, { ... }) end)
+        if p.inner and s:find(p.inner) then
+            s = s:gsub(p.inner, function(...) return fill(p, { ... }) end)
         end
     end
     for _, p in ipairs(pieces) do
-        if s:find(p.pat) then s = s:gsub(p.pat, function() return p.en end) end
+        if s:find(p.sv, 1, true) then s = replacePiece(s, p) end
     end
     return s
 end

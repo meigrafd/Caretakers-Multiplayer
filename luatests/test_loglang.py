@@ -81,6 +81,12 @@ def test_values_are_translated_in_english_only(game):
     assert game.eval('ll.args("max 3 aktiva 2 radie 500/-20 runt spelaren styr")') ==         "max 3 active 2 radius 500/-20 around the player " + game.eval('ll.args("styr")')
     assert game.eval('ll.args("x, förtöjd med 2 linor")') == "x, moored with 2 lines"
     assert game.eval('ll.args("BP_Boat_C_1")') == "BP_Boat_C_1"
+    # Pieces of a value joined by the code: each known word replaced, but
+    # not inside a name.
+    trap, tilt = game.eval('ll.args("fälla")'), game.eval('ll.args("lutning")')
+    assert game.eval('ll.args("nät:0.1 fälla:0.2 lutning:0.3")') ==         f"{game.eval('ll.args(\"nät\")')}:0.1 {trap}:0.2 {tilt}:0.3"
+    assert game.eval('ll.args("boat 0.1/2, tunga skanningar 1 tagna, 0 uppskjutna, 0 tvingade, längst 3 tick")') ==         "boat 0.1/2, heavy scans 1 taken, 0 deferred, 0 forced, longest 3 ticks"
+    assert game.eval('ll.args("BP_fälla_C")') == "BP_fälla_C"
     assert game.eval('select("#", ll.args(1, nil, true))') == 3
     assert game.eval('L("100%", "på")') == "100%: " + game.eval('ll.args("på")')
     game.run("ll.toggle()")
