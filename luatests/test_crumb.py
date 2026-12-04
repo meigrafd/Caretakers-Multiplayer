@@ -90,6 +90,26 @@ def test_rolls_past_the_size_limit(game):
     assert _lines(game)[-2:][0].endswith("del anim 99") and _lines(game)[-1] == "ok tick"
 
 
+def test_failed_rename_starts_the_file_over_once(game):
+    # A scanner holding the file: the rename fails. The file must not be
+    # rolled again on every following write (2026-12-04 stutter).
+    c = _crumb(game)
+    c.ROLL = 2000
+    game.run("""
+        _G.renames = 0
+        os.rename = function() _G.renames = _G.renames + 1 return nil, "in use" end
+    """)
+    for i in range(300):
+        c.at("del anim %d" % i)
+        c.done("tick")
+    mod = pathlib.Path(game.root) / "ue4ss" / "Mods" / "CoopSync"
+    assert not (mod / "coopsync_main.crumb.old.log").exists()
+    assert (mod / "coopsync_main.crumb.log").stat().st_size < 2000
+    # ~300 crumbs of ~20 bytes plus "ok" lines: a handful of rolls, not one per write.
+    assert game.eval("_G.renames") < 15
+    assert _lines(game)[-2].endswith("del anim 299") and _lines(game)[-1] == "ok tick"
+
+
 def _main_src():
     root = pathlib.Path(__file__).resolve().parent.parent
     return (root / "mod" / "CoopSync" / "Scripts" / "main.lua").read_text(encoding="utf-8")

@@ -59,12 +59,20 @@ local function giveUp()
     retryAt = now() + RETRY
 end
 
+-- When the rename fails (a virus scanner or another reader still holds the
+-- file), the file starts over in place. Before, open() found the full file
+-- again and every following write rolled once more: close, remove, rename and
+-- open for each crumb. The tick took ~15 ms longer in both games from the
+-- moment the file reached the limit, every fourth frame hitched, and it never
+-- went away (user 2026-12-04, "Mikro-Ruckler").
 local function roll()
     file:close()
     file, frameAt = nil, nil
     os.remove(oldPath)
-    os.rename(path, oldPath)
     bytes = 0
+    if os.rename(path, oldPath) then return end
+    local f = io.open(path, "wb")
+    if f then f:close() else giveUp() end
 end
 
 -- The file, open at its end. Binary and "r+" (not "a"): in append mode every
