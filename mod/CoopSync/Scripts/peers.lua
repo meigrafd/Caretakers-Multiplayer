@@ -451,6 +451,19 @@ end
 local LOCATOR_CLASS = "/Script/Voyage.VoyageLocatorComponent"
 local MARKER_INDICATOR = "/Game/Data/Indicator/DA_Indicator_Basic.DA_Indicator_Basic"
 local MARKER_RANGE = 30000
+-- F6 (main.lua): every other player's dot with name and distance, however
+-- far (the radius of the whole sea), until F6 again.
+local MARKER_RANGE_ALL = 10000000
+M.showAll = false
+
+-- The marker's reach and texts as M.showAll says.
+local function markerMode(comp)
+    local c = comp.properties.Config
+    c.VisibilityRange = { X = 0, Y = M.showAll and MARKER_RANGE_ALL or MARKER_RANGE }
+    -- EVoyageLocatorStateFlag: 0 always, 1 never.
+    c.ShowInHud, c.ShowIconInHud, c.ShowNameInHud, c.ShowDistanceInHud = 0, 0, 0, 0
+    c.ShowInMap, c.ShowIconInMap, c.ShowNameInMap = 0, 0, 0
+end
 -- The boat's locator, by path once found: every puppet searched all locators
 -- of the world and read each one's name (P6). Forgotten with the world.
 local markerSrcPath
@@ -469,6 +482,21 @@ local function markerSource()
             end
         end
     end
+end
+
+-- F6: every player's dot everywhere, with name and distance, or back to
+-- the dot within MARKER_RANGE. Returns the new state.
+function M.toggleShowAll()
+    M.showAll = not M.showAll
+    local n = 0
+    for _, p in pairs(M.list) do
+        if p.marker and p.marker:IsValid() then
+            local ok, err = pcall(markerMode, p.marker)
+            if ok then n = n + 1 else log("markör %d: läget gick inte att byta: %s", p.id, tostring(err)) end
+        end
+    end
+    log("markörer: alla spelare %s (%d markörer)", M.showAll and "på" or "av", n)
+    return M.showAll
 end
 
 local function addMarker(p, actor)
@@ -492,12 +520,10 @@ local function addMarker(p, actor)
         local q = comp.properties
         q.bUseConfigAsset = false
         local c = q.Config
-        c.VisibilityRange = { X = 0, Y = MARKER_RANGE }
         -- EVoyageLocatorStateFlag: 0 always, 1 never (1 hid the dot at first).
         c.Type = 1   -- EVoyageLocatorType::Player
-        c.ShowInHud, c.ShowIconInHud, c.ShowNameInHud, c.ShowDistanceInHud = 0, 0, 0, 0
-        c.ShowInMap, c.ShowIconInMap, c.ShowNameInMap = 0, 0, 0
         c.ShowGroupInHud, c.ShowGroupInMap = 1, 1
+        markerMode(comp)
     end)
     if not okI then log("markör: pricken gick inte att sätta: %s", tostring(errI)) end
     comp:SetHashKey("CoopKompis" .. p.id)

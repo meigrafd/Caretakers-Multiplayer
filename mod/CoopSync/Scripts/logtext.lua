@@ -727,4 +727,8 @@ return {
     ["återsvetsning: %s"] = "re-weld: %s",
     ["över båten men står på %s, räknas som världen"] = "above the boat but standing on %s, counts as world",
     ["nytt underlag: %s (rörlighet %s)"] = "new ground: %s (mobility %s)",
+    ["markör %d: läget gick inte att byta: %s"] = "marker %d: could not switch the mode: %s",
+    ["markörer: alla spelare %s (%d markörer)"] = "markers: all players %s (%d markers)",
+    ["F6-fel: %s"] = "F6 error: %s",
+    ["F6 gick inte att binda: %s"] = "F6 could not be bound: %s",
 }

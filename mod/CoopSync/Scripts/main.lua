@@ -243,6 +243,7 @@ local posGate, posPose = gate.newPos(), {}
 local lastPosLog = 0
 local lastBaseName, lastStanding
 local seenBases = {}
+local markerKey = false   -- F6 pressed, handled in the next tick
 local BOAT_HALF = { X = 2500, Y = 1200 }   -- measured on first use from the boat's bounds
 local boatHalfMeasured = false
 local onDeck   -- last position on a boat deck: { key, x, y, z, yaw } in the boat's frame
@@ -934,6 +935,11 @@ local function tick()
     worldSince = worldSince or realTime()
     updateSettle()
     timed("notis", notice.tick, realTime(), settledAt ~= nil and curLevel == "VoyageWorld2")
+    if markerKey then
+        markerKey = false
+        local okM, errM = pcall(peers.toggleShowAll)
+        if not okM then log("F6-fel: %s", tostring(errM)) end
+    end
     timed("rapportnot", reportstate.tick)
     if role == "guest" and curLevel == "VoyageWorld2" then
         local since = realTime() - worldSince
@@ -1027,6 +1033,13 @@ end
 
 net.init(ioName)
 peers.init(log, localPC, realTime, console, ioName)
+-- F6: every other player's dot with name and distance, however far, until
+-- F6 again (peers.lua). The key only sets a flag: the tick does the work in
+-- the game thread.
+if RegisterKeyBind and Key and Key.F6 then
+    local okK, errK = pcall(RegisterKeyBind, Key.F6, function() markerKey = true end)
+    if not okK then log("F6 gick inte att binda: %s", tostring(errK)) end
+end
 -- What "the other player's puppet" was while there was one: any one puppet
 -- (the lowest slot). Modules reach every player through their .peers field.
 local function anyPuppet() return (peers.any()) end
