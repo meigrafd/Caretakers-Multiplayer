@@ -131,6 +131,14 @@ local DOOR_CLASS = "/Game/Blueprints/Modules/Utility/Door/BP_DoorBase.BP_DoorBas
 -- ids: the guest's copy of one host drop got the id of another host drop, and
 -- the scan below let it answer for that one (2026-11-15). Paired ids win.
 local aliased = {}          -- peer id -> our component
+-- The game may give a thing a new save id while the others know it by the
+-- old one: loose loot adopted with a made-up id (adoptLoose) had a game id
+-- two seconds later, the guest's pallet was carried and let go on the
+-- host's boat under that unknown id, and it hung in the air for the guest
+-- and stayed on the quay for the host (user 2026-12-04). See stableId.
+local remember, stableId
+local known = {}            -- component address -> { id, name } it was linked under
+local renamed = {}          -- our old id -> component, after the game renamed it
 local pairedLocal = {}      -- our ids that are copies of a peer object
 
 -- Things made during the session carry their maker on the wire: "h<id>" was
@@ -198,7 +206,11 @@ local function indexOne(pc)
     local okR, raw = pcall(rawIdOf, pc)
     if okR and raw and raw ~= 0 and indexed[addr] ~= raw then
         local okId, pid = pcall(idOf, pc)
-        if okId and pid then byId[pid] = pc indexed[addr] = raw end
+        if okId and pid then
+            -- Renamed by the game since we last saw it: linked on (stableId).
+            if indexed[addr] then pcall(stableId, pc) end
+            byId[pid] = pc indexed[addr] = raw
+        end
     end
 end
 
@@ -230,7 +242,11 @@ local function findById(id)
     -- Save ids are mostly large negative numbers.
     local tag, rest = splitTag(id)
     if tag then
-        if tag == myTag() then return findLocal(rest) end
+        if tag == myTag() then
+            local r = renamed[rest]
+            if r and r:IsValid() then return r end
+            return findLocal(rest)
+        end
         local paired = aliased[id]
         if paired and paired:IsValid() then return paired end
         -- Made before this game joined: in the save under the host's id.
@@ -471,6 +487,39 @@ function M.findByIdNow(id)
     return findById(id)
 end
 
+local function ownerName(pc)
+    local o = pc:GetOwner()
+    return o and o:IsValid() and o:GetFName():ToString() or nil
+end
+
+remember = function(pc, id)
+    if not (pc and id) then return end
+    pcall(function() known[pc:GetAddress()] = { id = tostring(id), name = ownerName(pc) } end)
+end
+
+-- idOf, and when the game renamed a thing the others know, the new id goes
+-- on the wire under the old name. Same address and same actor name: a freed
+-- address taken by another thing has another name.
+stableId = function(pc)
+    local id = idOf(pc)
+    if not id then return nil end
+    local okA, addr = pcall(function() return pc:GetAddress() end)
+    local k = okA and known[addr]
+    if not k or k.id == id then return id end
+    local okN, name = pcall(ownerName, pc)
+    if not (okN and name and name == k.name) then known[addr] = nil return id end
+    if (toPeer[k.id] or ownNew[k.id]) and not toPeer[id] then
+        local w = wire(k.id)
+        toPeer[id], pairedLocal[id], renamed[k.id] = w, true, pc
+        madeAt[id] = madeAt[k.id] or (now and now() or 0)
+        M.version = M.version + 1
+        dbg.log("föremål %s fick nytt spar-id %s av spelet, skickas fortfarande som %s", k.id, id, w)
+    end
+    k.id = id
+    return id
+end
+M.stableId = stableId
+
 -- drops.lua: an own drop just sent. The index is refreshed only every 2 s, and the
 -- other game's poses for it came first: "saknas här", and the grinder's output hung
 -- at the outlet in this game (2026-11-19).
@@ -482,6 +531,7 @@ function M.registerOwn(id, pc)
     byId[id] = pc
     local ok, addr, raw = pcall(function() return pc:GetAddress(), pc.PersistentUniqueId end)
     if ok then indexed[addr] = raw end
+    remember(pc, id)
 end
 
 function M.alias(peerId, localId, pc)
@@ -493,6 +543,7 @@ function M.alias(peerId, localId, pc)
     toPeer[localId] = peerId
     aliased[peerId] = pc
     if localId ~= peerId then pairedLocal[localId] = true end
+    remember(pc, localId)
 end
 
 -- The player character and what hangs on it (equipment, weapons, named after
@@ -614,7 +665,7 @@ local function grabbed()
     if vehicle and vehicle:IsValid() and owner:IsA(vehicle) then return nil end
     local pc = owner:GetComponentByClass(StaticFindObject(PERSIST_CLASS))
     if not (pc and pc:IsValid()) then return comp, nil end
-    return comp, idOf(pc)
+    return comp, stableId(pc)
 end
 
 -- What the game itself has on the player's back (PhysicsGrabComponent
@@ -631,7 +682,7 @@ local function stowed()
     if not (owner and owner:IsValid()) then return nil end
     local pc = owner:GetComponentByClass(StaticFindObject(PERSIST_CLASS))
     if not (pc and pc:IsValid()) then return comp, nil end
-    return comp, idOf(pc)
+    return comp, stableId(pc)
 end
 
 local function f1(v) return string.format("%.1f", v or 0) end
@@ -1497,6 +1548,7 @@ local function adoptLoose(comp)
     pc.PersistentUniqueId = want
     if pc.PersistentUniqueId ~= want then return nil end
     local id = idOf(pc)
+    remember(pc, id)
     if not drops.adopt(owner) then
         pc.PersistentUniqueId = 0
         dbg.log("föremål utan spar-id: %s skickades inte, utan id igen", owner:GetFName():ToString())
@@ -2320,6 +2372,7 @@ function M.reset()
     -- A seed pass for the new world on its first tick; nothing parked carries over.
     IX.reset()
     aliased, pairedLocal, ownNew, toPeer, removedByPeer = {}, {}, {}, {}, {}
+    known, renamed = {}, {}
     detached, boundsCache, watching, lastReweld, onBack, goneAt = {}, {}, {}, {}, {}, {}
     muteUntil, stampOffset = 0, {}
     boxes, boxListAt, boxPollAt, boxSeen, boxQuiet = {}, -100, -100, {}, {}

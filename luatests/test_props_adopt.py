@@ -14,6 +14,7 @@ props.init({ send = function() end, sendSure = function() end }, function(fmt, .
 function loot(id)
     local pc = { PersistentUniqueId = id }
     function pc:IsValid() return true end
+    function pc:GetAddress() return 4242 end
     local a = {}
     function a:IsValid() return true end
     function a:GetComponentByClass() return pc end
@@ -51,3 +52,26 @@ def test_not_sent_means_no_id(game):
     game.run(SETUP)
     game.run("SEND = false comp, pc = loot(0) id = props.adoptLoose(comp)")
     assert game.eval("id") is None and game.eval("pc.PersistentUniqueId") == 0
+
+
+def test_a_new_id_from_the_game_keeps_the_name_the_others_know(game):
+    # The guest's pallet had a game id two seconds after it was adopted; carried
+    # under that id it was unknown to the host and hung in the air (2026-12-04).
+    game.run(SETUP)
+    game.run("comp, pc = loot(0) id = props.adoptLoose(comp) props.registerOwn(id, pc) old = props.wire(id)")
+    assert game.eval("old").endswith(game.eval("id")) and game.eval("old") != game.eval("id")
+    game.run("pc.PersistentUniqueId = -9223372033032573732 new = props.stableId(pc)")
+    assert game.eval("new") == "-9223372033032573732"
+    assert game.eval("props.wire(new)") == game.eval("old")
+
+
+def test_another_thing_at_a_freed_address_is_not_linked(game):
+    game.run(SETUP)
+    game.run("comp, pc = loot(0) id = props.adoptLoose(comp) props.registerOwn(id, pc)")
+    game.run("""comp2, pc2 = loot(-9223372031111111111)
+        local a2 = {} function a2:IsValid() return true end
+        function a2:GetFName() return { ToString = function() return "BP_Other_C_1" end } end
+        function a2:GetFullName() return "BP_Other_C /Game/L.L:BP_Other_C_1" end
+        function pc2:GetOwner() return a2 end
+        new = props.stableId(pc2)""")
+    assert game.eval("props.wire(new)") == "-9223372031111111111"

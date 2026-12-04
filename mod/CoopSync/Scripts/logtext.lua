@@ -582,6 +582,7 @@ return {
     ["släppt id %s, fast hos mig (%s), svetsen skickas"] = "released id %s, stays with me (%s), weld is sent",
     ["släppt id %s, svetsad %s"] = "released id %s, welded %s",
     ["släppt id %s: finns inte längre (skrotad eller borttagen)"] = "released id %s: no longer there (recycled or removed)",
+    ["föremål %s fick nytt spar-id %s av spelet, skickas fortfarande som %s"] = "item %s got a new save id %s from the game, still sent as %s",
     ["släppte %s (id %s = %s, %.0f cm från mig, antal %d%s)"] = "dropped %s (id %s = %s, %.0f cm from me, count %d%s)",
     ["spar-fel: %s"] = "save error: %s",
     ["sparar %s%s: %s"] = "saving %s%s: %s",
