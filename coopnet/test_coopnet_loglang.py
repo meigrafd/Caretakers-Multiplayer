@@ -71,6 +71,17 @@ def test_lines_follow_the_choice_file(tmp_path):
     assert tr.line(line) == line
 
 
+def test_steam_link_line_is_translated_whole():
+    import steam
+    src = pathlib.Path(steam.__file__).read_text(encoding="utf-8")
+    assert "läge {state}, ping {st.ping} ms, takt {st.send_rate} B/s" in src   # the diag() this entry is for
+    tr = loglang.Translator(english=True)
+    sv = ("coopnet: länk 2: läge 3, ping 41 ms, takt 262144 B/s, väntar 0+0 B, okvitterat 306 B, "
+          "kötid 0 ms, ut 109149 B/s")
+    assert tr.line(sv) == ("coopnet: link 2: state 3, ping 41 ms, rate 262144 B/s, waiting 0+0 B, "
+                           "unacked 306 B, queue time 0 ms, out 109149 B/s")
+
+
 def test_words_inside_a_line_are_translated():
     tr = loglang.Translator(english=True)
     k = next(k for k in logtext_en.LINES if "{}" in k)

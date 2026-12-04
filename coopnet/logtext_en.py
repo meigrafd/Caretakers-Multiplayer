@@ -8,6 +8,10 @@ stays Swedish; test_coopnet_loglang.py fails for a print without one.
 """
 
 LINES = {
+    # steam.py diag(), the value of "länk {}: {}": matched whole, as it is longer.
+    "coopnet: länk {}: läge {}, ping {} ms, takt {} B/s, väntar {}+{} B, okvitterat {} B, kötid {} ms, ut {} B/s":
+        "coopnet: link {}: state {}, ping {} ms, rate {} B/s, waiting {}+{} B, unacked {} B, queue time {} ms, out {} B/s",
+    "coopnet: länk {}: ingen GetSessionConnectionInfo": "coopnet: link {}: no GetSessionConnectionInfo",
     "coopnet: LAN saknas: {}": "coopnet: no LAN: {}",
     "coopnet: Steam saknas: {}": "coopnet: no Steam: {}",
     "coopnet: Steam-sessionen med {} bröts": "coopnet: the Steam session with {} broke",
