@@ -563,6 +563,12 @@ local function addMarker(p, actor)
     comp.properties.Group = "Kompis"
     comp.properties.DisplayName = FText(markerName(p))
     comp.LocationAsset = src.LocationAsset
+    -- Without this the locator takes its properties from LocationAsset, the
+    -- boat's: a second "Mainboat" in group Player, and ours (Kompis<id>, its
+    -- name, the dot) unused. The F6 diagnosis showed bOverrideProperties=false
+    -- on both, and a search for group Kompis found none (2026-12-04).
+    local okO, errO = pcall(function() comp.bOverrideProperties = true end)
+    if not okO then log("markör: bOverrideProperties gick inte att sätta: %s", tostring(errO)) end
     -- The game's plain dot with the friend's name, shown through walls up to
     -- 300 m, instead of the boat's own icon (user's choice 2026-11-18).
     local okI, errI = pcall(function()

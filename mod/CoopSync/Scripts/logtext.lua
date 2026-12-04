@@ -447,6 +447,7 @@ return {
     ["markör-fel: %s"] = "marker error: %s",
     ["markör: hittar ingen förlaga"] = "marker: finds no template",
     ["markör: pricken gick inte att sätta: %s"] = "marker: could not set the dot: %s",
+    ["markör: bOverrideProperties gick inte att sätta: %s"] = "marker: could not set bOverrideProperties: %s",
     ["maskin %s -> läge %d"] = "machine %s -> mode %d",
     ["maskin %s finns inte här"] = "machine %s does not exist here",
     ["maskin %s satt till läge %d (nu %s)"] = "machine %s set to mode %d (now %s)",
