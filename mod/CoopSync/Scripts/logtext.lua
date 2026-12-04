@@ -432,6 +432,8 @@ return {
     ["låda %s stöttes loss intill mig, fäst utan svetsning"] = "crate %s was knocked loose next to me, attached without welding",
     ["låda %s stöttes loss, svetsad tillbaka (fäst %s, svetsad %s)"] = "crate %s was knocked loose, welded back (attached %s, welded %s)",
     ["låda %s svetsad av spelet under bevakning"] = "crate %s welded by the game while being watched",
+    ["egen låda %s ligger still, spelet svetsar den själv"] = "own crate %s at rest, the game welds it itself",
+    ["egen låda %s svetsad av spelet efter bevakningen"] = "own crate %s welded by the game after the watch",
     ["låda %s tagen från ryggen till handen"] = "crate %s taken from the back to the hand",
     ["låda %s: en spelare med lägre plats tog den samtidigt, jag släpper (%s)"] = "crate %s: a player with a lower slot took it at the same time, I release (%s)",
     ["låda %s: svetsad där värden lämnade den (fäst %s, svetsad %s), %s"] = "crate %s: welded where the host left it (attached %s, welded %s), %s",

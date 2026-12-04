@@ -111,3 +111,133 @@ def test_a_burst_is_logged_once(game):
         for _, f in ipairs(seen) do if f:find("många föremål", 1, true) then n = n + 1 end end
     ''')
     assert game.eval('n') == 1
+
+
+OWN = SETUP + '''
+sent, welds = {}, 0
+props.init({ send = function(...) sent[#sent + 1] = table.concat({ ... }, "|") end,
+             sendSure = function(...) sent[#sent + 1] = table.concat({ ... }, "|") end },
+    function(fmt, ...) logs[#logs + 1] = string.format(fmt, ...) end,
+    function() return { Pawn = nil } end, function() return clock end)
+local zero = { X = 0, Y = 0, Z = 0 }
+lib = {
+    IsPrimitiveWelded = function(_, c) return c.welded end,
+    WeldPrimitive = function() welds = welds + 1 return true end,
+    MakeRelativeTransform = function() return { Translation = zero, Rotation = {} } end,
+    Quat_Rotator = function() return { Pitch = 0, Yaw = 0, Roll = 0 } end,
+}
+StaticFindObject = function(path) return lib end
+wallOwner = { IsValid = function() return true end, GetFullName = function() return "Wall /Game/L.L:Wall" end,
+    GetComponentByClass = function() return nil end, GetClass = function() return { GetFName = function()
+        return { ToString = function() return "Wall" end } end } end }
+wall = { IsValid = function() return true end, GetOwner = function() return wallOwner end,
+    K2_GetComponentToWorld = function() return {} end, GetAddress = function() return 5 end,
+    GetFName = function() return { ToString = function() return "Mesh" end } end }
+function piece()
+    local o = { IsValid = function() return true end }
+    local c = { welded = false }
+    function c:IsValid() return true end
+    function c:IsBeingDestroyed() return false end
+    function c:GetOwner() return o end
+    function c:K2_GetComponentLocation() return zero end
+    function c:K2_GetComponentRotation() return { Pitch = 0, Yaw = 0, Roll = 0 } end
+    function c:K2_GetComponentToWorld() return {} end
+    function c:GetAttachParent() return self.welded and wall or nil end
+    function c:SetSimulatePhysics() end
+    function c:WakeAllRigidBodies() end
+    return c
+end
+function rested(id)
+    for i = 1, 12 do props.watchTick(id) end
+end
+function has(word)
+    for _, s in ipairs(sent) do if s:sub(1, #word + 1) == word .. "|" then return true end end
+    return false
+end
+'''
+
+
+def test_own_piece_at_rest_is_not_welded_by_the_mod(game):
+    # 2026-12-04: the mod welded 32 of the host's own piles that the game
+    # would weld itself; the boat rolled over.
+    game.run(OWN)
+    game.run('''
+        c = piece()
+        props.watch("h1", c, true)
+        rested("h1")
+        restSent, waiting, weldSent = has("rest"), props.awaiting("h1"), has("weld")
+        c.welded = true                         -- the game welds it a moment later
+        props.awaitTick("h1", { comp = c, untilT = clock + 30 })
+        weldLater = has("weld")
+    ''')
+    assert game.eval('welds') == 0
+    assert game.eval('restSent') is True and game.eval('waiting') is True
+    assert game.eval('weldSent') is False
+    assert game.eval('weldLater') is True
+
+
+def test_the_wait_for_the_games_weld_ends(game):
+    game.run(OWN)
+    game.run('''
+        c = piece()
+        props.watch("h2", c, true)
+        rested("h2")
+        clock = clock + 31
+        props.awaitTick("h2", { comp = c, untilT = clock - 1 })
+    ''')
+    assert game.eval('has("weld")') is False
+
+
+def test_the_games_weld_while_watched_is_passed_on_and_counted(game):
+    game.run(OWN)
+    game.run('''
+        c = piece()
+        props.watch("h3", c, true)
+        c.welded = true
+        props.watchTick("h3")
+        for i = 2, props.WELD_BURST do props.noteWeld(5) end
+        burst = props.weldBurst(5)
+    ''')
+    assert game.eval('has("weld")') is True
+    assert game.eval('burst') is True
+
+
+BOAT = OWN + '''
+lib.InverseTransformLocation = function() return { X = 0, Y = 0, Z = 0 } end
+hull = { IsValid = function() return true end, GetAddress = function() return 77 end,
+    GetFName = function() return { ToString = function() return "VehicleMesh" end } end,
+    K2_GetComponentToWorld = function() return {} end }
+boatActor = { IsValid = function() return true end, GetAddress = function() return 9 end,
+    GetActorBounds = function(_, _, o, e) o.X, o.Y, o.Z = 0, 0, 0 e.X, e.Y, e.Z = 1000, 1000, 1000 end,
+    GetTransform = function() return {} end, GetVelocity = function() return { X = 0, Y = 0, Z = 0 } end,
+    K2_GetComponentsByClass = function() return { hull } end,
+    GetFName = function() return { ToString = function() return "Boat" end } end,
+    GetFullName = function() return "BP_Boat_Barge_C /Game/L.L:Boat" end,
+    GetComponentByClass = function() return nil end,
+    GetClass = function() return { GetFName = function() return { ToString = function() return "BP_Boat_Barge_C" end } end } end }
+function hull:GetOwner() return boatActor end
+package.loaded.boat = { list = function() return { boatActor } end, find = function() return boatActor end,
+    keyOf = function() return "id1" end, peerControls = function() return false end }
+lib.WeldPrimitive = function(_, parent, c) welds = welds + 1 c.welded, c.parent = true, parent return true end
+function boatPiece()
+    local c = piece()
+    function c:GetAttachParent() return self.parent end
+    function c:SetCollisionEnabled() end
+    return c
+end
+'''
+
+
+def test_on_a_boat_only_the_other_players_piece_is_welded_by_the_mod(game):
+    game.run(BOAT)
+    game.run('''
+        mine, theirs = boatPiece(), boatPiece()
+        props.watch("h4", mine, true)
+        props.watch("g2x1_5", theirs)
+        rested("h4")
+        mineWelds = welds
+        rested("g2x1_5")
+        theirWelds = welds - mineWelds
+    ''')
+    assert game.eval('mineWelds') == 0
+    assert game.eval('theirWelds') == 1

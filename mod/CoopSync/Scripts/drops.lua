@@ -598,7 +598,7 @@ local function examine(entry)
     elseif entry.adopted then
         -- In the player's hand: props.lua streams it from here on.
     elseif b and props.ownsPhysicsAt(loc) and not machine then
-        props.watch(id, actor.RootComponent)
+        props.watch(id, actor.RootComponent, true)
     else
         following[#following + 1] = { comp = actor.RootComponent, id = id, untilT = now() + FOLLOW_SECONDS, still = 0 }
     end

@@ -1112,7 +1112,10 @@ end
 -- Host: the other player's crate after they let go falls with physics on
 -- the host's steady boat, its position streamed back to them, and once it
 -- rests in the boat's frame it is welded there like the game does on release.
-local watching = {}  -- id -> { comp, untilT, still, last }
+local watching = {}  -- id -> { comp, untilT, still, last, own }
+-- id -> { comp, untilT }: this game's own piece at rest, until the game welds it.
+local awaiting = {}
+local AWAIT_WELD_SECONDS = 30
 
 -- Anything within SUPPORT_DEPTH under the piece (the piece itself ignored). A trace
 -- that fails counts as supported, so the old behaviour stays.
@@ -1205,6 +1208,17 @@ local function watchTick(id, w)
         return
     end
     if dbg.on then dbg.log("låda %s slutar bevakas efter %s: %s", id, w.still >= REST_TICKS and "stilla" or "tiden", where(comp)) end
+    -- This game's own drop or crate: the game welds it itself when it does (43 of
+    -- 75 piles of a thrown-out inventory while still watched, 2026-12-04); welded
+    -- here as well, the other 32 went into the hull a second way and the boat
+    -- rolled over. Its last pose is sent and the game's weld, if it comes, after.
+    if w.own then
+        sendProp(id, comp, nil, true)
+        net.send("rest", id)
+        awaiting[id] = { comp = comp, untilT = now() + AWAIT_WELD_SECONDS }
+        dbg.log("egen låda %s ligger still, spelet svetsar den själv", id)
+        return
+    end
     local hull = b and deckBoat(l, comp:GetOwner()) and hullOf(b)
     -- Attached with welding, like the game's own welded crates. WeldPrimitive
     -- welded its second argument into the first: the boat into the crate.
@@ -1222,9 +1236,28 @@ end
 -- guest's frozen drop until it rests and is welded.
 function M.onBoat(l) return boatAt(l) ~= nil end
 M.boatAt = boatAt
-function M.watch(id, comp)
-    watching[id] = { comp = comp, untilT = now() + WATCH_SECONDS, still = 0 }
+-- own: this game's own drop (the game welds it itself), not another player's copy.
+function M.watch(id, comp, own)
+    watching[id] = { comp = comp, untilT = now() + WATCH_SECONDS, still = 0, own = own or nil }
 end
+
+-- This game's own piece after its watch: only the game's weld is looked for,
+-- and passed on like one seen while watched.
+local function awaitTick(id, a)
+    local okO, gone = pcall(function()
+        local o = a.comp:GetOwner()
+        return not a.comp:IsValid() or a.comp:IsBeingDestroyed() or not (o and o:IsValid())
+    end)
+    if not okO or gone or now() > a.untilT then awaiting[id] = nil return end
+    if not StaticFindObject(MISC):IsPrimitiveWelded(a.comp) then return end
+    awaiting[id] = nil
+    pcall(function() M.noteWeld(a.comp:GetAttachParent():GetAddress()) end)
+    sendWeld(a.comp, id)
+    dbg.log("egen låda %s svetsad av spelet efter bevakningen", id)
+end
+M.awaitTick = awaitTick
+M.watchTick = function(id) if watching[id] then return watchTick(id, watching[id]) end end   -- tests
+M.awaiting = function(id) return awaiting[id] ~= nil end            -- tests
 
 -- The other player stopped carrying. On the host, a crate the guest let go
 -- of is set down; otherwise physics comes back on.
@@ -1682,7 +1715,7 @@ function M.tick()
             -- taken over in the hand when their stream ran out.
             if id then
                 local w = wire(id)
-                watching[w] = nil
+                watching[w], awaiting[w] = nil, nil
                 if remote[w] then
                     remote[w] = nil
                     pcall(function() comp:GetOwner():SetActorEnableCollision(true) end)
@@ -1793,6 +1826,10 @@ function M.tick()
         local okW, err = pcall(watchTick, id, w)
         if not okW then watching[id] = nil log("bevakning %s: %s", id, tostring(err)) end
     end
+    for id, a in pairs(awaiting) do
+        local okA = pcall(awaitTick, id, a)
+        if not okA then awaiting[id] = nil end
+    end
 end
 
 -- Test bench helper: the item shown by some loaded dynamic mesh actor.
@@ -1832,7 +1869,7 @@ local function handleGone(id, from)
         return
     end
     removedByPeer[idOf(pc) or id] = true
-    remote[id], watching[id], hiddenOnBack[id] = nil, nil, nil
+    remote[id], watching[id], hiddenOnBack[id], awaiting[id] = nil, nil, nil, nil
     if dbg.on then dbg.log("tar bort %s (id %s)", owner:GetFullName(), id) end
     owner:K2_DestroyActor()
 end
@@ -1879,7 +1916,7 @@ local function handleWeld(msg)
         return
     end
     -- A watch still running here would see the weld and send it once more.
-    remote[id], watching[id] = nil, nil
+    remote[id], watching[id], awaiting[id] = nil, nil, nil
     local kml = StaticFindObject(KML)
     local loc = { X = tonumber(msg[6]), Y = tonumber(msg[7]), Z = tonumber(msg[8]) }
     local rot = Rot(tonumber(msg[9]), tonumber(msg[10]), tonumber(msg[11]))
@@ -2237,7 +2274,7 @@ function M.handle(msg)
             early[id], missing[id] = nil, nil
             M.handle(e.pose)
         end
-        watching[id] = nil
+        watching[id], awaiting[id] = nil, nil
         M.settle(id)
         return true
     end
@@ -2292,7 +2329,7 @@ function M.handle(msg)
         local owner = pc and pc:GetOwner()
         if owner and owner:IsValid() then
             -- A watch here would keep streaming it off that player's back.
-            remote[id], watching[id] = nil, nil
+            remote[id], watching[id], awaiting[id] = nil, nil, nil
             pcall(function() owner.RootComponent:SetSimulatePhysics(false) end)
             pcall(function() owner:SetActorEnableCollision(false) end)
             pcall(function() owner:SetActorHiddenInGame(true) end)
@@ -2330,8 +2367,10 @@ function M.handle(msg)
         -- Someone else streams what this game is watching to its rest. A
         -- carrier always takes it; of two watches the lower slot goes on.
         if not hand and net.me and from > net.me then return true end
-        watching[id] = nil
+        watching[id], awaiting[id] = nil, nil
     end
+    -- Another game moves this game's resting piece now: its weld is theirs to send.
+    if awaiting[id] and from then awaiting[id] = nil end
     local rem = remote[id]
     if rem and from and rem.src ~= from then
         -- Two streams for one object (see SRC_LIVE).
@@ -2408,7 +2447,7 @@ end
 function M.reset()
     held, heldId, releasedAt, weldSent, lastHeldSent, yieldId = nil, nil, nil, false, -100, nil
     heldPath = nil
-    weldTimes = {}
+    weldTimes, awaiting = {}, {}
     hiddenOnBack, remote, missing, early = {}, {}, {}, {}
     -- A guest loads a world anew: its things get a new tag (see myTag).
     guestTag, saved, savedLocal, madeAt, firstSeen, saveAt, sendQueue = nil, {}, {}, {}, {}, {}, {}
