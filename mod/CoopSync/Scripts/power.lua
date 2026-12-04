@@ -2139,8 +2139,12 @@ end
 -- powering them there brought up the backup dialog in the guest's game, and
 -- the backup belongs to the host's world. A room outlet has no link to its
 -- room, so the save room's is the one with a save room light close by.
+-- 15 m took the outlet of the next room, 12 m from the save room's four
+-- ceiling lights (2 m apart): the guest's lights there stayed off and its
+-- copy of the host's cable was removed (user 2026-12-04). 7 m is the save
+-- room itself.
 local SAVE_LIGHT = "LightBP_Scifi_Ceiling_SaveRoom_C"
-local SAVE_ROOM_RADIUS = 1500
+local SAVE_ROOM_RADIUS = 700
 
 local function nearestSaveLight(actor)
     local ok, found = pcall(FindObjects, 0, SAVE_LIGHT, "", 0, 0, false)
