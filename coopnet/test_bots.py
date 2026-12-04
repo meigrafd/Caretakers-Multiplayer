@@ -85,3 +85,57 @@ def test_bot_joins_loads_moves_answers_and_is_kicked(tmp_path):
         bot.kill()
         host.link.sock.close()
         host.lan.close()
+
+
+def _run_bot(bot, until, seconds):
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        bot.tick(time.monotonic(), 1)
+        if until():
+            return True
+        time.sleep(0.01)
+    return False
+
+
+def test_bot_leaves_when_the_host_goes_silent(tmp_path, monkeypatch):
+    monkeypatch.setattr(bots, "HOST_SILENT", 2.0)
+    (tmp_path / "host").mkdir()
+    host = coopnet.Bridge(str(tmp_path / "host"), coopnet.UdpLink(0), str(tmp_path / "hs"),
+                          lan=lan.LanLink(game_port=47275, listen_port=47276, announce_to=("127.0.0.1", 47277)))
+    lua = HostLua(host)
+    said = []
+    bot = bots.Bot(1, "127.0.0.1:47275", "Bot1", "", bots.mod_version(), tmp_path, 300.0, said.append)
+    try:
+        lua.write(f"steam|lanhost|w|Host|{bots.mod_version()}|8")
+        host.step()
+        bot.start()
+        end = time.monotonic() + 30
+        while bot.state == "joining" and time.monotonic() < end:
+            host.step()
+            for line in lua.read():
+                if ">hello|" in line:
+                    lua.write(f"@{line[0]}|welcome|{bots.mod_version()}||Host|{line[0]}|8")
+            bot.tick(time.monotonic(), 1)
+            time.sleep(0.005)
+        assert bot.state == "waiting", said
+        # The game closes: no hostbye, its coopnet stops with it.
+        host.link.sock.close()
+        host.lan.close()
+        assert _run_bot(bot, lambda: bot.state == "gone", 10), said
+        assert any("nothing from the host" in s for s in said)
+    finally:
+        bot.stop()
+        bot.kill()
+
+
+def test_bot_gives_up_when_nobody_hosts(tmp_path, monkeypatch):
+    monkeypatch.setattr(bots, "JOIN_GIVE_UP", 2.0)
+    said = []
+    bot = bots.Bot(1, "127.0.0.1:47279", "Bot1", "", bots.mod_version(), tmp_path, 300.0, said.append)
+    try:
+        bot.start()
+        assert _run_bot(bot, lambda: bot.state == "gone", 15), said
+        assert any("no welcome" in s for s in said)
+    finally:
+        bot.stop()
+        bot.kill()

@@ -34,6 +34,11 @@ HELLO_EVERY = 3.0       # lobby.lua HELLO_EVERY
 PNAME_EVERY = 30.0      # lobby.lua sends the name again every 30 s
 POS_EVERY = 0.1         # about the rate peers.lua sends at
 LOAD_SECONDS = 3.0      # stands in for loading the world
+# The host's game sends pings and positions all the time, also to a guest still
+# waiting for the world: this long without a line from it, it is gone (a host
+# that quit without hostbye, a closed game). hostlost.lua waits 10 s.
+HOST_SILENT = 20.0
+JOIN_GIVE_UP = 60.0     # no welcome in this long: nobody hosts there
 
 
 def mod_version():
@@ -113,6 +118,8 @@ class Bot:
         self.load_done = None
         self.host_pos = None
         self.started = time.monotonic()
+        self.host_heard = None      # set by the welcome
+        self.join_since = None
         self.proc = None
         self.out = None
 
@@ -132,7 +139,12 @@ class Bot:
         logf.close()
         self.out = open(self.io / "out.log", "ab")
         self.state = "joining"
+        self.join_since = time.monotonic()
         self.log(f"coopnet started (pid {self.proc.pid}), joining {self.host}")
+
+    def leave(self):
+        """Out of the session as a player leaves: coopnet says !bye."""
+        self.stop()
 
     def stop(self):
         if self.proc and self.proc.poll() is None and self.state != "gone":
@@ -204,6 +216,9 @@ class Bot:
                 elif what == "kicked":
                     self.log("kicked by the host")
                     self.state = "gone"
+                elif what == "dropped" or (what == "linklost" and len(p) > 3 and p[3] == "1"):
+                    self.log(f"the host no longer has us ({' '.join(p[2:])}), leaving")
+                    self.leave()
                 elif what in ("joinfail", "error", "full", "hostgone", "peerleft"):
                     self.log(" ".join(p[2:]))
             elif kind == "savefile" and self.state in ("waiting", "joining"):
@@ -212,6 +227,8 @@ class Bot:
             elif kind == "fileprogress" and len(p) > 3 and p[2] == p[3]:
                 pass
             return
+        if sender == 1:
+            self.host_heard = now
         if kind == "welcome" and sender == 1 and self.state == "joining":
             self.slot = p[5] if len(p) > 5 else self.slot
             other = p[2] if len(p) > 2 else "?"
@@ -241,6 +258,16 @@ class Bot:
             return
         for line in self.read_in():
             self.handle(line, now)
+        if self.state == "gone":
+            return
+        if self.state == "joining" and now - self.join_since >= JOIN_GIVE_UP:
+            self.log(f"no welcome in {JOIN_GIVE_UP:.0f} s: is the game hosting on the LAN at {self.host}? Giving up")
+            self.leave()
+            return
+        if self.host_heard is not None and now - self.host_heard >= HOST_SILENT:
+            self.log(f"nothing from the host for {HOST_SILENT:.0f} s (game closed?), leaving")
+            self.leave()
+            return
         if self.state == "joining" and now - self.last_hello >= HELLO_EVERY:
             self.last_hello = now
             self.send("steam", "join", f"lan:{self.host}")
