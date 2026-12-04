@@ -15,6 +15,21 @@ local REMOTE_TIMEOUT = 1.5
 local net, log, localPC, now
 local dbg = require("dbg")
 local held, heldId = nil, nil
+-- The held component's path, to see whether it still exists: the recycler
+-- destroys an item let go into it, and once the game had freed it, the next
+-- call through the kept object read freed memory and crashed the game
+-- (guest, 2026-12-04). StaticFindObject never touches the old object.
+local heldPath = nil
+local function keepHeld(comp)
+    local ok, full = pcall(function() return comp:GetFullName() end)
+    heldPath = ok and full and full:match("%S+%s+(%S+)") or nil
+end
+local function heldGone()
+    if not held then return false end
+    if not heldPath then return true end
+    local o = StaticFindObject(heldPath)
+    return not (o and o:IsValid() and o:GetAddress() == held:GetAddress())
+end
 local hiddenOnBack = {}   -- wired id -> slot of the player who carries it on the back
 local HELD_INTERVAL = 1 / 30
 local lastHeldSent = -100
@@ -1322,6 +1337,7 @@ local function checkBack()
             onBack[w] = nil
             sendProp(w, root, nil, true)
             held, heldId, weldSent = root, localId, false
+            keepHeld(root)
             releasedAt = now()
             dbg.log("låda %s av ryggen", tostring(localId))
             return
@@ -1502,6 +1518,11 @@ function M.tick()
     local okBx, errBx = pcall(pollBoxes)
     if not okBx then log("låd-fel: %s", tostring(errBx)) end
     local comp, id = grabbed()
+    -- Still in the hand is still there; only a let-go one is looked up.
+    if held and not (comp and comp:GetAddress() == held:GetAddress()) and heldGone() then
+        dbg.log("släppt id %s: finns inte längre (skrotad eller borttagen)", tostring(heldId))
+        held, heldId, releasedAt, weldSent, heldPath = nil, nil, nil, false, nil
+    end
     if yieldId then
         local y = yieldId
         yieldId = nil
@@ -1558,6 +1579,7 @@ function M.tick()
                 if okA then id = aid else log("föremål utan spar-id: %s", tostring(aid)) end
             end
             held, heldId, weldSent = comp, id, false
+            keepHeld(comp)
             -- In the hand it is nobody else's: a watch of it here (let go a
             -- moment ago, or taken over from another player) welded it into
             -- the hull while carried, and a copy still following someone was
@@ -2289,6 +2311,7 @@ end
 -- the old, invalid component, and old pairings sent our ids as the peer's.
 function M.reset()
     held, heldId, releasedAt, weldSent, lastHeldSent, yieldId = nil, nil, nil, false, -100, nil
+    heldPath = nil
     hiddenOnBack, remote, missing, early = {}, {}, {}, {}
     -- A guest loads a world anew: its things get a new tag (see myTag).
     guestTag, saved, savedLocal, madeAt, firstSeen, saveAt, sendQueue = nil, {}, {}, {}, {}, {}, {}

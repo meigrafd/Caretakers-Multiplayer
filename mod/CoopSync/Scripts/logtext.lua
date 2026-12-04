@@ -580,6 +580,7 @@ return {
     ["släppt id %s, den andra tar över fysiken"] = "released id %s, the other takes over physics",
     ["släppt id %s, fast hos mig (%s), svetsen skickas"] = "released id %s, stays with me (%s), weld is sent",
     ["släppt id %s, svetsad %s"] = "released id %s, welded %s",
+    ["släppt id %s: finns inte längre (skrotad eller borttagen)"] = "released id %s: no longer there (recycled or removed)",
     ["släppte %s (id %s = %s, %.0f cm från mig, antal %d%s)"] = "dropped %s (id %s = %s, %.0f cm from me, count %d%s)",
     ["spar-fel: %s"] = "save error: %s",
     ["sparar %s%s: %s"] = "saving %s%s: %s",
