@@ -12,6 +12,7 @@ import socket
 import sys
 import time
 
+import loglang
 import report
 import rudp
 import saves
@@ -887,6 +888,10 @@ def main():
             sys.stdout = sys.stderr = open(log_path, "w", encoding="utf-8", buffering=1)
         except OSError:
             pass  # held by a coopnet that has not quit yet; the log is a help, not a need
+    # Swedish or English, as the game's log language says (loglang.py).
+    tr = loglang.Translator(args.dir)
+    sys.stdout = loglang.Stream(sys.stdout, tr)
+    sys.stderr = sys.stdout if sys.stderr is getattr(sys.stdout, "raw", None) else loglang.Stream(sys.stderr, tr)
     try:
         game = open_game(args.gamepid)
     except (OSError, ValueError, IndexError):
