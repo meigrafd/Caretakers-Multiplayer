@@ -509,6 +509,12 @@ local function blockSlotLists()
     end
 end
 
+-- The pause menu was seen open within the last moment (boat.lua carries the
+-- character with a moving boat then). tick() runs in turns with the other
+-- world modules, so the window is generous.
+local OPEN_WINDOW = 1.5
+function M.isOpen() return os.clock() - seenAt < OPEN_WINDOW end
+
 -- Runs in the world while a multiplayer role is set.
 function M.tick()
     pcall(hideSaveNotices)

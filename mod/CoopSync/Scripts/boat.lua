@@ -1668,7 +1668,7 @@ end
 -- while based on a boat so it is not counted twice where the hull does move.
 local MOVE_WALKING, MOVE_FALLING = 1, 3
 local CARRY_MAX_DIST = 3000
-local carry = { key = nil, loc = nil, rot = nil, frames = 0, dist = 0 }
+local carry = { key = nil, loc = nil, rot = nil, frames = 0, dist = 0, ppos = nil, paused = nil }
 local impartFor, impartOn, carryFailed
 
 local function endCarry()
@@ -1708,6 +1708,46 @@ local function setImpart(cm, addr, on)
     cm.bImpartBaseVelocityX, cm.bImpartBaseVelocityY, cm.bImpartBaseVelocityZ = on, on, on
 end
 
+-- The pause menu open on a moving boat (user 2026-12-04): the character stood
+-- still while the boat sailed off, and was back on deck once the menu closed.
+-- The game's own movement does not run then, so the mod carries the character
+-- with the boat, but only while it does not move by itself (no double step
+-- should the engine carry it after all).
+function own.menuOpen()
+    local pm = package.loaded.pausemenu
+    return pm and pm.isOpen and pm.isOpen() or false
+end
+
+function own.carryPaused(pawn, mode)
+    if mode == MOVE_FALLING or not (carry.key and carry.loc) or not own.menuOpen() then
+        if carry.paused and carry.paused > 0 then
+            M.dlog("båt: menyn öppen, gubben buren med båten %d bildrutor", carry.paused)
+        end
+        carry.paused = nil
+        return false
+    end
+    local b = M.find(carry.key)
+    if not b then return false end
+    local kml = UEHelpers.GetKismetMathLibrary()
+    local one = { X = 1, Y = 1, Z = 1 }
+    local l, r = b:K2_GetActorLocation(), b:K2_GetActorRotation()
+    local p = pawn:K2_GetActorLocation()
+    local still = carry.ppos and (p.X - carry.ppos.X) ^ 2 + (p.Y - carry.ppos.Y) ^ 2 + (p.Z - carry.ppos.Z) ^ 2 < 1
+    if still then
+        local rel = kml:InverseTransformLocation(kml:MakeTransform(carry.loc, carry.rot, one), p)
+        if math.abs(rel.X) <= CARRY_MAX_DIST and math.abs(rel.Y) <= CARRY_MAX_DIST then
+            local dest = kml:TransformLocation(kml:MakeTransform(l, r, one), rel)
+            if (dest.X - p.X) ^ 2 + (dest.Y - p.Y) ^ 2 + (dest.Z - p.Z) ^ 2 > 1 then
+                pawn:K2_SetActorLocation(dest, false, {}, true)
+                carry.paused = (carry.paused or 0) + 1
+                p = dest
+            end
+        end
+    end
+    carry.loc, carry.rot, carry.ppos = l, r, { X = p.X, Y = p.Y, Z = p.Z }
+    return true
+end
+
 local function carryAirborne()
     local pawn = localPC().Pawn
     if not (pawn and pawn:IsValid()) or M.isBoat(pawn) then endCarry() return end
@@ -1715,11 +1755,16 @@ local function carryAirborne()
     if not (cm and cm:IsValid()) then endCarry() return end
     local mode = cm.MovementMode
     local addr = pawn:GetAddress()
+    if own.carryPaused(pawn, mode) then return end
     if mode == MOVE_WALKING then
         local b = boatUnder(pawn)
         setImpart(cm, addr, b == nil)
         endCarry()
-        if b then carry.key, carry.loc, carry.rot = keyOf(b), b:K2_GetActorLocation(), b:K2_GetActorRotation() end
+        if b then
+            carry.key, carry.loc, carry.rot = keyOf(b), b:K2_GetActorLocation(), b:K2_GetActorRotation()
+            local p = pawn:K2_GetActorLocation()
+            carry.ppos = { X = p.X, Y = p.Y, Z = p.Z }
+        end
         return
     end
     if mode ~= MOVE_FALLING or not carry.key then endCarry() return end
