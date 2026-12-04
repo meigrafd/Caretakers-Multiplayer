@@ -716,7 +716,7 @@ return {
     ["värden sparkade ut oss: sessionen slutar, ingen ny anslutning"] = "host kicked us out: session ends, no reconnection",
     ["värden är tillbaka"] = "host is back",
     ["värdinställning %s = %s"] = "host setting %s = %s",
-    ["värdinställningar från värden: felsökning %s, ledtrådar %s, ping %d, tystnad %d, max %d"] = "host settings from host: debugging %s, hints %s, ping %d, silence %d, max %d",
+    ["värdinställningar från värden: felsökning %s, ledtrådar %s, ping %d, tystnad %d, max %d, skills %s"] = "host settings from host: debugging %s, hints %s, ping %d, silence %d, max %d, skills %s",
     ["värld: egen äggsäck (id %s) är inte värdens, tas bort"] = "world: own egg sac (id %s) is not the host's, removed",
     ["värld: eget föremål %s (id %s) finns inte hos värden, tas bort"] = "world: own item %s (id %s) does not exist on host, removed",
     ["värld: nytt föremål %s (id %s) skickat"] = "world: new item %s (id %s) sent",
@@ -734,4 +734,7 @@ return {
     ["markör-diagnos %s: %s"] = "marker check %s: %s",
     ["markör-diagnos %s: ingen"] = "marker check %s: none",
     ["markör-diagnos %s properties: %s"] = "marker check %s properties: %s",
+    ["progression: egna skills för den här världen (%s): %d skills, %d enhancers, takexp %d"] = "progression: own skills for this world (%s): %d skills, %d enhancers, level-cap exp %d",
+    ["progression: egna skills gick inte att lägga in: %s"] = "progression: own skills could not be put in place: %s",
+    ["progression: egna skills: %s"] = "progression: own skills: %s",
 }

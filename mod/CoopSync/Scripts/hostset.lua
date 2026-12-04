@@ -14,6 +14,9 @@
 --   silence  kick a guest that has not answered the host's pings for this
 --            many s; 0 = never.
 --   max      players coopnet lets in from now on (2..maxplayers.lua); who is in stays.
+--   skills   skills and enhancers shared by all (on, as before) or each
+--            player's own (off; prog.lua). Last in the hset line: a host
+--            without it sends one field less, and a guest takes the default.
 --
 -- The host keeps its values in a small file in its io folder, like the
 -- player name (lobby.lua). They go to the guests as "hset" when one changes
@@ -47,10 +50,10 @@ M.STEP_MAX = 1
 -- The second click on a player row must come within this to kick.
 M.KICK_CONFIRM = 5
 
-M.DEFAULTS = { debuglog = false, hints = true, ping = 0, silence = 0, max = MAX_PLAYERS }
+M.DEFAULTS = { debuglog = false, hints = true, ping = 0, silence = 0, max = MAX_PLAYERS, skills = true }
 -- The order of the hset fields and of the page's rows.
-local KEYS = { "debuglog", "hints", "ping", "silence", "max" }
-local function isBool(key) return key == "debuglog" or key == "hints" end
+local KEYS = { "debuglog", "hints", "ping", "silence", "max", "skills" }
+local function isBool(key) return key == "debuglog" or key == "hints" or key == "skills" end
 
 local net, log, lobby
 local dbg = require("dbg")
@@ -220,7 +223,10 @@ function M.apply(msg)
     if msg.from ~= net.HOST or net.isHost() then return end
     local got = {}
     for i, k in ipairs(KEYS) do
-        local v = parse(k, msg[2 + i])
+        local raw = msg[2 + i]
+        -- A host of an older version sends fewer fields: the rest as before.
+        local v
+        if raw == nil or raw == "" then v = M.DEFAULTS[k] else v = parse(k, raw) end
         if v == nil then return end
         got[k] = v
     end
@@ -234,8 +240,9 @@ function M.apply(msg)
     net.max = got.max
     apply()
     if changed then
-        log("värdinställningar från värden: felsökning %s, ledtrådar %s, ping %d, tystnad %d, max %d",
-            got.debuglog and "på" or "av", got.hints and "på" or "av", got.ping, got.silence, got.max)
+        log("värdinställningar från värden: felsökning %s, ledtrådar %s, ping %d, tystnad %d, max %d, skills %s",
+            got.debuglog and "på" or "av", got.hints and "på" or "av", got.ping, got.silence, got.max,
+            got.skills and "delade" or "egna")
     end
 end
 
@@ -365,6 +372,7 @@ function M.label(key)
         return T("hs_silence", cur.silence == 0 and T("hs_off") or T("hs_seconds", cur.silence))
     end
     if key == "max" then return T("hs_max", cur.max) end
+    if key == "skills" then return T("hs_skills", T(cur.skills and "hs_shared" or "hs_separate")) end
     if key == "drift" then return T("hs_drift", driftWord()) end
     if key == "parked" then return T("hs_parked", parkedWord()) end
     if key == "retry" then return T("hs_retry") end
@@ -389,10 +397,10 @@ M.KEYS = KEYS
 
 -- For the bug report: one Swedish line.
 function M.describe()
-    return string.format("felsökning %s, ledtrådar %s, ping %s, tystnad %s, max %d%s",
+    return string.format("felsökning %s, ledtrådar %s, ping %s, tystnad %s, max %d, skills %s%s",
         cur.debuglog and "på" or "av", cur.hints and "på" or "av",
         cur.ping == 0 and "av" or (cur.ping .. " ms"), cur.silence == 0 and "av" or (cur.silence .. " s"),
-        cur.max, fromHost and " (från värden)" or "")
+        cur.max, cur.skills and "delade" or "egna", fromHost and " (från värden)" or "")
 end
 
 return M

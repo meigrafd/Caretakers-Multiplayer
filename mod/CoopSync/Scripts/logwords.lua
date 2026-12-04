@@ -257,4 +257,8 @@ return {
     ["världen %.0f %.0f %.0f, ingen båt"] = "world %.0f %.0f %.0f, no boat",
     ["världsbyte"] = "world change",
     ["vår kabel"] = "our cable",
+    ["sparade"] = "saved",
+    ["inga ännu"] = "none yet",
+    ["delade"] = "shared",
+    ["egna"] = "own",
 }

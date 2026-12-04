@@ -106,6 +106,7 @@ UE4SS ships with its console switched off. To see it, set `ConsoleEnabled = 1` (
 - **Kick at ping over:** off, 500, 1000 or 2000 ms, held for 20 s.
 - **Kick after no response for:** off, 30, 60 or 120 s without an answer.
 - **Max players (next joins):** 2 to 8; who is in stays.
+- **Skills and enhancements:** shared (default) or separate. Shared: a skill or enhancement anyone unlocks is unlocked for everyone, and it takes everyone's points. Separate: level and experience stay shared, so everyone has the same points, but each player spends them on their own skills and enhancements; what one unlocks for building still goes into everyone's build menu. A guest's own skills are kept on the guest's computer per host and world (`io\main\progression_*.txt`); the first time in separate mode a guest starts with none and all its points free. Switching back to shared merges everyone's skills again.
 - **Modules paused after errors / Retry paused modules:** parts of the mod that kept failing, and a button to run them again.
 
 To kick a player by hand, open **Players** in the pause menu and click the player's row twice within 5 s.

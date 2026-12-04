@@ -1145,7 +1145,7 @@ drift.init(net, log, {
 -- After lobby (it sets lobby.playerLimit) and drift (it sets drift.hints).
 hostset.init(net, log, lobby, ioName)
 reportstate.init(localPC, peers, function() return role end, levelName)
-prog.init(net, log, localPC, realTime)
+prog.init(net, log, localPC, realTime, lobby, ioName)
 inv.init(log, localPC, lobby, ioName, props)
 build.init(net, log, realTime, props, console, localPC)
 npc.peer = anyPuppet

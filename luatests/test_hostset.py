@@ -38,6 +38,7 @@ def test_defaults_keep_todays_behaviour(game):
     _, hs = _hostset(game, 1)
     assert hs.get("debuglog") is False and hs.get("hints") is True
     assert hs.get("ping") == 0 and hs.get("silence") == 0 and hs.get("max") == 8
+    assert hs.get("skills") is True                          # shared, as before the setting
     assert game.eval("package.loaded.dbg.on") is False and game.eval("package.loaded.drift.hints") is True
     assert game.eval("FAKE_LOBBY.playerLimit") == 8
     # No file is written until something is changed.
@@ -60,7 +61,7 @@ def test_host_cycles_saves_and_sends(game):
     hs.cycle("debuglog")
     assert game.eval("package.loaded.dbg.on") is True
     lines = _hset_lines(game)
-    assert lines[-1].split("|")[2:] == ["1", "0", "0", "0", "2"]
+    assert lines[-1].split("|")[2:] == ["1", "0", "0", "0", "2", "1"]
     assert not hs.cycle("nonsense")
     text = (game.io / "vardinstallningar.txt").read_text(encoding="utf-8")
     assert "hints=0" in text and "max=2" in text and "debuglog=1" in text and "\ndebug=" not in text
@@ -99,10 +100,27 @@ def test_guest_cannot_change_and_applies_the_hosts_values_for_the_session(game):
     assert hs.get("hints") is True and game.eval("package.loaded.dbg.on") is False and not hs.fromHost()
 
 
+def test_skills_setting_cycles_and_an_older_host_means_shared(game):
+    net, hs = _hostset(game, 1)
+    assert hs.cycle("skills") and hs.get("skills") is False
+    assert _hset_lines(game)[-1].split("|")[-1] == "0"
+    assert "skills=0" in (game.io / "vardinstallningar.txt").read_text(encoding="utf-8")
+    net2, guest = _hostset(game, 3)
+    game.write_in("1>hset|5|0|1|0|0|8|0\n")
+    for m in net2.receive().values():
+        guest.apply(m)
+    assert guest.get("skills") is False and "skills egna" in guest.describe()
+    # A 0.3.0 host sends five fields: shared, as that host does it.
+    game.write_in("1>hset|6|0|1|0|0|8\n")
+    for m in net2.receive().values():
+        guest.apply(m)
+    assert guest.get("skills") is True and guest.get("max") == 8
+
+
 def test_hello_gets_the_values(game):
     _, hs = _hostset(game, 1)
     hs.hello(3)
-    assert _hset_lines(game) == ["@3|hset|1|0|1|0|0|8"]
+    assert _hset_lines(game) == ["@3|hset|1|0|1|0|0|8|1"]
     hs.hello(1)
     hs.hello(9)
     assert len(_hset_lines(game)) == 1

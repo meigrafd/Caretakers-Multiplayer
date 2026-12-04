@@ -10,6 +10,18 @@
 -- nothing by itself (its own state did not change), so the host answers a
 -- player whose snapshot is behind with its own, to that player only: a
 -- player who has just joined sends its state once and gets what it lacks.
+--
+-- Skills and enhancers shared or separate (host setting "skills", hostset.lua;
+-- user 2026-12-04: a skill one unlocked took the points of everyone, so no one
+-- could specialise). Separate: level and exp are still shared (everyone has
+-- the same points to spend), but skills, enhancers and the level-cap exp they
+-- are bought with are each player's own. The points to spend come from the
+-- level minus the cost of the skills held (the game keeps no counter), so a
+-- player's skill set is all there is to keep. The host's are in its world
+-- save; a guest gets the host's with the world and replaces them with its own,
+-- kept in a file per host and world on the guest's computer like its
+-- inventory (inv.lua), none the first time. The vault (what can be built)
+-- stays shared either way: what one unlocks, everyone can build.
 local M = {}
 local dbg = require("dbg")
 local dlog = dbg.log
@@ -18,8 +30,19 @@ local LIB = "/Script/Voyage.Default__VoyageGameplayBlueprintFunctionLibrary"
 local POLL_SECONDS = 2
 local SOURCE_UNKNOWN = 9    -- EVoyageExperienceType::Unknown
 
-local net, log, localPC, now
+local net, log, localPC, now, lobby, ioName
 local lastPoll, lastSent = 0, nil
+-- Separate mode, guest: the own skills put in place for this world (restored),
+-- when the player state was first seen, and what the file holds now.
+local restored, firstSeen, lastSaved = false, nil, nil
+M.RESTORE_DELAY = 5
+
+-- Shared unless the host's setting says separate (also when there is no
+-- session, or the host is a version without the setting).
+function M.shared()
+    local okH, v = pcall(function() return require("hostset").get("skills") end)
+    return not (okH and v == false)
+end
 -- The snapshots received since the last tick, merged: { level, exp, cap,
 -- skills = set of paths, enh = path -> points }.
 local pending
@@ -127,7 +150,7 @@ local function setOf(str)
     return set
 end
 
-local function applyExp(ps, level, exp, cap)
+local function applyExp(ps, level, exp, cap, withCap)
     local myLevel, myExp, myCap = expOf(ps)
     local gap = totalExp(level, exp) - totalExp(myLevel, myExp)
     if gap > 0 then
@@ -149,6 +172,7 @@ local function applyExp(ps, level, exp, cap)
             say("progression: skrev nivå/exp direkt (%s) -> nivå %d exp %d", okW and "ok" or tostring(errW), l3, e3)
         end
     end
+    if not withCap then return end
     local _, _, cap2 = expOf(ps)
     if cap > cap2 then
         local ok, err = pcall(function() ps.PlayerGameProgress.PlayerData.LevelCapExp = cap end)
@@ -235,8 +259,10 @@ local function mergePending(s)
 end
 
 -- Does a player's snapshot lack something this game's state has?
-local function behind(theirs, mine)
-    if expAhead(mine.level, mine.exp, theirs.level, theirs.exp) or mine.cap > theirs.cap then return true end
+local function behind(theirs, mine, shared)
+    if expAhead(mine.level, mine.exp, theirs.level, theirs.exp) then return true end
+    if not shared then return false end
+    if mine.cap > theirs.cap then return true end
     for _, path in ipairs(mine.skills or {}) do
         if not theirs.skills[path] then return true end
     end
@@ -255,12 +281,15 @@ local function apply()
     -- first: below, the merged state is marked as sent, and the change with it.
     local pre = snapshot(ps)
     if table.concat({ encode(pre) }, "|") ~= lastSent then net.send("prog", encode(pre)) end
-    local ok, err = pcall(applyExp, ps, p.level, p.exp, p.cap)
+    local shared = M.shared()
+    local ok, err = pcall(applyExp, ps, p.level, p.exp, p.cap, shared)
     if not ok then log("progression exp-fel: %s", tostring(err)) end
-    ok, err = pcall(applySkills, ps, p.skills)
-    if not ok then log("progression skill-fel: %s", tostring(err)) end
-    ok, err = pcall(applyEnhancers, ps, p.enh)
-    if not ok then log("progression enhancer-fel: %s", tostring(err)) end
+    if shared then
+        ok, err = pcall(applySkills, ps, p.skills)
+        if not ok then log("progression skill-fel: %s", tostring(err)) end
+        ok, err = pcall(applyEnhancers, ps, p.enh)
+        if not ok then log("progression enhancer-fel: %s", tostring(err)) end
+    end
     -- Whatever changed here came from the others and is not news for them.
     local mine = snapshot(ps)
     lastSent = table.concat({ encode(mine) }, "|")
@@ -269,7 +298,7 @@ local function apply()
     -- Guests never answer: seven answers to one snapshot would be six too many.
     if net.isHost() then
         for slot, theirs in pairs(askers) do
-            local okB, isBehind = pcall(behind, theirs, mine)
+            local okB, isBehind = pcall(behind, theirs, mine, shared)
             if okB and isBehind then
                 net.sendTo(slot, "prog", encode(mine))
                 dlog("progression: spelare %d ligger efter, värdens läge skickat dit", slot)
@@ -279,8 +308,9 @@ local function apply()
     askers = {}
 end
 
-function M.init(netModule, logFn, localPCFn, nowFn)
+function M.init(netModule, logFn, localPCFn, nowFn, lobbyModule, io)
     net, log, localPC, now = netModule, logFn, localPCFn, nowFn
+    lobby, ioName = lobbyModule, io
     if not leaveHooked and M.peers then
         leaveHooked = true
         -- The slot may be the next player's: no answer meant for the one who left.
@@ -371,6 +401,84 @@ local function addToVault(list)
     end
 end
 
+-- Separate mode, guest: the file with its own skills, enhancers and level-cap
+-- exp for this host and world (nil when not a guest of a known host world).
+local function ownPath()
+    local key = lobby and lobby.role and lobby.role() == "guest" and lobby.guestKey and lobby.guestKey()
+    return key and ioName and ("ue4ss/Mods/CoopSync/io/" .. ioName .. "/progression_" .. key .. ".txt")
+end
+
+-- What is kept: "cap=N", "skill=path", "enh=path=points", sorted.
+local function ownText(s)
+    local lines = { "cap=" .. tostring(s.cap or 0) }
+    for _, path in ipairs(s.skills or {}) do lines[#lines + 1] = "skill=" .. path end
+    for _, item in ipairs(s.enh or {}) do lines[#lines + 1] = "enh=" .. item end
+    return table.concat(lines, "\n") .. "\n"
+end
+
+local function readOwn(path)
+    local own = { cap = 0, skills = {}, enh = {} }
+    local f = io.open(path, "r")
+    if not f then return own, false end
+    for line in f:lines() do
+        local k, v = line:match("^(%a+)=(.+)$")
+        if k == "cap" then own.cap = tonumber(v) or 0
+        elseif k == "skill" then own.skills[#own.skills + 1] = v
+        elseif k == "enh" and v:match("^.*=%d+$") then own.enh[#own.enh + 1] = v end
+    end
+    f:close()
+    return own, true
+end
+
+local function writeOwn(path, text)
+    local tmp = path .. ".tmp"
+    local f = io.open(tmp, "w")
+    if not f then return false end
+    f:write(text)
+    f:close()
+    os.remove(path)
+    return os.rename(tmp, path) and true or false
+end
+
+-- The world came with the host's skills: they make way for the guest's own.
+-- AddSkill's flag is only the on-screen note; the points follow by themselves.
+local function restoreOwn(ps, path)
+    local own, found = readOwn(path)
+    local gp = ps.PlayerGameProgress
+    gp.Skills:Empty()
+    local n = 0
+    for _, p in ipairs(own.skills) do
+        local s = StaticFindObject(p)
+        if s and s:IsValid() and ps:AddSkill(s, false) then n = n + 1 end
+    end
+    pcall(function() gp.Enhancers:Empty() end)
+    local m = 0
+    for p, pts in pairs(pointsOf(own.enh)) do
+        local e = StaticFindObject(p)
+        if e and e:IsValid() and pts > 0 then pcall(function() ps:AddEnhancer(e, pts) end) m = m + 1 end
+    end
+    pcall(function() gp.PlayerData.LevelCapExp = own.cap end)
+    log("progression: egna skills för den här världen (%s): %d skills, %d enhancers, takexp %d",
+        found and "sparade" or "inga ännu", n, m, own.cap)
+end
+
+-- Separate mode, guest: own skills in place once per world, then kept in the
+-- file whenever they change.
+local function ownTick(ps)
+    local path = ownPath()
+    if not path or M.shared() then return end
+    if not restored then
+        firstSeen = firstSeen or now()
+        if now() - firstSeen < M.RESTORE_DELAY then return end
+        restored = true
+        local ok, err = pcall(restoreOwn, ps, path)
+        if not ok then log("progression: egna skills gick inte att lägga in: %s", tostring(err)) end
+        assetCache = {}
+    end
+    local text = ownText(snapshot(ps))
+    if text ~= lastSaved and writeOwn(path, text) then lastSaved = text end
+end
+
 function M.tick()
     if pending then apply() end
     local pcNow, psNow = playerState()
@@ -387,6 +495,8 @@ function M.tick()
     if not ps then return end
     local okP, errP = pcall(pollVault, pcV)
     if not okP then log("progression valv-fel: %s", tostring(errP)) end
+    local okO, errO = pcall(ownTick, ps)
+    if not okO then log("progression: egna skills: %s", tostring(errO)) end
     local snap = snapshot(ps)
     local enc = table.concat({ encode(snap) }, "|")
     if enc ~= lastSent then
@@ -420,6 +530,7 @@ end
 function M.reset()
     pending, askers, lastSent, lastPoll = nil, {}, nil, 0
     vaultCheckedFor, vaultKnown, vaultPrint = nil, nil, nil
+    restored, firstSeen, lastSaved = false, nil, nil
     assetCache = {}
 end
 
