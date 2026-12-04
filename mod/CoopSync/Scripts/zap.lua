@@ -17,13 +17,19 @@ local SPLINE_CLASS = "/Script/Engine.SplineMeshComponent"
 -- The sender says when its rays went out (a zap without rays), so SHOW_SECONDS
 -- is only what a beam lasts when that never comes. It was 0.12 with the next
 -- zap due after 0.10-0.13 s: a held beam blinked whenever one came a little
--- late, which through the host to another guest is most of the time.
-local REFRESH_SECONDS, SHOW_SECONDS = 2, 0.3
+-- late, which through the host to another guest is most of the time. Rays
+-- that stand still now go out only with the header (HEADER_EVERY, 0.5 s), so
+-- a steady beam must last past that with room for a late line.
+local REFRESH_SECONDS, SHOW_SECONDS = 2, 0.8
 
 local rays, lastRefresh = {}, -100   -- the held weapon's ray component paths
 local raysFor = nil                  -- address of the weapon they are of
 local wasVisible = false
 local lastSentAt = 0
+-- The rays of the last zap line sent (geometry only): the same again goes out
+-- only with the next header. Rays that stood still were sent 10 times a
+-- second all the same: 21 % of a host's lines, alone in the world (2026-12-03).
+local lastGeo = nil
 
 local function pathOf(o) return o:GetFullName():match("%S+%s+(%S+)") end
 local UEHelpers = require("UEHelpers")
@@ -113,6 +119,7 @@ local function poll(weapon)
         lastSentAt = now()
         local geo = {}
         for i = 1, n do geo[i] = rayLine(vis[i]) end
+        local geoLine = table.concat(geo, ";")
         if not wasVisible then shotAt = now() end
         if not wasVisible or now() - shotAt < HEADER_START or now() - lastHeaderAt >= HEADER_EVERY then
             lastHeaderAt = now()
@@ -127,9 +134,11 @@ local function poll(weapon)
             -- header every later line needs. The 10 Hz refresh while the
             -- trigger is held may be lost (the next one replaces it).
             local send = wasVisible and net.send or net.sendSure
-            send("zap", "H", mesh or "-", material or "-", table.concat(hdr, ";"), table.concat(geo, ";"))
-        else
-            net.send("zap", "-", table.concat(geo, ";"))
+            send("zap", "H", mesh or "-", material or "-", table.concat(hdr, ";"), geoLine)
+            lastGeo = geoLine
+        elseif geoLine ~= lastGeo then
+            net.send("zap", "-", geoLine)
+            lastGeo = geoLine
         end
     elseif wasVisible and not visible then
         -- The shot is over: the others hide the rays now, as here (reliably).
@@ -638,7 +647,7 @@ function M.frame()
 end
 
 function M.reset()
-    rays, lastRefresh, wasVisible, raysFor = {}, -100, false, nil
+    rays, lastRefresh, wasVisible, raysFor, lastGeo = {}, -100, false, nil, nil
     hand.at, hand.weapon, hand.list, hand.actors = -100, nil, nil, {}
     held, heldSounds = nil, -1
     fxHeld, fxComps, fxOn, fxScanAt = nil, {}, {}, -100

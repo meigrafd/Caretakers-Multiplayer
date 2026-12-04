@@ -443,3 +443,35 @@ def test_import_singleplayer_save_into_an_empty_slot(game):
     sent = [l.split("|", 2)[2] for l in _sent(game, "save")]
     assert "import|5|Slot2" in sent and "import|3" in sent
     assert not any(s.startswith("import|5|Slot1") or s.startswith("import|5|a") for s in sent)
+
+
+def test_host_alone_writes_no_game_lines(game):
+    # With no guest in, coopnet dropped every game line; they are not written
+    # now. Its own lines still go, and the first guest's welcome goes out in
+    # the same pump as its "peer".
+    lobby, net = _host_in_world(game)
+    assert net.alone is True
+    before = len(game.out_lines())
+    net.send("door", "d1", "open")
+    net.sendSure("zap", "0")
+    assert len(game.out_lines()) == before
+    net.send("steam", "x")
+    net.send("save", "x")
+    assert len(game.out_lines()) == before + 2
+    game.write_in("steam|0|peer|2|a\n2>hello|1|%s||Anna\n" % lobby.VERSION)
+    game.run("pump()")
+    assert net.alone is False
+    assert [w.split("|")[0] for w in _sent(game, "welcome")] == ["@2"]
+    net.send("door", "d1", "shut")
+    assert game.out_lines()[-1].startswith("door|")
+    game.write_in("steam|0|peerleft|2|bye\n")
+    game.run("pump()")
+    assert net.alone is True
+
+
+def test_guest_is_never_alone(game):
+    lobby, net = _lobby(game)
+    lobby.join("76561190000000001")
+    assert net.alone is False
+    net.send("door", "d1", "open")
+    assert game.out_lines()[-1].startswith("door|")

@@ -311,6 +311,13 @@ local function refreshPeerName()
     end
 end
 
+-- net.alone (net.lua): hosting with no guest in, so game lines are not
+-- written. Set the moment the roster or the role changes: the welcome to a
+-- player that just came goes out in the same frame as its "peer".
+local function syncAlone()
+    net.alone = role == "host" and M.guestCount() == 0
+end
+
 local function setPlayer(id, name, link, epoch)
     local p = M.players[id]
     if p and epoch and p.epoch ~= epoch then
@@ -325,6 +332,7 @@ local function setPlayer(id, name, link, epoch)
     if name and name ~= "" then p.name = name end
     if link then p.link = link end
     refreshPeerName()
+    syncAlone()
     if id ~= net.me and M.onPlayer then pcall(M.onPlayer, id, p.name, p.epoch) end
     return p
 end
@@ -336,6 +344,7 @@ local function dropPlayer(id)
     if sendJob then sendJob.targets[id] = nil end
     refreshPeerName()
     rebuildWarning()
+    syncAlone()
     if M.onPlayerLeft then pcall(M.onPlayerLeft, id) end
 end
 
@@ -401,6 +410,7 @@ local function becomeRole(r, w)
             M.players[1] = { name = M.playerName, epoch = 0 }
         end
     end
+    syncAlone()
     setWorld(w)
     firstSave, saveWatch = false, nil
     setRole(r)

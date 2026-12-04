@@ -71,3 +71,52 @@ def test_one_area_reads_like_before(game):
         return c
     end)()''')
     assert counts[1] == 100 and counts[2] == 100
+
+
+HOST = '''
+clock = 100
+sent = {}
+local function v3(x, y, z) return { X = x, Y = y, Z = z } end
+parts = { [5] = v3(100, 200, 300), [6] = v3(400, 500, 600) }
+local tpl = { IsValid = function() return true end, GetFullName = function() return "T /Game/T.T" end }
+h = { IsValid = function() return true end }
+function h:GetFullName() return "VoyageSwarmHandler /Game/W.W:PersistentLevel.H" end
+function h:GetParticlesInSphere(c, r, out) for k in pairs(parts) do out[#out + 1] = k end end
+function h:GetParticle(k)
+    return { Location = parts[k], Velocity = v3(0, 0, 0), Rotation = { X = 0, Y = 0, Z = 0, W = 1 }, SwarmTemplate = tpl }
+end
+FindObjects = function() return { h } end
+StaticFindObject = function(path) if path == "/Game/W.W:PersistentLevel.H" then return h end end
+local pawn = { K2_GetActorLocation = function() return v3(0, 0, 0) end }
+local fakeNet = { HOST = 1 }
+function fakeNet.send(kind, ...) sent[#sent + 1] = table.concat({ kind, ... }, "|") end
+function fakeNet.sendTo() end
+swarms = require("swarms")
+swarms.init(fakeNet, function() end, function() return { Pawn = pawn } end, function() return clock end, true)
+'''
+
+
+def _swp(game):
+    out, i = [], 1
+    while game.eval(f"sent[{i}]") is not None:
+        line = game.eval(f"sent[{i}]")
+        if line.startswith("swp|"):
+            out.append(line)
+        i += 1
+    return out
+
+
+def test_host_sends_a_resting_particle_again_only_after_the_refresh(game):
+    game.run(HOST)
+    for i in range(4):                       # scans every 0.5 s for 1.5 s
+        game.run(f"clock = {100 + i * 0.5} swarms.tick()")
+    swp = _swp(game)
+    assert swp == ["swp|5=100,200,300;6=400,500,600"]
+    # One moves: only that one goes.
+    game.run("parts[6] = { X = 450, Y = 500, Z = 600 } clock = 102 swarms.tick()")
+    assert _swp(game)[-1] == "swp|6=450,500,600"
+    # Both again once POS_REFRESH (5 s) has passed since their last line.
+    game.run("clock = 105.5 swarms.tick()")
+    assert _swp(game)[-1] == "swp|5=100,200,300"
+    game.run("clock = 107.5 swarms.tick()")
+    assert _swp(game)[-1] == "swp|6=450,500,600"

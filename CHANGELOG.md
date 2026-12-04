@@ -12,6 +12,7 @@ Works with game Update 7.0 (beta); the game now shows its own "mods detected" no
 - Multiplayer menu on the title screen: no longer in capitals, like the pause menu, and the debug row is shorter, so the menu no longer grows wide
 - A harmless "pcall-fel props.lua" line on loading a world is gone (a part without an owner yet is no error)
 - The most players per session (8) is set in one place, `Scripts/maxplayers.lua`; every Lua module and coopnet read it from there (before: a constant in coopnet and in lobby.lua, plus 8 written into a dozen modules). A test fails if the number turns up elsewhere again
+- Less network traffic (measured on a host's own session, 2026-12-03): weapon rays that stand still go out only with their header every 0.5 s instead of 10 times a second (21 % of the lines); swarm particles at rest and unchanged weather volumes are repeated only every 5 and 6 s (14 % and 6 %); a host with no guest writes no game lines at all (coopnet dropped them anyway)
 - README: where multiplayer worlds are kept (`Saved\CoopWorlds` between sessions; `SaveGames\Coop` only exists during one)
 
 ## 0.3.0 — up to 8 players

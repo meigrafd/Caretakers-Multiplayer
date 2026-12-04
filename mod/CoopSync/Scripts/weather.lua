@@ -11,6 +11,11 @@ local dlog = dbg.log
 
 local PERSIST_CLASS = "/Script/Voyage.VoyagePersistentActorComponent"
 local SEND_SECONDS = 2
+-- A volume whose line is the same as last time goes out again only after
+-- VOL_REFRESH s (for a guest that lost the line or joined since): every
+-- volume every SEND_SECONDS was 3 asset paths a line, 76 % of them the same
+-- as the last (2026-12-03). wvols and wtime still go every SEND_SECONDS.
+local VOL_REFRESH = 6
 local MOVE_TOLERANCE = 1000       -- cm
 local CURVE_TOLERANCE = 10        -- s
 -- The guest's clock falls behind ~10 s a minute. Jumping 60 s at a time made
@@ -21,6 +26,7 @@ local TIME_NUDGE = 0.5            -- s
 local net, log, localPC, now, props, console, isHost
 local lastSend, lastProbe, lastMirror = 0, -100, -100
 local hostVolumes, hostListAt = {}, nil   -- key -> state, time of last list
+local sentVol = {}                        -- host: key -> { line, at } last sent
 local mirrors = {}                        -- host key -> local actor path
 local pendingSummon                       -- { key, class, before, t }
 local stoppedSpawners = {}
@@ -141,12 +147,16 @@ local function sendAll()
             local l, r = v:K2_GetActorLocation(), v:K2_GetActorRotation()
             local vol = volumeOf(v)
             local preset, curve = vol.WeatherPreset, v.WeatherCurve
-            net.send("wvol", key, pathOf(v:GetClass()), f1(l.X), f1(l.Y), f1(l.Z), f1(r.Yaw),
+            local fields = { key, pathOf(v:GetClass()), f1(l.X), f1(l.Y), f1(l.Z), f1(r.Yaw),
                 f1(v.CurrentTime), f1(v.CurveLengthSeconds), string.format("%.3f", v.CurveMultiplier),
                 preset and preset:IsValid() and pathOf(preset) or "-", curve and curve:IsValid() and pathOf(curve) or "-",
                 f1(vol.Radius), f1(vol.Height), f1(vol.InterpolationRange), string.format("%.3f", tonumber(vol.Priority) or 0), tonumber(vol.WeatherMask) or "",
-                string.format("%.3f", tonumber(vol.Multiplier) or 0))
+                string.format("%.3f", tonumber(vol.Multiplier) or 0) }
             keys[#keys + 1] = key
+            local line, was = table.concat(fields, "|"), sentVol[key]
+            if was and was.line == line and now() - was.at < VOL_REFRESH then return end
+            sentVol[key] = { line = line, at = now() }
+            net.send("wvol", table.unpack(fields))
         end)
         if not ok then log("väder-sändfel: %s", tostring(err)) end
     end
@@ -297,6 +307,7 @@ end
 
 function M.reset()
     hostVolumes, hostListAt, mirrors, pendingSummon, stoppedSpawners, lastProbe = {}, nil, {}, nil, {}, -100
+    sentVol = {}
 end
 
 function M.tick()

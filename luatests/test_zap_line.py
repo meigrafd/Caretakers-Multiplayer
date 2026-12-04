@@ -175,3 +175,27 @@ def test_header_without_a_puppet_is_kept_for_the_rays_after_it(game):
     game.run('puppet = saved')
     game.run('recv("zap|-|110,200,300,1,0,0,50,10,-10,0,1,0")')
     assert game.eval('made') == 1 and game.eval('count("SetWorldScale3D")') == 1
+
+
+def test_rays_that_stand_still_go_out_only_with_the_header(game):
+    # Rays shown but not moving were sent 10 times a second all the same;
+    # now only the header (every 0.5 s) carries them, and a move goes at once.
+    g = _setup(game)
+    game.run('ray.visible = true')
+    for i in range(60):                  # 2 s at 30 frames a second, rays still
+        game.run(f'clock = {10 + i / 30} zap.frame()')
+    lines = _sent(g)
+    assert lines and all("|H|" in ln for ln in lines)
+    assert len(lines) <= 9                # was 20
+    game.run('ray.sx = 140 clock = 12.1 zap.frame()')
+    assert _sent(g)[-1] == "zap|-|140,200,300,1,0,0,50,10,-10,0,1,0"
+
+
+def test_receiver_keeps_a_still_beam_between_headers(game):
+    g = _setup(game)
+    game.run('recv("zap|H|/S.S|/M.M|0.5,0.5,0.25,0.25,0,1,1,1|100,200,300,1,0,0,50,10,-10,0,1,0")')
+    shown = game.eval('count("SetVisibility")')
+    game.run('clock = clock + 0.6 zap.frame()')       # the next header is due after 0.5 s
+    assert game.eval('count("SetVisibility")') == shown
+    game.run('clock = clock + 0.3 zap.frame()')       # no line at all: hidden
+    assert game.eval('count("SetVisibility")') == shown + 1

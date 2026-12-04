@@ -49,6 +49,11 @@ local POS_BATCH = 40
 -- line went reliable, held and resent like an event while the link was full.
 local POS_BATCH_BYTES = 900
 local POS_PER_SCAN = 100
+-- A particle at the same place (whole cm) as in its last swp goes out again
+-- only after POS_REFRESH s: one at rest was sent every scan all the same, 75 %
+-- of the swp lines (2026-12-03). A guest's copy that drifted is still put
+-- right within that (its remakes are REMAKE_GAP apart anyway).
+local POS_REFRESH = 5
 local CAUSED_RADIUS = 1000    -- a guest's own new particle this near it was its doing
 -- Two guests near the same thing may each get a particle of their own for it,
 -- and each sent as its doing became one more real creature at the host. The
@@ -244,6 +249,8 @@ end
 -- were each read every 3.6 s instead of 0.5 s, the near ones as rarely as
 -- the far. readAt: key -> scan it was last read in; lastPos: key -> place.
 local readAt, lastPos, scanNo = {}, {}, 0
+-- key -> { e = the entry last sent in a swp, at = when }
+local sentPos = {}
 function M.posTurns(areas, lists, perScan, scan)
     local picked, done, orders = {}, {}, {}
     local quota = math.max(1, math.floor(perScan / math.max(1, #lists)))
@@ -350,7 +357,7 @@ local function hostScan(h)
     for k in pairs(known) do
         if not near[k] then
             known[k] = nil
-            readAt[k], lastPos[k] = nil, nil
+            readAt[k], lastPos[k], sentPos[k] = nil, nil, nil
             net.send("swd", tostring(k))
         end
     end
@@ -379,6 +386,9 @@ local function hostScan(h)
             local l = h:GetParticle(k).Location
             lastPos[k] = { X = l.X, Y = l.Y, Z = l.Z }
             local e = string.format("%d=%.0f,%.0f,%.0f", k, l.X, l.Y, l.Z)
+            local was = sentPos[k]
+            if was and was.e == e and now() - was.at < POS_REFRESH then return end
+            sentPos[k] = { e = e, at = now() }
             if #batch > 0 and bytes + #e + 1 > POS_BATCH_BYTES then
                 net.send("swp", table.concat(batch, ";"))
                 batch, bytes = {}, 0
@@ -621,7 +631,7 @@ function M.reset()
     spawnerPlaces = {}
     meta, killedAt, remadeAt, lastAround = {}, {}, {}, {}
     joiners, adopted, eggHitAt, reach, handlerTry = {}, {}, {}, nil, -100
-    readAt, lastPos, scanNo = {}, {}, 0
+    readAt, lastPos, scanNo, sentPos = {}, {}, 0, {}
 end
 
 function M.tick()
@@ -790,7 +800,7 @@ function M.handle(msg)
         -- or a late one, would hit a key that is free or another creature's by
         -- now), and the other guests are told: their copies must go too.
         if k and h and known[k] then
-            known[k], readAt[k], lastPos[k] = nil, nil, nil
+            known[k], readAt[k], lastPos[k], sentPos[k] = nil, nil, nil, nil
             pcall(function() h:KillParticle(k) end)
             net.send("swd", tostring(k))
             dlog("svärm: djur %d dödat av spelare %s", k, tostring(msg.from))

@@ -104,6 +104,13 @@ end
 -- hset (the host's settings, hostset.lua) changes nothing in a world.
 local QUIET_ALLOWED = { pos = true, ping = true, pong = true, pings = true, hello = true, welcome = true, hset = true }
 M.quietUntil = 0
+-- Set by lobby.lua: hosting with no guest in. coopnet hands a game line to
+-- every guest and keeps nothing for later ones, so with none in it read and
+-- dropped every line the mod wrote (44 000 lines in a solo session,
+-- 2026-12-03); they are not written at all now. Lines for coopnet itself
+-- (LOCAL_ONLY, a save file to send) still go. A guest is never alone: its
+-- hello must reach the host.
+M.alone = false
 
 local function openOut(path, mode)
     local f = io.open(path, mode)
@@ -151,6 +158,7 @@ local parts = {}
 local partsN = 0
 
 local function write(dest, kind, ...)
+    if M.alone and not LOCAL_ONLY[kind] and kind ~= "sendfile" then return true end
     if os.clock() < M.quietUntil and not QUIET_ALLOWED[kind] then return true end
     seq = seq + 1
     if not outFile then outFile = openOut(OUT, "ab") end
@@ -632,7 +640,7 @@ end
 
 -- The session is over (lobby): the slot belonged to it.
 function M.reset()
-    M.me = nil
+    M.me, M.alone = nil, false
     forget()
 end
 
