@@ -29,7 +29,14 @@ STATE_CONNECTED = 3
 # peer on every loop (2.5 ms), and the numbers change on Steam's own beat.
 STATUS_CACHE = 0.010
 CONFIG_SEND_BUFFER_SIZE = 9     # k_ESteamNetworkingConfig_SendBufferSize
+CONFIG_SEND_RATE_MAX = 11       # k_ESteamNetworkingConfig_SendRateMax
 CONFIG_SCOPE_GLOBAL = 1
+CONFIG_TYPE_INT32 = 1
+# Steam's own cap per link is 256 KB/s: a world went no faster to a guest
+# whatever the host's upload (2026-12-04). Steam's bandwidth estimate still
+# finds what the line takes below this; coopnet's file pump slows the
+# transfers once game lines queue (coopnet.py, FILE_*).
+SEND_RATE_MAX = 4 * 1024 * 1024
 PERSONA_OFFLINE = 0
 FRIEND_FLAG_IMMEDIATE = 4
 
@@ -129,9 +136,11 @@ class SteamLink:
         self.lost = []              # Steam ids whose session failed (CB_SESSION_FAILED)
         self.status_cache = {}      # addr -> [read at, LinkStatus, bytes sent since]
         self.has_status = hasattr(dll, "SteamAPI_ISteamNetworkingMessages_GetSessionConnectionInfo")
+        self.set_global_int(CONFIG_SEND_RATE_MAX, SEND_RATE_MAX)
         # The first real session shows whether the 512 KB send buffer (the
         # documented default) holds for the game's DLL.
-        print(f"coopnet: Steam SendBufferSize {self.send_buffer_size()}", flush=True)
+        print(f"coopnet: Steam SendBufferSize {self.send_buffer_size()}, "
+              f"SendRateMax {self.get_global_int(CONFIG_SEND_RATE_MAX)}", flush=True)
 
     def _prototypes(self):
         d = self.dll
@@ -167,6 +176,10 @@ class SteamLink:
             f = d.SteamAPI_ISteamNetworkingUtils_GetConfigValue
             f.argtypes = [c_void_p, c_int, c_int, ctypes.c_ssize_t, ctypes.POINTER(c_int), c_void_p, ctypes.POINTER(c_size_t)]
             f.restype = c_int
+        if hasattr(d, "SteamAPI_ISteamNetworkingUtils_SetConfigValue"):
+            f = d.SteamAPI_ISteamNetworkingUtils_SetConfigValue
+            f.argtypes = [c_void_p, c_int, c_int, ctypes.c_ssize_t, c_int, c_void_p]
+            f.restype = c_bool
         d.SteamAPI_ISteamNetworkingMessages_ReceiveMessagesOnChannel.argtypes = [c_void_p, c_int, ctypes.POINTER(ctypes.POINTER(NetMessage)), c_int]
         d.SteamAPI_ISteamNetworkingMessages_AcceptSessionWithUser.argtypes = [c_void_p, c_void_p]
         d.SteamAPI_ISteamNetworkingMessages_AcceptSessionWithUser.restype = c_bool
@@ -312,15 +325,30 @@ class SteamLink:
 
     def send_buffer_size(self):
         """Steam's global SendBufferSize in bytes, or None when it cannot be read."""
+        return self.get_global_int(CONFIG_SEND_BUFFER_SIZE)
+
+    def get_global_int(self, key):
+        """A global Int32 setting of Steam's networking, or None."""
         f = getattr(self.dll, "SteamAPI_ISteamNetworkingUtils_GetConfigValue", None)
         if f is None:
             return None
-        kind, value, size = c_int(1), c_int(0), c_size_t(4)     # k_ESteamNetworkingConfig_Int32
+        kind, value, size = c_int(CONFIG_TYPE_INT32), c_int(0), c_size_t(4)
         try:
-            res = f(self.utils, CONFIG_SEND_BUFFER_SIZE, CONFIG_SCOPE_GLOBAL, 0, ctypes.byref(kind), ctypes.byref(value), ctypes.byref(size))
+            res = f(self.utils, key, CONFIG_SCOPE_GLOBAL, 0, ctypes.byref(kind), ctypes.byref(value), ctypes.byref(size))
         except OSError:
             return None
         return value.value if res > 0 else None
+
+    def set_global_int(self, key, value):
+        """Sets a global Int32 setting before any session: whether it took."""
+        f = getattr(self.dll, "SteamAPI_ISteamNetworkingUtils_SetConfigValue", None)
+        if f is None:
+            return False
+        v = c_int(value)
+        try:
+            return bool(f(self.utils, key, CONFIG_SCOPE_GLOBAL, 0, CONFIG_TYPE_INT32, ctypes.byref(v)))
+        except OSError:
+            return False
 
     def diag(self, addr):
         """One line for the coopnet log: the numbers the gates go by."""
