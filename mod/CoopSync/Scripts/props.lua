@@ -993,6 +993,38 @@ local function underway(parent)
     return math.sqrt(v.X * v.X + v.Y * v.Y) > M.underwaySpeed
 end
 
+-- A whole inventory thrown onto the deck of a standing boat: 83 piles in 8 s,
+-- 75 welded into the hull (43 by the game, 32 here) within 10 s. The boat
+-- rolled to 77 degrees and was flung 57 m in one frame (host 2026-12-04
+-- 19:53). Each weld rebuilds the hull's body; past WELD_BURST welds into one
+-- hull within WELD_BURST_SECONDS the mod fastens without welding, as under way.
+-- The game's own welds count towards it (noteWeld) but are left as they are.
+M.WELD_BURST, M.WELD_BURST_SECONDS = 6, 10
+local weldTimes = {}        -- hull address -> times of recent welds into it
+local function recentWelds(addr)
+    local t = weldTimes[addr] or {}
+    local keep = { quiet = t.quiet }
+    for _, at in ipairs(t) do
+        if now() - at < M.WELD_BURST_SECONDS then keep[#keep + 1] = at end
+    end
+    weldTimes[addr] = keep
+    return keep
+end
+function M.noteWeld(addr)
+    local t = recentWelds(addr)
+    t[#t + 1] = now()
+end
+-- True when one more weld into this hull would be one too many; then it is not counted.
+function M.weldBurst(addr)
+    local t = recentWelds(addr)
+    if #t < M.WELD_BURST then weldTimes[addr].quiet = nil return false end
+    if not weldTimes[addr].quiet then
+        weldTimes[addr].quiet = true
+        dbg.log("många föremål på båten på en gång (%d svetsningar på %d s): fästs utan svetsning", #t, M.WELD_BURST_SECONDS)
+    end
+    return true
+end
+
 local function weldInto(comp, parent)
     pcall(function() comp:GetOwner():SetActorEnableCollision(true) end)
     -- On a boat whose physics runs in the other game the hull is placed every
@@ -1000,6 +1032,12 @@ local function weldInto(comp, parent)
     -- until the piece was picked up (2026-11-18). Fastened without welding.
     local okO, foreign = pcall(function() return not ownsBoatPhysics(parent:GetOwner()) end)
     local okU, moving = pcall(underway, parent)
+    local okB, burst = pcall(function() return not (okO and foreign) and M.weldBurst(parent:GetAddress()) end)
+    if okB and burst then
+        fastenWithoutWeld(comp, parent)
+        local pa = comp:GetAttachParent()
+        return pa ~= nil and pa:IsValid() and pa:GetAddress() == parent:GetAddress(), false
+    end
     if okU and moving and not (okO and foreign) then
         fastenWithoutWeld(comp, parent)
         dbg.log("båten är under gång: fäst utan svetsning")
@@ -1014,6 +1052,7 @@ local function weldInto(comp, parent)
     pcall(function() comp:SetCollisionEnabled(3) end)
     unwatch(comp)
     pcall(function() comp:SetSimulatePhysics(true) end)
+    pcall(M.noteWeld, parent:GetAddress())
     local ok, res = pcall(function() return StaticFindObject(MISC):WeldPrimitive(parent, comp) end)
     local welded = StaticFindObject(MISC):IsPrimitiveWelded(comp)
     if not welded then
@@ -1120,6 +1159,7 @@ local function watchTick(id, w)
     if not okO or gone then watching[id] = nil return end
     if StaticFindObject(MISC):IsPrimitiveWelded(comp) then
         watching[id] = nil
+        pcall(function() M.noteWeld(comp:GetAttachParent():GetAddress()) end)
         sendWeld(comp, id)
         dbg.log("låda %s svetsad av spelet under bevakning", id)
         return
@@ -2368,6 +2408,7 @@ end
 function M.reset()
     held, heldId, releasedAt, weldSent, lastHeldSent, yieldId = nil, nil, nil, false, -100, nil
     heldPath = nil
+    weldTimes = {}
     hiddenOnBack, remote, missing, early = {}, {}, {}, {}
     -- A guest loads a world anew: its things get a new tag (see myTag).
     guestTag, saved, savedLocal, madeAt, firstSeen, saveAt, sendQueue = nil, {}, {}, {}, {}, {}, {}

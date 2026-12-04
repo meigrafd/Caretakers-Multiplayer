@@ -162,6 +162,7 @@ return {
     ["båt: spak %s: %s"] = "boat: lever %s: %s",
     ["båt: tickordning för %s: %s"] = "boat: tick order for %s: %s",
     ["båten är under gång: fäst utan svetsning"] = "boat is underway: attached without welding",
+    ["många föremål på båten på en gång (%d svetsningar på %d s): fästs utan svetsning"] = "many items on the boat at once (%d welds in %d s): attached without welding",
     ["båtens gränser %s: %.0f x %.0f x %.0f"] = "boat bounds %s: %.0f x %.0f x %.0f",
     ["coopnet körs redan"] = "coopnet already running",
     ["coopnet.exe saknas"] = "coopnet.exe missing",

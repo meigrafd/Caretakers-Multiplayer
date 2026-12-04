@@ -81,3 +81,33 @@ def test_empty_set_costs_nothing(game):
         for i = 1, 10 do props.frame() end
     ''')
     assert game.eval('calls') == 0
+
+
+def test_many_welds_into_one_hull_in_a_short_time_stop_welding(game):
+    # A whole inventory thrown onto a standing boat (2026-12-04): after
+    # WELD_BURST welds into one hull within WELD_BURST_SECONDS, no more.
+    game.run(SETUP)
+    game.run('''
+        for i = 1, props.WELD_BURST do props.noteWeld(7) end
+        burst = props.weldBurst(7)
+        other = props.weldBurst(8)          -- another boat is not affected
+        clock = clock + props.WELD_BURST_SECONDS + 1
+        later = props.weldBurst(7)
+    ''')
+    assert game.eval('burst') is True
+    assert game.eval('other') is False
+    assert game.eval('later') is False
+
+
+def test_a_burst_is_logged_once(game):
+    game.run(SETUP)
+    game.run('''
+        dbgmod = require("dbg") dbgmod.on = true
+        seen = {}
+        dbgmod.log = function(fmt, ...) seen[#seen + 1] = fmt end
+        for i = 1, props.WELD_BURST do props.noteWeld(7) end
+        for i = 1, 5 do props.weldBurst(7) end
+        n = 0
+        for _, f in ipairs(seen) do if f:find("många föremål", 1, true) then n = n + 1 end end
+    ''')
+    assert game.eval('n') == 1
