@@ -17,6 +17,7 @@ local SHOW_SECONDS = 4
 local MAX_QUEUED = 6        -- a burst (a whole session leaving) is cut short
 local SIZE_X, SIZE_Y, TOP = 560, 90, 0.12
 local HIT_TEST_INVISIBLE = 3
+local VIEWPORT_Z = 1000     -- above the game's HUD
 
 local log, localPC
 local queue = {}
@@ -46,6 +47,29 @@ local function noticeClass()
     return w:GetClass()
 end
 
+-- The game's notice starts hidden and is faded in by the game: the copy is
+-- made visible by hand, every part of it, at full opacity.
+local panelClass
+local function reveal(w, depth, seen)
+    if depth > 8 or not (w and w:IsValid()) then return end
+    pcall(function() w:SetRenderOpacity(1) end)
+    pcall(function()
+        local v = w:GetVisibility()
+        if v == 1 or v == 2 then w:SetVisibility(HIT_TEST_INVISIBLE) end
+    end)
+    pcall(function()
+        seen[#seen + 1] = string.format("%s v%s o%s", w:GetFName():ToString(), tostring(w:GetVisibility()), tostring(w:GetRenderOpacity()))
+    end)
+    -- Only a panel has children (a text asked for them is an error).
+    panelClass = panelClass or StaticFindObject("/Script/UMG.PanelWidget")
+    if not (panelClass and panelClass:IsValid() and w:IsA(panelClass)) then return end
+    local ok, arr = pcall(function() return w:GetAllChildren() end)
+    for _, c in ipairs((ok and arr) or {}) do
+        local okW, cw = pcall(function() return c:get() end)
+        reveal(okW and cw or c, depth + 1, seen)
+    end
+end
+
 local function gameShow(text)
     local w = lookup(widgetPath)
     if not w then
@@ -54,7 +78,7 @@ local function gameShow(text)
         local pc = localPC()
         w = StaticFindObject(WBL):Create(pc, cls, pc)
         if not (w and w:IsValid()) then return false end
-        w:AddToViewport(40)
+        w:AddToViewport(VIEWPORT_Z)
         widgetPath = pathOf(w)
     end
     -- A size of its own: added to the viewport it would stretch over the
@@ -65,6 +89,11 @@ local function gameShow(text)
     w:SetPositionInViewport({ X = (vp.X or 1920) / 2, Y = (vp.Y or 1080) * TOP }, true)
     w.StatusTB:SetText(FText(text))
     w:SetVisibility(HIT_TEST_INVISIBLE)
+    local seen = {}
+    reveal(w.WidgetTree.RootWidget, 0, seen)
+    pcall(function() w:SetRenderOpacity(1) end)
+    dlog("notis: ruta %s i vyn %s, vy %.0f x %.0f, delar: %s", widgetPath, tostring(w:IsInViewport()),
+        vp.X or -1, vp.Y or -1, table.concat(seen, ", "))
     return true
 end
 
