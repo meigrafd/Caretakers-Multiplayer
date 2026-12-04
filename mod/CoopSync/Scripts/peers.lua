@@ -573,7 +573,10 @@ local function addMarker(p, actor)
         q.bUseConfigAsset = false
         local c = q.Config
         -- EVoyageLocatorStateFlag: 0 always, 1 never (1 hid the dot at first).
-        c.Type = 1   -- EVoyageLocatorType::Player
+        -- Type 0 as the boat's, not 1 (Player): since Update 7.0 every HUD
+        -- locator widget excludes type 1 (TypeExcludeFilters [1] or [1,6],
+        -- read in the game 2026-12-04), so the dots never showed.
+        c.Type = 0
         c.ShowGroupInHud, c.ShowGroupInMap = 1, 1
         markerMode(comp)
     end)
