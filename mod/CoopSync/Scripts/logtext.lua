@@ -731,4 +731,7 @@ return {
     ["markörer: alla spelare %s (%d markörer)"] = "markers: all players %s (%d markers)",
     ["F6-fel: %s"] = "F6 error: %s",
     ["F6 gick inte att binda: %s"] = "F6 could not be bound: %s",
+    ["markör-diagnos %s: %s"] = "marker check %s: %s",
+    ["markör-diagnos %s: ingen"] = "marker check %s: none",
+    ["markör-diagnos %s properties: %s"] = "marker check %s properties: %s",
 }
