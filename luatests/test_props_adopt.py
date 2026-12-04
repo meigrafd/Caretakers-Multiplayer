@@ -1,0 +1,53 @@
+"""props.lua: loose loot without a save id gets one when grabbed and goes out
+as a drop, so the others see it carried (user 2026-12-04)."""
+
+SETUP = '''
+clock = 100
+logs = {}
+FName = function(s) return s end
+StaticFindObject = function(path) return { path = path } end
+RotP = function(r) return r.Pitch end
+package.loaded.boat = { list = function() return {} end, find = function() return nil end }
+props = require("props")
+props.init({ send = function() end, sendSure = function() end }, function(fmt, ...) logs[#logs + 1] = string.format(fmt, ...) end,
+    function() return { Pawn = nil } end, function() return clock end)
+function loot(id)
+    local pc = { PersistentUniqueId = id }
+    function pc:IsValid() return true end
+    local a = {}
+    function a:IsValid() return true end
+    function a:GetComponentByClass() return pc end
+    function a:GetFullName() return "BP_DynamicMeshActor_C /Game/L.L:BP_DynamicMeshActor_C_2147419479" end
+    function a:GetFName() return { ToString = function() return "BP_DynamicMeshActor_C_2147419479" end } end
+    function pc:GetOwner() return a end
+    local comp = {}
+    function comp:GetOwner() return a end
+    return comp, pc
+end
+adopted = {}
+SEND = true
+package.loaded.drops = { adopt = function(actor) adopted[#adopted + 1] = actor return SEND end }
+'''
+
+
+def test_an_id_less_item_gets_an_id_out_of_the_games_range_and_is_sent(game):
+    game.run(SETUP)
+    game.run("comp, pc = loot(0) id = props.adoptLoose(comp)")
+    raw = game.eval("pc.PersistentUniqueId")
+    assert raw != 0 and game.eval("id") == str(raw)
+    # Above the game's own ids (lowest int64 plus a few billion).
+    assert raw > -9223372036854775807 + 10 ** 12 and raw < -9223000000000000000
+    assert game.eval("#adopted") == 1
+
+
+def test_an_item_with_an_id_is_left_alone(game):
+    game.run(SETUP)
+    game.run("comp, pc = loot(-9223372030700706393) id = props.adoptLoose(comp)")
+    assert game.eval("id") is None and game.eval("#adopted") == 0
+    assert game.eval("pc.PersistentUniqueId") == -9223372030700706393
+
+
+def test_not_sent_means_no_id(game):
+    game.run(SETUP)
+    game.run("SEND = false comp, pc = loot(0) id = props.adoptLoose(comp)")
+    assert game.eval("id") is None and game.eval("pc.PersistentUniqueId") == 0

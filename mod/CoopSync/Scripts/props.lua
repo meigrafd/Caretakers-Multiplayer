@@ -1463,6 +1463,34 @@ end
 
 local housekeeping
 
+-- Loose loot the game spawns on its own (scraps, trash, tyres, crates lying
+-- about) often has no save id (0) until the game saves it: each game has its
+-- own, and carried by a player it was seen by nobody else (user 2026-12-04).
+-- Grabbed, it gets an id from a range the game does not hand out (its own are
+-- a few billion over the lowest int64; both games count the same way, so a
+-- made-up id there could meet a real one) and goes to the others as a drop
+-- (drops.adopt): they make their copy, and the hand's poses move it.
+local ADOPT_BASE = math.mininteger + 0x100000000000
+local function adoptLoose(comp)
+    local owner = comp:GetOwner()
+    local pc = owner and owner:IsValid() and owner:GetComponentByClass(StaticFindObject(PERSIST_CLASS))
+    if not (pc and pc:IsValid()) or pc.PersistentUniqueId ~= 0 then return nil end
+    local drops = package.loaded.drops
+    if not (drops and drops.adopt) then return nil end
+    local want = ADOPT_BASE + math.random(0, 0xFFFFFFFFFF)
+    pc.PersistentUniqueId = want
+    if pc.PersistentUniqueId ~= want then return nil end
+    local id = idOf(pc)
+    if not drops.adopt(owner) then
+        pc.PersistentUniqueId = 0
+        dbg.log("föremål utan spar-id: %s skickades inte, utan id igen", owner:GetFName():ToString())
+        return nil
+    end
+    dbg.log("föremål utan spar-id: %s fick id %s, skickat som släpp", owner:GetFName():ToString(), tostring(id))
+    return id
+end
+M.adoptLoose = adoptLoose
+
 function M.tick()
     local okIx, errIx = pcall(indexStep)
     if not okIx then
@@ -1524,6 +1552,10 @@ function M.tick()
             if id and onBack[wire(id)] then
                 onBack[wire(id)] = nil
                 dbg.log("låda %s tagen från ryggen till handen", tostring(id))
+            end
+            if not id then
+                local okA, aid = pcall(adoptLoose, comp)
+                if okA then id = aid else log("föremål utan spar-id: %s", tostring(aid)) end
             end
             held, heldId, weldSent = comp, id, false
             -- In the hand it is nobody else's: a watch of it here (let go a

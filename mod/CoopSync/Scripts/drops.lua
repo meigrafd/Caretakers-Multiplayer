@@ -595,6 +595,8 @@ local function examine(entry)
         -- game only follows (its physics off): the piece hung in the air as the boat
         -- moved on (2026-11-19). Fastened to the hull by the mod instead.
         if b and not props.ownsPhysicsAt(loc) then props.weldOnBoat(actor.RootComponent, loc) end
+    elseif entry.adopted then
+        -- In the player's hand: props.lua streams it from here on.
     elseif b and props.ownsPhysicsAt(loc) and not machine then
         props.watch(id, actor.RootComponent)
     else
@@ -603,6 +605,16 @@ local function examine(entry)
     if dbg.on then
         dlog("släppte %s (id %s = %s, %.0f cm från mig, antal %d%s)", pathOf(item), rawId, id, d, countOf(actor, item), entry.frozen and ", fryst på båten" or "")
     end
+end
+
+-- A loose item the own player just grabbed that has no save id (props.lua
+-- gave it one): sent to the others as a drop, so each makes its copy and the
+-- carrying is seen (user 2026-12-04). True when the drop went out.
+function M.adopt(actor)
+    local path = actor:GetFullName():match("%S+%s+(%S+)")
+    if not path then return false end
+    examine({ path = path, t = now(), adopted = true })
+    return props.sentDrops[saveId(actor) or ""] == true
 end
 
 function M.init(netModule, logFn, localPCFn, nowFn, propsModule)
