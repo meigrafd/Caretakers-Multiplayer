@@ -181,6 +181,10 @@ local function add(key, name)
 end
 
 -- lobby.lua: a player new in the session, and one gone from it.
+-- Whether this game is settled in its world and shows notes: players
+-- known before that were already there (lobby.lua).
+function M.active() return ready and not broken end
+
 function M.joined(name) add("ntc_joined", name) end
 function M.left(name) add("ntc_left", name) end
 

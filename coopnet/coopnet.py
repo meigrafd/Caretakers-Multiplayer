@@ -37,9 +37,17 @@ CHUNKS_PER_LOOP = 200   # upper bound per loop, whatever the gates allow
 FILE_QUEUED = 16 * 1024
 FILE_QUEUE_TIME = 0.05
 IN_FLIGHT_BYTES = 160_000
-# All transfers together, when two or more guests share the host's uplink
-# with the game (--filerate, KB/s); a single guest gets what its link takes.
-FILE_RATE = 150 * 1024
+# All transfers together, KB/s (--filerate). 0, the default: no fixed cap.
+# Transfers run at whatever the links take until the host's uplink is full:
+# another player's link has FILE_QUEUE_TIME of queue or holds game lines.
+# Then a cap comes in at half the rate the files were going at, halved again
+# each FILE_ADAPT_STEP the uplink stays full (not below FILE_RATE_MIN). While
+# it is free the cap grows by a quarter each step, and after FILE_FREE_AFTER
+# without a full uplink it is gone again.
+FILE_RATE = 0
+FILE_RATE_MIN = 32 * 1024
+FILE_ADAPT_STEP = 0.25
+FILE_FREE_AFTER = 5.0
 FILE_BURST = 32 * 1024
 ROTATE_BYTES = 32 << 20
 # Loop cadence. In a session, or just after any traffic, the loop comes round
@@ -236,6 +244,13 @@ class Bridge:
         self.file_tokens = float(FILE_BURST)
         self.file_tokens_at = time.monotonic()
         self.file_rr = 0
+        self.file_cap = None        # adaptive cap in bytes/s, None: none
+        self.file_cuts = 0          # times the cap came in or went down
+        self.file_full_at = float("-inf")
+        self.file_step_at = 0.0
+        self.file_meter = 0         # chunk bytes since file_meter_at
+        self.file_meter_at = 0.0
+        self.file_measured = 0.0    # bytes/s the files went at, last step
         self.file_lua = []
         self.reported = {}
         self.sent = self.received = 0
@@ -648,6 +663,49 @@ class Bridge:
         s = self.session
         return addr in s.congested or bool(s.held.get(addr)) or bool(s.outbox.get((addr, True)))
 
+    def _uplink_full(self, status):
+        """Whether the host's uplink is full: a player that gets no file has
+        a queue on its link, or game lines held. Its own queue is each
+        transfer's gate; another player's is the only sign of a shared
+        uplink at its limit, whatever its size."""
+        s = self.session
+        sending = {o.addr for o in self.outgoing}
+        for addr in s.peers:
+            if addr in sending:
+                continue
+            if addr in s.congested or s.held.get(addr):
+                return True
+            st = status(addr) if status else None
+            if st is not None and st.connected and st.queue_time >= FILE_QUEUE_TIME:
+                return True
+        return False
+
+    def _adapt(self, now, status):
+        """Once per FILE_ADAPT_STEP: the cap down while the uplink is full,
+        up while it is free, gone after FILE_FREE_AFTER free."""
+        full = self._uplink_full(status)
+        if full:
+            self.file_full_at = now
+        if now - self.file_step_at < FILE_ADAPT_STEP:
+            return
+        took = now - self.file_meter_at
+        if took > 0:
+            self.file_measured = self.file_meter / took
+        self.file_meter, self.file_meter_at, self.file_step_at = 0, now, now
+        if full:
+            base = self.file_measured if self.file_cap is None else min(self.file_cap, max(self.file_measured, FILE_RATE_MIN))
+            cap = max(FILE_RATE_MIN, base / 2)
+            if self.file_cap is None:
+                print(f"coopnet: uppströmmen full, filer dras ner till {cap / 1024:.0f} KB/s", flush=True)
+            self.file_cap = cap
+            self.file_cuts += 1
+        elif self.file_cap is not None:
+            if now - self.file_full_at >= FILE_FREE_AFTER:
+                self.file_cap = None
+                print("coopnet: uppströmmen fri igen, filer utan gräns", flush=True)
+            else:
+                self.file_cap *= 1.25
+
     def pump_files(self, now, lua_lines):
         for o in list(self.outgoing):
             if o.done():
@@ -655,25 +713,30 @@ class Bridge:
                 lua_lines.append(f"filesent|0|{o.name}|{o.slot}".encode("utf-8"))
                 took = max(0.001, now - o.started)
                 print(f"coopnet: {o.name} till spelare {o.slot} klar på {took:.1f} s ({o.src.size / took / 1024:.0f} KB/s), "
-                      f"vägrade {o.refused}, omsända {o.resent}, omköade {o.requeued}, gäster {len(self.session.peers)}", flush=True)
+                      f"vägrade {o.refused}, omsända {o.resent}, omköade {o.requeued}, gäster {len(self.session.peers)}, "
+                      f"neddragningar för full uppström {self.file_cuts}", flush=True)
                 continue
             if self.session.slot_of(o.addr) != o.slot:
                 self.outgoing.remove(o)
                 lua_lines.append(f"fileerror|0|player left|{o.slot}".encode("utf-8"))
         if not self.outgoing:
             return
-        # One shared budget when several guests are in: the host's uplink
-        # also carries every player's game traffic.
-        limited = len(self.session.peers) >= 2 and self.file_rate > 0
+        status = getattr(self.game, "link_status", None)
+        # The host's uplink also carries every player's game traffic: the
+        # files are capped only once it is full (measured), and at most
+        # file_rate if that is set.
+        self._adapt(now, status)
+        rates = [r for r in (self.file_rate or None, self.file_cap) if r]
+        rate = min(rates) if rates else 0
+        limited = rate > 0
         if limited:
-            self.file_tokens = min(FILE_BURST, self.file_tokens + max(0.0, now - self.file_tokens_at) * self.file_rate)
+            self.file_tokens = min(FILE_BURST, self.file_tokens + max(0.0, now - self.file_tokens_at) * rate)
         self.file_tokens_at = now
         # Round robin: the player first in line changes every loop.
         n = len(self.outgoing)
         self.file_rr = (self.file_rr + 1) % n
         order = self.outgoing[self.file_rr:] + self.outgoing[:self.file_rr]
         budget = CHUNKS_PER_LOOP
-        status = getattr(self.game, "link_status", None)
         active = []
         for o in order:
             st = status(o.addr) if status else None
@@ -724,6 +787,7 @@ class Bridge:
                     active.remove(entry)
                     continue
                 o.sent(i, now)
+                self.file_meter += len(line)
                 budget -= 1
                 if limited:
                     self.file_tokens -= len(line)
@@ -807,7 +871,7 @@ def main():
     ap.add_argument("--watchgame", action="store_true", help="exit when no game process is left")
     env_rate = os.environ.get("COOPNET_FILERATE", "")
     ap.add_argument("--filerate", type=int, default=int(env_rate) if env_rate.isdigit() else FILE_RATE // 1024,
-                    help="KB/s for save transfers when 2+ guests are in (0 = no limit; also COOPNET_FILERATE)")
+                    help="fixed cap in KB/s for save transfers (default 0: none, they pause while the uplink is full; also COOPNET_FILERATE)")
     args = ap.parse_args()
     args.dir, args.savedir = os.path.abspath(args.dir), os.path.abspath(args.savedir)
     if args.dll:

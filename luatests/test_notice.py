@@ -88,6 +88,10 @@ def test_host_shows_who_came_and_went(game):
     game.write_in("steam|0|peer|2|a\n2>hello|1|x||Anna\n")
     game.run("pump() pump()")
     n.tick(1, True)
+    assert _shown(game) == []             # connected, still waiting for the world
+    game.write_in("2>ready|2\n")
+    game.run("pump()")
+    n.tick(1.5, True)
     game.write_in("2>pname|2|Anna\n")      # the name again every 30 s: no new note
     game.run("pump()")
     game.write_in("steam|0|peerleft|2|bye\n")
@@ -96,6 +100,19 @@ def test_host_shows_who_came_and_went(game):
     n.tick(6.1, True)
     n.tick(20, True)
     assert _shown(game) == ["Anna joined the game", "Anna left the game"]
+
+
+def test_a_player_who_leaves_before_the_world_came_gets_no_note(game):
+    lobby, net = _host_in_world(game)
+    n = _notice(game)
+    n.tick(0, True)
+    game.write_in("steam|0|peer|2|a\n2>hello|1|x||Anna\n")
+    game.run("pump() pump()")
+    game.write_in("steam|0|peerleft|2|bye\n")
+    game.run("pump() pump()")
+    for t in (1, 6, 12):
+        n.tick(t, True)
+    assert _shown(game) == []
 
 
 def test_guest_names_players_from_the_roster_but_not_itself(game):
@@ -107,6 +124,9 @@ def test_guest_names_players_from_the_roster_but_not_itself(game):
     n.tick(0, False)                       # still arriving: those already there say nothing
     n.tick(1, True)
     game.write_in("1>roster|3|1|0|Vard|2|9|Bo|3|6|Me\n")   # Anna gone, Bo in her slot
+    game.run("pump()")
+    n.tick(1.5, True)
+    game.write_in("2>ready|3\n")           # Bo's ready, passed on by the host
     game.run("pump()")
     for t in (2, 6.1, 6.2, 11):
         n.tick(t, True)

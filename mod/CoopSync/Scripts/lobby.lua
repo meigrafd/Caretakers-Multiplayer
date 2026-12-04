@@ -335,11 +335,15 @@ local function setPlayer(id, name, link, epoch)
     if link then p.link = link end
     refreshPeerName()
     syncAlone()
-    -- Once per player, with its name: the host hears of a guest (coopnet's
-    -- peer) before its hello says who it is.
-    if not p.noticed and p.name and id ~= net.me then
-        p.noticed = true
-        pcall(notice.joined, p.name)
+    if id ~= net.me and not p.noticed then
+        if not notice.active() then
+            -- Here before this game settled in its world: one of those
+            -- already there, no note.
+            p.noticed = true
+        elseif p.ready and p.name then
+            p.noticed = true
+            pcall(notice.joined, p.name)
+        end
     end
     if id ~= net.me and M.onPlayer then pcall(M.onPlayer, id, p.name, p.epoch) end
     return p
@@ -1128,6 +1132,17 @@ function M.handle(msg)
     if kind == "hsaved" then
         if fromHost then hostSaved = true end
         return true
+    elseif kind == "ready" then
+        -- A player is in the world (its "ready", passed on by the host to
+        -- every guest): the join note now, not when it connected, while it
+        -- still waited for the world. Once per player, with its name; the
+        -- host hears a guest's hello long before.
+        local p = from and from ~= net.me and M.players[from]
+        if p and not p.ready then
+            p.ready = true
+            setPlayer(from)
+        end
+        return false
     elseif kind == "hello" then
         if role == "host" and from and from ~= net.HOST then
             -- A guest coming back after a world change starts its drift

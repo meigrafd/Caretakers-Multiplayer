@@ -686,7 +686,100 @@ def test_file_never_overflows_the_send_buffer(tmp_path):
     assert t < 600_000 * 1.4 / link.rate + 1.0
 
 
-def test_several_guests_share_the_file_budget(tmp_path):
+class UplinkLink(BufLink):
+    """BufLink behind one uplink: every player's buffer drains from the same
+    rate bytes/s, in the order things were sent, as a host's upload does.
+    queue_time is what a frame sent now waits: the whole uplink's queue."""
+
+    def __init__(self, rate):
+        super().__init__(cap=1 << 30, rate=rate)
+        self.fifo = collections.deque()
+        self.credit = 0.0
+
+    def send_to(self, addr, data, reliable=True):
+        res = super().send_to(addr, data, reliable)
+        if res == rudp.OK:
+            self.fifo.append(addr)
+        return res
+
+    def advance(self, dt):
+        self.credit += self.rate * dt
+        while self.fifo and self.credit > 0:
+            addr = self.fifo.popleft()
+            data = self.buf[addr].popleft()
+            self.credit -= len(data)
+            self.size[addr] -= len(data)
+            self.delivered[addr].append(data)
+        if not self.fifo:
+            self.credit = min(self.credit, 0.0)
+
+    def link_status(self, addr):
+        q = sum(self.size.values())
+        return rudp.LinkStatus(connected=True, state=3, pending=self.size[addr], queued=self.size[addr],
+                               queue_time=q / self.rate, send_rate=self.rate)
+
+
+def _transfer_while_playing(b, link, src, slots, player, dt=0.0025, seconds=60):
+    """_transfer, while one more player gets a 300 B game line every 20 ms;
+    returns (seconds, lua lines, worst wait of a game line)."""
+    for s in slots:
+        coopnet.Bridge.from_lua(b, f"@{s}|sendfile|1|{src}|_klient.sav".encode())
+    rx, lua, sent_at, worst = {}, [], collections.deque(), 0.0
+    t = next_line = 0.0
+    while t < seconds:
+        t += dt
+        if t >= next_line:
+            next_line += 0.02
+            link.send_to(player, b"g" * 300, True)
+            sent_at.append(t)
+        link.advance(dt)
+        for addr, got in link.delivered.items():
+            for data in got:
+                if addr == player:
+                    worst = max(worst, t - sent_at.popleft())
+                    continue
+                parsed = transfer.parse(data[1:])
+                b.file_packet(addr, b"fileack|%s|%d" % (parsed[0].encode(), parsed[1]))
+                rx.setdefault(addr, transfer.Receiver(str(src) + f".{addr}")).feed(data[1:])
+            got.clear()
+        b.pump_files(t, lua)
+        if not b.outgoing:
+            break
+    return t, lua, worst
+
+
+def test_transfers_slow_down_while_the_uplink_is_full(tmp_path):
+    # 400 KB/s upload, two guests joining, one playing: no fixed cap, yet
+    # once the player's game lines queue the files are capped, the lines
+    # never wait long, and the files still use most of the line.
+    link = UplinkLink(rate=400 * 1024)
+    b = _host_bridge(tmp_path, link, 3)
+    assert b.file_rate == 0
+    src = tmp_path / "w.sav"
+    src.write_bytes(os.urandom(300_000))
+    t, lua, worst = _transfer_while_playing(b, link, src, [3, 4], player=100)
+    assert all(b"filesent|0|_klient.sav|%d" % s in lua for s in (3, 4))
+    assert worst < 0.15, worst
+    wire_bytes = 2 * 300_000 * 4 / 3
+    assert t < wire_bytes / link.rate * 1.5, t
+    assert b.file_cuts > 0
+    for a in (101, 102):
+        assert open(str(src) + f".{a}" + os.sep + "_klient.sav", "rb").read() == src.read_bytes()
+
+
+def test_fast_uplink_sends_at_full_speed(tmp_path):
+    # Plenty of upload: three guests take the world far above the old
+    # fixed 150 KB/s, one after another or together.
+    link = UplinkLink(rate=6 << 20)
+    b = _host_bridge(tmp_path, link, 3)
+    src = tmp_path / "w.sav"
+    src.write_bytes(os.urandom(1_000_000))
+    t, lua = _transfer(b, link, src, [2, 3, 4])
+    assert all(b"filesent|0|_klient.sav|%d" % s in lua for s in (2, 3, 4))
+    assert 3 * 1_000_000 * 4 / 3 / t > 1 << 20, t
+
+
+def test_fixed_cap_still_holds_when_set(tmp_path):
     link = BufLink(rate=1 << 20)
     b = _host_bridge(tmp_path, link, 3)
     b.file_rate = 100 * 1024
