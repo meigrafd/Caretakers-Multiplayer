@@ -242,6 +242,7 @@ local posGate, posPose = gate.newPos(), {}
 
 local lastPosLog = 0
 local lastBaseName, lastStanding
+local seenBases = {}
 local BOAT_HALF = { X = 2500, Y = 1200 }   -- measured on first use from the boat's bounds
 local boatHalfMeasured = false
 local onDeck   -- last position on a boat deck: { key, x, y, z, yaw } in the boat's frame
@@ -313,6 +314,13 @@ local function deckPosition(pawn)
     local standing = owner and (boat.keyOf(owner) .. " (" .. how .. ")") or "ingen båt"
     if baseName ~= lastBaseName then
         lastBaseName = baseName
+        -- Each kind of ground once per game run (debug): what a player can ride
+        -- (a lift, a platform) shows here by its class.
+        local kind = baseName:match("^[^/]+")
+        if kind and not seenBases[kind] then
+            seenBases[kind] = true
+            dbg.log("nytt underlag: %s (rörlighet %s)", baseName, tostring(okB and base and base:IsValid() and base.Mobility))
+        end
         if standing ~= lastStanding then dbg.log("står på %s -> %s", baseName, standing) end
         lastStanding = standing
     end

@@ -726,4 +726,5 @@ return {
     ["äggsäck %s följer värden"] = "egg sac %s follows host",
     ["återsvetsning: %s"] = "re-weld: %s",
     ["över båten men står på %s, räknas som världen"] = "above the boat but standing on %s, counts as world",
+    ["nytt underlag: %s (rörlighet %s)"] = "new ground: %s (mobility %s)",
 }
