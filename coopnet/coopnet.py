@@ -871,7 +871,7 @@ def main():
     ap.add_argument("--watchgame", action="store_true", help="exit when no game process is left")
     env_rate = os.environ.get("COOPNET_FILERATE", "")
     ap.add_argument("--filerate", type=int, default=int(env_rate) if env_rate.isdigit() else FILE_RATE // 1024,
-                    help="fixed cap in KB/s for save transfers (default 0: none, they pause while the uplink is full; also COOPNET_FILERATE)")
+                    help="fixed cap in KB/s for save transfers (default 0: none, they slow down only while the uplink is full; also COOPNET_FILERATE)")
     args = ap.parse_args()
     args.dir, args.savedir = os.path.abspath(args.dir), os.path.abspath(args.savedir)
     if args.dll:
