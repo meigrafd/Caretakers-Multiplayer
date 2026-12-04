@@ -128,6 +128,9 @@ local logFile, logDirty = nil, false
 -- Debug output (dbg.lua): log(...) is always written, dbg.log(...) only with
 -- the "debuglog" setting on, marked [debug].
 local dbg = require("dbg")
+-- Swedish or English log lines (loglang.lua), this game's own choice.
+local loglang = require("loglang")
+loglang.init(ioName)
 
 local function flushLog()
     if not (logDirty and logFile) then return end
@@ -141,7 +144,7 @@ end
 -- One line to the UE4SS console (dbg.ascii: the text console cannot show
 -- UTF-8) and to the log file (UTF-8). isDebug: from dbg.log, marked [debug].
 local function writeLine(isDebug, fmt, ...)
-    local line = string.format(fmt, ...)
+    local line = string.format(loglang.format(fmt), loglang.args(...))
     if isDebug then line = "[debug] " .. line end
     print("[CoopSync] " .. dbg.ascii(line) .. "\n")
     if not logFile then
@@ -150,7 +153,7 @@ local function writeLine(isDebug, fmt, ...)
     end
     if logFile and logFile:write(os.date("%H:%M:%S "), line, "\n") then
         logDirty = true
-        if line:find("fel", 1, true) then flushLog() end
+        if line:find("fel", 1, true) or line:find("rror", 1, true) then flushLog() end
         return
     end
     if logFile then

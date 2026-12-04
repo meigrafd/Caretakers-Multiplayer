@@ -348,6 +348,9 @@ local function entries()
         -- menu's own debug lines could not be switched on here).
         local hostset = require("hostset")
         add(hostset.label("debuglog"), function() hostset.cycleOwn("debuglog") end)
+        -- The language of the mod's log lines (loglang.lua), this game's own.
+        local loglang = require("loglang")
+        add(T("log_lang", loglang.english and "English" or "Svenska"), function() loglang.toggle() end)
         add(T("back"), go("main"))
         add(RELEASE, false)
     elseif page == "report" then
