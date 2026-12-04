@@ -516,6 +516,18 @@ end
 local COPY_RECHECK = 1
 local copyObj = {}          -- key -> { path, a, addr, at }
 
+-- The live actor of the key's class at addr, or nil. One FindObjects, only
+-- when a copy's path stopped answering (rare).
+function M.findByAddr(key, addr)
+    local r = remote[key]
+    local cls = r and r.class and (r.class:match("%.([^%.]+)$") or r.class)
+    if not cls then return nil end
+    local ok, found = pcall(FindObjects, 0, cls, "", 0, 0x10, false)
+    for _, x in ipairs((ok and found) or {}) do
+        if x:GetAddress() == addr and x:IsValid() then return x end
+    end
+end
+
 localFor = function(key)
     local path = copies[key]
     if path then
@@ -531,6 +543,22 @@ localFor = function(key)
             c.at = now()
             return a
         end
+        -- Not under its path any more: the game renames an actor it gives a
+        -- save id (BP_NPC_Shark_C_2147478327 -> BP_NPC_Shark_C-5845...). The
+        -- copy was lost about once a minute, a new one summoned, and the old one
+        -- stayed tamed where it was last placed: the guest saw the shark far
+        -- off while the host's swam at the boat (user 2026-12-04). Found again
+        -- by its address among the actors of its class, without touching the
+        -- old handle (it may be freed).
+        local found = c and copyOf[c.addr] == key and M.findByAddr(key, c.addr)
+        if found then
+            local newPath = pathOf(found)
+            copies[key] = newPath
+            copyObj[key] = { path = newPath, a = found, addr = c.addr, at = now() }
+            dlog("npc: kopia av %s heter nu %s", key, newPath)
+            return found
+        end
+        dlog("npc: kopia av %s finns inte längre (%s)", key, path)
         copyObj[key] = nil
         copies[key] = nil
         for addr, k in pairs(copyOf) do if k == key then copyOf[addr] = nil end end

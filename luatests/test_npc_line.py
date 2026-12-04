@@ -218,3 +218,34 @@ def test_no_npc_list_before_the_first_scan(game):
     game.run('npc.tick() npc.sendStreams()')
     lists = _lines(g, "npcs")
     assert len(lists) == 1 and lists[0][1] == "id7"
+
+
+def test_a_renamed_copy_is_followed_not_summoned_again(game):
+    """The game renames an actor it gives a save id: the copy's path stopped
+    answering about once a minute, a new copy was summoned and the old one
+    stayed where it was last placed (user 2026-12-04). It is found again by
+    its address and keeps being placed."""
+    g = _guest(game)
+    game.run('''
+        moved = {}
+        package.loaded.boat = { moveActor = function(a) moved[#moved + 1] = a end }
+        StaticFindObject = function(path) if copy and copy:GetFullName():match("%S+%s+(%S+)") == path then return copy end end
+        npc.handle({ "npcs", "5", "id7", from = 1 })
+        npc.handle({ "npc", "7", "id7", "/Game/NPC/BP_NPC_Shark.BP_NPC_Shark_C", "20", "0", "0", "0.0", "0", "100.000", "100", "0", from = 1 })
+        clock = 101 npc.tick() npc.sendStreams()
+        copy = makeShark(9)
+        found = { copy }
+        clock = 102.1 npc.tick() npc.sendStreams()
+        for i = 1, 10 do clock = 102.2 + i / 60 npc.frame() end
+        -- Renamed by the game: the old path finds nothing any more.
+        function copy:GetFullName() return "BP_NPC_Shark_C /Game/Map.Map:PersistentLevel.Shark-584548759" end
+        npc.handle({ "npc", "8", "id7", "/Game/NPC/BP_NPC_Shark.BP_NPC_Shark_C", "90", "0", "0", "0.0", "0", "103.000", "100", "0", from = 1 })
+        for i = 1, 60 do clock = 103.2 + i / 60 npc.frame() end
+        clock = 104.5 npc.tick() npc.sendStreams()
+        moved = {}
+        npc.handle({ "npc", "9", "id7", "/Game/NPC/BP_NPC_Shark.BP_NPC_Shark_C", "400", "0", "0", "0.0", "0", "105.000", "100", "0", from = 1 })
+        for i = 1, 30 do clock = 105.2 + i / 60 npc.frame() end
+        clock = 107 npc.tick() npc.sendStreams()
+    ''')
+    assert g.consoled[1] == "summon BP_NPC_Shark_C" and g.consoled[2] is None
+    assert game.eval('#moved') >= 1 and game.eval('moved[#moved] == copy')
