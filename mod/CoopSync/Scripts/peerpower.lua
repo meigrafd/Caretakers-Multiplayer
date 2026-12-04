@@ -139,6 +139,35 @@ local function placeBody(body, bat, puppet)
     bat:K2_SetActorLocation(at, false, {}, true)
 end
 
+-- The game's dismantle flags (names from the game's reflection: bIsDismantlable
+-- next to bAllowFabricationOnTop, bCanDismantle next to bCanRepair). Each is
+-- only read and written where it is a boolean on this actor or one of its own
+-- components; returns "owner.flag" for every one set to false.
+local DISMANTLE_FLAGS = { "bIsDismantlable", "bCanDismantle" }
+function M.noDismantle(actor)
+    local locked = {}
+    local function lock(obj, label)
+        for _, f in ipairs(DISMANTLE_FLAGS) do
+            local ok, v = pcall(function() return obj[f] end)
+            if ok and type(v) == "boolean" then
+                if pcall(function() obj[f] = false end) then locked[#locked + 1] = label .. "." .. f end
+            end
+        end
+    end
+    lock(actor, "actor")
+    local okC, comps = pcall(function()
+        return actor:K2_GetComponentsByClass(StaticFindObject("/Script/Engine.ActorComponent"))
+    end)
+    for _, e in ipairs((okC and comps) or {}) do
+        pcall(function()
+            local c = e
+            pcall(function() c = e:get() end)
+            if c:GetOwner():GetAddress() == actor:GetAddress() then lock(c, c:GetFName():ToString()) end
+        end)
+    end
+    return locked
+end
+
 local function makeBody(id, body, puppet)
     local cls = StaticFindObject(BAT_CLASS)
     if not (cls and cls:IsValid()) then pcall(LoadAsset, (BAT_CLASS:gsub("_C$", ""))) cls = StaticFindObject(BAT_CLASS) end
@@ -183,6 +212,11 @@ local function makeBody(id, body, puppet)
             end
         end)
     end
+    -- The dismantle tool took the hidden battery apart (2026-12-04: "Zerlegen
+    -- (Durapack)" on the other player's chest), handing out its parts. Only
+    -- this battery's own actor and components are written, never shared data.
+    local locked = M.noDismantle(bat)
+    dlog("kroppsuttag: nedmontering spärrad: %s", #locked > 0 and table.concat(locked, ", ") or "-")
     local okT, errT = pcall(turnBody, bat, puppet)
     if not okT then log("kroppsuttag: vridning misslyckades: %s", tostring(errT)) end
     placeBody(body, bat, puppet)

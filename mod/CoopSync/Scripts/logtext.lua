@@ -368,6 +368,7 @@ return {
     ["kroppsuttag: batteri %s vid bröstet på docka %d, fäst %s"] = "body socket: battery %s at chest of puppet %d, attached %s",
     ["kroppsuttag: batteriet på docka %d stängt för kabelflöde: %s"] = "body socket: battery on puppet %d closed for cable flow: %s",
     ["kroppsuttag: batteriklassen saknas"] = "body socket: battery class missing",
+    ["kroppsuttag: nedmontering spärrad: %s"] = "body socket: dismantling locked: %s",
     ["kroppsuttag: egen laddtakt %.1f per s (från spelet)"] = "body socket: own charge rate %.1f per s (from game)",
     ["kroppsuttag: fäst om, satt %.0f cm fel och yta %.2f"] = "body socket: re-attached, set %.0f cm off and surface %.2f",
     ["kroppsuttag: kabelläge %s (från spelare %d)"] = "body socket: cable state %s (from player %d)",
