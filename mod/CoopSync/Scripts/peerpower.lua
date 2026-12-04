@@ -157,6 +157,9 @@ local function makeBody(id, body, puppet)
     -- Everything but the socket is hidden; the cable plugs into the socket.
     -- The battery's own components: going through every primitive in the
     -- world stalled the game 117-134 ms each time the body was made (2026-11-21).
+    -- Only a StaticMeshComponent has a mesh to ask for: asked, another
+    -- primitive (the cable) failed, and the pcall log took it for a fault.
+    local meshClass = StaticFindObject("/Script/Engine.StaticMeshComponent")
     for _, e in ipairs(bat:K2_GetComponentsByClass(StaticFindObject("/Script/Engine.PrimitiveComponent")) or {}) do
         pcall(function()
             local c = e
@@ -165,7 +168,9 @@ local function makeBody(id, body, puppet)
                 -- The socket's mesh (SM_Socket_Electrical_Output) sits in an
                 -- unnamed StaticMeshComponent, so the mesh name counts too.
                 local name = c:GetFName():ToString()
-                pcall(function() name = name .. " " .. c.StaticMesh:GetFName():ToString() end)
+                if meshClass and meshClass:IsValid() and c:IsA(meshClass) then
+                    pcall(function() name = name .. " " .. c.StaticMesh:GetFName():ToString() end)
+                end
                 -- Only the socket keeps collision, as query only and ignoring
                 -- pawns: the player's plug trace has to reach it.
                 if name:find("Socket", 1, true) then
