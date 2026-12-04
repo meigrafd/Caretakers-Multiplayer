@@ -1,7 +1,7 @@
 -- The guest's own inventory. The guest loads the host's save, which carries the
 -- host's inventory; that is replaced by the guest's own, kept in a file per
 -- host and world on the guest's computer (empty the first time). The vault is
--- left alone: it follows the shared skills.
+-- left alone: prog.lua handles it with the skills.
 local M = {}
 local dlog = require("dbg").log
 

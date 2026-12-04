@@ -14,7 +14,27 @@ end
 ASSETS = {
     VoyageSkill = { asset("VoyageSkill", "/Game/S/A.A"), asset("VoyageSkill", "/Game/S/B.B"), asset("VoyageSkill", "/Game/S/C.C") },
     VoyageEnhancer = { asset("VoyageEnhancer", "/Game/E/X.X") },
+    Item = { asset("Item", "/Game/I/GunA.GunA"), asset("Item", "/Game/I/GunC.GunC"), asset("Item", "/Game/I/Scanned.Scanned") },
 }
+-- Skill A gives GunA, skill C gives GunC; Scanned comes from no skill.
+local function items(list)
+    return { ForEach = function(_, fn) for i, it in ipairs(list) do fn(i, { get = function() return it end }) end end }
+end
+ASSETS.VoyageSkill[1].Items = items({ ASSETS.Item[1] })
+ASSETS.VoyageSkill[2].Items = items({})
+ASSETS.VoyageSkill[3].Items = items({ ASSETS.Item[2] })
+VAULT = { n = {} }
+function VAULT:IsValid() return true end
+function VAULT:GetAllItems()
+    local out = {}
+    for p, k in pairs(self.n) do if k > 0 then out[#out + 1] = BY_PATH[p] end end
+    return out
+end
+function VAULT:GetNumItems(it) return self.n[it.path] or 0 end
+function VAULT:RemoveItem(it, k) self.n[it.path] = (self.n[it.path] or 0) - k return k end
+function VAULT:AddItems(map) for it, k in pairs(map) do self.n[it.path] = (self.n[it.path] or 0) + k end return 1 end
+function VAULT:GetTotalNumItems() local t = 0 for _, k in pairs(self.n) do t = t + k end return t end
+function VAULT:GetNumOccupiedSlots() local t = 0 for _, k in pairs(self.n) do if k > 0 then t = t + 1 end end return t end
 BY_PATH = {}
 for _, list in pairs(ASSETS) do for _, a in ipairs(list) do BY_PATH[a.path] = a end end
 function FindObjects(_, cls) return ASSETS[cls] or {} end
@@ -58,7 +78,7 @@ function newPS(skills, enh, level, cap)
 end
 
 PS = nil
-PC = { GetAddress = function() return 1 end, GetInventoryComponent = function() return nil end }
+PC = { GetAddress = function() return 1 end, GetInventoryComponent = function(_, t) if t == 2 then return VAULT end end }
 PC.PlayerState = setmetatable({}, { __index = function(_, k) return PS[k] end })
 function localPC() PC.PlayerState = PS return PC end
 CLOCK = 0
@@ -134,3 +154,36 @@ def test_shared_takes_everything_as_before(game):
     assert game.eval("PS.PlayerGameProgress.PlayerData.LevelCapExp") == 90
     _poll(game, 10)
     assert not _file(game).exists()                           # shared: no own file
+
+
+def test_separate_vault_is_own(game):
+    _prog(game)
+    # The host's world: skill A held by the host, its gun in the vault, a scanned item too.
+    game.run('MODE.skills = false PS = newPS({ "/Game/S/A.A" }, {}, 5, 0) VAULT.n = { ["/Game/I/GunA.GunA"] = 1, ["/Game/I/Scanned.Scanned"] = 1 }')
+    _poll(game)
+    _poll(game, 6)
+    # The guest holds no skill: the host's gun is out, the scanned item stays.
+    assert game.eval('VAULT.n["/Game/I/GunA.GunA"]') == 0 and game.eval('VAULT.n["/Game/I/Scanned.Scanned"]') == 1
+    # Another player's unlock is not taken.
+    game.run('prog.handle({ "vault", "1", "/Game/I/GunC.GunC", from = 1 })')
+    assert game.eval('VAULT.n["/Game/I/GunC.GunC"]') is None
+    # Its own unlock is kept in its file and comes back next session.
+    game.run('PS:AddSkill(BY_PATH["/Game/S/C.C"]) VAULT.n["/Game/I/GunC.GunC"] = 1')
+    _poll(game)
+    text = _file(game).read_text(encoding="utf-8")
+    assert "vault=/Game/I/GunC.GunC" in text and "vault=/Game/I/GunA.GunA" not in text
+    game.run('prog.reset() PS = newPS({ "/Game/S/A.A" }, {}, 5, 0) VAULT.n = { ["/Game/I/GunA.GunA"] = 1 }')
+    _poll(game)
+    _poll(game, 6)
+    assert game.eval('VAULT.n["/Game/I/GunC.GunC"]') == 1 and game.eval('VAULT.n["/Game/I/GunA.GunA"]') == 0
+
+
+def test_separate_host_takes_out_what_others_unlocked_and_sends_nothing(game):
+    _prog(game)
+    game.run('LOBBY.role = function() return "host" end')
+    game.run('MODE.skills = false PS = newPS({ "/Game/S/A.A" }, {}, 5, 0) VAULT.n = { ["/Game/I/GunA.GunA"] = 1, ["/Game/I/GunC.GunC"] = 1 }')
+    _poll(game)
+    assert game.eval('VAULT.n["/Game/I/GunC.GunC"]') == 0 and game.eval('VAULT.n["/Game/I/GunA.GunA"]') == 1
+    game.run('VAULT.n["/Game/I/Scanned.Scanned"] = 1')
+    _poll(game)
+    assert not any(game.eval('SENT[%d][1]' % i) == "vault" for i in range(1, game.eval('#SENT') + 1))

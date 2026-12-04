@@ -20,8 +20,13 @@
 -- player's skill set is all there is to keep. The host's are in its world
 -- save; a guest gets the host's with the world and replaces them with its own,
 -- kept in a file per host and world on the guest's computer like its
--- inventory (inv.lua), none the first time. The vault (what can be built)
--- stays shared either way: what one unlocks, everyone can build.
+-- inventory (inv.lua), none the first time. The vault (what can be built and
+-- crafted) is then each player's own too (user 2026-12-04: what one unlocked,
+-- the other could build without spending a point): new vault items are not
+-- sent nor taken, the guest keeps its vault items in the same file, and in
+-- each game the items of skills it does not hold are taken out of the vault
+-- once per world (what came from the host's save, or from the others while
+-- the setting was shared). Items no skill gives (scanned) stay.
 local M = {}
 local dbg = require("dbg")
 local dlog = dbg.log
@@ -35,6 +40,8 @@ local lastPoll, lastSent = 0, nil
 -- Separate mode, guest: the own skills put in place for this world (restored),
 -- when the player state was first seen, and what the file holds now.
 local restored, firstSeen, lastSaved = false, nil, nil
+-- Separate mode: the vault cleaned of others' skill items in this world.
+local pruned = false
 M.RESTORE_DELAY = 5
 
 -- Shared unless the host's setting says separate (also when there is no
@@ -371,7 +378,7 @@ local function pollVault(pc)
     if fp == vaultPrint then return end
     vaultPrint = fp
     local set = vaultItems(vault)
-    if vaultKnown then
+    if vaultKnown and M.shared() then
         local new = {}
         for path in pairs(set) do if not vaultKnown[path] then new[#new + 1] = path end end
         if #new > 0 then
@@ -384,6 +391,8 @@ local function pollVault(pc)
 end
 
 local function addToVault(list)
+    -- Separate: what another unlocked is theirs (a sender of an older version).
+    if not M.shared() then return end
     local pc = localPC()
     local vault = pc and pc:GetInventoryComponent(PLAYER_VAULT)
     if not (vault and vault:IsValid()) then return end
@@ -408,23 +417,70 @@ local function ownPath()
     return key and ioName and ("ue4ss/Mods/CoopSync/io/" .. ioName .. "/progression_" .. key .. ".txt")
 end
 
--- What is kept: "cap=N", "skill=path", "enh=path=points", sorted.
-local function ownText(s)
+-- What is kept: "cap=N", "skill=path", "enh=path=points", "vault=path", sorted.
+local function ownText(s, vault)
     local lines = { "cap=" .. tostring(s.cap or 0) }
     for _, path in ipairs(s.skills or {}) do lines[#lines + 1] = "skill=" .. path end
     for _, item in ipairs(s.enh or {}) do lines[#lines + 1] = "enh=" .. item end
+    local v = {}
+    for path in pairs(vault or {}) do v[#v + 1] = path end
+    table.sort(v)
+    for _, path in ipairs(v) do lines[#lines + 1] = "vault=" .. path end
     return table.concat(lines, "\n") .. "\n"
 end
 
+-- Item path -> true for every item some skill puts in the vault, and the
+-- items of the skills this player holds.
+local function skillItems(ps)
+    local all, mine = {}, {}
+    for _, s in ipairs(assets("VoyageSkill")) do
+        local held = ps:HasSkill(s)
+        pcall(function()
+            s.Items:ForEach(function(_, e)
+                local it = e:get()
+                if it and it:IsValid() then
+                    local p = pathOf(it)
+                    all[p] = true
+                    if held then mine[p] = true end
+                end
+            end)
+        end)
+    end
+    return all, mine
+end
+
+-- Separate mode: out of the vault what only skills this player lacks give.
+local function pruneVault(pc, ps)
+    local vault = pc:GetInventoryComponent(PLAYER_VAULT)
+    if not (vault and vault:IsValid()) then return end
+    local all, mine = skillItems(ps)
+    local out = {}
+    for path in pairs(vaultItems(vault)) do
+        if all[path] and not mine[path] then
+            local item = StaticFindObject(path)
+            if item and item:IsValid() then
+                local n = vault:GetNumItems(item)
+                if n > 0 then vault:RemoveItem(item, n, -1, false) out[#out + 1] = path:match("[^%.]+$") or path end
+            end
+        end
+    end
+    vaultPrint = nil
+    if #out > 0 then
+        table.sort(out)
+        log("progression: %d ur valvet (skills jag inte har): %s", #out, table.concat(out, ", "))
+    end
+end
+
 local function readOwn(path)
-    local own = { cap = 0, skills = {}, enh = {} }
+    local own = { cap = 0, skills = {}, enh = {}, vault = {} }
     local f = io.open(path, "r")
     if not f then return own, false end
     for line in f:lines() do
         local k, v = line:match("^(%a+)=(.+)$")
         if k == "cap" then own.cap = tonumber(v) or 0
         elseif k == "skill" then own.skills[#own.skills + 1] = v
-        elseif k == "enh" and v:match("^.*=%d+$") then own.enh[#own.enh + 1] = v end
+        elseif k == "enh" and v:match("^.*=%d+$") then own.enh[#own.enh + 1] = v
+        elseif k == "vault" then own.vault[#own.vault + 1] = v end
     end
     f:close()
     return own, true
@@ -442,7 +498,7 @@ end
 
 -- The world came with the host's skills: they make way for the guest's own.
 -- AddSkill's flag is only the on-screen note; the points follow by themselves.
-local function restoreOwn(ps, path)
+local function restoreOwn(pc, ps, path)
     local own, found = readOwn(path)
     local gp = ps.PlayerGameProgress
     gp.Skills:Empty()
@@ -458,24 +514,47 @@ local function restoreOwn(ps, path)
         if e and e:IsValid() and pts > 0 then pcall(function() ps:AddEnhancer(e, pts) end) m = m + 1 end
     end
     pcall(function() gp.PlayerData.LevelCapExp = own.cap end)
+    -- The vault items it had (scanned ones too); the others' skill items go
+    -- out in pruneVault right after.
+    local vault = pc:GetInventoryComponent(PLAYER_VAULT)
+    if vault and vault:IsValid() then
+        for _, p in ipairs(own.vault) do
+            local item = StaticFindObject(p)
+            if not (item and item:IsValid()) then
+                pcall(LoadAsset, p:match("^(.-)%.") or p)
+                item = StaticFindObject(p)
+            end
+            if item and item:IsValid() and vault:GetNumItems(item) == 0 then vault:AddItems({ [item] = 1 }, false, true, 0) end
+        end
+    end
     log("progression: egna skills för den här världen (%s): %d skills, %d enhancers, takexp %d",
         found and "sparade" or "inga ännu", n, m, own.cap)
 end
 
 -- Separate mode, guest: own skills in place once per world, then kept in the
 -- file whenever they change.
-local function ownTick(ps)
+local function ownTick(pc, ps)
+    if M.shared() then return end
     local path = ownPath()
-    if not path or M.shared() then return end
-    if not restored then
+    if path and not restored then
         firstSeen = firstSeen or now()
         if now() - firstSeen < M.RESTORE_DELAY then return end
         restored = true
-        local ok, err = pcall(restoreOwn, ps, path)
+        local ok, err = pcall(restoreOwn, pc, ps, path)
         if not ok then log("progression: egna skills gick inte att lägga in: %s", tostring(err)) end
         assetCache = {}
     end
-    local text = ownText(snapshot(ps))
+    -- The host (no own file: its world save keeps its vault) and a guest
+    -- after its restore: the others' skill items out, once per world.
+    if not pruned and (path or (lobby and lobby.role and lobby.role() == "host")) then
+        pruned = true
+        local ok, err = pcall(pruneVault, pc, ps)
+        if not ok then log("progression valv-fel: %s", tostring(err)) end
+    end
+    if not path then return end
+    local vault = pc:GetInventoryComponent(PLAYER_VAULT)
+    local items = vault and vault:IsValid() and vaultItems(vault) or {}
+    local text = ownText(snapshot(ps), items)
     if text ~= lastSaved and writeOwn(path, text) then lastSaved = text end
 end
 
@@ -495,7 +574,7 @@ function M.tick()
     if not ps then return end
     local okP, errP = pcall(pollVault, pcV)
     if not okP then log("progression valv-fel: %s", tostring(errP)) end
-    local okO, errO = pcall(ownTick, ps)
+    local okO, errO = pcall(ownTick, pcV, ps)
     if not okO then log("progression: egna skills: %s", tostring(errO)) end
     local snap = snapshot(ps)
     local enc = table.concat({ encode(snap) }, "|")
@@ -530,7 +609,7 @@ end
 function M.reset()
     pending, askers, lastSent, lastPoll = nil, {}, nil, 0
     vaultCheckedFor, vaultKnown, vaultPrint = nil, nil, nil
-    restored, firstSeen, lastSaved = false, nil, nil
+    restored, firstSeen, lastSaved, pruned = false, nil, nil, false
     assetCache = {}
 end
 

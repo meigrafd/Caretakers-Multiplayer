@@ -740,4 +740,5 @@ return {
     ["föremål utan spar-id: %s"] = "item without save id: %s",
     ["föremål utan spar-id: %s fick id %s, skickat som släpp"] = "item without save id: %s got id %s, sent as a drop",
     ["föremål utan spar-id: %s skickades inte, utan id igen"] = "item without save id: %s was not sent, id cleared again",
+    ["progression: %d ur valvet (skills jag inte har): %s"] = "progression: %d out of the vault (skills I do not hold): %s",
 }
