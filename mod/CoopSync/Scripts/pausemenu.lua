@@ -19,6 +19,7 @@
 -- from the title screen's "Join <name>", never by itself.
 local M = {}
 local T = require("text")
+local notice = require("notice")
 local net = require("net")
 local bugreport = require("bugreport")
 local overview = require("overview")
@@ -443,7 +444,8 @@ local function hideSaveNotices()
         local ok, found = pcall(FindObjects, 0, cls, "", 0, RF_CLASS_DEFAULT, true)
         for _, w in ipairs((ok and found) or {}) do
             pcall(function()
-                if w:IsValid() and w:GetVisibility() ~= COLLAPSED then w:SetVisibility(COLLAPSED) end
+                -- The mod's own player notice is a copy of the save notice (notice.lua).
+                if w:IsValid() and not notice.isOwn(w) and w:GetVisibility() ~= COLLAPSED then w:SetVisibility(COLLAPSED) end
             end)
         end
     end

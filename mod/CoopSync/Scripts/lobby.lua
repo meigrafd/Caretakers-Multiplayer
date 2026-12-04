@@ -4,6 +4,7 @@
 -- guards the singleplayer saves (see coopnet/saves.py).
 local M = {}
 local T = require("text")
+local notice = require("notice")
 local MAX_PLAYERS = require("maxplayers")
 
 -- 0.5-mp8 (upstream 0.4; one step per release, not per change): up to eight
@@ -323,6 +324,7 @@ local function setPlayer(id, name, link, epoch)
     if p and epoch and p.epoch ~= epoch then
         -- Another player in a slot that became free: nothing of the last one stays.
         if M.onPlayerLeft then pcall(M.onPlayerLeft, id) end
+        if p.noticed then pcall(notice.left, p.name) end
         p = nil
     end
     if not p then
@@ -333,12 +335,19 @@ local function setPlayer(id, name, link, epoch)
     if link then p.link = link end
     refreshPeerName()
     syncAlone()
+    -- Once per player, with its name: the host hears of a guest (coopnet's
+    -- peer) before its hello says who it is.
+    if not p.noticed and p.name and id ~= net.me then
+        p.noticed = true
+        pcall(notice.joined, p.name)
+    end
     if id ~= net.me and M.onPlayer then pcall(M.onPlayer, id, p.name, p.epoch) end
     return p
 end
 
 local function dropPlayer(id)
     if not M.players[id] then return end
+    if M.players[id].noticed then pcall(notice.left, M.players[id].name) end
     M.players[id] = nil
     waiting[id] = nil
     if sendJob then sendJob.targets[id] = nil end

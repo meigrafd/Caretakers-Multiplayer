@@ -6,6 +6,7 @@ Works with game Update 7.0 (beta); the game now shows its own "mods detected" no
 
 - Host: an empty slot now offers "Use a singleplayer save…", which copies that save into the slot to play it with others (before, the import was hidden under "Other worlds…", which did not show while no other world existed)
 - "Other worlds…" also shows when there are singleplayer saves to import
+- A short note at the top of the screen when a player joins or leaves ("Anna joined the game"), in the look of the game's save notice and in all languages; a guest arriving says nothing about those already there
 - Host settings: clearer texts for "Kick after no response for" and "Modules paused after errors", in all languages
 - Debug output separated properly: every log line of the mod is now either important (errors, warnings, players, worlds, saves, settings: always written) or debugging (marked `[debug]`). "Debug messages" switches only the debugging lines, in the UE4SS console and the log file alike, and the extra work done only for them. Off by default, for performance with many players. Also in the Multiplayer menu outside a session
 - The UE4SS text console showed å, ä, ö as broken characters; it now gets a, a, o (the log files keep the real letters). The README says how to turn on UE4SS's console, which UE4SS ships switched off

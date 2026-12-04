@@ -46,6 +46,7 @@ local hostlost = require("hostlost")
 local menu = require("menu")
 local death = require("death")
 local pausemenu = require("pausemenu")
+local notice = require("notice")
 local prog = require("prog")
 local inv = require("inv")
 local build = require("build")
@@ -915,12 +916,13 @@ local function tick()
         -- GetRealTimeSeconds starts over with each world: with the old stamps kept, no own
         -- position was sent and the other's new ones were dropped as older (user 2026-11-27).
         lastPosSent = -100 posGate = gate.newPos() peers.worldLeft() lane.last = -100
-        worldSince = nil posReady = false death.reset() inv.reset() build.reset() boat.reset() weather.reset() ocean.reset() swarms.reset() npc.reset() loading.reset() boxes.reset() machines.reset() repair.reset() vehicles.reset() lamp.reset() phone.reset() paint.reset() gear.reset() zap.reset() drone.reset() mapicons.reset() terminals.reset() peerinv.reset() peerpower.reset() hostlost.reset()
+        worldSince = nil posReady = false death.reset() inv.reset() build.reset() boat.reset() weather.reset() ocean.reset() swarms.reset() npc.reset() loading.reset() boxes.reset() machines.reset() repair.reset() vehicles.reset() lamp.reset() phone.reset() paint.reset() gear.reset() zap.reset() drone.reset() mapicons.reset() terminals.reset() peerinv.reset() peerpower.reset() hostlost.reset() notice.reset()
         if leftWorld then collectAtSafePoint("världsbyte") end
         return
     end
     worldSince = worldSince or realTime()
     updateSettle()
+    timed("notis", notice.tick, realTime(), settledAt ~= nil and curLevel == "VoyageWorld2")
     timed("rapportnot", reportstate.tick)
     if role == "guest" and curLevel == "VoyageWorld2" then
         local since = realTime() - worldSince
@@ -1063,7 +1065,7 @@ lobby.init(net, log, levelName, setRole, ioName, function() return curLevel end)
 -- on would, among other things, stop the swarm spawners in a singleplayer world).
 -- Parked modules (faults.lua) run again in the next session's world: with the
 -- role gone the tick no longer reaches the world-left reset.
-lobby.onLeave = function() role = nil peers.clear() grafik.leave() faults.reset() latency.reset() overview.reset() drift.reset() hostset.reset() boxes.forget() slots.reset() collectAtSafePoint("sessionens slut") end
+lobby.onLeave = function() role = nil notice.reset() peers.clear() grafik.leave() faults.reset() latency.reset() overview.reset() drift.reset() hostset.reset() boxes.forget() slots.reset() collectAtSafePoint("sessionens slut") end
 -- The session's players as lobby learns of them (the host from coopnet, a
 -- guest from the host's roster). The overview takes the time it first saw
 -- each one (by epoch: a new player in a freed slot starts at zero).
@@ -1103,6 +1105,7 @@ hostlost.init(log, localPC, lobby)
 menu.init(lobby, log, localPC, friends)
 death.init(log, localPC, anyPuppet)
 pausemenu.init(log, localPC, lobby)
+notice.init(log, localPC)
 bugreport.init(log)
 faults.init(log)
 latency.init(net, log)
