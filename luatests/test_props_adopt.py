@@ -20,6 +20,8 @@ function loot(id)
     function a:GetComponentByClass() return pc end
     function a:GetFullName() return "BP_DynamicMeshActor_C /Game/L.L:BP_DynamicMeshActor_C_2147419479" end
     function a:GetFName() return { ToString = function() return "BP_DynamicMeshActor_C_2147419479" end } end
+    a.cls = "BP_DynamicMeshActor_C"
+    function a:GetClass() local c = self.cls return { GetFName = function() return { ToString = function() return c end } end } end
     function pc:GetOwner() return a end
     local comp = {}
     function comp:GetOwner() return a end
@@ -60,7 +62,10 @@ def test_a_new_id_from_the_game_keeps_the_name_the_others_know(game):
     game.run(SETUP)
     game.run("comp, pc = loot(0) id = props.adoptLoose(comp) props.registerOwn(id, pc) old = props.wire(id)")
     assert game.eval("old").endswith(game.eval("id")) and game.eval("old") != game.eval("id")
-    game.run("pc.PersistentUniqueId = -9223372033032573732 new = props.stableId(pc)")
+    # The game renames the actor too when it gives the id.
+    game.run("""local a = pc:GetOwner()
+        function a:GetFName() return { ToString = function() return "BP_DynamicMeshActor_C-584548612" end } end
+        pc.PersistentUniqueId = -9223372033032573732 new = props.stableId(pc)""")
     assert game.eval("new") == "-9223372033032573732"
     assert game.eval("props.wire(new)") == game.eval("old")
 
@@ -71,6 +76,7 @@ def test_another_thing_at_a_freed_address_is_not_linked(game):
     game.run("""comp2, pc2 = loot(-9223372031111111111)
         local a2 = {} function a2:IsValid() return true end
         function a2:GetFName() return { ToString = function() return "BP_Other_C_1" end } end
+        function a2:GetClass() return { GetFName = function() return { ToString = function() return "BP_Other_C" end } end } end
         function a2:GetFullName() return "BP_Other_C /Game/L.L:BP_Other_C_1" end
         function pc2:GetOwner() return a2 end
         new = props.stableId(pc2)""")

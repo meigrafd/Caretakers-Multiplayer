@@ -487,9 +487,13 @@ function M.findByIdNow(id)
     return findById(id)
 end
 
+-- The owner's class, not its name: the game renames an actor when it gives it
+-- a save id (BP_DynamicMeshActor_C_2147470938 -> BP_DynamicMeshActor_C-5845...),
+-- and with the name compared the pallet was taken for another thing and still
+-- went out under an id the host did not know (2026-12-04).
 local function ownerName(pc)
     local o = pc:GetOwner()
-    return o and o:IsValid() and o:GetFName():ToString() or nil
+    return o and o:IsValid() and o:GetClass():GetFName():ToString() or nil
 end
 
 remember = function(pc, id)
@@ -498,8 +502,8 @@ remember = function(pc, id)
 end
 
 -- idOf, and when the game renamed a thing the others know, the new id goes
--- on the wire under the old name. Same address and same actor name: a freed
--- address taken by another thing has another name.
+-- on the wire under the old name. Same address and same class: a freed
+-- address taken by another kind of thing is not linked.
 stableId = function(pc)
     local id = idOf(pc)
     if not id then return nil end
