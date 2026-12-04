@@ -7,7 +7,9 @@ host, and answers pings. Nothing loads a real game, so the bots never touch
 the world: the point is the host's side (lobby, roster, slots, file
 transfer, relaying, traffic, kicks) with up to MAX_PLAYERS - 1 guests.
 
-    python bench/bots.py --host 127.0.0.1:47020 --count 3
+    py -3.13 bench\bots.py 3
+
+(three bots, host on this PC). --host ip[:port] for a host on another PC.
 
 Host first (Multiplayer -> Host on LAN), then start the bots. Ctrl+C makes
 every bot leave the way a player does. Everything a bot writes (io folder,
@@ -42,6 +44,38 @@ def mod_version():
         if line.startswith("M.VERSION") and '"' in line:
             return line.split('"')[1]
     raise RuntimeError("M.VERSION not found in lobby.lua")
+
+
+GAME_MODS = pathlib.Path("steamapps", "common", "Voyage", "Voyage", "Binaries", "Win64", "ue4ss", "Mods", "mods.txt")
+
+
+def steam_libraries():
+    """Steam's library folders (Windows registry + libraryfolders.vdf)."""
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Valve\Steam") as k:
+            steam = pathlib.Path(winreg.QueryValueEx(k, "SteamPath")[0])
+    except (ImportError, OSError):
+        return []
+    libs = [steam]
+    try:
+        text = (steam / "steamapps" / "libraryfolders.vdf").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return libs
+    for line in text.splitlines():
+        parts = line.split('"')
+        if len(parts) >= 4 and parts[1].lower() == "path":
+            libs.append(pathlib.Path(parts[3].replace("\\\\", "\\")))
+    return libs
+
+
+def find_mods():
+    """The game's ue4ss/Mods/mods.txt in any Steam library, or None."""
+    for lib in steam_libraries():
+        path = lib / GAME_MODS
+        if path.is_file():
+            return path
+    return None
 
 
 def read_mods(path):
@@ -246,16 +280,16 @@ def main(argv=None):
     import limits
     ap = argparse.ArgumentParser(description="Headless guests for a session hosted on the LAN.")
     ap.add_argument("--host", default="127.0.0.1:47020", help="ip:port of the LAN host (default %(default)s)")
-    ap.add_argument("--count", type=int, default=1, help=f"bots to start (1..{limits.MAX_PLAYERS - 1})")
+    ap.add_argument("count", type=int, nargs="?", default=1, help=f"bots to start, 1..{limits.MAX_PLAYERS - 1} (default %(default)s)")
     ap.add_argument("--name", default="Bot", help="name prefix (default %(default)s)")
-    ap.add_argument("--mods", help="ue4ss/Mods/mods.txt to report as the bots' mod list (else empty: the host shows a mod warning)")
+    ap.add_argument("--mods", help="mods.txt to report as the bots' mod list (default: the game's, found through Steam)")
     ap.add_argument("--radius", type=float, default=400.0, help="circle around the host, cm (default %(default)s)")
     ap.add_argument("--stagger", type=float, default=2.0, help="seconds between bot starts (default %(default)s)")
     ap.add_argument("--seconds", type=float, default=0, help="leave after this long (0 = until Ctrl+C)")
     ap.add_argument("--keep", action="store_true", help="keep the temp folder (logs, received saves)")
     args = ap.parse_args(argv)
     if not 1 <= args.count <= limits.MAX_PLAYERS - 1:
-        ap.error(f"--count must be 1..{limits.MAX_PLAYERS - 1}")
+        ap.error(f"count must be 1..{limits.MAX_PLAYERS - 1}")
     if ":" not in args.host:
         args.host += ":47020"
 
@@ -265,7 +299,12 @@ def main(argv=None):
     def log(text):
         print(f"{time.monotonic() - start:7.1f}  {text}", flush=True)
 
-    version, mods = mod_version(), read_mods(args.mods)
+    mods_path = args.mods or find_mods()
+    version, mods = mod_version(), read_mods(mods_path)
+    if mods_path:
+        log(f"mod list from {mods_path}")
+    else:
+        log("game not found through Steam: no mod list, the host shows a mod warning (--mods <mods.txt>)")
     log(f"CoopSync {version}, {args.count} bot(s) -> {args.host}, files in {base}")
     bots = [Bot(i + 1, args.host, f"{args.name}{i + 1}", mods, version, base, args.radius, log) for i in range(args.count)]
     next_start = time.monotonic()

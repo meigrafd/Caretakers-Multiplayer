@@ -86,10 +86,10 @@ The files end up in `dist\`.
 Host first (Multiplayer → Host on LAN), then:
 
 ```
-py -3.13 bench\bots.py --host 127.0.0.1:47020 --count 3 --mods "<game>\Voyage\Binaries\Win64\ue4ss\Mods\mods.txt"
+py -3.13 bench\bots.py 3
 ```
 
-`--mods` gives the bots your mod list (without it the host shows a mod warning for them), `--seconds` makes them leave after a while, Ctrl+C makes them leave at once. Everything they write goes to a temp folder (`--keep` keeps it for the logs); your saves and logs are not touched.
+The number is how many bots (1 to 7). They join the host on this PC; `--host <ip>` joins one on another PC. They report the game's mod list, found through Steam (`--mods <mods.txt>` names another), `--seconds` makes them leave after a while, Ctrl+C makes them leave at once. Everything they write goes to a temp folder (`--keep` keeps it for the logs); your saves and logs are not touched.
 
 ## Host settings
 
