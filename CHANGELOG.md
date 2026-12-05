@@ -1,8 +1,8 @@
 # Changelog
 
-## 0.4.0 (unreleased) — upstream 0.2.32: doors, elevators, egg sacks, cables
+## 0.3.2 (unreleased) — upstream 0.2.32: doors, elevators, egg sacks, cables
 
-Takes in upstream 0.2.32 for up to 8 players. The network protocol changes (0.6-mp8): every player needs 0.4.0.
+Takes in upstream 0.2.32 for up to 8 players. The network protocol changes (0.6-mp8): every player needs 0.3.2.
 
 - Doors: a door dragged open by hand now follows smoothly for the others, in both directions (every door is polled; the others glide to its position). With several players the rules stay: two players dragging one door at once, everyone follows the lower slot; two opening and closing it at once, the host settles what it ends as; a door not loaded yet in a game gets its state once it is
 - Elevators: rides stop at the same height for everyone (the host sends where each one stopped), and the Stop button no longer stays pressed for the others

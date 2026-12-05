@@ -16,7 +16,7 @@ local MAX_PLAYERS = require("maxplayers")
 -- (drift.lua); hset, the host's settings (hostset.lua), and coopnet's
 -- !kicked (steam|0|kicked, session.py kick). A 0.4 game or coopnet reads
 -- none of this right, so the versions must not mix.
--- 0.6-mp8 (0.4.0, upstream 0.2.32): liftpos (the host's elevator stops)
+-- 0.6-mp8 (0.3.2, upstream 0.2.32): liftpos (the host's elevator stops)
 -- and swed (an egg sack burst at the host); doorstate is sent as 2/0 from
 -- the polled wanted state (older games' raw 1/3 are still read).
 -- Raise it once per release that changes the wire (the next is 0.7-mp8),
