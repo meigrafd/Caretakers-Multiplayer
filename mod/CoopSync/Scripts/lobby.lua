@@ -16,7 +16,10 @@ local MAX_PLAYERS = require("maxplayers")
 -- (drift.lua); hset, the host's settings (hostset.lua), and coopnet's
 -- !kicked (steam|0|kicked, session.py kick). A 0.4 game or coopnet reads
 -- none of this right, so the versions must not mix.
--- Raise it once per release that changes the wire (the next is 0.6-mp8),
+-- 0.6-mp8 (0.4.0, upstream 0.2.32): liftpos (the host's elevator stops)
+-- and swed (an egg sack burst at the host); doorstate is sent as 2/0 from
+-- the polled wanted state (older games' raw 1/3 are still read).
+-- Raise it once per release that changes the wire (the next is 0.7-mp8),
 -- not again for further changes before that release: a kind added, removed
 -- or made unreliable (luatests/test_protocol.py fails until WIRE_SIG below
 -- is taken again), and also a field added, dropped or moved inside a kind,
@@ -24,10 +27,10 @@ local MAX_PLAYERS = require("maxplayers")
 -- switches debug output (hostset.lua debuglog) instead of the echo of every
 -- line: a 0.3.0 game still reads it as its echo, which only shows or hides
 -- lines in its UE4SS console, so the two still play together.
-M.VERSION = "0.5-mp8"
+M.VERSION = "0.6-mp8"
 -- Hash of the kinds sent and handled (luatests/wire_kinds.txt). Only the test
 -- reads it: a reminder to raise VERSION, not something compared on the wire.
-M.WIRE_SIG = "ae7eccc318ffeec9"
+M.WIRE_SIG = "c95dfbb849f208ff"
 -- Up to eight players: the host and seven guests (coopnet/session.py gives
 -- every game a slot, the host 1 and guests 2..MAX_PLAYERS from maxplayers.lua).
 M.MAX_PLAYERS = MAX_PLAYERS

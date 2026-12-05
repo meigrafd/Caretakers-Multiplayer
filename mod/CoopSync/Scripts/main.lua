@@ -1070,10 +1070,11 @@ local function setRole(r)
         -- cost shows apart from the puppets'.
         local okDf, errDf = pcall(drone.frame)
         if not okDf then log("drönare-fel: %s", tostring(errDf)) end
-    end) boat.addFrame(npc.frame) boat.addFrame(props.frame) boat.addFrame(vehicles.frame) end
+    end) boat.addFrame(npc.frame) boat.addFrame(props.frame) boat.addFrame(vehicles.frame) boat.addFrame(power.frame) end
     weather.init(net, log, localPC, realTime, props, console, r == "host")
     ocean.init(net, log, localPC, realTime, props, r == "host")
     swarms.init(net, log, localPC, realTime, r == "host", anyPuppet)
+    doors.host = r == "host"
     npc.init(net, log, localPC, realTime, console, r == "host")
     boxes.init(net, log, localPC, realTime, props, r == "host")
     machines.init(net, log, localPC, realTime, props, boxes, r == "host")

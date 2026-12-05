@@ -57,6 +57,7 @@ local made = {}          -- address -> true for every button the mod put in the 
 local hidden = {}        -- address -> visibility of a game button hidden on the list page
 local listSig
 local boxAddr, focusBox     -- the report text box, while the report page is open
+local focusLog = false
 local SLOTS = 10
 -- The drifting domains the drift row was made for, kept for its label once
 -- the drift is over while the menu stays open.
@@ -409,6 +410,9 @@ function M.mouse(msg)
     if not pcall(pollHover, menu) then return end
     dlog("pausmeny: klick, över %s", hoverWas and tostring(ours[hoverWas]) or "-")
     if hoverWas and ours[hoverWas] then pending, pendingAt = ours[hoverWas], os.clock() end
+    -- Players clicked the report box again and again without it taking text (three
+    -- reports 2-4/12, not on the bench): every click off our buttons focuses it again.
+    if boxAddr and not (hoverWas and ours[hoverWas]) then focusBox, focusLog = true, true end
 end
 
 -- Leaving the world or the session: nothing hovered or clicked carries over
@@ -582,6 +586,11 @@ function M.tick()
     if focusBox then
         local w = reportBox(menu)
         if w and pcall(function() w.EditableTextBox:SetKeyboardFocus() end) then focusBox = false end
+        if focusLog and w then
+            focusLog = false
+            local okF, has = pcall(function() return w.EditableTextBox:HasKeyboardFocus() end)
+            dlog("pausmeny: rutan fokus %s, %d tecken", okF and tostring(has) or "?", #typedReport(menu))
+        end
     end
     pollHover(menu)
 end

@@ -313,6 +313,7 @@ function M.suppressGone(localId) removedByPeer[localId] = true end
 -- Local clean-ups (the guest emptying its copy of the host's inventory) are
 -- not removals the peer should mirror.
 local muteUntil = 0
+local goneQueue = {}
 function M.muteGone(seconds) muteUntil = os.time() + seconds end
 M.findById = function(id) return findById(id) end
 
@@ -573,8 +574,35 @@ local function onEndPlay(ctx, reason)
     local id = idOf(pc)
     if not id then return end
     if removedByPeer[id] then removedByPeer[id] = nil return end
-    net.send("gone", wire(id))
-    if dbg.on then dbg.log("borta: %s (id %s)", actor:GetFullName(), id) end
+    -- Two safety nets from Not The Last Caretaker: an actor destroyed more than
+    -- 30 m from this player is the world unloading it, not a removal; and a tick
+    -- with more than 25 removals is a mass unload, sent as nothing (flushGone).
+    local far = false
+    pcall(function()
+        local pawn = localPC().Pawn
+        local a, b = pawn:K2_GetActorLocation(), actor:K2_GetActorLocation()
+        local dx, dy, dz = a.X - b.X, a.Y - b.Y, a.Z - b.Z
+        far = dx * dx + dy * dy + dz * dz > 3000 * 3000
+    end)
+    if far then
+        if dbg.on then dbg.log("borta långt bort, räknas som urladdning: %s (id %s)", actor:GetFullName(), id) end
+        return
+    end
+    goneQueue[#goneQueue + 1] = { id = id, name = actor:GetFullName() }
+end
+
+local function flushGone()
+    local q = goneQueue
+    if #q == 0 then return end
+    goneQueue = {}
+    if #q > 25 then
+        if dbg.on then dbg.log("%d borttagningar på en gång skickas inte (urladdning), t.ex. %s", #q, q[1].name) end
+        return
+    end
+    for _, g in ipairs(q) do
+        net.send("gone", wire(g.id))
+        if dbg.on then dbg.log("borta: %s (id %s)", g.name, g.id) end
+    end
 end
 
 local playerLeft
@@ -1637,6 +1665,8 @@ end
 M.adoptLoose = adoptLoose
 
 function M.tick()
+    local okG, errG = pcall(flushGone)
+    if not okG then log("borta-fel: %s", tostring(errG)) end
     local okIx, errIx = pcall(indexStep)
     if not okIx then
         log("föremålsindex-fel: %s", tostring(errIx))
@@ -2458,7 +2488,7 @@ function M.reset()
     aliased, pairedLocal, ownNew, toPeer, removedByPeer = {}, {}, {}, {}, {}
     known, renamed = {}, {}
     detached, boundsCache, watching, lastReweld, onBack, goneAt = {}, {}, {}, {}, {}, {}
-    muteUntil, stampOffset = 0, {}
+    muteUntil, stampOffset, goneQueue = 0, {}, {}
     boxes, boxListAt, boxPollAt, boxSeen, boxQuiet = {}, -100, -100, {}, {}
     boxByAddr, queryOnly, queryOnlyBox, kmlObj = {}, {}, {}, nil
     live, paused = false, false

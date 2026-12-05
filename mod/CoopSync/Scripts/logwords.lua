@@ -265,4 +265,7 @@ return {
     ["inga ännu"] = "none yet",
     ["delade"] = "shared",
     ["egna"] = "own",
+    ["på båten"] = "on the boat",
+    ["fryst"] = "frozen",
+    ["spräckt här"] = "burst here",
 }

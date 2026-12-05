@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.4.0 (unreleased) — upstream 0.2.32: doors, elevators, egg sacks, cables
+
+Takes in upstream 0.2.32 for up to 8 players. The network protocol changes (0.6-mp8): every player needs 0.4.0.
+
+- Doors: a door dragged open by hand now follows smoothly for the others, in both directions (every door is polled; the others glide to its position). With several players the rules stay: two players dragging one door at once, everyone follows the lower slot; two opening and closing it at once, the host settles what it ends as; a door not loaded yet in a game gets its state once it is
+- Elevators: rides stop at the same height for everyone (the host sends where each one stopped), and the Stop button no longer stays pressed for the others
+- Egg sacks that burst for the host now burst for every guest too
+- Cables keep their shape for the others without being unplugged, and a cable another player holds follows their hand every frame, more smoothly
+- Things the game unloads far away (over 30 m from a player, or more than 25 at once) are no longer removed for the others
+- Bug reports: more details about the text box in the Esc menu, and a click beside the buttons gives the text box the focus again
+
 ## 0.3.1 — pick your singleplayer world when hosting
 
 Works with game Update 7.0 (beta); the game now shows its own "mods detected" note on start, click OK. The network protocol is unchanged, so 0.3.0 and 0.3.1 play together.
@@ -60,6 +71,16 @@ Sessions can now hold a host and up to seven guests. Not yet tested in the game,
 - The host's world scans are spread out (one heavy scan per tick), so fewer stutters with many machines and containers
 - A Steam invite that arrives while you are in a world is kept for two minutes: the pause menu shows it, and the title menu offers "Join <name>"
 - Includes everything from 0.2.30 and 0.2.31 below
+## 0.2.32 — 2026-12-05
+
+Doors, elevators, egg sacks and cables now match much better between the two players. Still a beta for 2 players; feedback is very welcome.
+
+- Doors: a door dragged open by hand now follows smoothly for the other player, in both directions
+- Elevators: rides stop at the same height for both players, and the Stop button no longer stays pressed for the other player
+- Egg sacks that burst for the host now burst for the second player too
+- Cables keep their shape for the other player without being unplugged, and a cable the other player holds follows their hand more smoothly
+- Things the game unloads far away are no longer removed for the other player
+- Bug reports: more details about the text box in the Esc menu
 
 ## 0.2.31 — 2026-12-02
 

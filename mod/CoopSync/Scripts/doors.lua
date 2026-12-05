@@ -1,37 +1,40 @@
--- Door sync: every player may open and close doors. Local changes to a
--- BP_DoorBase_C are sent as door state and position; received ones are replayed
--- through the same functions. Doors are matched by object path, which is the
--- same in every game because all load the same save.
+-- Door sync: every player may open and close doors. Every BP_DoorBase_C is polled
+-- (wanted state and position), since a door dragged by hand does not always go
+-- through a hookable function. A changed wanted state is sent as open/closed, a
+-- moving position as the position; the receiver glides toward it instead of
+-- jumping, and stays quiet for a while afterwards so the change is not echoed.
+-- Doors are matched by object path, the same in every game (same save).
+-- Model: Not The Last Caretaker (upstream 0.2.32).
 --
 -- With up to eight players a line also arrives from another guest (through
 -- the host), and there is no common order for two players changing one door
--- at the same moment: each applied its own change first and the other's
--- after. The host settles it: when two different players' states for one door
--- cross, the host says once more what the door ended as in its game
--- (doorstate with "c" as fifth field), and every game takes that.
+-- at the same moment. The host settles states: when two different players'
+-- states for one door cross, the host says once more what the door ended as
+-- in its game (doorstate with "c" as fifth field), and every game takes that.
+-- Two players dragging one door at once: every game follows the lower slot.
 local M = {}
 
 local DOOR = "/Game/Blueprints/Modules/Utility/Door/BP_DoorBase.BP_DoorBase_C"
+local QUIET = 0.6
+local POS_EPS = 0.004
+local POS_EVERY = 0.06
+local PER_TICK = 40
 -- Two states for one door from different players this close together may
 -- have crossed on the way (the host then repeats the outcome).
 local CROSS_SECONDS = 1
--- A door somebody else moved this recently is theirs to move: this game's own
--- positions for it wait (see M.flush).
+-- A door somebody else moved this recently is theirs to move.
 local DRIVE_SECONDS = 0.5
 local MISSING_RETRY = 3
 
 local dlog = require("dbg").log
 local net, log
-local applying = false
-local pendingPos = {}
-local lastSentPos = {}
+local doors, order, scanAt, cursor = {}, {}, -100, 1
 local missing = {}
--- path -> the state last set here or received (as text): what every other
--- game has as far as this one knows. Setting it again is not news.
+-- path -> the state last sent or received ("2" open, "0" closed): what every
+-- other game has as far as this one knows. drift.lua folds it (M.ledger).
 local lastState = {}
 -- path -> when lastState last changed here (os.clock). drift.lua leaves out,
--- for a guest that came later, what the host changed before it came: that
--- guest has the door from the save and no entry for it.
+-- for a guest that came later, what the host changed before it came.
 local stateAt = {}
 -- Host only: path -> { from = slot, at = time } of the last state change.
 local writer = {}
@@ -41,27 +44,112 @@ local settledAt = {}
 local driver = {}
 local ownSentAt = {}        -- path -> when this game last sent a position
 -- State and position received for a door that is not loaded here, applied
--- when it has come (M.flush). Dropped, the door stayed wrong in this game
--- and, on the host, in the save every later guest loads.
+-- when it has come. Dropped, the door stayed wrong in this game and, on the
+-- host, in the save every later guest loads.
 local wanted = {}           -- path -> { state = text, pos = number }
 local lastRetry = -100
 local leaveHooked = false
+
+local function now() return os.clock() end
 
 local function pathOf(door)
     return door:GetFullName():match("%S+%s+(%S+)")
 end
 
-local function findDoor(path)
-    local door = StaticFindObject(path)
-    if door and door:IsValid() then return door end
-    if not missing[path] then
-        missing[path] = true
-        dlog("dörr saknas här: %s", path)
-    end
+-- DoorStateDesired: 0 closed, 1 opening, 2 open, 3 closing.
+local function wantOpen(door)
+    local d = door.DoorStateDesired
+    if d == 1 or d == 2 then return 1 elseif d == 0 or d == 3 then return 0 end
     return nil
 end
 
-local hooked, lastTry = false, 0
+local function entry(a, path)
+    return { a = a, path = path, want = wantOpen(a), last = a.DoorPosition, quiet = 0, next = 0 }
+end
+
+local function rescan()
+    scanAt = now()
+    local cls = StaticFindObject(DOOR)
+    if not (cls and cls:IsValid()) then return end
+    local seen = {}
+    for _, a in ipairs(FindAllOf("BP_DoorBase_C") or {}) do
+        pcall(function()
+            if not a:IsValid() or a:GetFullName():find("Default__", 1, true) then return end
+            local path = pathOf(a)
+            seen[path] = true
+            local d = doors[path]
+            if d and d.a:IsValid() and d.a:GetAddress() == a:GetAddress() then return end
+            doors[path] = entry(a, path)
+        end)
+    end
+    order = {}
+    for path in pairs(doors) do
+        if seen[path] then order[#order + 1] = path else doors[path] = nil end
+    end
+end
+
+local function hasPower(door)
+    local ok, on = pcall(function()
+        local m = door.ModuleComponent
+        return m and m:IsValid() and m:HasPower()
+    end)
+    return ok and on
+end
+
+local function glide(d, t)
+    local p = d.a.DoorPosition
+    -- Grabbed here in the meantime: the local hand wins.
+    if d.lastSet and math.abs(p - d.lastSet) > 0.2 then
+        d.target, d.lastSet = nil, nil
+        d.last, d.quiet = p, t + QUIET
+        return
+    end
+    local diff = d.target - p
+    if math.abs(diff) < POS_EPS then
+        if p ~= d.target then d.a:SetDoorPosition(d.target, true) end
+        d.target, d.lastSet = nil, nil
+    else
+        local n = p + diff * 0.45
+        if math.abs(d.target - n) < 0.01 then n = d.target end
+        d.a:SetDoorPosition(n, true)
+        d.lastSet = n
+    end
+    d.last, d.quiet = d.a.DoorPosition, t + QUIET
+end
+
+local function poll(d, t)
+    local w = wantOpen(d.a)
+    if w ~= nil and w ~= d.want then
+        d.want = w
+        local text = w == 1 and "2" or "0"
+        -- Within the quiet time the change is the one just received (this
+        -- game's door going on from it): every other game has it already.
+        if t >= d.quiet and lastState[d.path] ~= text then
+            lastState[d.path], stateAt[d.path] = text, t
+            wanted[d.path] = nil
+            if net.isHost() then writer[d.path] = { from = net.HOST, at = t } end
+            net.send("doorstate", d.path, text)
+        end
+    end
+    local p = d.a.DoorPosition
+    if not d.last then d.last = p return end
+    if math.abs(p - d.last) > POS_EPS or (p ~= d.last and (p <= 0 or p >= 1)) then
+        local dr = driver[d.path]
+        if t < d.quiet or (dr and t - dr.at < DRIVE_SECONDS) then
+            -- Somebody else is moving this door: what it does with their
+            -- positions is not sent back (seven receivers each started a
+            -- stream of their own and the door shook).
+            d.last = p
+        elseif t >= d.next then
+            d.last, d.next = p, t + POS_EVERY
+            ownSentAt[d.path] = t
+            -- A position kept from before the door was loaded is older than this.
+            local wt = wanted[d.path]
+            if wt then wt.pos = nil if wt.state == nil then wanted[d.path] = nil end end
+            net.send("doorpos", d.path, string.format("%.4f", p))
+        end
+    end
+end
 
 function M.init(netModule, logFn)
     net, log = netModule, logFn
@@ -76,58 +164,94 @@ function M.init(netModule, logFn)
     end
 end
 
--- The door blueprint is only loaded with the world, so hooking is retried.
-local function ensureHooks()
-    if hooked or os.time() - lastTry < 5 then return end
-    lastTry = os.time()
-    local cls = StaticFindObject(DOOR)
-    if not (cls and cls:IsValid()) then return end
-    hooked = true
-    local okState = pcall(RegisterHook, DOOR .. ":SetDoorState", function(self, newState)
-        if applying then return end
-        local door = self:get()
-        local path, state = pathOf(door), newState:get()
-        local text = tostring(state)
-        wanted[path] = nil
-        -- The state every game already has (this game's own door logic going
-        -- on from a received change): with seven receivers each of them sent
-        -- it on to everyone again.
-        if lastState[path] == text then return end
-        lastState[path] = text
-        stateAt[path] = os.clock()
-        if net.isHost() then writer[path] = { from = net.HOST, at = os.clock() } end
-        net.send("doorstate", path, state)
-    end)
-    local okPos = pcall(RegisterHook, DOOR .. ":SetDoorPosition", function(self, position, forced)
-        if applying then return end
-        local path = pathOf(self:get())
-        -- A position kept for this door from before it was loaded here is
-        -- older than what the player does with it now.
-        local w = wanted[path]
-        if w then
-            w.pos = nil
-            if w.state == nil then wanted[path] = nil end
+-- Elevators (MovingPlatform_C). Their buttons are plain switches synced by
+-- power.lua, so each game runs the ride itself (bench 2026-12-05: Up on the host
+-- moved both). Pressed a little apart in time, Stop leaves them at different
+-- heights; the host sends where each elevator stopped (liftpos) and every guest
+-- moves its own there once it has stopped too.
+M.host = false
+local lifts, liftScan, liftAt = {}, -100, 0
+
+-- Stopped is read from the distance, not the component's State (0 at an end,
+-- 1 moving, 3 stopped half-way on the bench 2026-12-05).
+local function liftPlace(l)
+    local d = l.want
+    l.want = nil
+    if math.abs(l.a.PlatformDistance - d) < 5 then return end
+    local from = l.a.PlatformDistance
+    l.a.PlatformDistance = d
+    l.a.MovingPlatformComponent:UpdatePlatformLocation()
+    l.d = l.a.PlatformDistance
+    dlog("hiss %s: stannade på %.0f här, %.0f hos värden, flyttad", l.name, from, d)
+end
+
+local function liftTick(t)
+    if t - liftAt < 0.25 then return end
+    liftAt = t
+    if t - liftScan > 5 then
+        liftScan = t
+        local seen = {}
+        for _, a in ipairs(FindAllOf("MovingPlatform_C") or {}) do
+            pcall(function()
+                if not a:IsValid() or a:GetFullName():find("Default__", 1, true) then return end
+                local path = pathOf(a)
+                seen[path] = true
+                local l = lifts[path]
+                if not (l and l.a:IsValid() and l.a:GetAddress() == a:GetAddress()) then
+                    lifts[path] = { a = a, name = a:GetFName():ToString(), d = a.PlatformDistance, moving = false, want = l and l.want }
+                end
+            end)
         end
-        pendingPos[path] = position:get()
-    end)
-    if okState and okPos then
-        dlog("dörrsynk: hookar state=%s pos=%s", tostring(okState), tostring(okPos))
-    else
-        log("dörrsynk: hookar state=%s pos=%s", tostring(okState), tostring(okPos))
+        for path in pairs(lifts) do if not seen[path] then lifts[path] = nil end end
+    end
+    for path, l in pairs(lifts) do
+        local ok, err = pcall(function()
+            if not l.a:IsValid() then lifts[path] = nil return end
+            local d = l.a.PlatformDistance
+            local moving = l.d ~= nil and math.abs(d - l.d) > 0.5
+            if M.host then
+                if l.moving and not moving then net.send("liftpos", path, string.format("%.1f", d)) end
+            elseif not moving and l.want then
+                liftPlace(l)
+                d = l.d
+            end
+            l.d, l.moving = d, moving
+        end)
+        if not ok then lifts[path] = nil log("hissfel %s: %s", path, tostring(err)) end
     end
 end
 
-local function apply(door, kind, value)
-    applying = true
-    local ok, err = pcall(function()
-        if kind == "doorstate" then
-            door:SetDoorState(tonumber(value))
-        else
-            door:SetDoorPosition(value, true)
-        end
-    end)
-    applying = false
-    if not ok then log("dörrfel %s: %s", kind, tostring(err)) end
+local function setState(d, text, t)
+    local open = text == "1" or text == "2"
+    d.want = open and 1 or 0
+    d.quiet = t + QUIET
+    if d.target then return end
+    d.a:SetDoorState(open and 2 or 0)
+    if not hasPower(d.a) then d.a:SetDoorPosition(open and 1.0 or 0.0, true) end
+    d.last = d.a.DoorPosition
+end
+
+local function setTarget(d, pos, t)
+    d.target, d.lastSet = pos, nil
+    d.quiet = t + QUIET
+end
+
+local function findDoor(path)
+    local d = doors[path]
+    if d and d.a:IsValid() then return d end
+    local a = StaticFindObject(path)
+    if a and a:IsValid() then
+        d = entry(a, path)
+        doors[path] = d
+        order[#order + 1] = path
+        missing[path] = nil
+        return d
+    end
+    if not missing[path] then
+        missing[path] = true
+        dlog("dörr saknas här: %s", path)
+    end
+    return nil
 end
 
 -- Doors that were not here when their state came.
@@ -135,57 +259,79 @@ local function retryWanted(t)
     if t - lastRetry < MISSING_RETRY then return end
     lastRetry = t
     for path, w in pairs(wanted) do
-        local door = StaticFindObject(path)
-        if door and door:IsValid() then
-            wanted[path], missing[path] = nil, nil
-            if w.state then apply(door, "doorstate", w.state) end
-            if w.pos then apply(door, "doorpos", w.pos) end
+        local a = StaticFindObject(path)
+        if a and a:IsValid() then
+            wanted[path] = nil
+            local d = findDoor(path)
+            pcall(function()
+                if w.state then setState(d, w.state, t) end
+                if w.pos then setTarget(d, w.pos, t) end
+            end)
             dlog("dörr kom till här, läget satt: %s", path)
         end
     end
 end
 
--- Positions change every frame while a door is dragged; send at most once per
--- tick and only when it actually moved.
 function M.flush()
-    ensureHooks()
-    local t = os.clock()
-    for path, pos in pairs(pendingPos) do
-        local d = driver[path]
-        if d and t - d.at < DRIVE_SECONDS then
-            -- Somebody else is moving this door. What this game's own door
-            -- does with their positions is not sent back (seven receivers
-            -- each started a stream of their own and the door shook); it
-            -- waits, and goes out afterwards if this game moved the door
-            -- after their last position.
-        else
-            local last = lastSentPos[path]
-            if not last or math.abs(last - pos) > 0.002 then
-                net.send("doorpos", path, string.format("%.4f", pos))
-                lastSentPos[path] = pos
-                ownSentAt[path] = t
-            end
-            pendingPos[path] = nil
+    local t = now()
+    liftTick(t)
+    if next(wanted) ~= nil then retryWanted(t) end
+    if t - scanAt > 5 then rescan() end
+    local n = #order
+    if n == 0 then return end
+    for _, d in pairs(doors) do
+        if d.target then
+            local ok, err = pcall(glide, d, t)
+            if not ok then d.target = nil log("dörrfel glid %s: %s", d.path, tostring(err)) end
         end
     end
-    if next(wanted) ~= nil then retryWanted(t) end
+    for _ = 1, math.min(n, PER_TICK) do
+        if cursor > n then cursor = 1 end
+        local d = doors[order[cursor]]
+        cursor = cursor + 1
+        if d and not d.target then
+            local ok = pcall(function()
+                if d.a:IsValid() then poll(d, t) end
+            end)
+            if not ok then doors[d.path] = nil end
+        end
+    end
+end
+
+local function handleLift(msg)
+    local d = tonumber(msg[4])
+    if M.host or not d then return end
+    local l = lifts[msg[3]]
+    if not l then
+        local a = StaticFindObject(msg[3])
+        if not (a and a:IsValid()) then return end
+        l = { a = a, name = a:GetFName():ToString(), moving = false }
+        lifts[msg[3]] = l
+    end
+    l.want = d
+    local ok, err = pcall(function()
+        if not l.moving then liftPlace(l) end
+    end)
+    if not ok then log("hissfel %s: %s", msg[3], tostring(err)) end
 end
 
 local function handleState(msg)
-    local path, state = msg[3], msg[4]
-    if not (path and tonumber(state)) then return end
-    local t = os.clock()
+    local path, v = msg[3], tonumber(msg[4])
+    if not (path and v) then return end
+    -- Older versions sent the raw state; 1 and 2 both mean open.
+    local state = (v == 1 or v == 2) and "2" or "0"
+    local t = now()
     local from = msg.from or 0
     -- The host's word on two changes that crossed. Only the host may say it,
     -- and a game that already has that state leaves its door alone.
     local settle = msg[5] == "c" and from == net.HOST
     local before = lastState[path]
     if settle and before == state then return end
-    lastState[path] = state
-    stateAt[path] = t
-    local door = findDoor(path)
-    if door then
-        apply(door, "doorstate", state)
+    lastState[path], stateAt[path] = state, t
+    local d = findDoor(path)
+    if d then
+        local ok, err = pcall(setState, d, state, t)
+        if not ok then log("dörrfel doorstate: %s", tostring(err)) end
     else
         local w = wanted[path] or {}
         w.state = state
@@ -212,25 +358,20 @@ end
 
 local function handlePos(msg)
     local path, pos = msg[3], tonumber(msg[4])
-    if not (path and pos) then return end
-    local t = os.clock()
+    if not (path and pos) or pos < 0 or pos > 1 then return end
+    local t = now()
     local from = msg.from or 0
     -- Two players dragging one door at once: every game follows the lower
     -- slot. This game's own stream counts like any other player's.
     local own = ownSentAt[path]
     if own and t - own < DRIVE_SECONDS and net.me and net.me < from then return end
-    local d = driver[path]
-    if d and d.from ~= from and d.from < from and t - d.at < DRIVE_SECONDS then return end
-    if d then d.from, d.at = from, t else driver[path] = { from = from, at = t } end
+    local dr = driver[path]
+    if dr and dr.from ~= from and dr.from < from and t - dr.at < DRIVE_SECONDS then return end
+    if dr then dr.from, dr.at = from, t else driver[path] = { from = from, at = t } end
     ownSentAt[path] = nil
-    -- Whatever this game's own door did before this position is older than it.
-    pendingPos[path] = nil
-    -- Where the door now is: a move back here to the place this game sent
-    -- last was taken for no move at all.
-    lastSentPos[path] = pos
-    local door = findDoor(path)
-    if door then
-        apply(door, "doorpos", pos)
+    local d = findDoor(path)
+    if d then
+        setTarget(d, pos, t)
     else
         local w = wanted[path] or {}
         w.pos = pos
@@ -240,19 +381,16 @@ end
 
 function M.handle(msg)
     local kind = msg[1]
-    if kind == "doorstate" then
-        handleState(msg)
-        return true
-    elseif kind == "doorpos" then
-        handlePos(msg)
-        return true
-    end
+    if kind == "liftpos" then handleLift(msg) return true end
+    if kind == "doorstate" then handleState(msg) return true end
+    if kind == "doorpos" then handlePos(msg) return true end
     return false
 end
 
--- A new world in the same game run; the hooks stay registered.
+-- A new world in the same game run.
 function M.reset()
-    applying, pendingPos, lastSentPos, missing = false, {}, {}, {}
+    doors, order, scanAt, cursor, missing = {}, {}, -100, 1, {}
+    lifts, liftScan, liftAt = {}, -100, 0
     lastState, writer, driver, ownSentAt, wanted, lastRetry = {}, {}, {}, {}, {}, -100
     settledAt, stateAt = {}, {}
 end
