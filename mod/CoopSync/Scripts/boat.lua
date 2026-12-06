@@ -1195,14 +1195,38 @@ local function keepAnchorsUp(key, actor, why)
     end
 end
 
+-- A world saved moored with an anchor down loads that way: the rule above lifted the
+-- anchor as soon as the world loaded (issue #4 point 9, bench log 2026-12-05 "ankarna
+-- upp (förtöjd, båten)" at load). Seen within LH.DECIDE s of the boat's first rule
+-- pass, the saved anchors stay as they are until the lines are let go.
+local LH = { DECIDE = 60, first = {}, hold = {} }   -- first: key -> first rule pass; hold: key -> saved anchor kept
+function LH.anyDown(key, actor)
+    local ok, down = pcall(function() return actor.AnchorsDropped end)
+    if ok and down then return true end
+    for _, part in ipairs(anchorParts[key] or findAnchors(key, actor)) do
+        if part.module and anchorDown(part) then return true end
+    end
+    return false
+end
+
 local function anchorRules(key, actor)
     local okS, errS = pcall(stowRaisedAnchors, key, actor, hold[key] ~= nil)
     if not okS then log("båt %s: ankarstuvning: %s", key, tostring(errS)) end
+    LH.first[key] = LH.first[key] or now()
     if #M.mooringCables > 0 then
-        keepAnchorsUp(key, actor, "förtöjd")
+        if LH.hold[key] == nil and now() - LH.first[key] < LH.DECIDE then
+            local okD, down = pcall(LH.anyDown, key, actor)
+            LH.hold[key] = okD and down or false
+            if LH.hold[key] then log("båt %s: laddad förtöjd med ankaret nere, ankaret ligger kvar", key) end
+        end
+        if not LH.hold[key] then keepAnchorsUp(key, actor, "förtöjd") end
+    elseif LH.hold[key] then
+        LH.hold[key] = false
     end
     local on = math.abs(control(actor, "GetThrottleActual")) > ANCHOR_THROTTLE
-    if on and not throttleOn[key] and #M.mooringCables == 0 then
+    -- Only throttle given in this session: a boat saved with the lever forward had its
+    -- anchors lifted as soon as the world loaded (issue #4 point 9, 2026-12-05).
+    if on and throttleOn[key] == false and #M.mooringCables == 0 then
         anchorLiftAt[key] = nil
         keepAnchorsUp(key, actor, "gas")
     end
@@ -1487,21 +1511,20 @@ end
 -- than this; in singleplayer it hardly leans at all.
 -- At full throttle the bow rides at 10-11 degrees, and a 10 degree limit held
 -- it down every frame: the boat shook and climbed into the air (2026-11-18).
--- Only for TILT_WINDOW seconds after the mod last put the boat: a lowered net
+-- Only for TILT.WINDOW seconds after the mod last put the boat: a lowered net
 -- pitches the boat past 25 degrees in the game's own play, and levelling it every
 -- few frames made it buck for minutes, alone in the world (player report 30/11).
-local MAX_TILT = 25
-local TILT_WINDOW = 15
+local TILT = { MAX = 25, WINDOW = 15 }
 local tiltLog = { at = 0, n = 0, worst = 0 }
 
 local function limitTilt()
     for key, actor in pairs(boats) do
         if not M.native and not hold[key] and key:sub(1, 2) == "id" and actor:IsValid() and not M.peerControls(key)
-            and now() - (placedAt[key] or -100) < TILT_WINDOW then
+            and now() - (placedAt[key] or -100) < TILT.WINDOW then
             local root = actor.RootComponent
             local r = root:K2_GetComponentRotation()
             local pitch, roll = RotP(r) or 0, r.Roll or 0
-            if math.abs(pitch) > MAX_TILT or math.abs(roll) > MAX_TILT then
+            if math.abs(pitch) > TILT.MAX or math.abs(roll) > TILT.MAX then
                 setOwnMovement(key, actor, true)
                 local worst = math.max(math.abs(pitch), math.abs(roll))
                 tiltLog.n = tiltLog.n + 1
@@ -2197,17 +2220,16 @@ end
 -- The owner's health counts and is sent (bhp); the other games take it. Each game
 -- had its own: the guest's boat, free in the guest's world until it settled, knocked
 -- on the quay on its lines and lost health the host's never did (user 2026-11-22).
-local GUARD_AFTER = 30
-local HEALTH_SEND = 2
+local GUARD = { AFTER = 30, HEALTH_SEND = 2 }
 local guardUntil, guardHealth, healthSent = 0, {}, {}
 local function guardHull()
-    if M.moored then guardUntil = now() + GUARD_AFTER end
+    if M.moored then guardUntil = now() + GUARD.AFTER end
     local on = now() < guardUntil
     for key, actor in pairs(boats) do
         if key:sub(1, 2) == "id" and actor:IsValid() then
             local d = actor.DestructibleObjectComponent
             local hs = healthSent[key]
-            if d and d:IsValid() and not M.peerControls(key) and (not hs or now() - hs.t > HEALTH_SEND) then
+            if d and d:IsValid() and not M.peerControls(key) and (not hs or now() - hs.t > GUARD.HEALTH_SEND) then
                 local h = math.floor(d.Health + 0.5)
                 if not hs or hs.h ~= h or now() - hs.t > 10 then
                     net.send("bhp", key, tostring(h), epochOf(key))
@@ -2559,6 +2581,7 @@ function M.reset()
     own.forced, own.quiet, own.corrected, own.tickAt = {}, {}, {}, nil
     own.gates, own.modCache = {}, {}
     anchorParts, soft, throttleOn, anchorLiftAt, lastSet, trapLast, restartAnchors = {}, {}, {}, {}, {}, {}, {}
+    LH.first, LH.hold = {}, {}
     liftTimes, anchorRestUntil, anchorHeld, moduleHeld = {}, {}, {}, {}
     wantControls, lastControls, lastControlSend, orderedPawn, lastRel = {}, {}, 0, nil, nil
     guardUntil, guardHealth, healthSent = 0, {}, {}

@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.3.21 (unreleased) — upstream 0.2.33 to 0.2.35: quests, engines, anchors, machine output
+
+Takes in upstream 0.2.33, 0.2.34 and 0.2.35 for up to 8 players. Same network protocol as 0.3.2 (0.6-mp8): every player needs 0.3.21.
+
+- Quests: a quest step done by any player counts for everyone, so a quest finishes when the steps are done between you; a quest finished by one player is finished for all, and no longer starts over after the next load. Quest changes are written to the log for bug reports
+- Engines: one press of an engine switch turns the engine on or off the same way for everyone
+- A boat saved moored with the anchor down keeps the anchor down when the world loads, and a boat saved with the throttle forward no longer lifts its anchors on load
+- Loose pieces frozen inside the boat that held it in place are found and freed automatically, also in existing saves
+- Recycler output on a boat another player drives appears only once it has landed, in the same spot for everyone
+- A guest keeps their inventory when joining the same host another way (Steam or LAN): it is also kept by the host's name and world
+- Every guest keeps a copy of the host's world, saved each time the host saves, so another player can host it later and each keeps their own character and things
+- The bug report text box takes typing even when the game steals the keyboard focus (coopnet reads the keys while the box is open)
+- Cable flow direction is rounded before it is sent
+- Not taken over: upstream resets the boxes' pairings and cable states on the host whenever it sends the world to a joining player. With up to 8 players that would undo them for everyone already playing; each new guest gets fresh ids instead
+
 ## 0.3.2 (unreleased) — upstream 0.2.32: doors, elevators, egg sacks, cables
 
 Takes in upstream 0.2.32 for up to 8 players. The network protocol changes (0.6-mp8): every player needs 0.3.2.
@@ -71,6 +86,35 @@ Sessions can now hold a host and up to seven guests. Not yet tested in the game,
 - The host's world scans are spread out (one heavy scan per tick), so fewer stutters with many machines and containers
 - A Steam invite that arrives while you are in a world is kept for two minutes: the pause menu shows it, and the title menu offers "Join <name>"
 - Includes everything from 0.2.30 and 0.2.31 below
+
+## 0.2.35 — 2026-12-06
+
+Quest steps now count for both players, the boat keeps its anchor down when a moored world loads, and the friend keeps their things after restarting or joining another way. Still a beta for 2 players; feedback is very welcome.
+
+- Quest steps done by either player now count for both, so a quest finishes when the steps are done between you
+- A boat saved moored with the anchor down keeps the anchor down when the world loads
+- Moved and scrapped items sync again after the friend restarts the game and rejoins
+- The friend keeps their inventory when joining another way (Steam or LAN)
+- The bug report box takes typing even when the game steals keyboard focus
+- The friend keeps a copy of the host's world, so you can swap who hosts and each keeps their own character and things
+- Cable flow direction is rounded before it is sent between the games
+
+## 0.2.34 — 2026-12-05
+
+Fixes boats that stayed stuck with full throttle, and machine output on a boat the other player drives no longer hangs frozen at the outlet. Still a beta for 2 players; feedback is very welcome.
+
+- Loose pieces frozen inside the boat that held it in place are found and freed automatically, also in existing saves.
+- Recycler output on a boat the other player drives now appears only once it has landed, in the same spot for both players. Picked up by the other player first, it never shows.
+- The bug report text box takes the keyboard focus back while the report page is open, and logs more for the next report.
+
+## 0.2.33 — 2026-12-05
+
+Fixes boats that would not drive because the engines ended up on for one player and off for the other, and quests now count for both players. Still a beta for 2 players; feedback is very welcome.
+
+- Engines: one press of an engine switch now turns the engine on or off the same way for both players (it could end up off for one of them until both flipped it)
+- Quests: a quest finished by one player is now finished for the other too, so it no longer starts over after the next load
+- Quests are written to the log, so bug reports show what happened to them
+
 ## 0.2.32 — 2026-12-05
 
 Doors, elevators, egg sacks and cables now match much better between the two players. Still a beta for 2 players; feedback is very welcome.

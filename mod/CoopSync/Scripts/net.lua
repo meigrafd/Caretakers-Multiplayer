@@ -35,6 +35,7 @@ local DIGIT_1, DIGIT_MAX = DIGIT_0 + 1, DIGIT_0 + MAX_PLAYERS
 local LOCAL_ONLY = {
     steam = true, save = true, mouse = true, update = true, report = true, rotate = true,
     savefile = true, fileprogress = true, filesent = true, fileerror = true,
+    typing = true,
 }
 
 -- Written lines wait in the file's buffer (one WriteFile per flush instead of

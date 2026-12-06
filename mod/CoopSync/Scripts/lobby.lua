@@ -30,7 +30,7 @@ local MAX_PLAYERS = require("maxplayers")
 M.VERSION = "0.6-mp8"
 -- Hash of the kinds sent and handled (luatests/wire_kinds.txt). Only the test
 -- reads it: a reminder to raise VERSION, not something compared on the wire.
-M.WIRE_SIG = "c95dfbb849f208ff"
+M.WIRE_SIG = "9d33738805b700c7"
 -- Up to eight players: the host and seven guests (coopnet/session.py gives
 -- every game a slot, the host 1 and guests 2..MAX_PLAYERS from maxplayers.lua).
 M.MAX_PLAYERS = MAX_PLAYERS
@@ -108,6 +108,12 @@ local ROSTER_EVERY, HOSTCMD_EVERY = 10, 3
 M.onPlayer, M.onPlayerLeft, M.onDropped = nil, nil, nil
 -- Set by main.lua: coopnet's linklost for a slot, (slot, why).
 M.onLinkEvent = nil
+-- The guest's copy of the host's world, "<host name>-<world>", saved each time the host
+-- saves: either player can host it later and each keeps their own things (user
+-- 2026-12-05, a player wanted to swap host). In the guest's copy the guest is the player.
+local hostCopy
+local function namePart(n) return ((n or ""):gsub("[%c\\/:*?\"<>|%.%s]", "_")) end
+local function copyPrefix(n) local p = namePart(n) return (p ~= "" and p or "Host") .. "-" end
 local joining, lastHello, joinPeer = false, 0, nil
 -- A join the player started (menu, IP, invite, Steam's "Join game") ends
 -- after JOIN_TIMEOUT s without a welcome: the hello is repeated for ever, and
@@ -506,6 +512,20 @@ function M.deleteWorld(name) net.send("save", "delete", name) end
 function M.role() return role end
 function M.world() return world end
 function M.home() return home end
+-- A guest in a world copied from one it hosted itself ("<own name>-<world>"): the
+-- world it came from, whose host file holds its things (user 2026-12-05).
+function M.ownOrigin()
+    if role ~= "guest" or not hostWorld then return nil end
+    local p = copyPrefix(M.playerName)
+    if hostWorld:sub(1, #p) == p and #hostWorld > #p then return hostWorld:sub(#p + 1) end
+end
+function M.hostCopy() return hostCopy end
+-- The same host's world by its player name: the key above follows the way in (Steam
+-- id, LAN address, which changes), and a friend coming back another way started empty.
+function M.guestNameKey()
+    if role ~= "guest" or not hostWorld or not M.peerName or M.peerName == "" then return nil end
+    return "namn_" .. namePart(M.peerName) .. "_" .. hostWorld:gsub("[^%w_-]", "_")
+end
 -- The guest keeps its own inventory per host and world.
 function M.guestKey()
     if role ~= "guest" or not hostWorld then return nil end
@@ -684,6 +704,9 @@ function M.saveNow(name)
     end
     M.saveResult = "saving"
     setWorld(name)
+    -- The guest's copy follows the host's own saves too.
+    hostSaved = false
+    net.send("hsaved", M.playerName or "", home or "")
     return true
 end
 
@@ -890,7 +913,7 @@ local function leave()
     for _, id in ipairs(gone) do
         if M.onPlayerLeft then pcall(M.onPlayerLeft, id) end
     end
-    role, world, home, hostWorld, joinPeer, M.peerName, M.hostMode = nil, nil, nil, nil, nil, nil, nil
+    role, world, home, hostWorld, joinPeer, M.peerName, M.hostMode, hostCopy = nil, nil, nil, nil, nil, nil, nil, nil
     firstSave, saveWatch, M.saveResult = false, nil, nil
     wasInMp, onTitleSince, sentName = false, nil, nil
     followHost, staleWorld, joinClock = false, false, nil
@@ -1152,10 +1175,11 @@ function M.tick()
         if role == "host" then
             M.quietUntil = os.time() + QUIET_SECONDS
             requestSave(sub, nextSaveName(), " (tyst)")
-            net.send("hsaved")
+            net.send("hsaved", M.playerName or "", home or "")
         else
-            local ok, res = pcall(function() return sub:RequestSaveGame("Coop/" .. CLIENT) end)
-            log("sparar Coop/%s: %s", CLIENT, ok and tostring(res) or tostring(res))
+            local slot = hostCopy or CLIENT
+            local ok, res = pcall(function() return sub:RequestSaveGame("Coop/" .. slot) end)
+            log("sparar Coop/%s: %s", slot, ok and tostring(res) or tostring(res))
         end
     end
 end
@@ -1167,7 +1191,10 @@ function M.handle(msg)
     -- host, "it arrived, so the host sent it" no longer holds.
     local fromHost = from == net.HOST
     if kind == "hsaved" then
-        if fromHost then hostSaved = true end
+        if fromHost then
+            hostSaved = true
+            if role == "guest" and msg[4] and msg[4] ~= "" then hostCopy = copyPrefix(msg[3] ~= "" and msg[3] or M.peerName) .. msg[4] end
+        end
         return true
     elseif kind == "ready" then
         -- A player is in the world (its "ready", passed on by the host to

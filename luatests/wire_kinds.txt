@@ -46,6 +46,7 @@ recv hsaved
 recv hset
 recv icon
 recv idmap
+recv key
 recv ladder
 recv lamp
 recv letgo
@@ -81,6 +82,8 @@ recv pwrback
 recv pwrlvl
 recv pwrmode
 recv pwrpull
+recv questdone
+recv questtask
 recv ready
 recv recin
 recv rep
@@ -104,6 +107,7 @@ recv swk
 recv swn
 recv swp
 recv term
+recv typing
 recv update
 recv vault
 recv vdur
@@ -189,6 +193,8 @@ send pwrback
 send pwrlvl
 send pwrmode
 send pwrpull
+send questdone
+send questtask
 send ready
 send recin
 send rep
@@ -211,6 +217,7 @@ send swk
 send swn
 send swp
 send term
+send typing
 send update
 send vault
 send vdur

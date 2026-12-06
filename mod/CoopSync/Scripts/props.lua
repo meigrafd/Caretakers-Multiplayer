@@ -1113,6 +1113,47 @@ function M.weldOnBoat(comp, l, b)
     dbg.log("fryst släpp svetsat direkt på båten (fäst %s, svetsad %s)", tostring(attached), tostring(welded))
 end
 
+-- This game's machine output on the boat the other game drives is not shown
+-- until the other game's copy has fallen and come to rest; then it appears
+-- where that one lies (user 2026-12-05). Frozen at the outlet, unattached pieces
+-- wedged the hull and the boat stood still with full throttle (craftcore14).
+-- Picked up or used over there first, the gone message removes it unseen.
+local HO = { SECONDS = 30, list = {} }  -- list: actor address -> { path, untilT }
+-- By path: a held reference to an actor destroyed meanwhile crashed the game
+-- when touched 35 s later (bench 2026-12-05).
+
+function M.hideOutput(actor)
+    pcall(function() actor:SetActorHiddenInGame(true) end)
+    pcall(function() actor:SetActorEnableCollision(false) end)
+    HO.list[actor:GetAddress()] = { path = actor:GetFullName():match("%S+%s+(%S+)"), untilT = now() + HO.SECONDS }
+end
+
+local function revealOutput(actor, why)
+    local ok, addr = pcall(function() return actor:GetAddress() end)
+    if not (ok and HO.list[addr]) then return end
+    HO.list[addr] = nil
+    pcall(function() actor:SetActorHiddenInGame(false) end)
+    if dbg.on then dbg.log("maskinutmatning visas (%s): %s", why, actor:GetFName():ToString()) end
+end
+M.revealOutput = revealOutput
+
+local function revealLateOutput()
+    for addr, h in pairs(HO.list) do
+        if now() > h.untilT then
+            HO.list[addr] = nil
+            local a = h.path and StaticFindObject(h.path)
+            if a and a:IsValid() then
+                HO.list[addr] = h
+                local root = a.RootComponent
+                local pa = root:GetAttachParent()
+                if pa and pa:IsValid() then pcall(function() a:SetActorEnableCollision(true) end)
+                else M.weldOnBoat(root, root:K2_GetComponentLocation()) end
+                revealOutput(a, "inget svar")
+            end
+        end
+    end
+end
+
 -- Machine output under way: welded at the outlet it shoved the hull sideways
 -- 6 m/s and stopped the boat (bench 2026-11-27), as on the guest 2026-11-18.
 function M.fastenOnBoat(comp, b)
@@ -1361,11 +1402,13 @@ function M.settle(id)
     if hull and atMachine then
         fastenWithoutWeld(rem.comp, hull)
         if dbg.on then dbg.log("föremål %s vilar hos ägaren vid en maskin, fäst utan svetsning: %s", id, physState(rem.comp)) end
+        revealOutput(rem.comp:GetOwner(), "vilar hos den andra")
         return
     end
     if hull then
         local attached, welded = weldInto(rem.comp, hull)
         dbg.log("föremål %s vilar hos ägaren, svetsat här (fäst %s, svetsad %s)", id, tostring(attached), tostring(welded))
+        revealOutput(rem.comp:GetOwner(), "vilar hos den andra")
         return
     end
     -- On land the copy keeps physics: frozen, the game's grab could not lift it
@@ -1374,6 +1417,7 @@ function M.settle(id)
     unwatch(rem.comp)
     pcall(function() rem.comp:SetSimulatePhysics(true) end)
     if dbg.on then dbg.log("föremål %s vilar hos ägaren, ligger här med fysik: %s", id, where(rem.comp)) end
+    revealOutput(rem.comp:GetOwner(), "vilar hos den andra")
 end
 
 local lastReweld = {}   -- id -> time
@@ -1664,7 +1708,80 @@ local function adoptLoose(comp)
 end
 M.adoptLoose = adoptLoose
 
+-- A loose piece left frozen inside the boat (no physics, collision on, fastened to
+-- nothing) is a fixed wall the hull runs into: fifteen pieces of scrap in the hold
+-- held a player's boat still at full throttle, saved that way, even without the mod
+-- (2026-12-05). The mod freezes pieces while it waits for the other game (a copy
+-- being carried, a drop on the boat it only follows); a word that never came left
+-- them so. One found frozen at the same place twice, ST.SECONDS apart, gets
+-- physics back where this game moves the boat, else is fastened to the hull.
+local ST = { SECONDS = 10, PER_TICK = 100, NEAR = 3000, seen = {}, pass = nil, last = -100 }
+
+function ST.check(a, pass)
+    local l = a:K2_GetActorLocation()
+    local near = false
+    for _, c in ipairs(pass.boats) do
+        if (c.X - l.X) ^ 2 + (c.Y - l.Y) ^ 2 < ST.NEAR ^ 2 then near = true break end
+    end
+    if not near then return end
+    local root = a.RootComponent
+    if not root:IsValid() or pass.busy[root:GetAddress()] or root:IsSimulatingPhysics(FName("None")) then return end
+    local pa = root:GetAttachParent()
+    if (pa and pa:IsValid()) or not a:GetActorEnableCollision() then return end
+    local b = boatAt(l)
+    if not b then return end
+    local key = a:GetAddress()
+    local was = ST.seen[key]
+    if not (was and (was.X - l.X) ^ 2 + (was.Y - l.Y) ^ 2 + (was.Z - l.Z) ^ 2 < 25) then
+        pass.seen[key] = { X = l.X, Y = l.Y, Z = l.Z }
+        return
+    end
+    if ownsBoatPhysics(b) then
+        root:SetSimulatePhysics(true)
+        root:WakeAllRigidBodies()
+        pass.freed = pass.freed + 1
+    else
+        local hull = hullOf(b)
+        if hull then fastenWithoutWeld(root, hull) pass.fastened = pass.fastened + 1 end
+    end
+end
+
+-- Spread over ticks: the whole list at once took 45 ms in a built-up world.
+local function freeStuckOnBoat()
+    if not ST.pass then
+        if now() - ST.last < ST.SECONDS then return end
+        ST.last = now()
+        local boats = {}
+        for _, b in pairs(require("boat").list()) do
+            pcall(function() boats[#boats + 1] = b:K2_GetActorLocation() end)
+        end
+        if #boats == 0 then return end
+        local busy = {}
+        for _, rem in pairs(remote) do pcall(function() busy[rem.comp:GetAddress()] = true end) end
+        local grabbedComp = grabbed()
+        if grabbedComp then busy[grabbedComp:GetAddress()] = true end
+        ST.pass = { list = FindAllOf("BP_DynamicMeshActor_C") or {}, i = 1, boats = boats, busy = busy, seen = {}, freed = 0, fastened = 0 }
+        return
+    end
+    local pass = ST.pass
+    local last = math.min(pass.i + ST.PER_TICK - 1, #pass.list)
+    for i = pass.i, last do
+        local a = pass.list[i]
+        pcall(function() if a:IsValid() then ST.check(a, pass) end end)
+    end
+    pass.i = last + 1
+    if pass.i <= #pass.list then return end
+    ST.seen, ST.pass = pass.seen, nil
+    if pass.freed + pass.fastened > 0 then
+        log("frusna bitar i båten: %d fick fysik, %d fästa i skrovet", pass.freed, pass.fastened)
+    end
+end
+
 function M.tick()
+    local okSt, errSt = pcall(freeStuckOnBoat)
+    if not okSt then log("frusna bitar: %s", tostring(errSt)) end
+    local okHo, errHo = pcall(revealLateOutput)
+    if not okHo then log("dold utmatning: %s", tostring(errHo)) end
     local okG, errG = pcall(flushGone)
     if not okG then log("borta-fel: %s", tostring(errG)) end
     local okIx, errIx = pcall(indexStep)
@@ -1900,6 +2017,7 @@ local function handleGone(id, from)
     end
     removedByPeer[idOf(pc) or id] = true
     remote[id], watching[id], hiddenOnBack[id], awaiting[id] = nil, nil, nil, nil
+    HO.list[owner:GetAddress()] = nil
     if dbg.on then dbg.log("tar bort %s (id %s)", owner:GetFullName(), id) end
     owner:K2_DestroyActor()
 end
@@ -1958,6 +2076,7 @@ local function handleWeld(msg)
     boxQuiet[root:GetAddress()] = now() + 2
     local attached, welded = weldInto(root, parent)
     if dbg.on then dbg.log("svetsar %s på %s/%s: fäst %s, svetsad %s, %s", id, powner:GetFullName(), compName, tostring(attached), tostring(welded), physState(root)) end
+    revealOutput(owner, "svetsad hos den andra")
 end
 
 local function lerp(a, b, k) return a + (b - a) * k end
@@ -2470,6 +2589,20 @@ function M.handle(msg)
     return true
 end
 
+-- The host sends its world to a guest that joins (again): the guest's world is the
+-- save just made, where every thing carries its plain save id. Marks of things made
+-- here and pairings with the guest's ids from before the save named nothing in the
+-- guest's new world: after the guest restarted, moved and scrapped things no longer
+-- reached the other game in either direction (issue #4 point 5, 2026-12-05).
+function M.peerJoined()
+    local n = 0
+    for _ in pairs(ownNew) do n = n + 1 end
+    for _ in pairs(toPeer) do n = n + 1 end
+    aliased, pairedLocal, ownNew, toPeer, removedByPeer = {}, {}, {}, {}, {}
+    remote, missing, early = {}, {}, {}
+    log("föremål: gästen får världen, %d egna märken och parningar glömda", n)
+end
+
 -- A new world in the same game run (the guest following the host to another
 -- world, a rejoin): ids, pairings and indexed components of the old world
 -- must not carry over. A freed address with the same save id kept pointing at
@@ -2488,6 +2621,7 @@ function M.reset()
     aliased, pairedLocal, ownNew, toPeer, removedByPeer = {}, {}, {}, {}, {}
     known, renamed = {}, {}
     detached, boundsCache, watching, lastReweld, onBack, goneAt = {}, {}, {}, {}, {}, {}
+    HO.list = {}
     muteUntil, stampOffset, goneQueue = 0, {}, {}
     boxes, boxListAt, boxPollAt, boxSeen, boxQuiet = {}, -100, -100, {}, {}
     boxByAddr, queryOnly, queryOnlyBox, kmlObj = {}, {}, {}, nil

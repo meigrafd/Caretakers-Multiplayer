@@ -12,6 +12,7 @@ import socket
 import sys
 import time
 
+import keys
 import loglang
 import report
 import rudp
@@ -259,6 +260,7 @@ class Bridge:
         # the mouse button is read here and the mod pairs it with hover.
         self.mouse_down = left_mouse_down
         self.mouse_was = False
+        self.typing = keys.Typing()
         self.social = social.Social()
         self.social.full_fn = self.session.is_full_for
         self.updater = None
@@ -557,6 +559,9 @@ class Bridge:
             if self.updater:
                 self.updater.command(line.decode("utf-8").split("|")[2:])
             return
+        if line.startswith(b"typing|"):
+            self.typing.set(line.endswith(b"|1"))
+            return
         if line.startswith(b"report|"):
             self.reporter.command(line.decode("utf-8").split("|")[2:])
             return
@@ -840,6 +845,7 @@ class Bridge:
         if down != self.mouse_was:
             self.mouse_was = down
             lua_lines.append(b"mouse|0|1" if down else b"mouse|0|0")
+        lua_lines.extend(f"key|0|{cp}".encode() for cp in self.typing.poll())
         if hasattr(self.link, "take_events"):
             lua_lines.extend(self.link.take_events())
         if hasattr(self.link, "take_lost"):

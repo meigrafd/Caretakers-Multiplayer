@@ -58,6 +58,13 @@ local hidden = {}        -- address -> visibility of a game button hidden on the
 local listSig
 local boxAddr, focusBox     -- the report text box, while the report page is open
 local focusLog = false
+local boxLost, boxLen = 0, 0  -- focus losses and text length on the open report page
+-- Keys read by coopnet while the report page is open (report efbd 2026-12-05: the box
+-- had the focus at each click but lost it every tick and took no keys). Used only
+-- while the game itself puts nothing in the box.
+local typingSent, keyQueue, gameTyped = false, {}, false
+local KEY_WAIT = 0.15
+local MAX_LEN = 200
 local SLOTS = 10
 -- The drifting domains the drift row was made for, kept for its label once
 -- the drift is over while the menu stays open.
@@ -358,6 +365,8 @@ local function showReport(menu)
         box:SetVisibility(VISIBLE)
         made[box:GetAddress()] = true
         boxAddr, focusBox = box:GetAddress(), true
+        boxLost, boxLen = 0, 0
+        keyQueue, gameTyped = {}, false
     end
     for _, action in ipairs({ "send", "back" }) do addButton(menu, panel, action, slot) end
     page = "report"
@@ -428,6 +437,37 @@ function M.typing() return boxAddr ~= nil end
 
 -- For the offline tests (luatests/test_invite.py): a row's label.
 M.labelOf = function(action) return labelOf(action) end
+
+-- The test bench opens the report page as the Report button does.
+function M.openReport() pending = "report" end
+
+function M.key(msg)
+    if boxAddr and not gameTyped then keyQueue[#keyQueue + 1] = { cp = tonumber(msg[3]), t = os.clock() } end
+end
+
+local function setTyping(on)
+    if on == typingSent then return end
+    typingSent = on
+    pcall(net.send, "typing", on and "1" or "0")
+end
+
+-- The queued keys go into the box once they have waited KEY_WAIT without the game
+-- typing them itself.
+local function applyKeys(w, text)
+    if gameTyped or #keyQueue == 0 or os.clock() - keyQueue[1].t < KEY_WAIT then return end
+    for _, k in ipairs(keyQueue) do
+        if k.cp == 8 then
+            local last = utf8.offset(text, -1)
+            if last then text = text:sub(1, last - 1) end
+        elseif k.cp and utf8.len(text) < MAX_LEN then
+            text = text .. utf8.char(k.cp)
+        end
+    end
+    keyQueue = {}
+    local ok, err = pcall(function() w.EditableTextBox:SetText(FText(text)) end)
+    if not ok then log("pausmeny: text via coopnet: %s", tostring(err)) end
+    return ok
+end
 
 function M.init(logFn, localPCFn, lobbyModule)
     log, localPC, lobby = logFn, localPCFn, lobbyModule
@@ -524,7 +564,11 @@ function M.tick()
     pcall(hideSaveNotices)
     pcall(blockSlotLists)
     local menu = findMenu()
-    if not menu then doneFor, ours, hoverWas, pending, boxAddr, focusBox = nil, {}, nil, nil, nil, false return end
+    if not menu then
+        doneFor, ours, hoverWas, pending, boxAddr, focusBox = nil, {}, nil, nil, nil, false
+        setTyping(false)
+        return
+    end
     seenAt = os.clock()
     local a = menu:GetAddress()
     if doneFor ~= a then
@@ -592,6 +636,31 @@ function M.tick()
             dlog("pausmeny: rutan fokus %s, %d tecken", okF and tostring(has) or "?", #typedReport(menu))
         end
     end
+    -- Players still could not type (reports 2-5/12, never on the bench): while the page
+    -- is open the box takes the focus back whenever something else has it, and each
+    -- loss and each change of the text is logged for the next report.
+    if boxAddr and page == "report" then
+        local w = reportBox(menu)
+        local okF, has = pcall(function() return w.EditableTextBox:HasKeyboardFocus() end)
+        if okF and not has then
+            boxLost = boxLost + 1
+            if boxLost == 1 or boxLost % 100 == 0 then log("pausmeny: rutan tappade fokus (%d gånger), tar tillbaka", boxLost) end
+            pcall(function() w.EditableTextBox:SetKeyboardFocus() end)
+        end
+        local text = typedReport(menu)
+        if #text ~= boxLen then
+            boxLen = #text
+            if not gameTyped then
+                gameTyped, keyQueue = true, {}
+                log("pausmeny: spelet skriver i rutan själv")
+            end
+            dlog("pausmeny: rutan %d tecken", #text)
+        elseif applyKeys(w, text) then
+            boxLen = #typedReport(menu)
+            dlog("pausmeny: rutan %d tecken via coopnet", boxLen)
+        end
+    end
+    setTyping(boxAddr ~= nil and page == "report")
     pollHover(menu)
 end
 
