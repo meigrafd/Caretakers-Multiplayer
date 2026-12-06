@@ -20,6 +20,7 @@ LINES = {
     "coopnet: fildel till spelare {} vägrades (resultat {}), väntar": "coopnet: file chunk to player {} refused (result {}), waiting",
     "coopnet: filrad ignoreras: {}": "coopnet: file line ignored: {}",
     "coopnet: förra körningen sparades aldrig, last byggd av prev-loggarna": "coopnet: the last run was never saved, built from the prev logs",
+    "coopnet: {} gamla kraschfiler borttagna (de 2 senaste behålls)": "coopnet: {} old crash files removed (the 2 newest are kept)",
     "coopnet: förra körningens loggar gick inte att spara: {}": "coopnet: the last run's logs could not be saved: {}",
     "coopnet: ingen spelare {} att sparka ut": "coopnet: no player {} to kick",
     "coopnet: installerade {} i {}": "coopnet: installed {} in {}",

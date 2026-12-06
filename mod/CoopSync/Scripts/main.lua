@@ -495,7 +495,10 @@ local function sendOwnPosition()
     local r = pawn:K2_GetActorRotation()
     local okD, d = pcall(onDeckNow, pawn, l, r)
     lastPosSent = realTime()
-    local st = string.format("%.3f", lastPosSent)
+    -- The pawn moves in its own tick after the frame hook, so what is read here is
+    -- where it was at the previous frame; stamped with the clock at the call, the
+    -- puppet moved unevenly for the other player (bench 2026-12-06, gubbjamn.lua).
+    local st = string.format("%.3f", (boat.prevFrameNow and boat.prevFrameNow() or realTime()))
     -- At the wheel the sent body is the boat, which has no mesh: the error
     -- was logged every frame (2026-11-18).
     local isChar = pawnIsChar or not bodyIsPawn or driver

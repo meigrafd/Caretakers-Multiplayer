@@ -174,8 +174,9 @@ def test_deck_puppet_uses_the_relative_setter_and_attaches_once(game):
     _walk(game, [2], 100, 102, deck="id1")
     assert game.eval('a.attaches') == 1
     assert game.eval('a.rel') > 60 and game.eval('a.moves') == 0
-    # A sample in the deck's frame, the puppet's feet below the capsule centre.
-    assert game.eval('a.relAt.Z') == -102
+    # A sample in the deck's frame: a player character puppet stands at the
+    # capsule centre like the sender's, a mesh puppet's feet 102 below it.
+    assert game.eval('a.relAt.Z') == (0 if game.eval('peers.pawnMode') else -102)
     # The boat's actor made anew (another address): attached again at once.
     game.run('decks.id1 = makeDeck(600)')
     _walk(game, [2], 102, 102.2, deck="id1")

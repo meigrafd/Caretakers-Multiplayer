@@ -31,6 +31,31 @@ local PUPPET_MESH = "/Game/Characters/Mechanical_Light_01_A/SKM_PlayerCharacter.
 -- The pawn location is the capsule centre and the mesh faces +Y.
 local PUPPET_Z_OFFSET, PUPPET_YAW_OFFSET = -102, -90
 
+-- Each puppet as a player character of its own (upstream 0.2.39, Not The Last
+-- Caretaker's way): the game's own anim blueprint moves its legs, upper body and
+-- montages. The old mesh puppets come back with an empty file io/gammal_docka.txt
+-- in the mod folder (read once, at start), e.g. if seven characters cost too many
+-- frames. The character stands where the other player's character stood (the
+-- capsule centre), the mesh puppet's actor at the feet, facing +Y.
+local PP = {
+    on = (function()
+        local f = io.open("ue4ss/Mods/CoopSync/io/gammal_docka.txt", "r")
+        if f then f:close() return false end
+        return true
+    end)(),
+    class = "/Game/Blueprints/BP_FirstPersonCharacter_New.BP_FirstPersonCharacter_New_C",
+    -- Taken off the spawned character: it must not be saved, stream the world
+    -- around itself, be seen by the AI or lay its post process over the view.
+    strip = {
+        "/Script/Voyage.VoyagePersistentActorComponent", "/Script/Engine.WorldPartitionStreamingSourceComponent",
+        "/Script/AIModule.AIPerceptionStimuliSourceComponent", "/Script/Engine.PostProcessComponent",
+    },
+    RETRY = 5,              -- s between two spawns for one player
+    CHECK = 1,              -- s between two checks whether a character broke
+}
+anim.pawnMode = PP.on
+M.pawnMode = PP.on
+
 -- Locomotion fallback: the game's own sequences for the player skeleton
 -- (SK_Mannequin), picked by how fast the other player moves. Speeds in cm/s.
 -- Only used until the first gait state has arrived (anim.lua).
@@ -115,6 +140,8 @@ local function newPlayer(id)
         -- Kept from the adoption (P3): the puppet's root and mesh, and the
         -- deck address it was last checked against and when next.
         root = nil, skc = nil, attAddr = nil, attCheckAt = 0,
+        -- The player character puppet (PP): when it was last spawned, checked.
+        spawnedAt = -100, brokenAt = -100,
         anim = anim.newState(),
     }
 end
@@ -372,8 +399,41 @@ local function wrapYaw(a) return (a + 180) % 360 - 180 end
 -- The sample is written into the player's own table (P4), never a buffer
 -- entry handed out: those are recycled and kept as targets.
 local function sampleInto(o, x, y, z, yaw, boatKey, a)
-    o.x, o.y, o.z, o.yaw, o.boat, o.a = x, y, z, yaw, boatKey, a
+    o.x, o.y, o.z, o.yaw, o.boat, o.a, o.ex = x, y, z, yaw, boatKey, a, false
     return o
+end
+
+-- Past the newest position the puppet goes on, slowing (EX.TAU), so a late
+-- position after a sharp turn puts it back only a little, and that difference
+-- fades over EX.CORR_TAU (upstream 0.2.38). Straight on for up to 0.2 s, it
+-- could go 60 cm past at 300 cm/s and step back in one frame.
+local EX = { TAU = 0.05, CORR_TAU = 0.12, CORR_MAX = 100 }
+
+-- s: this frame's sample (the player's own table), t: the frame's time.
+local function smoothSample(p, s, t)
+    local x = p.ex
+    if not x then
+        x = { was = false, corr = false, cx = 0, cy = 0, cz = 0, ct = 0, cboat = false, shown = false, sx = 0, sy = 0, sz = 0, sboat = false }
+        p.ex = x
+    end
+    local sb = s.boat or false
+    if x.was and not s.ex and x.shown and x.sboat == sb then
+        local dx, dy, dz = x.sx - s.x, x.sy - s.y, x.sz - s.z
+        if dx * dx + dy * dy + dz * dz < EX.CORR_MAX * EX.CORR_MAX then
+            x.corr, x.cx, x.cy, x.cz, x.ct, x.cboat = true, dx, dy, dz, t, sb
+        end
+    end
+    x.was = s.ex
+    if x.corr then
+        local f = math.exp(-(t - x.ct) / EX.CORR_TAU)
+        if f < 0.02 or x.cboat ~= sb then
+            x.corr = false
+        else
+            s.x, s.y, s.z = s.x + x.cx * f, s.y + x.cy * f, s.z + x.cz * f
+        end
+    end
+    x.shown, x.sx, x.sy, x.sz, x.sboat = true, s.x, s.y, s.z, sb
+    return s
 end
 
 local function copySample(o, t)
@@ -389,7 +449,9 @@ local function puppetSample(p)
     -- (anim.lua plays a stamped montage by it).
     p.renderT = nil
     if n == 0 or not p.posOffset then return copySample(o, p.target) end
-    local t = realTime()
+    -- The frame's time, not the clock at the call: a frame is drawn for its own
+    -- time, and the sender stamps with its frame's (upstream 0.2.37).
+    local t = (boat.frameNow and boat.frameNow() or realTime())
     p.posOffset = boat.relaxOffset(p.posOffset, buf, t - (p.posRelaxedAt or t))
     p.posRelaxedAt = t
     local delay = math.min(PUPPET_DELAY_MAX, math.max(PUPPET_DELAY, p.jitterPeak + 0.06))
@@ -410,24 +472,28 @@ local function puppetSample(p)
         local a, b = buf[i], buf[i + 1]
         if a.st <= renderT and renderT <= b.st then
             local k = (renderT - a.st) / math.max(b.st - a.st, 0.001)
-            return sampleInto(o, a.x + (b.x - a.x) * k, a.y + (b.y - a.y) * k, a.z + (b.z - a.z) * k,
-                a.yaw + wrapYaw(b.yaw - a.yaw) * k, b.boat, a.a)
+            return smoothSample(p, sampleInto(o, a.x + (b.x - a.x) * k, a.y + (b.y - a.y) * k, a.z + (b.z - a.z) * k,
+                a.yaw + wrapYaw(b.yaw - a.yaw) * k, b.boat, a.a), t)
         end
     end
     local last = buf[n]
     if n >= 2 and renderT > last.st then
         local prev = buf[n - 1]
-        local k = math.min(renderT - last.st, MAX_EXTRAPOLATE) / math.max(last.st - prev.st, 0.001)
-        return sampleInto(o, last.x + (last.x - prev.x) * k, last.y + (last.y - prev.y) * k, last.z + (last.z - prev.z) * k,
+        local ahead = math.min(renderT - last.st, MAX_EXTRAPOLATE)
+        local k = EX.TAU * (1 - math.exp(-ahead / EX.TAU)) / math.max(last.st - prev.st, 0.001)
+        sampleInto(o, last.x + (last.x - prev.x) * k, last.y + (last.y - prev.y) * k, last.z + (last.z - prev.z) * k,
             last.yaw, last.boat, last.a)
+        o.ex = true
+        return smoothSample(p, o, t)
     end
-    return copySample(o, renderT < buf[1].st and buf[1] or last)
+    return smoothSample(p, copySample(o, renderT < buf[1].st and buf[1] or last), t)
 end
 
 -- Set by main: is this player sitting in a vehicle (not the boat)?
 M.seated = function() return false end
 
 local function animatePuppet(p, dt)
+    if PP.on then return anim.applyPawn(p.anim, p.puppet, p.vel, p.delay, M.seated(p.id), p.renderT) end
     local skc = p.skc or p.puppet.SkeletalMeshComponent
     if anim.apply(p.anim, skc, p.vel, p.delay, dt, M.seated(p.id), p.renderT) then return end
     local want = stateFor(p.speed)
@@ -555,7 +621,7 @@ local function addMarker(p, actor)
     local src = markerSource()
     if not src then log("markör: hittar ingen förlaga") return end
     local comp = actor:AddComponentByClass(StaticFindObject(LOCATOR_CLASS), false,
-        { Translation = { X = 0, Y = 0, Z = 190 }, Rotation = { X = 0, Y = 0, Z = 0, W = 1 }, Scale3D = { X = 1, Y = 1, Z = 1 } }, false)
+        { Translation = { X = 0, Y = 0, Z = PP.on and 190 + PUPPET_Z_OFFSET or 190 }, Rotation = { X = 0, Y = 0, Z = 0, W = 1 }, Scale3D = { X = 1, Y = 1, Z = 1 } }, false)
     comp.properties = src.properties
     -- One locator per player: with the same name and hash key for all, the
     -- second player's dot replaced the first one's.
@@ -726,6 +792,94 @@ local function adoptPuppet(p)
     return false
 end
 
+-- The character's capsule answers only Pawn, as the mesh puppet's own capsule
+-- did: the players block each other, the boat, crates and the E trace pass.
+-- Its movement component does not tick (the puppet is placed, the component
+-- only holds the velocity the anim blueprint reads).
+function PP.spawn(p)
+    local cls = StaticFindObject(PP.class)
+    local me = localPC().Pawn
+    if not (cls and cls:IsValid() and me and me:IsValid()) then return false end
+    local l = me:K2_GetActorLocation()
+    local a = me:GetWorld():SpawnActor(cls, { X = l.X, Y = l.Y, Z = l.Z + 400 }, { Pitch = 0, Yaw = 0, Roll = 0 })
+    if not valid(a) then log("docka %d: spelarkaraktären gick inte att skapa", p.id) return false end
+    for _, path in ipairs(PP.strip) do
+        pcall(function()
+            local c = a:GetComponentByClass(StaticFindObject(path))
+            if c and c:IsValid() then c:K2_DestroyComponent(c) end
+        end)
+    end
+    -- The hidden head, arm and shoe meshes still animated every frame: about
+    -- 1.2 ms a frame for one character (upstream bench 2026-12-06).
+    local body = a.Mesh:GetAddress()
+    for _, e in ipairs(a:K2_GetComponentsByClass(StaticFindObject("/Script/Engine.SkeletalMeshComponent")) or {}) do
+        pcall(function()
+            local c = e.get and e:get() or e
+            if c:GetAddress() ~= body and not c:IsVisible() then c:SetComponentTickEnabled(false) end
+        end)
+    end
+    pcall(function() a.bCanBeDamaged = false end)
+    pcall(function() a.SurvivalComponent:SetComponentTickEnabled(false) end)
+    pcall(function() a.CharacterMovement:SetComponentTickEnabled(false) end)
+    pcall(function() a.CharacterMovement:SetMovementMode(1, 0) end)
+    pcall(function()
+        local cap = a.RootComponent
+        cap:SetCollisionResponseToAllChannels(0)
+        cap:SetCollisionResponseToChannel(2, 2)
+        cap:SetGenerateOverlapEvents(false)
+        a.Mesh:SetCollisionEnabled(0)
+    end)
+    local skc = a.Mesh
+    p.puppet, p.animState, p.on, p.placedValid, p.velPrevValid, p.marker = a, nil, false, false, false, nil
+    p.root, p.skc, p.attAddr, p.attRaw, p.hidden = a.RootComponent, skc, nil, nil, false
+    setAnimTickOption(p, skc)
+    anim.reset(p.anim)
+    anim.resetPawn(p.anim)
+    local okK, errK = pcall(addMarker, p, a)
+    if not okK then log("markör-fel: %s", tostring(errK)) end
+    log("docka %d skapad som spelarkaraktär: %s", p.id, a:GetFullName())
+    savePuppetNames()
+    for _, fn in ipairs(puppetListeners) do
+        local okL, errL = pcall(fn, p.id, p, a)
+        if not okL then log("docka %d: lyssnare: %s", p.id, tostring(errL)) end
+    end
+    return true
+end
+
+-- Not The Last Caretaker rebuilds its character puppet when it died, fell into
+-- ragdoll or ended up away from where it was placed; the same here.
+function PP.broken(a)
+    local bad
+    pcall(function()
+        if not a:IsAlive() then bad = "död" return end
+        if a.Mesh:IsSimulatingPhysics(FName("None")) then bad = "ragdoll" return end
+        local m, l = a.Mesh:K2_GetComponentLocation(), a:K2_GetActorLocation()
+        if (m.X - l.X) ^ 2 + (m.Y - l.Y) ^ 2 + (m.Z - l.Z) ^ 2 > 450 * 450 then bad = "kroppen långt bort" end
+    end)
+    return bad
+end
+
+-- The character puppet for a player in the tick: rebuilt when broken, spawned
+-- when missing (at most every PP.RETRY s). Whether it stands now.
+function PP.update(p)
+    local rt = realTime()
+    if valid(p.puppet) then
+        if rt - p.brokenAt < PP.CHECK and rt >= p.brokenAt then return true end
+        p.brokenAt = rt
+        local bad = PP.broken(p.puppet)
+        if not bad or os.time() - p.spawnedAt < PP.RETRY then return true end
+        log("docka %d: %s, byggs om", p.id, bad)
+        pcall(function() p.puppet:K2_DestroyActor() end)
+        anim.resetPawn(p.anim)
+    end
+    p.puppet = nil
+    if os.time() - p.spawnedAt < PP.RETRY then return false end
+    p.spawnedAt = os.time()
+    local ok, res = pcall(PP.spawn, p)
+    if not ok then log("docka %d: %s", p.id, tostring(res)) end
+    return ok and res == true
+end
+
 -- A hot reload starts a fresh Lua state, so the previous puppets are found by
 -- the names saved when they were adopted and removed.
 function M.removeOld()
@@ -791,9 +945,9 @@ local function placePuppet(p, checked)
         and math.abs(wrapYaw(q.yaw - s.yaw)) < 0.3 then return end
     q.x, q.y, q.z, q.yaw = s.x, s.y, s.z, s.yaw
     p.placedValid = true
-    local rot = RotInto(ROT, 0, s.yaw + PUPPET_YAW_OFFSET, 0)
+    local rot = RotInto(ROT, 0, s.yaw + (PP.on and 0 or PUPPET_YAW_OFFSET), 0)
     local loc = LOC
-    loc.X, loc.Y, loc.Z = s.x, s.y, s.z + PUPPET_Z_OFFSET
+    loc.X, loc.Y, loc.Z = s.x, s.y, s.z + (PP.on and 0 or PUPPET_Z_OFFSET)
     if s.boat then
         local root = p.root
         -- Only while the boat behind the key is the one attached to (a Lua
@@ -860,6 +1014,7 @@ local lastFrameAt = -100
 
 local function updatePuppet(p, ownLoc)
     if not p.target then return end
+    if PP.on and not PP.update(p) then return end
     if not valid(p.puppet) then
         p.puppet = nil
         local now = os.time()
@@ -1067,7 +1222,11 @@ end
 -- Where a player is: its puppet's location, or nil.
 function M.location(id)
     local a = M.puppet(id)
-    return a and a:K2_GetActorLocation() or nil
+    if not a then return nil end
+    local l = a:K2_GetActorLocation()
+    -- At the feet, as the mesh puppet's actor stands: a character stands at its capsule centre.
+    if PP.on then return { X = l.X, Y = l.Y, Z = l.Z + PUPPET_Z_OFFSET } end
+    return l
 end
 
 local function destroyPuppet(p)
@@ -1075,6 +1234,7 @@ local function destroyPuppet(p)
         pcall(function() p.puppet:K2_DestroyActor() end)
     end
     p.puppet, p.marker, p.root, p.skc, p.attAddr, p.attRaw = nil, nil, nil, nil, nil, nil
+    anim.resetPawn(p.anim)
 end
 
 -- A player has gone: its puppet is taken away and its slot is free again.
@@ -1113,6 +1273,8 @@ function M.worldLeft()
         p.on, p.placedValid, p.velPrevValid, p.vel, p.animState = false, false, false, nil, nil
         p.root, p.skc, p.attAddr, p.attRaw, p.wx, p.wy, p.wz, p.far, p.hidden = nil, nil, nil, nil, nil, nil, nil, false, false
         anim.reset(p.anim)
+        anim.resetPawn(p.anim)
+        p.spawnedAt, p.brokenAt, p.ex = -100, -100, nil
     end
     summon = nil
 end

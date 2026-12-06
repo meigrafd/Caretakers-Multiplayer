@@ -6,6 +6,8 @@
 -- several pieces, each key found in it as a whole word is replaced; names
 -- and errors from the game stay as they are.
 return {
+    ["död"] = "dead",
+    ["kroppen långt bort"] = "body far away",
     ["%.0f s kvar"] = "%.0f s left",
     ["vid kajen"] = "at the quay",
     ["fastnålad"] = "pinned",

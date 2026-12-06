@@ -795,4 +795,9 @@ return {
     ["uppdrag: %d i världen: %s"] = "quests: %d in the world: %s",
     ["uppdrag %s: %s -> %s"] = "quest %s: %s -> %s",
     ["uppdrag %s: %s -> borta"] = "quest %s: %s -> gone",
+    ["docka %d skapad som spelarkaraktär: %s"] = "puppet %d made as a player character: %s",
+    ["docka %d: %s, byggs om"] = "puppet %d: %s, rebuilt",
+    ["docka %d: spelarkaraktären gick inte att skapa"] = "puppet %d: the player character could not be made",
+    ["docka: %s"] = "puppet: %s",
+    ["docka: kroken på animationsblueprinten gick inte: %s"] = "puppet: the hook on the anim blueprint failed: %s",
 }

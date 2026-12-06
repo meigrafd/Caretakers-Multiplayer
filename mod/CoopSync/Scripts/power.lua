@@ -3179,7 +3179,7 @@ function FZ.followEnds()
             local okG, gear = pcall(require, "gear")
             local hand
             if f.back then
-                hand = puppet.SkeletalMeshComponent:GetSocketLocation(FName("PowerSocket"))
+                hand = require("anim").mesh(puppet):GetSocketLocation(FName("PowerSocket"))
             else
                 hand = okG and gear.weaponSocketPoint(puppet, f.from)
             end

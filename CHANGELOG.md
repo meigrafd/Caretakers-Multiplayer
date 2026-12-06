@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.3.22 (unreleased) — upstream 0.2.36 to 0.2.39: players as real characters, smoother movement
+
+Takes in upstream 0.2.36 to 0.2.39 for up to 8 players. Same network protocol as 0.3.21 (0.5.1-mp8): every player needs 0.3.22 or 0.3.21.
+
+- Every other player is a player character of its own instead of a mesh puppet: walking, sprinting, crouching, falling, swimming, diving, ladders, crafting and death use the game's own animation; crowbar and fist swings and the scanner play on the upper body while the legs keep walking. These characters are never saved, take no damage and are rebuilt if one breaks
+- They cost more CPU than the old puppets, and with up to seven other players more than in a game for two. If you lose FPS, put an empty file named `gammal_docka.txt` in `Mods\CoopSync\io` and restart the game to get the old puppets back, and tell us the difference
+- The other players no longer jerk or stop for a frame now and then when the frame rate is uneven; past their newest position they slow down instead of running straight on, so there is no small step back after a sharp turn
+- Their sprint animation plays at a rate that follows their speed, so the legs match the ground (old puppets)
+- Carried crates, sharks and other creatures move smoothly with uneven frame rate (positions are stamped and shown with the frame's time)
+- A dead creature lies in the same place for everyone; before, it lay where each player's copy died, up to 20 m apart
+- Crates dropped on a moored boat are welded into the boat as the game does it, instead of only being attached
+- The boat's speed is measured with the frame's time: logs no longer show false jolts for a boat gliding at speed
+- Bug reports sent after a restart include the previous run's logs; only the 2 newest crash dumps are kept
+- Linux README: the in-game updater works under Proton
+
 ## 0.3.21 (unreleased) — upstream 0.2.33 to 0.2.35: quests, engines, anchors, machine output
 
 Takes in upstream 0.2.33, 0.2.34 and 0.2.35 for up to 8 players. The network protocol changes (0.5.1-mp8): every player needs 0.3.21.
@@ -86,6 +101,43 @@ Sessions can now hold a host and up to seven guests. Not yet tested in the game,
 - The host's world scans are spread out (one heavy scan per tick), so fewer stutters with many machines and containers
 - A Steam invite that arrives while you are in a world is kept for two minutes: the pause menu shows it, and the title menu offers "Join <name>"
 - Includes everything from 0.2.30 and 0.2.31 below
+
+## 0.2.39 — 2026-12-06
+
+The other player is now shown as a real player character, moved by the game's own animation: swings and the scanner show on the upper body while the legs keep walking. Still a beta for 2 players; feedback is very welcome.
+
+- The other player is a second player character instead of a mesh puppet: walking, sprinting, crouching, falling, swimming, diving, ladders, crafting and death use the game's own animation
+- Crowbar and fist swings and the scanner play on the upper body while the legs keep walking
+- The new character is never saved, takes no damage and is rebuilt if it breaks
+- It costs a little more CPU than the old puppet. If you lose FPS, put an empty file named `gammal_docka.txt` in `Mods\CoopSync\io` and restart the game to get the old puppet back, and tell us the difference
+- Linux README: the in-game updater works under Proton
+
+## 0.2.38 — 2026-12-06
+
+The other player's sprint now keeps pace with the ground, the other player no longer runs on past the last position after a sharp turn, and the boat's speed is measured with the frame's time. Still a beta for 2 players; feedback is very welcome.
+
+- The other player's sprint animation plays at a rate that follows their speed (the game's sprint speed is 690 cm/s), so the legs match the ground
+- Past the newest position the other player slows down instead of running straight on, and a late position is eased in, so there is no small step back after a sharp turn
+- The boat's speed and timestamps use the frame's time: logs no longer show false jolts for a boat gliding at speed
+
+## 0.2.37 — 2026-12-06
+
+The other player, carried crates and sharks now move smoothly even with uneven frame rate, and dead enemies lie in the same place for both. Still a beta for 2 players; feedback is very welcome.
+
+- The other player no longer jerks or stops for a frame now and then when the frame rate is uneven
+- A crate the other player carries glides smoothly
+- Sharks and other enemies move smoothly for player 2
+- A dead enemy lay where player 2's copy died, up to 20 m from the host's, and flickered between the two; it now lies in the same place for both
+
+## 0.2.36 — 2026-12-06
+
+Crates put down on a moored boat are now properly welded, and the boat moves smoothly for the player who follows even with uneven frame rate. Still a beta for 2 players; feedback is very welcome.
+
+- Crates dropped on a moored boat were only attached, not welded into the boat; they are now welded as the game does it
+- The boat no longer jerks slightly frame to frame for the player who follows when their frame rate is uneven
+- Bug reports sent after a restart include the previous run's logs
+- Only the 2 newest crash dumps are kept
+- Nothing disappears for either player when the host loads another world while the other player holds a crate
 
 ## 0.2.35 — 2026-12-06
 

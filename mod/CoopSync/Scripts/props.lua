@@ -13,6 +13,18 @@ local KML = "/Script/Engine.Default__KismetMathLibrary"
 local REMOTE_TIMEOUT = 1.5
 
 local net, log, localPC, now
+
+-- The frame's time (boat.frameNow, upstream 0.2.37), or this module's clock
+-- where boat.lua is not loaded or set up (offline tests). A field, not a local: the
+-- chunk is at Lua's limit of 200.
+function M.frameNow()
+    local b = package.loaded.boat
+    return b and b.frameNow and b.frameNow() or now()
+end
+function M.prevFrameNow()
+    local b = package.loaded.boat
+    return b and b.prevFrameNow and b.prevFrameNow() or now()
+end
 local dbg = require("dbg")
 local held, heldId = nil, nil
 -- The held component's path, to see whether it still exists: the recycler
@@ -914,10 +926,13 @@ M.physState = physState
 -- inHand: the own player carries it (a last field "1"); without it the pose
 -- is a watch or a move. The others tell a carrier's stream from a leftover
 -- watch by it, and two carriers of one crate settle who keeps it.
+-- st: the frame time the pose belongs to (see boat.frameNow); by default the
+-- latest frame's, which is right outside the frame hook.
 -- sure: the last pose before a rest, weld or letgo. prop lines go unreliable
 -- (a lost one is replaced by the next), but nothing replaces the last one:
 -- the copies would rest where an earlier pose put them.
-local function sendProp(id, comp, inHand, sure)
+local function sendProp(id, comp, inHand, sure, st)
+    st = string.format("%.3f", st or M.frameNow())
     local l = comp:K2_GetComponentLocation()
     local b = boatAt(l)
     local hand = inHand and "1" or nil
@@ -927,10 +942,10 @@ local function sendProp(id, comp, inHand, sure)
         local rel = kml:MakeRelativeTransform(comp:K2_GetComponentToWorld(), b:GetTransform())
         local t, r = rel.Translation, kml:Quat_Rotator(rel.Rotation)
         send("prop", id, f1(t.X), f1(t.Y), f1(t.Z), f1(RotP(r)), f1(r.Yaw), f1(r.Roll), require("boat").keyOf(b),
-            string.format("%.3f", now()), hand)
+            st, hand)
     else
         local r = comp:K2_GetComponentRotation()
-        send("prop", id, f1(l.X), f1(l.Y), f1(l.Z), f1(RotP(r)), f1(r.Yaw), f1(r.Roll), "", string.format("%.3f", now()), hand)
+        send("prop", id, f1(l.X), f1(l.Y), f1(l.Z), f1(RotP(r)), f1(r.Yaw), f1(r.Roll), "", st, hand)
     end
 end
 M.sendProp = sendProp
@@ -1081,7 +1096,22 @@ local function weldInto(comp, parent)
     unwatch(comp)
     pcall(function() comp:SetSimulatePhysics(true) end)
     pcall(M.noteWeld, parent:GetAddress())
+    -- WeldPrimitive only welds into a hull with physics on; a moored boat's hull has
+    -- it off, and the crate was only attached, without physics or the hull's body
+    -- (13 435 of 13 559 welds in player logs). On just for the call: the weld stays
+    -- when it goes off again, and the boat does not move (bench 2026-12-06).
+    -- Only the hull itself: a built part on it would come loose with physics on.
+    local hullOff = false
+    pcall(function()
+        local hp = parent:GetAttachParent()
+        if parent:GetFName():ToString() == "VehicleMesh" and not (hp and hp:IsValid())
+            and not parent:IsSimulatingPhysics(FName("None")) then
+            parent:SetSimulatePhysics(true)
+            hullOff = true
+        end
+    end)
     local ok, res = pcall(function() return StaticFindObject(MISC):WeldPrimitive(parent, comp) end)
+    if hullOff then pcall(function() parent:SetSimulatePhysics(false) end) end
     local welded = StaticFindObject(MISC):IsPrimitiveWelded(comp)
     if not welded then
         log("WeldPrimitive gav %s, fäster med Unreals svetsning", ok and tostring(res) or tostring(res))
@@ -1891,6 +1921,10 @@ function M.tick()
             return StaticFindObject(MISC):IsPrimitiveWelded(held) or (pa ~= nil and pa:IsValid())
         end)
         if heldId and held:IsValid() and okF and fixed then
+            -- The game's weld keeps the loose collision of the hand (type 5); welded
+            -- crates here are type 22, which ignores the hull (bench 2026-12-06).
+            local okW, w = pcall(function() return StaticFindObject(MISC):IsPrimitiveWelded(held) end)
+            if okW and w then setWelded(held, true) end
             sendProp(wire(heldId), held, nil, true)
             local okS, errS = pcall(sendWeld, held, heldId)
             if not okS then log("svets-fel: %s", tostring(errS)) end
@@ -2149,7 +2183,7 @@ end
 -- live: a one-off placement outside the frame path (settle, takeOver), which
 -- reads the boat's pose now instead of the one cached for this frame.
 place = function(rem, t, live)
-    local p = stamped(rem, t) or current(rem, t)
+    local p = stamped(rem, M.frameNow()) or current(rem, t)
     local boat = require("boat")
     local loc, rot = p.loc, p.rot
     local b, tf, brot, stamp
@@ -2189,7 +2223,7 @@ function M.frame()
     catchFallingBoxes()
     if held and heldId and t - lastHeldSent >= HELD_INTERVAL then
         lastHeldSent = t
-        pcall(function() if held:IsValid() then sendProp(wire(heldId), held, true) end end)
+        pcall(function() if held:IsValid() then sendProp(wire(heldId), held, true, nil, M.prevFrameNow()) end end)
     end
     for id, rem in pairs(remote) do
         if rem.to and t >= (rem.lastUpdate or 0) then

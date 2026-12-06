@@ -9,6 +9,7 @@
 local M = {}
 local dbg = require("dbg")
 local dlog = dbg.log
+local anim = require("anim")
 local net, log, localPC, now, puppetFn
 
 -- The list is said again to a player whose puppet has just been made here (it
@@ -184,7 +185,7 @@ local function setMaterial(puppet, entry)
     end
     -- A material made at run time (a painted copy) is not an asset; the
     -- puppet keeps the default for that slot.
-    if m and m:IsValid() then puppet.SkeletalMeshComponent:SetMaterial(tonumber(i), m) end
+    if m and m:IsValid() then anim.mesh(puppet):SetMaterial(tonumber(i), m) end
     return true
 end
 
@@ -201,7 +202,7 @@ local function addOne(puppet, entry)
         mesh = ok and loaded or nil
     end
     if not (mesh and mesh:IsValid()) then log("utrustning: hittar inte %s", asset) return end
-    local body = puppet.SkeletalMeshComponent
+    local body = anim.mesh(puppet)
     local c = puppet:AddComponentByClass(StaticFindObject(kind == "K" and SKEL_CLASS or STATIC_CLASS), true, IDENTITY, false)
     if kind == "K" then c:SetSkeletalMeshAsset(mesh) else c:SetStaticMesh(mesh) end
     c:K2_AttachToComponent(body, FName(socket), 0, 0, 0, false)
@@ -323,7 +324,7 @@ function M.weaponSocketPoint(puppet)
             end
         end
     end
-    local ok, l = pcall(function() return puppet.SkeletalMeshComponent:GetSocketLocation(FName("hand_r")) end)
+    local ok, l = pcall(function() return anim.mesh(puppet):GetSocketLocation(FName("hand_r")) end)
     if ok then return l end
 end
 

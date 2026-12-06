@@ -417,9 +417,10 @@ local function f1(v) return string.format("%.1f", v or 0) end
 local lastSent = {}
 local JOLT_SPEED = 60
 
-local function measure(key, l, r)
-    local t = now()
+local function measure(key, l, r, t)
     local p = lastSent[key]
+    -- Two sends in one frame: the same pose, no new speed.
+    if p and t == p.t then return p.v, { Z = p.v.W } end
     local v = { X = 0, Y = 0, Z = 0, W = 0 }
     if p and t - p.t > 0.01 and t - p.t < 0.5 then
         local dt = t - p.t
@@ -516,7 +517,11 @@ local function sendState(key, actor, driving, force)
         log("båt %s: kursen hoppade %.1f° på %.0f ms (%.1f -> %.1f), gas %.3f roder %.3f", key, wrap(r.Yaw - prev.yaw),
             (now() - prev.t) * 1000, prev.yaw, r.Yaw, control(actor, "GetThrottleActual"), control(actor, "GetSteeringActual"))
     end
-    local v, w = measure(key, l, r)
+    -- Stamped with the frame's time: the pose read here is the last frame's. By the
+    -- clock at the call the speed of a boat at 9 m/s swung 60-500 cm/s back and forth
+    -- every send and was logged as jolts (player report 2026-12-02, 0.2.30).
+    local st = M.frameNow()
+    local v, w = measure(key, l, r, st)
     -- tested 2026-11-17: with both players aboard the moored boat it jolts now
     -- and then (the quay jumps for the host). A sudden change of the hull's
     -- speed is logged with its time, to set against the other log lines.
@@ -528,7 +533,7 @@ local function sendState(key, actor, driving, force)
             if M.dbg.on and now() - (lastJolt[key] or -100) > JOLT_QUIET then pcall(logJoltContext, key, actor, l, h) end
             lastJolt[key] = now()
             M.dlog("båt %s: ryck %.0f cm/s (%.0f %.0f %.0f) på %.0f ms, lutning %.1f/%.1f, gas %.2f", key, dv, dx, dy, dz,
-                (now() - prev.t) * 1000, RotP(r) or 0, r.Roll or 0, control(actor, "GetThrottleActual"))
+                (st - prev.t) * 1000, RotP(r) or 0, r.Roll or 0, control(actor, "GetThrottleActual"))
         end
     end
     local okA, anch = pcall(function() return actor.AnchorsDropped end)
@@ -541,7 +546,7 @@ local function sendState(key, actor, driving, force)
     end
     G.put(g, key, z(f1(l.X)), z(f1(l.Y)), z(f1(l.Z)), z(string.format("%.2f", RotP(r) or 0)), z(string.format("%.2f", r.Yaw or 0)),
         z(string.format("%.2f", r.Roll or 0)), z(f1(v.X)), z(f1(v.Y)), z(f1(v.Z)), z(f1(w.Z)), (okA and anch) and 1 or 0, driving and 1 or 0,
-        string.format("%.3f", now()), z(string.format("%.3f", control(actor, "GetThrottleActual"))),
+        string.format("%.3f", st), z(string.format("%.3f", control(actor, "GetThrottleActual"))),
         z(string.format("%.3f", control(actor, "GetSteeringActual"))), h and 1 or 0, modulesOrEmpty(key, actor),
         -- 21: the round this game owns the boat in; 22: taken from an owner that
         -- went away, so the throttle sent is not a driver's.
@@ -648,8 +653,59 @@ local function fitLine(buf, renderT)
     return at(sx, stx), at(sy, sty), at(syaw, styaw)
 end
 
+-- The frame hook runs a different time into each frame, but a frame is drawn
+-- for the frame's own time: played back by the clock at the call, the guest's
+-- boat moved with 30 % spread per drawn frame (4 % by the call; game build
+-- 27024100, bench 2026-12-06, bat.lua). Playback uses the frame's start in the
+-- mod's clock: the game's real time plus the smallest gap between the two.
+-- The game's real time falls behind over hitches (about 150 ms per 10 s on the
+-- guest); taken up in one step, the boat jumped 60 cm, so the gap glides up.
+-- One local: the chunk is at Lua's limit of 200.
+local FC = { SLEW = 0.05, RESET = 0.3 }
+function FC.update()
+    local last = FC.t
+    FC.t = nil
+    if not (FC.gs and FC.gs:IsValid()) then FC.gs = StaticFindObject("/Script/Engine.Default__GameplayStatics") end
+    local pc = localPC()
+    if not (FC.gs and FC.gs:IsValid() and pc and pc:IsValid()) then return end
+    local ok, rt = pcall(function() return FC.gs:GetRealTimeSeconds(pc) end)
+    if not ok or type(rt) ~= "number" then return end
+    local c = now()
+    local gap = c - rt
+    -- The game's real time starts again with each world; a long hitch is a jump anyway.
+    if not FC.off or rt < FC.rt or gap > FC.off + FC.RESET then
+        FC.off, FC.winMin, FC.prevMin, FC.winAt, FC.rt = gap, gap, gap, c, rt
+    end
+    if gap < FC.winMin then FC.winMin = gap end
+    if c - FC.winAt > 2 then FC.prevMin, FC.winMin, FC.winAt = FC.winMin, gap, c end
+    if gap < FC.off then
+        FC.off = gap
+    else
+        local target = math.min(FC.winMin, FC.prevMin)
+        if target > FC.off then FC.off = FC.off + math.min(target - FC.off, FC.SLEW * (rt - FC.rt)) end
+    end
+    FC.rt = rt
+    FC.t = rt + FC.off
+    FC.prevT, FC.at = last, c
+end
+function FC.now() return FC.t or now() end
+-- For the puppets, NPCs and crates: the frame's time, and the previous frame's
+-- for what a pawn shows at the hook (it moves after the hook, in its own tick).
+-- Outside the frame hook (menus, loading) the plain clock; nil before init
+-- (offline tests): callers then take their own clock.
+function M.frameNow()
+    if not now then return nil end
+    if FC.t and now() - FC.at < 0.1 then return FC.t end
+    return now()
+end
+function M.prevFrameNow()
+    if not now then return nil end
+    if FC.prevT and now() - FC.at < 0.1 then return FC.prevT end
+    return now()
+end
+
 local function sample(key, buf)
-    local renderT = now() - clockOffset[key] - RENDER_DELAY
+    local renderT = FC.now() - clockOffset[key] - RENDER_DELAY
     local r = M.rawSample(key, buf, renderT)
     -- A copy: the raw sample may be an entry of the buffer itself.
     local p = { x = r.x, y = r.y, z = r.z, pitch = r.pitch, yaw = r.yaw, roll = r.roll }
@@ -856,7 +912,7 @@ local function follow(key, actor, s)
     clockOffset[key] = M.relaxOffset(clockOffset[key], buf, t - (s.relaxedAt or t))
     s.relaxedAt = t
     local p = sample(key, buf)
-    local renderT = now() - clockOffset[key] - RENDER_DELAY
+    local renderT = FC.now() - clockOffset[key] - RENDER_DELAY
     local q0 = placedCount.prevRaw
     if q0 then
         if renderT == q0.rt then
@@ -1897,6 +1953,7 @@ local function onFrame(fromHook)
     -- Crash crumbs (crumb.lua): the hook marked on entry, closed at the end
     -- below; a hard crash in between leaves "bildruta: inne" as the last line.
     M.crumb.frameIn()
+    pcall(FC.update)
     local c0 = os.clock()
     if M.measure then pcall(measureFrame, t) end
     local c1 = os.clock()

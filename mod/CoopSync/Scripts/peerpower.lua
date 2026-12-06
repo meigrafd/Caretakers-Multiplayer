@@ -12,6 +12,7 @@
 local M = {}
 local dbg = require("dbg")
 local dlog = dbg.log
+local anim = require("anim")
 
 local STEP = 0.5
 local RESERVE = 0.05        -- the giver keeps 5 % of its battery
@@ -225,7 +226,7 @@ local function makeBody(id, body, puppet)
     -- spaces, and seemed to trail behind (2026-11-18). Placed once, keeping
     -- the offset; the regular re-placement from the actor is skipped then.
     local okA = pcall(function()
-        bat:K2_AttachToComponent(puppet.SkeletalMeshComponent, FName(CHEST_BONE), 1, 1, 1, false)
+        bat:K2_AttachToComponent(anim.mesh(puppet), FName(CHEST_BONE), 1, 1, 1, false)
     end)
     body.onBone = okA
     if not okA then
@@ -682,7 +683,7 @@ local function reanchor(body, puppet)
     local last = body.lastPos
     body.lastPos = l
     if not last or (l.X - last.X) ^ 2 + (l.Y - last.Y) ^ 2 + (l.Z - last.Z) ^ 2 > 4 then return end
-    local bone = puppet.SkeletalMeshComponent:GetSocketLocation(FName(CHEST_BONE))
+    local bone = anim.mesh(puppet):GetSocketLocation(FName(CHEST_BONE))
     local boneUp = dot({ X = bone.X - l.X, Y = bone.Y - l.Y, Z = bone.Z - l.Z }, u)
     if math.abs(boneUp - POWERSOCKET_HEIGHT) > 10 then return end
     local s = sock:K2_GetComponentLocation()
@@ -695,7 +696,7 @@ local function reanchor(body, puppet)
     bat:K2_DetachFromActor(1, 1, 1)
     turnBody(bat, puppet)
     placeBody(body, bat, puppet)
-    bat:K2_AttachToComponent(puppet.SkeletalMeshComponent, FName(CHEST_BONE), 1, 1, 1, false)
+    bat:K2_AttachToComponent(anim.mesh(puppet), FName(CHEST_BONE), 1, 1, 1, false)
     dlog("kroppsuttag: fäst om, satt %.0f cm fel och yta %.2f", off, face)
 end
 

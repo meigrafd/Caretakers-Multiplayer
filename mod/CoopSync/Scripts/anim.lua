@@ -226,7 +226,12 @@ local function hasFlag(want, flag) return want.flags:find(flag, 1, true) ~= nil 
 
 -- Which asset, and the blend position or play rate for it. The blend position
 -- goes into out (the state's own table: one per frame per puppet was garbage).
-local function choose(want, moved, seated, out)
+-- Sprint is one sequence, not a blend space: its play rate follows the puppet's
+-- shown speed against the game's sprint speed, so the steps match the ground:
+-- MaxWalkSpeed 510 x MaxWalkSprintSpeedMultiplier 1.35 cm/s (upstream bench 2026-12-06).
+local SPRINT_SPEED = 690
+
+local function choose(want, moved, seated, out, vel)
     if seated then return "seated" end
     if hasFlag(want, "L") then
         local down = want.ladder < 0
@@ -252,7 +257,10 @@ local function choose(want, moved, seated, out)
     if moved then x, y = moved.right, moved.fwd end
     out.x, out.y = x, y
     if hasFlag(want, "C") then return "crouch", out end
-    if hasFlag(want, "S") and want.fwd > 50 then return "sprint" end
+    if hasFlag(want, "S") and want.fwd > 50 then
+        local shown = vel and math.sqrt(vel.fwd ^ 2 + vel.right ^ 2)
+        return "sprint", nil, shown and math.max(0.7, math.min(1.4, shown / SPRINT_SPEED)) or 1
+    end
     return "move", out
 end
 
@@ -342,7 +350,7 @@ function M.apply(st, skc, vel, delay, dt, seated, show)
         moved = st.moved
         moved.fwd, moved.right = vel.fwd * st.ratio, vel.right * st.ratio
     end
-    local key, pos, rate = choose(want, moved, seated, st.pos)
+    local key, pos, rate = choose(want, moved, seated, st.pos, vel)
     if key ~= st.playing then
         local a = asset(key)
         if not a then return false end
@@ -373,7 +381,7 @@ function M.apply(st, skc, vel, delay, dt, seated, show)
             st.lastBlendSet, st.lastBlendX, st.lastBlendY, st.lastBlendAt = true, blend.x, blend.y, t
         end
     end
-    rate = rate or 1
+    rate = math.floor((rate or 1) * 20 + 0.5) / 20
     if rate ~= st.lastRate then
         pcall(function() skc:SetPlayRate(rate) end)
         st.lastRate = rate
@@ -386,6 +394,94 @@ function M.reset(st)
     if not st then return end
     st.playing, st.actionPlaying, st.action, st.lastRate, st.lastBlendSet = nil, nil, nil, nil, false
     st.actionSt, st.ai = nil, nil
+end
+
+-- The puppets as player characters (peers.lua PP, upstream 0.2.39): the game's
+-- own anim blueprint runs on each. Its movement component does not tick and
+-- only holds the velocity the legs read; the states the blueprint cannot see on
+-- a character without input (sprint, crouch, swimming, ladder...) are written
+-- over the blueprint's own right after its update (upstream bench 2026-12-06).
+-- One override per puppet, by its anim instance's address: the hook runs for
+-- every character's blueprint, this player's own included, which has none.
+M.pawnMode = false
+
+function M.mesh(puppet)
+    if M.pawnMode then return puppet.Mesh end
+    return puppet.SkeletalMeshComponent
+end
+
+local ABP_UPDATE = "/Game/Characters/Mannequins/Animations/ABP_Manny_New.ABP_Manny_New_C:BlueprintUpdateAnimation"
+local overrides = {}        -- anim instance address -> { field = value }
+local hooked
+local function writeOverride(ctx)
+    if not next(overrides) then return end
+    pcall(function()
+        local x = ctx:get()
+        local o = overrides[x:GetAddress()]
+        if not o then return end
+        for k, v in pairs(o) do x[k] = v end
+    end)
+end
+
+local function hookPawn()
+    if hooked then return end
+    hooked = true
+    local ok, err = pcall(RegisterHook, ABP_UPDATE, writeOverride, writeOverride)
+    if not ok then log("docka: kroken på animationsblueprinten gick inte: %s", tostring(err)) end
+end
+
+local SEAT_SLOT = "DefaultSlot"
+
+-- Every frame, for one puppet character. st is that player's state
+-- (M.newState), vel its shown movement in its own frame (cm/s), delay how far
+-- behind the other player it is shown, seated and show as for M.apply.
+function M.applyPawn(st, puppet, vel, delay, seated, show)
+    local ai = puppet.Mesh:GetAnimInstance()
+    if not (ai and ai:IsValid()) then return end
+    hookPawn()
+    local addr = ai:GetAddress()
+    if st.pawnAi and st.pawnAi ~= addr then overrides[st.pawnAi] = nil end
+    st.pawnAi = addr
+    if st.action and actionDue(st, delay or 0, show) then
+        local m = montage(st.action)
+        if m then
+            ai:Montage_Play(m, 1.0, 0, 0.0, true)
+            if dbg.on then dlog("docka: %s", st.action:match("([^/.]+)$")) end
+        end
+        st.action, st.actionSt = nil, nil
+    end
+    local v = vel or { fwd = 0, right = 0, up = 0 }
+    local f, r = puppet:GetActorForwardVector(), puppet:GetActorRightVector()
+    local world = { X = f.X * v.fwd + r.X * v.right, Y = f.Y * v.fwd + r.Y * v.right, Z = v.up }
+    local cm = puppet.CharacterMovement
+    cm.Velocity = world
+    cm.Acceleration = world
+    puppet.RootComponent.ComponentVelocity = world
+    local want = st.want
+    if not want then overrides[addr] = nil return end
+    local o = overrides[addr] or {}
+    overrides[addr] = o
+    o.Sprinting, o.IsCrouching, o.IsFalling = hasFlag(want, "S"), hasFlag(want, "C"), hasFlag(want, "F")
+    o.IsSwimming, o.IsDiving = hasFlag(want, "W"), hasFlag(want, "D")
+    o.IsClimbingLadder, o.IsUsingLadder, o.ClimbLadderSpeed = hasFlag(want, "L"), hasFlag(want, "L"), want.ladder
+    o.IsAlive, o.CraftWeight = not hasFlag(want, "X"), hasFlag(want, "B") and 1 or 0
+    if seated ~= (st.seatedPlaying or false) then
+        st.seatedPlaying = seated
+        if seated then
+            local a = asset("seated")
+            if a then pcall(function() ai:PlaySlotAnimationAsDynamicMontage(a, FName(SEAT_SLOT), 0.2, 0.2, 1.0, 100000, -1.0, 0.0) end)
+            else st.seatedPlaying = false end
+        else
+            pcall(function() ai:StopSlotAnimation(0.2, FName(SEAT_SLOT)) end)
+        end
+    end
+end
+
+-- A new puppet character for this player, or the player gone.
+function M.resetPawn(st)
+    if not st then return end
+    if st.pawnAi then overrides[st.pawnAi] = nil end
+    st.pawnAi, st.seatedPlaying, st.action, st.actionSt = nil, false, nil, nil
 end
 
 return M

@@ -30,6 +30,18 @@ local SCAN_SECONDS, LIST_SECONDS = 2, 2
 local RENDER_DELAY = 0.15
 
 local net, log, localPC, now, console, isHost
+
+-- The frame's time (boat.frameNow, upstream 0.2.37), or this module's clock
+-- where boat.lua is not loaded or set up (offline tests). A field, not a local: the
+-- chunk is at Lua's limit of 200.
+function M.frameNow()
+    local b = package.loaded.boat
+    return b and b.frameNow and b.frameNow() or now()
+end
+function M.prevFrameNow()
+    local b = package.loaded.boat
+    return b and b.prevFrameNow and b.prevFrameNow() or now()
+end
 local npcs, lastScan, lastList = {}, -100, -100      -- key -> actor (active ones)
 local remote = {}            -- host key -> { buf, class, t }
 local hostList, hostListAt = nil, nil
@@ -162,7 +174,6 @@ local function wrapDeg(a) return (a + 180) % 360 - 180 end
 -- Fields: 3 key, 4 class path or "" (see classOf), 5-7 x y z (cm), 8 yaw,
 -- 9 pitch, 10 the sender's clock, 11 health or "", 12 roll.
 local function sendOne(key, a)
-    local l, r = a:K2_GetActorLocation(), a:K2_GetActorRotation()
     local hs = healthSeen[key]
     if not hs or now() - hs.at >= HEALTH_EVERY then
         local okH, h = pcall(healthOf, a)
@@ -173,6 +184,13 @@ local function sendOne(key, a)
         -- a death lost with it left a living copy at the others.
         if hs.h and (not was or hp(hs.h) ~= hp(was)) then net.send("npchp", key, hp(hs.h)) end
     end
+    -- A dead creature's mesh is a loose ragdoll and the game puts the actor
+    -- where the mesh is every frame, so the mesh's pose is what is sent: with
+    -- the actor's, a guest's wreck lay 22 m off where the copy had died, and
+    -- the actor flickered between the two (upstream bench 2026-12-06).
+    local src = (hs.h and hs.h <= 0 and a.Mesh) or nil
+    local l = src and src:K2_GetComponentLocation() or a:K2_GetActorLocation()
+    local r = src and src:K2_GetComponentRotation() or a:K2_GetActorRotation()
     if not classOf[key] then classOf[key] = pathOf(a:GetClass()) end
     local g = npcGates[key]
     if not g then
@@ -186,7 +204,7 @@ local function sendOne(key, a)
         or math.abs(l.Z - s.z) >= NPC_MOVE or math.abs(wrapDeg(yaw - s.yaw)) >= NPC_TURN
         or math.abs(wrapDeg(pitch - s.pitch)) >= NPC_TURN or math.abs(wrapDeg(roll - s.roll)) >= NPC_TURN or h ~= s.h
     gate.put(g, key, "", int(l.X), int(l.Y), int(l.Z), string.format("%.1f", yaw), int(pitch),
-        string.format("%.3f", now()), h, int(roll))
+        string.format("%.3f", M.frameNow()), h, int(roll))
     -- NPC_TRAIL more ticks after the last change: npc lines go unreliable, and
     -- with the last moving one lost the copy stood a tick of motion short (25
     -- cm for a shark) until the keepalive.
@@ -875,7 +893,8 @@ function M.frame()
                 r.relaxedAt = t
                 -- RENDER_DELAY near this player, more for a thinned (far) NPC.
                 local nb = buf[#buf]
-                local renderT = t - clockOffset[key] - interp.delay(r.ip, t, nearMe(nb.x, nb.y, nb.z))
+                -- The frame's time, not the clock at the call (boat.frameNow, upstream 2026-12-06).
+                local renderT = M.frameNow() - clockOffset[key] - interp.delay(r.ip, t, nearMe(nb.x, nb.y, nb.z))
                 local s
                 for i = #buf - 1, 1, -1 do
                     local x, y = buf[i], buf[i + 1]
@@ -890,6 +909,10 @@ function M.frame()
                     end
                 end
                 s = s or buf[#buf]
+                if deadKeys[key] then
+                    a.Mesh:K2_SetWorldLocationAndRotation({ X = s.x, Y = s.y, Z = s.z }, Rot(s.pitch or 0, s.yaw, s.roll or 0), false, {}, true)
+                    return
+                end
                 placeCopy(key, r, a, s, t)
             end)
         end

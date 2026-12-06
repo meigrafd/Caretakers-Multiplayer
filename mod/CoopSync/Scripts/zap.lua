@@ -11,6 +11,7 @@ local M = {}
 local crumb = require("crumb")
 local dbg = require("dbg")
 local dlog = dbg.log
+local anim = require("anim")
 local net, log, localPC, now
 
 local SPLINE_CLASS = "/Script/Engine.SplineMeshComponent"
@@ -439,7 +440,7 @@ local function showFx(st, puppet, key)
     local l, r = nums(w[3] or ""), nums(w[4] or "")
     if #l < 3 or #r < 3 then return end
     local c = StaticFindObject("/Script/Niagara.Default__NiagaraFunctionLibrary"):SpawnSystemAttached(sys,
-        puppet.SkeletalMeshComponent, FName(w[2]), { X = l[1], Y = l[2], Z = l[3] }, { pitch = r[1], Pitch = r[1], Yaw = r[2], Roll = r[3] },
+        anim.mesh(puppet), FName(w[2]), { X = l[1], Y = l[2], Z = l[3] }, { pitch = r[1], Pitch = r[1], Yaw = r[2], Roll = r[3] },
         0, false, true, 0, true)
     if c and c:IsValid() then st.fx[key] = pathOf(c) end
 end
