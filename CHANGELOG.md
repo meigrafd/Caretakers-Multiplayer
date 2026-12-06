@@ -2,7 +2,7 @@
 
 ## 0.3.21 (unreleased) — upstream 0.2.33 to 0.2.35: quests, engines, anchors, machine output
 
-Takes in upstream 0.2.33, 0.2.34 and 0.2.35 for up to 8 players. Same network protocol as 0.3.2 (0.6-mp8): every player needs 0.3.21.
+Takes in upstream 0.2.33, 0.2.34 and 0.2.35 for up to 8 players. The network protocol changes (0.5.1-mp8): every player needs 0.3.21.
 
 - Quests: a quest step done by any player counts for everyone, so a quest finishes when the steps are done between you; a quest finished by one player is finished for all, and no longer starts over after the next load. Quest changes are written to the log for bug reports
 - Engines: one press of an engine switch turns the engine on or off the same way for everyone
@@ -17,7 +17,7 @@ Takes in upstream 0.2.33, 0.2.34 and 0.2.35 for up to 8 players. Same network pr
 
 ## 0.3.2 (unreleased) — upstream 0.2.32: doors, elevators, egg sacks, cables
 
-Takes in upstream 0.2.32 for up to 8 players. The network protocol changes (0.6-mp8): every player needs 0.3.2.
+Takes in upstream 0.2.32 for up to 8 players. The network protocol changes: every player needs 0.3.2 (never released; its changes went out with 0.3.21).
 
 - Doors: a door dragged open by hand now follows smoothly for the others, in both directions (every door is polled; the others glide to its position). With several players the rules stay: two players dragging one door at once, everyone follows the lower slot; two opening and closing it at once, the host settles what it ends as; a door not loaded yet in a game gets its state once it is
 - Elevators: rides stop at the same height for everyone (the host sends where each one stopped), and the Stop button no longer stays pressed for the others
