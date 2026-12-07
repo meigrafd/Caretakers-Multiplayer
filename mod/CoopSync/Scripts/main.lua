@@ -84,6 +84,7 @@ local drift = require("drift")
 local hostset = require("hostset")
 -- At most one heavy scan per tick (boxes, machines, power, npc ask it).
 local slots = require("slots")
+local mods = require("mods")
 -- Local additions on the developer's machine (not released): lokal\ next to Scripts.
 local function localModule(name)
     local f = loadfile("ue4ss/Mods/CoopSync/lokal/" .. name .. ".lua")
@@ -671,7 +672,7 @@ local function handle(msg, inWorld)
     -- The host's ledger digests (drift.lua): after the settle gate, a guest
     -- still loading has nothing to compare (and EARLY_SKIP drops them).
     if msg[1] == "sum" then drift.apply(msg) return end
-    if doors.handle(msg) or ladders.handle(msg) or quests.handle(msg) or swarms.handle(msg) or props.handle(msg) or drops.handle(msg) or paint.handle(msg) or gear.handle(msg) or zap.handle(msg) or drone.handle(msg) or power.handle(msg) or prog.handle(msg) or build.handle(msg) or boat.handle(msg) or weather.handle(msg) or npc.handle(msg) or boxes.handle(msg) or machines.handle(msg) or repair.handle(msg) or vehicles.handle(msg) or lamp.handle(msg) or phone.handle(msg) or mapicons.handle(msg) or terminals.handle(msg) or peerinv.handle(msg) or peerpower.handle(msg) or anim.handle(msg) or ocean.handle(msg) then return end
+    if doors.handle(msg) or ladders.handle(msg) or quests.handle(msg) or swarms.handle(msg) or props.handle(msg) or drops.handle(msg) or paint.handle(msg) or gear.handle(msg) or zap.handle(msg) or drone.handle(msg) or power.handle(msg) or mods.handle(msg) or prog.handle(msg) or build.handle(msg) or boat.handle(msg) or weather.handle(msg) or npc.handle(msg) or boxes.handle(msg) or machines.handle(msg) or repair.handle(msg) or vehicles.handle(msg) or lamp.handle(msg) or phone.handle(msg) or mapicons.handle(msg) or terminals.handle(msg) or peerinv.handle(msg) or peerpower.handle(msg) or anim.handle(msg) or ocean.handle(msg) then return end
     local kind = msg[1]
     if kind == "pos" then
         peers.onPos(msg)
@@ -971,6 +972,7 @@ local function tick()
     doors.flush()
     timed("stegar", ladders.tick, realTime())
     timed("uppdrag", quests.tick, realTime())
+    timed("moddar", mods.tick)
     timed("däck", refreshDeck)
     posReady = true
     -- Sent from the frame hook; here only when that has stopped running.
@@ -1055,6 +1057,7 @@ for _, m in ipairs({ doors, ladders, props, drops, power, lobby, friends, hostlo
     terminals, peerinv, peerpower, bugreport }) do
     m.peers = peers
 end
+mods.init(net, log, props, ioName)
 log("laddad (%s), roll %s, sparplats %s, ansluter %s", ioName, tostring(cmdRole), tostring(slot), tostring(join))
 doors.init(net, log)
 ladders.init(net, log)
@@ -1067,6 +1070,7 @@ local function setRole(r)
     grafik.enter()
     bugreport.inWorld = true
     props.isHost = r == "host"
+    mods.setRole(r)
     power.init(net, log, localPC, realTime, props, console, r == "host", anyPuppet)
     boat.init(net, log, localPC, realTime, r == "host")
     vehicles.init(net, log, localPC, realTime, boat)
@@ -1098,7 +1102,7 @@ lobby.init(net, log, levelName, setRole, ioName, function() return curLevel end)
 -- on would, among other things, stop the swarm spawners in a singleplayer world).
 -- Parked modules (faults.lua) run again in the next session's world: with the
 -- role gone the tick no longer reaches the world-left reset.
-lobby.onLeave = function() role = nil notice.reset() peers.clear() grafik.leave() faults.reset() latency.reset() overview.reset() drift.reset() hostset.reset() boxes.forget() slots.reset() collectAtSafePoint("sessionens slut") end
+lobby.onLeave = function() role = nil mods.setRole(nil) notice.reset() peers.clear() grafik.leave() faults.reset() latency.reset() overview.reset() drift.reset() hostset.reset() boxes.forget() slots.reset() collectAtSafePoint("sessionens slut") end
 -- The session's players as lobby learns of them (the host from coopnet, a
 -- guest from the host's roster). The overview takes the time it first saw
 -- each one (by epoch: a new player in a freed slot starts at zero).

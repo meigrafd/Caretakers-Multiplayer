@@ -52,6 +52,7 @@ recv lamp
 recv letgo
 recv liftpos
 recv lvl
+recv mod
 recv mouse
 recv mown
 recv mstate
@@ -164,6 +165,7 @@ send lamp
 send letgo
 send liftpos
 send lvl
+send mod
 send mown
 send mstate
 send mstates

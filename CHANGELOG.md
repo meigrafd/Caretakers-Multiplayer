@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.3.23 (unreleased) — upstream 0.2.40 and 0.2.41: worn things kept on rejoin, a bridge for other mods
+
+Takes in upstream 0.2.40 and 0.2.41 for up to 8 players. Same network protocol version as 0.3.21 and 0.3.22 (0.5.1-mp8), with one new line kind for the mod bridge: every player should have 0.3.23.
+
+- A guest who rejoins keeps what they wear: weapons, grenades, injectors, headlight and backpack are put back on in the same holster and equipment slots, with their wear and attachments (before, they were laid on the ground behind the loading screen and often lost). A full backpack still lays them down as before
+- New: a small bridge for other UE4SS mods (`Scripts/mods.lua`). A mod appends a line to `io/<game>/mods_out.txt` and every other player's game gets it in `mods_in.txt`, with object ids (`#<save id>`) translated to that game's ids; `mods_role.txt` says whether this game is the host or a guest. With several players a line goes to all of them. The first user is the RemoteSwitch mod (remote switch for junction boxes on the boat), still in testing
+
 ## 0.3.22 (unreleased) — upstream 0.2.36 to 0.2.39: players as real characters, smoother movement
 
 Takes in upstream 0.2.36 to 0.2.39 for up to 8 players. Same network protocol as 0.3.21 (0.5.1-mp8): every player needs 0.3.22 or 0.3.21.
@@ -101,6 +108,19 @@ Sessions can now hold a host and up to seven guests. Not yet tested in the game,
 - The host's world scans are spread out (one heavy scan per tick), so fewer stutters with many machines and containers
 - A Steam invite that arrives while you are in a world is kept for two minutes: the pause menu shows it, and the title menu offers "Join <name>"
 - Includes everything from 0.2.30 and 0.2.31 below
+
+## 0.2.41 — 2026-12-07
+
+Other UE4SS mods can now share their state between the two players through Caretakers Multiplayer. Still a beta for 2 players; feedback is very welcome.
+
+- New: a small bridge for other mods (Scripts/mods.lua). A mod writes a line to a file and the other player's game gets it, with object ids translated to that game's ids. The first user is the RemoteSwitch mod (remote switch for junction boxes on the boat), still in testing.
+- Nothing else changed in this version.
+
+## 0.2.40 — 2026-12-06
+
+Player 2 keeps what they wear when they rejoin: weapons, grenades, injectors, headlight and backpack are put back on, like for the host. Still a beta for 2 players; feedback is very welcome.
+
+- When player 2 rejoined, the weapons, headlight and back unit they wore were laid on the ground behind the loading screen and were often lost. They are now worn again in the same holster and equipment slots, with their wear and attachments.
 
 ## 0.2.39 — 2026-12-06
 

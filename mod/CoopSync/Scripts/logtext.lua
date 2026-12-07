@@ -800,4 +800,9 @@ return {
     ["docka %d: spelarkaraktären gick inte att skapa"] = "puppet %d: the player character could not be made",
     ["docka: %s"] = "puppet: %s",
     ["docka: kroken på animationsblueprinten gick inte: %s"] = "puppet: the hook on the anim blueprint failed: %s",
+    ["inventarie: %s ligger inte kvar i ryggsäcken plats %d, flyttas inte"] = "inventory: %s is no longer in backpack slot %d, not moved",
+    ["inventarie: %s plats %d upptagen, %s blir kvar i ryggsäcken"] = "inventory: %s slot %d taken, %s stays in the backpack",
+    ["inventarie: %s på igen (%s plats %d): %s %s"] = "inventory: %s worn again (%s slot %d): %s %s",
+    ["inventarie: ryggsäcken tog inte %s, läggs på marken"] = "inventory: the backpack did not take %s, laid on the ground",
+    ["inventarie: ta på igen: %s"] = "inventory: wearing again: %s",
 }
