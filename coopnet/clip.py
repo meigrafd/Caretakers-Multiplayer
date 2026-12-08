@@ -38,6 +38,9 @@ def read():
         if not h:
             return None
         p = kernel32.GlobalLock(h)
+        if not p:
+            # Not locked, so nothing to unlock; reading at NULL ended coopnet.
+            return None
         try:
             return ctypes.wstring_at(p)
         finally:
