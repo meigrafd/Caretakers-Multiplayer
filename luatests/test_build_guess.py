@@ -1,0 +1,276 @@
+"""Audit #2: a cancelled blueprint is never reported as built just because
+another module, whose origin build.lua knows, stood up within 4 m of it after
+the blueprint was first seen. Such modules (hook children of other
+blueprints, guessed ones, modules made for other players' builds, ghosts,
+copies of others' drops, the hidden puppet batteries) are never the guess."""
+
+WORLD = '''
+clock = 100
+sent, hooks, delayed = {}, {}, {}
+actors = {}          -- path -> actor
+local CLASSES = {}
+local function cls(path)
+    CLASSES[path] = CLASSES[path] or { path = path, IsValid = function() return true end,
+        GetFullName = function() return "BlueprintGeneratedClass " .. path end }
+    return CLASSES[path]
+end
+PERSIST = { IsValid = function() return true end, name = "persist" }
+MODCOMP = { IsValid = function() return true end, name = "module" }
+local n = 0
+-- A module (or blueprint) actor at x, with a save id (or none yet).
+function actor(path, classPath, x, id, isModule)
+    local a = { path = path, class = classPath, loc = { X = x, Y = 0, Z = 0 }, id = id, module = isModule, alive = true }
+    function a:IsValid() return self.alive end
+    function a:GetFullName() return "Actor " .. self.path end
+    function a:GetAddress() return self.path end
+    function a:K2_GetActorLocation() return { X = self.loc.X, Y = self.loc.Y, Z = self.loc.Z } end
+    function a:K2_GetActorRotation()
+        if self.badRot then error("no rotation") end
+        return { Pitch = 0, Yaw = 0, Roll = 0 }
+    end
+    function a:GetClass() return cls(classPath) end
+    function a:GetAttachParentActor() return nil end
+    function a:SetActorEnableCollision() end
+    function a:K2_SetActorLocationAndRotation(l) self.loc = { X = l.X, Y = l.Y, Z = l.Z } end
+    function a:K2_DestroyActor() self.alive = false end
+    function a:UpdateVisualizationItem() end
+    a.RootComponent = { K2_GetComponentLocation = function() return a.loc end }
+    function a:GetComponentByClass(c)
+        if c == PERSIST then
+            if self.noPersist then return nil end
+            return { IsValid = function() return true end, PersistentUniqueId = self.id,
+                K2_DestroyComponent = function() self.noPersist = true end }
+        elseif c == MODCOMP and self.module then
+            return { IsValid = function() return true end }
+        end
+    end
+    function a:K2_GetComponentsByClass() return {} end
+    actors[path] = a
+    return a
+end
+function blueprint(path, x, id)
+    local f = actor(path, "/Game/BP_Location_Fabricator.BP_Location_Fabricator_C", x, id, false)
+    f.fab = true
+    f.FabricationItemOrPattern = actor("/Game/Items/Item_Battery.Item_Battery", "/Script/Voyage.Item", 0, nil, false)
+    return f
+end
+function module(path, x, id) return actor(path, "/Game/Modules/BP_Module_Solar.BP_Module_Solar_C", x, id, true) end
+
+FindObjects = function(_, className)
+    local list = {}
+    for _, a in pairs(actors) do
+        if a.alive then
+            if className == "BP_Location_Fabricator_C" and a.fab then list[#list + 1] = a
+            elseif a.class:sub(-#className - 1) == "." .. className then list[#list + 1] = a
+            elseif className == "VoyageModuleComponent" and a.module then
+                list[#list + 1] = { IsValid = function() return true end, GetFullName = function() return "C " .. a.path .. ".Module" end,
+                    GetOwner = function() return a end }
+            end
+        end
+    end
+    return list
+end
+LIB = { IsValid = function() return true end }
+function LIB:SpawnRuntimeActorFromClass(world, c, t)
+    n = n + 1
+    return module("/Game/Map.Map:PersistentLevel.Spawned_" .. n, t.Translation.X, "77" .. n)
+end
+StaticFindObject = function(path)
+    if path == "/Script/Voyage.VoyagePersistentActorComponent" then return PERSIST end
+    if path == "/Script/Voyage.VoyageModuleComponent" then return MODCOMP end
+    if path == "/Script/Voyage.Default__VoyageMiscBlueprintFunctionLibrary" then return LIB end
+    if path:find("BP_Module_", 1, true) then return cls(path) end
+    return actors[path]
+end
+LoadAsset = function() end
+FindFirstOf = function() return nil end
+FName = function(s) return s end
+RegisterHook = function(path, fn) hooks[#hooks + 1] = fn return true end
+ExecuteInGameThreadWithDelay = function(ms, fn) delayed[#delayed + 1] = fn end
+function Rot(p, y, r) return { Pitch = p, Yaw = y, Roll = r } end
+function RotP(r) return r and r.Pitch end
+function runDelayed() local d = delayed delayed = {} for _, fn in ipairs(d) do pcall(fn) end end
+
+package.loaded.boat = { isBoat = function() return false end, list = function() return {} end }
+props = { isHost = true, claimedPaths = {},
+    wire = function(id) return id end, markOwn = function() end, suppressGone = function() end,
+    alias = function() end, onBoat = function() return false end }
+net = { HOST = 1, me = 1,
+    send = function(...) sent[#sent + 1] = { ... } end, sendTo = function() end }
+logged = {}
+build = require("build")
+build.init(net, function(...) logged[#logged + 1] = string.format(...) end, function() return clock end, props,
+    function() end, function() return { Pawn = { GetWorld = function() return {} end } } end)
+build.arm()
+function tick() clock = clock + 1.5 build.tick() end
+-- The kinds sent since the last call, as "kind key [id]".
+function took()
+    local out = {}
+    for _, m in ipairs(sent) do
+        if m[1] == "built" then out[#out + 1] = "built " .. m[2] .. " " .. m[10]
+        elseif m[1] == "bpgone" then out[#out + 1] = "bpgone " .. m[2]
+        else out[#out + 1] = m[1] .. " " .. tostring(m[2]) end
+    end
+    sent = {}
+    return table.concat(out, ",")
+end
+-- The game's AttachSpawnedActor: the blueprint at fabPath made the module.
+function hook(fabPath, modPath)
+    local f, m = actors[fabPath], actors[modPath]
+    for _, fn in ipairs(hooks) do fn({ get = function() return f end }, { get = function() return m end }) end
+end
+L = "/Game/Map.Map:PersistentLevel."
+tick()      -- first poll: the world as loaded (nothing from the save)
+'''
+
+
+def start(game):
+    game.run(WORLD)
+
+
+def place_two(game):
+    """Two own blueprints 2 m apart (solar at 0, battery at 200), both sent."""
+    game.run('blueprint(L .. "FabSolar", 0, "101") blueprint(L .. "FabBat", 200, "102") tick()')
+    assert sorted(game.eval('took()').split(",")) == ["bp 101", "bp 102"]
+
+
+def test_cancelled_next_to_hook_built_module_sends_bpgone(game):
+    start(game)
+    place_two(game)
+    # The solar blueprint is built (hook), then the battery one is cancelled.
+    game.run('''
+        module(L .. "Solar", 0, "501") hook(L .. "FabSolar", L .. "Solar")
+        actors[L .. "FabSolar"].alive = false tick()
+    ''')
+    assert game.eval('took()') == "built 101 501"
+    game.run('actors[L .. "FabBat"].alive = false tick()')
+    assert game.eval('took()') == "bpgone 102"
+
+
+def test_cancelled_next_to_guessed_module_sends_bpgone(game):
+    start(game)
+    place_two(game)
+    # A portable module (no hook): guessed, then the neighbour is cancelled.
+    game.run('''
+        module(L .. "Gen", 0, "502") actors[L .. "FabSolar"].alive = false tick()
+    ''')
+    assert game.eval('took()') == "built 101 502"
+    game.run('actors[L .. "FabBat"].alive = false tick()')
+    assert game.eval('took()') == "bpgone 102"
+
+
+def test_portable_module_without_hook_is_still_built(game):
+    start(game)
+    game.run('blueprint(L .. "FabGen", 0, "103") tick() took()')
+    game.run('module(L .. "Gen", 50, "503") actors[L .. "FabGen"].alive = false tick()')
+    assert game.eval('took()') == "built 103 503"
+
+
+def test_cancelled_next_to_other_players_built_module_sends_bpgone(game):
+    start(game)
+    game.run('blueprint(L .. "FabBat", 200, "102") tick() took()')
+    # Another player's blueprint was built: this game makes the module.
+    game.run('''
+        build.handle({ "built", "x", "2:9", "/Game/Modules/BP_Module_Solar.BP_Module_Solar_C",
+            "100", "0", "0", "0", "0", "0", "2:600", "/Game/Items/Item_Solar.Item_Solar",
+            "-", "0", "0", "0", "0", "0", "0", from = 2 })
+        runDelayed() tick()
+    ''')
+    game.run('took() actors[L .. "FabBat"].alive = false tick()')
+    assert game.eval('took()') == "bpgone 102"
+
+
+def test_cancelled_next_to_ghost_sends_bpgone_at_once(game):
+    start(game)
+    game.run('''
+        build.learn("/Game/Items/Item_Solar.Item_Solar", "/Game/Modules/BP_Module_Solar.BP_Module_Solar_C")
+        blueprint(L .. "FabBat", 200, "102") tick() took()
+        -- summon: the console makes the module in front of the player.
+        n = 0
+    ''')
+    # The ghost is summoned by the console; the stub console makes it.
+    game.run('''
+        build.init(net, function() end, function() return clock end, props,
+            function(cmd) module(L .. "Ghost", 0, nil) end,
+            function() return { Pawn = { GetWorld = function() return {} end } } end)
+        build.handle({ "bp", "x", "2:7", "/Game/Items/Item_Solar.Item_Solar", "100", "0", "0", "0",
+            "-", "0", "0", "0", "0", "0", "0", from = 2 })
+    ''')
+    assert game.eval('actors[L .. "Ghost"] ~= nil')
+    game.run('actors[L .. "FabBat"].alive = false tick()')
+    # No 20 s wait for a save id the ghost will never get.
+    assert game.eval('took()') == "bpgone 102"
+
+
+def test_cancelled_next_to_drop_copy_sends_bpgone(game):
+    start(game)
+    game.run('blueprint(L .. "FabBat", 200, "102") tick() took()')
+    game.run('module(L .. "Dropped", 150, "504") props.claimedPaths[L .. "Dropped"] = true')
+    game.run('actors[L .. "FabBat"].alive = false tick()')
+    assert game.eval('took()') == "bpgone 102"
+
+
+def test_cancelled_next_to_hidden_puppet_battery_sends_bpgone(game):
+    start(game)
+    game.run('''
+        package.loaded.peerpower = { playerOfSocket = function(p) if p == L .. "Body" then return 2 end end }
+        blueprint(L .. "FabBat", 200, "102") tick() took()
+        module(L .. "Body", 220, "505")
+        actors[L .. "FabBat"].alive = false tick()
+    ''')
+    assert game.eval('took()') == "bpgone 102"
+
+
+def test_two_blueprints_vanishing_at_once_take_one_module_each(game):
+    start(game)
+    place_two(game)
+    game.run('''
+        module(L .. "GenA", 0, "506") module(L .. "GenB", 200, "507")
+        actors[L .. "FabSolar"].alive = false actors[L .. "FabBat"].alive = false tick()
+    ''')
+    got = sorted(game.eval('took()').split(","))
+    assert got == ["built 101 506", "built 102 507"]
+
+
+def test_hook_child_waiting_for_its_id_is_still_guessed_after_the_wait(game):
+    start(game)
+    place_two(game)
+    # The hook names the module before it has a save id, and it gets none
+    # within the first wait: the guess still finds it (it is not in its own
+    # blueprint's near set), and it is built when the id comes.
+    game.run('''
+        module(L .. "Solar", 0, nil) hook(L .. "FabSolar", L .. "Solar")
+        actors[L .. "FabSolar"].alive = false tick()
+    ''')
+    assert game.eval('took()') == ""
+    game.run('clock = clock + 21 tick()')
+    assert game.eval('took()') == ""
+    game.run('actors[L .. "Solar"].id = "508" tick()')
+    assert game.eval('took()') == "built 101 508"
+    # The other blueprint knows it as built by the first.
+    game.run('actors[L .. "FabBat"].alive = false tick()')
+    assert game.eval('took()') == "bpgone 102"
+
+
+def test_real_copy_without_description_knows_modules_already_there(game):
+    start(game)
+    # A module stands where another player's blueprint is copied; describing
+    # the copy fails. When the copy is removed it was not built.
+    game.run('''
+        module(L .. "Old", 100, "509")
+        FindFirstOf = function() return {
+            IsValid = function() return true end,
+            Fabricate = function(_, owner, item, t)
+                local f = blueprint(L .. "Copy", t.Translation.X, "110")
+                f.badRot = true
+                return f
+            end } end
+        package.loaded.boat.list = function() return { { IsValid = function() return true end } } end
+        actor("/Game/Blueprints/Fabrication/BP_Physical_Fabricator_Factory.BP_Physical_Fabricator_Factory_C", "/Script/X", 0, nil, false)
+        actor("/Game/Items/Item_Solar.Item_Solar", "/Script/Voyage.Item", 0, nil, false)
+        build.handle({ "bp", "x", "2:7", "/Game/Items/Item_Solar.Item_Solar", "100", "0", "0", "0",
+            "-", "0", "0", "0", "0", "0", "0", from = 2 })
+        tick() took()
+        actors[L .. "Copy"].alive = false tick()
+    ''')
+    assert game.eval('took()') == "bpgone 2:7"

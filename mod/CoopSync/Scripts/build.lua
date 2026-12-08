@@ -81,6 +81,19 @@ local function actorsNear(loc)
     return set
 end
 
+-- A module whose origin is known here (another blueprint's hook child or
+-- guess, a module made for another player's build, a ghost) is never what an
+-- open blueprint turned into: it goes into their near sets, so a blueprint
+-- removed next to it is not reported as built (audit #2). except: the
+-- blueprint the module came from, which may still have to guess it after
+-- waiting for its save id.
+local function claim(path, except)
+    if not path then return end
+    for p, f in pairs(fabs or {}) do
+        if p ~= except and f.near then f.near[path] = true end
+    end
+end
+
 local mountOf   -- defined further down, next to place
 local notModule -- defined further down, next to learn
 
@@ -349,7 +362,12 @@ local function realCopy(key, itemPath, loc, rot, m, from)
     if mount and not hull then pcall(place, fab, loc, rot, m, 9) end
     fabs = fabs or {}
     local okD, f = pcall(describe, fab)
-    f = okD and f or { loc = wl, near = {}, mount = { "-", "0", "0", "0", "0", "0", "0" } }
+    if not okD then
+        -- Without the modules already there, any of them was taken for what
+        -- the copy became once it was removed.
+        local okN, near = pcall(actorsNear, wl)
+        f = { loc = wl, near = okN and near or {}, mount = { "-", "0", "0", "0", "0", "0", "0" } }
+    end
     f.key, f.item, f.copy, f.owner = key, itemPath, true, from
     fabs[path] = f
     -- The copy is a saved actor with a save id of its own that no other game
@@ -412,6 +430,7 @@ local function showGhost(key, itemPath, loc, rot, m, from)
     end)
     if not okM then log("bygge: spökets material: %s", tostring(errM)) end
     ghosts[key], ghostOwner[key] = pathOf(a), from
+    claim(ghosts[key])
     dlog("bygge: spöke %s för blueprint %s från %s (%s)", pathOf(a), key, who(from), itemPath)
 end
 
@@ -520,6 +539,7 @@ local function buildRemote(key, classPath, loc, rot, peerModuleId, itemPath, m, 
     pcall(function() a:SetActorEnableCollision(false) end)
     place(a, loc, rot, m, 13)
     local placed = pathOf(a)
+    claim(placed)
     local okB, onBoat = pcall(fastenOnBoat, a)
     if not okB then log("bygge: fästa på båten: %s", tostring(onBoat)) end
     dlog("bygge: %s på båten: %s", placed, tostring(okB and onBoat))
@@ -569,7 +589,12 @@ function M.arm()
     local ok, err = pcall(RegisterHook, SPAWN_HOOK, function(ctx, child)
         pcall(function()
             local fab, c = ctx:get(), child:get()
-            if fab and fab:IsValid() and c and c:IsValid() then spawnedBy[pathOf(fab)] = pathOf(c) end
+            if fab and fab:IsValid() and c and c:IsValid() then
+                local fabPath = pathOf(fab)
+                spawnedBy[fabPath] = pathOf(c)
+                -- Not into its own blueprint: see claim.
+                claim(spawnedBy[fabPath], fabPath)
+            end
         end)
     end)
     hooked = ok
@@ -595,12 +620,16 @@ end
 -- anything, so AttachSpawnedActor never runs for it. Then the module is a new
 -- actor with a module component where the blueprint stood, one that was not
 -- there when the blueprint was placed; never a character.
+-- Copies of other players' drops (props.claimedPaths) and the hidden batteries
+-- on their puppets (peerpower) are never it either.
 local MODULE_COMPONENT = "/Script/Voyage.VoyageModuleComponent"
 local function guessModule(f)
     local modCls = StaticFindObject(MODULE_COMPONENT)
+    local pp = package.loaded.peerpower
     local best, bestD
     for p, a in pairs(actorsNear(f.loc)) do
-        if not f.near[p] and not notModule(pathOf(a:GetClass())) then
+        if not f.near[p] and not (props.claimedPaths and props.claimedPaths[p]) and not (pp and pp.playerOfSocket(p))
+            and not notModule(pathOf(a:GetClass())) then
             local c = a:GetComponentByClass(modCls)
             if c and c:IsValid() then
                 local d = dist(a:K2_GetActorLocation(), f.loc)
@@ -617,6 +646,7 @@ local function vanished(path, f)
         if okG and g then
             f.guessed = true
             spawnedBy[path] = pathOf(g)
+            claim(spawnedBy[path])
             dlog("bygge: ingen krokträff för %s, ny modul där den stod: %s", f.key, pathOf(g))
         end
     end
