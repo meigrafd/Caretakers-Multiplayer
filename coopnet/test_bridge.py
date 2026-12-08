@@ -544,3 +544,111 @@ def test_sendfile_with_bad_bytes_reports_an_error(tmp_path):
     assert _in(a).count("fileerror|0|") == 3 and a.outgoing == []
     a.link.sock.close()
     b.link.sock.close()
+
+
+def _stepped(bridge):
+    """Steps bridge in a thread (the host, while the guest says goodbye)."""
+    import threading
+    stop = threading.Event()
+
+    def loop():
+        while not stop.is_set():
+            bridge.step()
+            time.sleep(0.002)
+    t = threading.Thread(target=loop, daemon=True)
+    t.start()
+
+    def done():
+        stop.set()
+        t.join(5)
+    return done
+
+
+def test_guest_says_goodbye_when_the_game_has_gone(tmp_path):
+    a, b = _session(tmp_path)
+    stop = _stepped(a)
+    try:
+        b.goodbye()
+        end = time.monotonic() + 5
+        while time.monotonic() < end and "peerleft" not in _in(a):
+            time.sleep(0.01)
+    finally:
+        stop()
+    assert "steam|0|peerleft|2|bye" in _in(a)
+    assert a.session.player_count() == 1 and b.session.role is None
+    a.link.sock.close()
+    b.link.sock.close()
+
+
+def test_goodbye_waits_for_the_bye_over_a_lossy_link(tmp_path, monkeypatch):
+    a, b = _session(tmp_path, loss=0.5)
+    addr = b.session.host_addr
+    monkeypatch.setattr(coopnet, "BYE_DRAIN", 10.0)
+    stop = _stepped(a)
+    try:
+        b.goodbye()
+        # Nothing of b runs after this (the process ends): the bye is acked.
+        assert b.link.pending(addr) == 0
+        end = time.monotonic() + 5
+        while time.monotonic() < end and "peerleft" not in _in(a):
+            time.sleep(0.01)
+    finally:
+        stop()
+    assert "steam|0|peerleft|2|bye" in _in(a)
+    a.link.sock.close()
+    b.link.sock.close()
+
+
+def test_goodbye_past_a_held_backlog(tmp_path, monkeypatch):
+    import collections
+    a, b = _session(tmp_path)
+    addr = b.session.host_addr
+    b.session.held[addr] = collections.OrderedDict((i, (time.monotonic(), b"evt|%d|x" % i)) for i in range(3))
+    b.session.congested.add(addr)
+    sent = []
+    real = b.link.send_to
+    monkeypatch.setattr(b.link, "send_to", lambda to, data, *rest, **kw: (sent.append((to, data)), real(to, data, *rest, **kw))[1])
+    monkeypatch.setattr(coopnet, "BYE_DRAIN", 0.2)
+    b.goodbye()
+    assert (addr, b"!bye") in sent
+    a.link.sock.close()
+    b.link.sock.close()
+
+
+def test_host_and_idle_send_no_bye(tmp_path, monkeypatch):
+    a, b = _session(tmp_path)
+    c_dir = tmp_path / "c"
+    c_dir.mkdir()
+    c = coopnet.Bridge(str(c_dir), coopnet.UdpLink(47103), str(tmp_path / "save_c"))
+    sent = []
+    for x in (a, c):
+        real = x.link.send_to
+        monkeypatch.setattr(x.link, "send_to", lambda to, data, *rest, real=real, **kw: (sent.append(data), real(to, data, *rest, **kw))[1])
+    start = time.monotonic()
+    a.goodbye()
+    c.goodbye()
+    assert time.monotonic() - start < 0.5
+    assert not any(b"!bye" in d for d in sent)
+    assert len(a.session.peers) == 1
+    for x in (a, b, c):
+        x.link.sock.close()
+
+
+def test_game_closed_says_goodbye_before_the_snapshot(tmp_path, monkeypatch):
+    import report
+    d = tmp_path / "g"
+    d.mkdir()
+    b = coopnet.Bridge(str(d), coopnet.UdpLink(47104), str(tmp_path / "save"))
+    calls = []
+    monkeypatch.setattr(b, "goodbye", lambda: calls.append("goodbye"))
+    monkeypatch.setattr(report, "snapshot", lambda *a, **k: calls.append("snapshot") or {"crashed": False})
+    monkeypatch.setattr(b.saves, "recover_leftover", lambda: calls.append("recover") or [])
+    monkeypatch.setattr(b.reporter, "wait", lambda t: calls.append("wait"))
+
+    class Updater:
+        def install(self):
+            calls.append("install")
+    b.updater = Updater()
+    coopnet.game_closed(b, 0)
+    assert calls == ["goodbye", "snapshot", "recover", "wait", "install"]
+    b.link.sock.close()

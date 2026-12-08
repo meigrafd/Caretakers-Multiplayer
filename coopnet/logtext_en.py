@@ -23,6 +23,7 @@ LINES = {
     "coopnet: {} gamla kraschfiler borttagna (de 2 senaste behålls)": "coopnet: {} old crash files removed (the 2 newest are kept)",
     "coopnet: förra körningens loggar gick inte att spara: {}": "coopnet: the last run's logs could not be saved: {}",
     "coopnet: ingen spelare {} att sparka ut": "coopnet: no player {} to kick",
+    "coopnet: hejdå till värden skickat (kvitterat: {})": "coopnet: goodbye sent to the host (acknowledged: {})",
     "coopnet: installerade {} i {}": "coopnet: installed {} in {}",
     "coopnet: installerar {}: {}": "coopnet: installing {}: {}",
     "coopnet: kunde inte starta spelet igen: {}": "coopnet: could not start the game again: {}",

@@ -61,6 +61,9 @@ ROTATE_BYTES = 32 << 20
 BUSY_SLEEP = 0.002
 IDLE_SLEEP = 0.02
 ACTIVE_HOLD = 0.25
+# A guest whose game has gone says !bye to its host and waits at most this
+# long for it to be acknowledged before coopnet ends.
+BYE_DRAIN = 2.0
 ACCEPTED_FILE = (saves.CLIENT + ".sav").encode()
 # Steam session states that lost what the session held: ClosedByPeer and
 # ProblemDetectedLocally. None (0) and Connecting/FindingRoute (1, 2) lose
@@ -808,6 +811,28 @@ class Bridge:
                 if budget <= 0:
                     return
 
+    def goodbye(self):
+        """The game has gone (closed or crashed) while this coopnet still
+        holds the session: a guest says !bye, so the host drops it at once
+        instead of after HOLD_DROP_AFTER, PEER_QUIET or PEER_TIMEOUT. Waits
+        at most BYE_DRAIN for the link to have it acknowledged."""
+        s = self.session
+        if s.role != "guest" or s.host_addr is None or s.link is None:
+            return
+        addr, link = s.host_addr, s.link
+        backlog = bool(s.held.get(addr)) or addr in s.congested
+        s.leave()
+        if backlog:
+            # leave() puts the bye behind the held lines, and they are dropped
+            # with the session: it goes straight to the link.
+            link.send_to(addr, b"!bye", True)
+        end = time.monotonic() + BYE_DRAIN
+        while link.pending(addr) and time.monotonic() < end:
+            link.receive()      # the acks
+            link.tick()         # resends
+            time.sleep(BUSY_SLEEP)
+        print(f"coopnet: hejdå till värden skickat (kvitterat: {'nej' if link.pending(addr) else 'ja'})", flush=True)
+
     def busy(self, now):
         """Whether the loop should come round every BUSY_SLEEP: in a session,
         a file going either way, the updater at work, or traffic of any kind
@@ -869,6 +894,22 @@ class Bridge:
             self.last_activity = time.monotonic()
             self.to_lua(lua_lines)
         self.link.tick()
+
+
+def game_closed(bridge, code):
+    """The game has ended (exit code, None when not known): goodbye to the
+    host first, then the session's logs, the saves and the update."""
+    bridge.goodbye()
+    r = bridge.reporter
+    try:
+        info = report.snapshot(r.paths, r.paths.last_dir, r.session_start, code, sorted(r.names))
+        print(f"coopnet: sessionen sparad i {r.paths.last_dir} (krasch: {'ja' if info['crashed'] else 'nej'}, exitkod {code})", flush=True)
+    except OSError as e:
+        print(f"coopnet: sessionen gick inte att spara: {e}", flush=True)
+    bridge.saves.recover_leftover()
+    r.wait(60)
+    print("coopnet: spelet har stängts, avslutar", flush=True)
+    bridge.updater.install()
 
 
 def main():
@@ -961,17 +1002,7 @@ def main():
                 f.write(str(int(time.time())))
             gone = (args.gamepid and not process_alive(args.gamepid)) or (args.watchgame and not game_running())
             if gone:
-                code = game_exit_code(game) if game else None
-                r = bridge.reporter
-                try:
-                    info = report.snapshot(r.paths, r.paths.last_dir, r.session_start, code, sorted(r.names))
-                    print(f"coopnet: sessionen sparad i {r.paths.last_dir} (krasch: {'ja' if info['crashed'] else 'nej'}, exitkod {code})", flush=True)
-                except OSError as e:
-                    print(f"coopnet: sessionen gick inte att spara: {e}", flush=True)
-                bridge.saves.recover_leftover()
-                r.wait(60)
-                print("coopnet: spelet har stängts, avslutar", flush=True)
-                bridge.updater.install()
+                game_closed(bridge, game_exit_code(game) if game else None)
                 return
         if now - last_report > 10:
             s = bridge.session
