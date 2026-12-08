@@ -48,7 +48,12 @@ end
 function pose(id, from, hand, stamp)
     props.handle({ "prop", "1", tostring(id), "10", "20", "30", "0", "0", "0", "", stamp and tostring(stamp) or "", hand and "1" or "0", from = from })
 end
-function word(kind, id, from, ...) props.handle({ kind, "1", tostring(id), ..., from = from }) end
+-- The fields after the id: a vararg before "from =" would pass only the first.
+function word(kind, id, from, ...)
+    local m = { kind, "1", tostring(id), ... }
+    m.from = from
+    props.handle(m)
+end
 -- props.reset's upvalues are the module's tables (found again after a reset).
 function up(name)
     local i = 1
