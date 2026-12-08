@@ -98,9 +98,12 @@ props = { isHost = true, claimedPaths = {},
 net = { HOST = 1, me = 1,
     send = function(...) sent[#sent + 1] = { ... } end, sendTo = function() end }
 logged = {}
+-- The player, at the origin: near every blueprint here, so it sees them go.
+PAWN0 = { IsValid = function() return true end, GetWorld = function() return {} end,
+    K2_GetActorLocation = function() return { X = 0, Y = 0, Z = 0 } end }
 build = require("build")
 build.init(net, function(...) logged[#logged + 1] = string.format(...) end, function() return clock end, props,
-    function() end, function() return { Pawn = { GetWorld = function() return {} end } } end)
+    function() end, function() return { Pawn = PAWN0 } end)
 build.arm()
 function tick() clock = clock + 1.5 build.tick() end
 -- The kinds sent since the last call, as "kind key [id]".
@@ -192,7 +195,7 @@ def test_cancelled_next_to_ghost_sends_bpgone_at_once(game):
     game.run('''
         build.init(net, function() end, function() return clock end, props,
             function(cmd) module(L .. "Ghost", 0, nil) end,
-            function() return { Pawn = { GetWorld = function() return {} end } } end)
+            function() return { Pawn = PAWN0 } end)
         build.handle({ "bp", "x", "2:7", "/Game/Items/Item_Solar.Item_Solar", "100", "0", "0", "0",
             "-", "0", "0", "0", "0", "0", "0", from = 2 })
     ''')

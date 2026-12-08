@@ -53,14 +53,17 @@ local function idOf(actor)
     if id and id ~= 0 then return tostring(id) end
 end
 
+-- The objects of a class, and whether the list is complete: a failed lookup
+-- (of the list or of one entry) leaves out what may still be there.
 local function listOf(className)
     local ok, found = pcall(FindObjects, 0, className, "", 0, 0, false)
-    local list = {}
+    local list, complete = {}, ok
     for _, a in ipairs((ok and found) or {}) do
         local okV, v = pcall(function() return a:IsValid() and not a:GetFullName():find("Default__", 1, true) end)
         if okV and v then list[#list + 1] = a end
+        if not okV then complete = false end
     end
-    return list
+    return list, complete
 end
 
 local function dist(a, b)
@@ -383,6 +386,10 @@ local function realCopy(key, itemPath, loc, rot, m, from)
         local id = idOf(c)
         if id then
             props.suppressGone(id)
+            -- Described before the id was set: with it the copy can be
+            -- parked when the world unloads it, and muted again on its return.
+            local e = fabs and fabs[path]
+            if e then e.raw, e.muted = e.raw or id, true end
             -- A player joining later finds it in the save under that id; the
             -- id map names it by the placer's key there (audit #16).
             if props.isHost and props.nameForJoiners then props.nameForJoiners(id, key) end
@@ -443,8 +450,19 @@ local function removeGhost(key)
     ghosts[key], ghostOwner[key] = nil, nil
 end
 
+-- Blueprints that went out of this game far from the player: the world
+-- unloading them (props.lua sees saved actors go so), not the player removing
+-- them. raw save id -> their entry, taken back when one with that id loads
+-- again; removed: a bpgone/built for it came meanwhile, so it goes then.
+local dormant = {}
+local WITNESS = 3000        -- cm: only a player this close saw a blueprint go
+
 local function removeRemote(key, why)
     if ghosts[key] then removeGhost(key) end
+    for _, f in pairs(dormant) do
+        -- As below: an own one under a key another player made too stays.
+        if f.key == key and (f.copy or f.fromSave or not placers[key]) then f.removed = true end
+    end
     for path, f in pairs(fabs or {}) do
         if f.key == key then
             if not f.copy and not f.fromSave and placers[key] then
@@ -667,6 +685,23 @@ local function vanished(path, f)
         end
         spawnedBy[path] = nil
     end
+    -- Gone where the player could not see it go (or the player's place is
+    -- unknown): the world unloaded it. bpgone took it out of every game
+    -- (audit #17); it is parked and taken back when it loads again.
+    local okW, d = pcall(function()
+        local pawn = localPC().Pawn
+        if not (pawn and pawn:IsValid()) then return nil end
+        return dist(pawn:K2_GetActorLocation(), f.at or f.loc)
+    end)
+    if not (okW and d and d <= WITNESS) then
+        if f.raw then
+            dormant[f.raw] = f
+            dlog("bygge: blueprint %s borta långt från spelaren, räknas som urladdning (id %s)", f.key, f.raw)
+        else
+            log("bygge: blueprint %s borta långt från spelaren och utan spar-id, inget bpgone", f.key)
+        end
+        return
+    end
     -- No module from the hook: the blueprint was removed. Guessing "a new
     -- actor with a save id where it stood" took the player standing there,
     -- and the other game summoned a second player character (2026-11-15).
@@ -678,12 +713,42 @@ end
 local DESCRIBE_AGAIN = 5
 local describeTried = {}   -- path -> time
 
+-- A parked blueprint loaded again (see dormant): its entry goes back under
+-- the new path, unannounced. Returns true when the blueprint was handled.
+local function wake(path, fab)
+    local okI, raw = pcall(idOf, fab)
+    local f = okI and raw and dormant[raw]
+    if not f then return false end
+    dormant[raw] = nil
+    if f.removed then
+        destroyLocal(path)
+        dlog("bygge: blueprint %s laddad igen, borttagen hos de andra under tiden", f.key)
+        return true
+    end
+    fabs[path] = f
+    -- Muted before it went (a copy, a renamed one from the save): the game
+    -- may have used up that mute when it unloaded it.
+    if f.muted then props.suppressGone(raw) end
+    dlog("bygge: blueprint %s laddad igen", f.key)
+    return true
+end
+
 local function poll()
     local seen = {}
-    for _, fab in ipairs(listOf(FAB)) do
+    local list, complete = listOf(FAB)
+    for _, fab in ipairs(list) do
         local path = pathOf(fab)
         seen[path] = true
-        if not fabs[path] and now() - (describeTried[path] or -100) >= DESCRIBE_AGAIN then
+        local woke = not fabs[path] and next(dormant) ~= nil and wake(path, fab)
+        local known = fabs[path]
+        if known then
+            -- Where it is now (on a moving boat not where it was placed).
+            pcall(function()
+                local v = fab:K2_GetActorLocation()
+                known.at = { X = v.X, Y = v.Y, Z = v.Z }
+            end)
+        end
+        if not woke and not fabs[path] and now() - (describeTried[path] or -100) >= DESCRIBE_AGAIN then
             describeTried[path] = now()
             local ok, f = pcall(describe, fab)
             if not ok and not M.reported then
@@ -707,24 +772,28 @@ local function poll()
             end
         end
     end
-    M.firstDone = true
+    -- Only a complete list says which blueprints came with the save.
+    if complete then M.firstDone = true end
     -- A blueprint placed this session before this game joined is in the save
     -- under the host's bare id, and the others name it by its placer's key.
     -- The host's id map (props) arrives after the first poll, a few lines a
     -- tick, so the key of a save blueprint is looked up again each poll: with
     -- the bare id kept, needmat, bpgone and built for it never matched here.
-    for _, f in pairs(fabs) do
+    local function rename(f)
         if f.fromSave and f.raw then
             local key = props.wire(f.raw)
             if key ~= f.key then
                 dlog("bygge: blueprint %s från sparfilen heter %s hos de andra", f.key, key)
-                f.key = key
+                f.key, f.muted = key, true
                 -- Built or removed here, bpgone/built say so under the key;
                 -- a gone for it too took the placer's original over there.
                 props.suppressGone(f.raw)
             end
         end
     end
+    for _, f in pairs(fabs) do rename(f) end
+    -- Parked ones too: they come back under the name the others use.
+    for _, f in pairs(dormant) do rename(f) end
     for path, w in pairs(waitingId) do
         local a = spawnedBy[path] and StaticFindObject(spawnedBy[path])
         local id = a and a:IsValid() and idOf(a)
@@ -739,6 +808,8 @@ local function poll()
             if not ok then log("bygge-fel: %s", tostring(err)) end
         end
     end
+    -- A list that missed some: nothing is judged gone this poll.
+    if not complete then return end
     for path in pairs(describeTried) do
         if not seen[path] then describeTried[path] = nil end
     end
@@ -1065,14 +1136,23 @@ end
 -- For drift.lua: the blueprints in this game (path -> { key, ... }; own ones,
 -- real copies of others' and those from the save, nil before the first poll)
 -- and the ghosts shown for others' (key -> path). Read only.
-function M.ledger() return fabs, ghosts end
+-- Parked blueprints are still there, only not loaded: they count too.
+function M.ledger()
+    if not (fabs and next(dormant)) then return fabs, ghosts end
+    local all = {}
+    for path, f in pairs(fabs) do all[path] = f end
+    for raw, f in pairs(dormant) do
+        if not f.removed then all["dormant:" .. raw] = f end
+    end
+    return all, ghosts
+end
 
 function M.reset()
     fabs, ghosts, M.firstDone = nil, {}, false
     ghostOwner, placers = {}, {}
     sentLook = {}
     spawnedBy, waitingId = {}, {}
-    describeTried, recentRemote = {}, {}
+    describeTried, recentRemote, dormant = {}, {}, {}
     quietUntil, askTurn, hostAsked, lastAsk = {}, {}, {}, -100
 end
 
