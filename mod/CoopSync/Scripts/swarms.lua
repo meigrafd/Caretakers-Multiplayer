@@ -104,11 +104,17 @@ local meta = {}               -- guest: host key -> particle as sent (to remake 
 local killedAt = {}           -- guest: host key -> time the guest killed it
 local remadeAt = {}           -- guest: host key -> time its copy was last remade
 local spawnersStopped = {}
--- guest: keys alive in the last scan. GetParticle on a key that is gone reads
--- a freed slot, and UE4SS crashed converting its weak pointers (0x18): a copy
--- made in a part of the world not loaded here is destroyed at once
--- (bDestroyOnUnload), and the next swp read it (LAN guest, new world, 2026-11-17).
-local lastAround = {}
+-- GetParticle on a key that is gone reads a freed slot, and UE4SS crashed
+-- converting its weak pointers (0x18): a copy made in a part of the world not
+-- loaded here is destroyed at once (bDestroyOnUnload), and the next swp read
+-- it (LAN guest, new world, 2026-11-17). Killed or unloaded copies stayed in
+-- copies until the next scan, and swp, swd and swa read or killed them in
+-- between (audit #42). So the guest's handlers only note what the host said,
+-- and guestScan reads, moves and kills, on the keys it has just found alive.
+-- The host's swk handler does the same with hostScan.
+local wanted = {}             -- guest: host key -> position from the host's swp
+local retire = {}             -- guest: local key -> true: a particle to remove (swd, swa)
+local kills = {}              -- host: key -> slot of the guest that killed it (swk)
 local spawnerPlaces = {}      -- guest: locations of the stopped spawners
 
 -- The handler placed in the world. FindFirstOf gave the class default object
@@ -334,6 +340,17 @@ end
 local function hostScan(h)
     local areas, lists = M.areas(centres(), RADIUS), {}
     local near = keysAround(h, areas, RADIUS, lists)
+    -- The guests' kills (swk), here where the key was just found alive. The
+    -- other guests are told: their copies must go too.
+    for k, from in pairs(kills) do
+        if known[k] and near[k] then
+            known[k], readAt[k], lastPos[k], sentPos[k], near[k] = nil, nil, nil, nil, nil
+            pcall(function() h:KillParticle(k) end)
+            net.send("swd", tostring(k))
+            dlog("svärm: djur %d dödat av spelare %s", k, tostring(from))
+        end
+    end
+    kills = {}
     -- A particle's fields read once per scan, however many joiners get it:
     -- with several joining at once each read them all again (P6).
     local memo = {}
@@ -363,7 +380,7 @@ local function hostScan(h)
     end
     -- known is what has been sent to the guests that were there: a guest that
     -- joined since gets those particles now, and only that guest. Read here,
-    -- from the keys this scan found alive (GetParticle on a dead key, see lastAround).
+    -- from the keys this scan found alive (GetParticle on a dead key, see wanted).
     for slot, sent in pairs(joiners) do
         local count, more = 0, false
         for k in pairs(near) do
@@ -382,7 +399,7 @@ local function hostScan(h)
     scanNo = scanNo + 1
     local batch, bytes = {}, 0
     for _, k in ipairs(M.posTurns(areas, lists, POS_PER_SCAN, scanNo)) do
-        pcall(function()
+        if near[k] then pcall(function()
             local l = h:GetParticle(k).Location
             lastPos[k] = { X = l.X, Y = l.Y, Z = l.Z }
             local e = string.format("%d=%.0f,%.0f,%.0f", k, l.X, l.Y, l.Z)
@@ -395,7 +412,7 @@ local function hostScan(h)
             end
             batch[#batch + 1] = e
             bytes = bytes + #e + 1
-        end)
+        end) end
         if #batch >= POS_BATCH then net.send("swp", table.concat(batch, ";")) batch, bytes = {}, 0 end
     end
     if #batch > 0 then net.send("swp", table.concat(batch, ";")) end
@@ -578,7 +595,16 @@ local function guestScan(h)
     end
     local me = myPlace()
     local around = keysAround(h, centres(), GUEST_RADIUS)
-    lastAround = around
+    -- What the host's lines took away (swd, a duplicate swa): killed here,
+    -- where the key was just found alive. A key that is a copy again by now
+    -- (handed out anew) stays.
+    for k in pairs(retire) do
+        if not hostOf[k] then
+            if around[k] then killLocal(h, k) end
+            around[k] = nil
+        end
+    end
+    retire = {}
     hookDeath()
     hookEggs()
     for _, e in ipairs(eggHits) do
@@ -598,6 +624,18 @@ local function guestScan(h)
     -- positions (swp).
     for hk, k in pairs(copies) do
         if not around[k] then copies[hk], hostOf[k] = nil, nil end
+    end
+    -- An own particle the host took (swa): what it is, read now that it is
+    -- seen alive (meta false until then).
+    for hk, m in pairs(meta) do
+        local k = m == false and copies[hk]
+        if k and around[k] then
+            pcall(function()
+                local q = h:GetParticle(k)
+                meta[hk] = { tpl = pathOf(q.SwarmTemplate), vel = { X = 0, Y = 0, Z = 0 },
+                    rot = { X = q.Rotation.X, Y = q.Rotation.Y, Z = q.Rotation.Z, W = q.Rotation.W }, sleeping = q.bSleeping, t = now() }
+            end)
+        end
     end
     -- Own particles: at load the game's (removed); later the guest's doing
     -- (sent to the host once, adopted when it answers).
@@ -633,6 +671,39 @@ local function guestScan(h)
             if around[k] then killLocal(h, k) end
         end
     end
+    -- The host's positions (swp), last of all: nothing above reads a key this
+    -- kills. A copy too far off, or missing, is made again.
+    local remade = 0
+    for hk, want in pairs(wanted) do
+        if remade >= 20 then break end
+        wanted[hk] = nil
+        local p = meta[hk]
+        if p and not pending[hk] and not (killedAt[hk] and now() - killedAt[hk] < 3) then
+            local k = copies[hk]
+            local off = math.huge
+            if k and not around[k] then
+                -- Not seen alive by this scan: left alone until one has.
+                off = 0
+            elseif k then
+                pcall(function()
+                    local l = h:GetParticle(k).Location
+                    off = math.sqrt((l.X - want.X) ^ 2 + (l.Y - want.Y) ^ 2 + (l.Z - want.Z) ^ 2)
+                end)
+            end
+            -- Only within reach of this game's spheres (see REACH): the
+            -- particles around a player far from here are not made here.
+            if off > DRIFT and now() - (remadeAt[hk] or -100) > REMAKE_GAP and withinReach(want) then
+                remadeAt[hk] = now()
+                if k then
+                    killLocal(h, k)
+                    copies[hk], hostOf[k] = nil, nil
+                end
+                p.loc = want
+                local nk = spawn(h, p)
+                if nk then copies[hk], hostOf[nk] = nk, hk remade = remade + 1 end
+            end
+        end
+    end
 end
 
 local leaveHooked = false
@@ -657,7 +728,7 @@ function M.reset()
     sentOwn, myKills, spawnersStopped, handlerPath = {}, {}, {}, nil
     eggHits = {}
     spawnerPlaces = {}
-    meta, killedAt, remadeAt, lastAround = {}, {}, {}, {}
+    meta, killedAt, remadeAt, wanted, retire, kills = {}, {}, {}, {}, {}, {}
     joiners, adopted, eggHitAt, reach, handlerTry = {}, {}, {}, nil, -100
     readAt, lastPos, scanNo, sentPos = {}, {}, 0, {}
 end
@@ -698,48 +769,18 @@ function M.handle(msg)
     elseif kind == "swd" then
         if isHost or msg.from ~= net.HOST then return true end
         local hk = msg[3]
-        pending[hk], meta[hk] = nil, nil
+        pending[hk], meta[hk], wanted[hk] = nil, nil, nil
         local k = copies[hk]
         if k then
             copies[hk], hostOf[k] = nil, nil
-            local h = handler()
-            if h then killLocal(h, k) end
+            retire[k] = true
         end
         return true
     elseif kind == "swp" then
         if isHost or msg.from ~= net.HOST then return true end
-        local h = handler()
-        if not h then return true end
-        local remade = 0
+        -- Only noted: guestScan moves the copies (see wanted).
         for hk, x, y, z in (msg[3] or ""):gmatch("(%d+)=([%-%d]+),([%-%d]+),([%-%d]+)") do
-            local p = meta[hk]
-            if p and not pending[hk] and not (killedAt[hk] and now() - killedAt[hk] < 3) and remade < 20 then
-                local want = { X = tonumber(x), Y = tonumber(y), Z = tonumber(z) }
-                local k = copies[hk]
-                local off = math.huge
-                if k and not lastAround[k] then
-                    -- Not seen alive yet (made since the last scan, or gone):
-                    -- left alone until a scan has seen it.
-                    off = 0
-                elseif k then
-                    pcall(function()
-                        local l = h:GetParticle(k).Location
-                        off = math.sqrt((l.X - want.X) ^ 2 + (l.Y - want.Y) ^ 2 + (l.Z - want.Z) ^ 2)
-                    end)
-                end
-                -- Only within reach of this game's spheres (see REACH): the
-                -- particles around a player far from here are not made here.
-                if off > DRIFT and now() - (remadeAt[hk] or -100) > REMAKE_GAP and withinReach(want) then
-                    remadeAt[hk] = now()
-                    if k then
-                        killLocal(h, k)
-                        copies[hk], hostOf[k] = nil, nil
-                    end
-                    p.loc = want
-                    local nk = spawn(h, p)
-                    if nk then copies[hk], hostOf[nk] = nk, hk remade = remade + 1 end
-                end
-            end
+            wanted[hk] = { X = tonumber(x), Y = tonumber(y), Z = tonumber(z) }
         end
         return true
     elseif kind == "swg" then
@@ -782,20 +823,16 @@ function M.handle(msg)
         -- Only for a particle this game asked about: the key is a local one.
         if not (k and hk and sentOwn[k]) then return true end
         sentOwn[k] = nil
-        local h = handler()
         if copies[hk] and copies[hk] ~= k then
             -- The host took it for one it already had, and its copy stands
-            -- here: the own particle goes.
-            if h and lastAround[k] then killLocal(h, k) end
+            -- here: the own particle goes, in the next scan.
+            retire[k] = true
             return true
         end
         pending[hk] = nil
         copies[hk], hostOf[k] = k, hk
-        if h and lastAround[k] then pcall(function()
-            local q = h:GetParticle(k)
-            meta[hk] = { tpl = pathOf(q.SwarmTemplate), vel = { X = 0, Y = 0, Z = 0 },
-                rot = { X = q.Rotation.X, Y = q.Rotation.Y, Z = q.Rotation.Z, W = q.Rotation.W }, sleeping = q.bSleeping, t = now() }
-        end) end
+        -- What it is is read by the next scan that sees it alive.
+        meta[hk] = false
         return true
     elseif kind == "swe" then
         if not isHost then return true end
@@ -832,16 +869,10 @@ function M.handle(msg)
     elseif kind == "swk" then
         if not isHost then return true end
         local k = tonumber(msg[3])
-        local h = handler()
         -- Only one the host still has (a second guest's kill of the same copy,
         -- or a late one, would hit a key that is free or another creature's by
-        -- now), and the other guests are told: their copies must go too.
-        if k and h and known[k] then
-            known[k], readAt[k], lastPos[k], sentPos[k] = nil, nil, nil, nil
-            pcall(function() h:KillParticle(k) end)
-            net.send("swd", tostring(k))
-            dlog("svärm: djur %d dödat av spelare %s", k, tostring(msg.from))
-        end
+        -- now). Killed by hostScan, which finds it alive first (see wanted).
+        if k and known[k] then kills[k] = msg.from end
         return true
     end
     return false
