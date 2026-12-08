@@ -167,22 +167,39 @@ end
 -- Elevators (MovingPlatform_C). Their buttons are plain switches synced by
 -- power.lua, so each game runs the ride itself (bench 2026-12-05: Up on the host
 -- moved both). Pressed a little apart in time, Stop leaves them at different
--- heights; the host sends where each elevator stopped (liftpos) and every guest
--- moves its own there once it has stopped too.
-M.host = false
+-- heights. Every game sends where its own elevator stopped (liftpos), and
+-- within one stop (LIFT_SECONDS: the spread of the stops and two network
+-- hops) the lowest slot that sent one counts in every game, as for doors
+-- dragged by two (handlePos); every game moves its own there once it has
+-- stopped too. A game that has the elevator not loaded keeps the height
+-- (liftWant) and puts it there when it loads: the host too, for its save
+-- (audit #56; before, only the host sent, only for elevators it had loaded,
+-- and a height for one not loaded here was dropped).
 local lifts, liftScan, liftAt = {}, -100, 0
+-- path -> { from = slot, at = time }: whose stop counts for the current one.
+-- path -> { d = distance, from = slot }: for an elevator not loaded here.
+local liftOwn, liftWant = {}, {}
+local LIFT_SECONDS = 3
 
 -- Stopped is read from the distance, not the component's State (0 at an end,
 -- 1 moving, 3 stopped half-way on the bench 2026-12-05).
 local function liftPlace(l)
-    local d = l.want
-    l.want = nil
+    local d, who = l.want, l.wantFrom
+    l.want, l.wantFrom = nil, nil
     if math.abs(l.a.PlatformDistance - d) < 5 then return end
     local from = l.a.PlatformDistance
     l.a.PlatformDistance = d
     l.a.MovingPlatformComponent:UpdatePlatformLocation()
     l.d = l.a.PlatformDistance
-    dlog("hiss %s: stannade på %.0f här, %.0f hos värden, flyttad", l.name, from, d)
+    dlog("hiss %s: stannade på %.0f här, %.0f hos spelare %s, flyttad", l.name, from, d, tostring(who))
+end
+
+-- Whose stop counts: a stop of `from` within LIFT_SECONDS of a lower slot's is not.
+local function liftTakes(path, from, t)
+    local o = liftOwn[path]
+    if o and t - o.at < LIFT_SECONDS and o.from < from then return false end
+    liftOwn[path] = { from = from, at = t }
+    return true
 end
 
 local function liftTick(t)
@@ -198,19 +215,34 @@ local function liftTick(t)
                 seen[path] = true
                 local l = lifts[path]
                 if not (l and l.a:IsValid() and l.a:GetAddress() == a:GetAddress()) then
-                    lifts[path] = { a = a, name = a:GetFName():ToString(), d = a.PlatformDistance, moving = false, want = l and l.want }
+                    local w = liftWant[path]
+                    liftWant[path] = nil
+                    lifts[path] = { a = a, name = a:GetFName():ToString(), d = a.PlatformDistance, moving = false,
+                        want = (w and w.d) or (l and l.want), wantFrom = (w and w.from) or (l and l.wantFrom) }
                 end
             end)
         end
-        for path in pairs(lifts) do if not seen[path] then lifts[path] = nil end end
+        for path, l in pairs(lifts) do
+            if not seen[path] then
+                -- A height not put there yet waits for the elevator to load again.
+                if l.want then liftWant[path] = { d = l.want, from = l.wantFrom } end
+                lifts[path] = nil
+            end
+        end
     end
     for path, l in pairs(lifts) do
         local ok, err = pcall(function()
             if not l.a:IsValid() then lifts[path] = nil return end
             local d = l.a.PlatformDistance
             local moving = l.d ~= nil and math.abs(d - l.d) > 0.5
-            if M.host then
-                if l.moving and not moving then net.send("liftpos", path, string.format("%.1f", d)) end
+            -- A new ride: what was said about the last stop is over.
+            if moving and not l.moving then liftOwn[path], l.want, l.wantFrom = nil, nil, nil end
+            -- This game's own stop: sent, unless a lower slot's stop came
+            -- first (its height is put here below). A height put here by
+            -- liftPlace is no stop: l.d follows it, nothing moves.
+            if l.moving and not moving and net.me and liftTakes(path, net.me, t) then
+                l.want, l.wantFrom = nil, nil
+                net.send("liftpos", path, string.format("%.1f", d))
             elseif not moving and l.want then
                 liftPlace(l)
                 d = l.d
@@ -299,20 +331,25 @@ function M.flush()
 end
 
 local function handleLift(msg)
-    local d = tonumber(msg[4])
-    if M.host or not d then return end
-    local l = lifts[msg[3]]
-    if not l then
-        local a = StaticFindObject(msg[3])
-        if not (a and a:IsValid()) then return end
-        l = { a = a, name = a:GetFName():ToString(), moving = false }
-        lifts[msg[3]] = l
+    local path, d, from = msg[3], tonumber(msg[4]), msg.from
+    if not (path and d and from) then return end
+    if not liftTakes(path, from, now()) then return end
+    local l = lifts[path]
+    if not (l and l.a:IsValid()) then
+        local a = StaticFindObject(path)
+        if not (a and a:IsValid()) then
+            -- Not loaded here: put there when it loads (liftTick's scan).
+            lifts[path], liftWant[path] = nil, { d = d, from = from }
+            return
+        end
+        l = { a = a, name = a:GetFName():ToString(), d = a.PlatformDistance, moving = false }
+        lifts[path] = l
     end
-    l.want = d
+    l.want, l.wantFrom = d, from
     local ok, err = pcall(function()
         if not l.moving then liftPlace(l) end
     end)
-    if not ok then log("hissfel %s: %s", msg[3], tostring(err)) end
+    if not ok then log("hissfel %s: %s", path, tostring(err)) end
 end
 
 local function handleState(msg)
@@ -390,7 +427,7 @@ end
 -- A new world in the same game run.
 function M.reset()
     doors, order, scanAt, cursor, missing = {}, {}, -100, 1, {}
-    lifts, liftScan, liftAt = {}, -100, 0
+    lifts, liftScan, liftAt, liftOwn, liftWant = {}, -100, 0, {}, {}
     lastState, writer, driver, ownSentAt, wanted, lastRetry = {}, {}, {}, {}, {}, -100
     settledAt, stateAt = {}, {}
 end

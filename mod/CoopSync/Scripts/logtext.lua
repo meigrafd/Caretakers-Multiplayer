@@ -780,7 +780,7 @@ return {
     ["föremål utan spar-id: %s skickades inte, utan id igen"] = "item without save id: %s was not sent, id cleared again",
     ["progression: %d ur valvet (skills jag inte har): %s"] = "progression: %d out of the vault (skills I do not hold): %s",
     -- upstream 0.2.32
-    ["hiss %s: stannade på %.0f här, %.0f hos värden, flyttad"] = "elevator %s: stopped at %.0f here, %.0f at the host, moved",
+    ["hiss %s: stannade på %.0f här, %.0f hos spelare %s, flyttad"] = "elevator %s: stopped at %.0f here, %.0f at player %s, moved",
     ["hissfel %s: %s"] = "elevator error %s: %s",
     ["dörrfel glid %s: %s"] = "door error gliding %s: %s",
     ["dörrfel doorstate: %s"] = "door error doorstate: %s",
