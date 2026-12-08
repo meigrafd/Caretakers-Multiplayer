@@ -824,6 +824,25 @@ function PP.spawn(p)
     return true
 end
 
+-- A puppet made while there was no template for its dot (the main boat's
+-- locator, not loaded: the guest's boat lay far off) had no dot for good, and
+-- F6 had nothing to show (user 2026-12-08). Tried again every MARKER_RETRY s.
+PP.MARKER_RETRY = 10
+function PP.markerRetry(t)
+    for _, id in ipairs(M.ids()) do
+        local p = M.list[id]
+        if valid(p.puppet) and not (p.marker and p.marker:IsValid())
+            and t - (p.markerTry or -1e9) >= PP.MARKER_RETRY then
+            p.markerTry = t
+            if markerSource() then
+                local ok, err = pcall(addMarker, p, p.puppet)
+                if not ok then log("markör-fel: %s", tostring(err)) end
+                if p.marker and p.marker:IsValid() and M.showAll then pcall(markerMode, p.marker) end
+            end
+        end
+    end
+end
+
 -- Host: the puppet's streaming source, off unless wanted (M.streamTick). One
 -- that cannot be switched is taken off, as before.
 function PP.keepSource(p, a)
@@ -1193,6 +1212,7 @@ function M.tick()
     end
     local okS, errS = pcall(M.streamTick, os.clock())
     if not okS then log("strömning-fel: %s", tostring(errS)) end
+    pcall(PP.markerRetry, os.clock())
     maybeBench()
 end
 

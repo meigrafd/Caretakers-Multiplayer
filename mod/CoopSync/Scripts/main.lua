@@ -776,6 +776,7 @@ local worldModules = {
     { "build", function() return build.tick() end, "bygge-fel" },
     { "weather", function() return weather.tick() end, "väder-fel" },
     { "zone", function(t) return require("zone").tick(t) end, "zon-fel", true },
+    { "resync", function() return require("resync").tick(os.clock()) end, "resync-fel", true },
     { "ocean", function() return ocean.tick() end, "hav-fel" },
     { "anim", function() return anim.load() end, "anim-fel" },
     { "npc", function() return npc.tick() end, "npc-fel" },
@@ -884,7 +885,7 @@ local function tick()
         -- GetRealTimeSeconds starts over with each world: with the old stamps kept, no own
         -- position was sent and the other's new ones were dropped as older (user 2026-11-27).
         lastPosSent = -100 posGate = gate.newPos() peers.worldLeft() lane.last = -100
-        worldSince = nil posReady = false death.reset() inv.reset() build.reset() boat.reset() weather.reset() ocean.reset() swarms.reset() npc.reset() loading.reset() boxes.reset() machines.reset() repair.reset() vehicles.reset() lamp.reset() phone.reset() paint.reset() gear.reset() zap.reset() drone.reset() mapicons.reset() terminals.reset() peerinv.reset() peerpower.reset() hostlost.reset() notice.reset() require("spot").reset() require("zone").reset()
+        worldSince = nil posReady = false death.reset() inv.reset() build.reset() boat.reset() weather.reset() ocean.reset() swarms.reset() npc.reset() loading.reset() boxes.reset() machines.reset() repair.reset() vehicles.reset() lamp.reset() phone.reset() paint.reset() gear.reset() zap.reset() drone.reset() mapicons.reset() terminals.reset() peerinv.reset() peerpower.reset() hostlost.reset() notice.reset() require("spot").reset() require("zone").reset() require("resync").reset()
         if leftWorld then collectAtSafePoint("världsbyte") end
         return
     end
@@ -1114,6 +1115,7 @@ reportstate.init(localPC, peers, function() return role end, levelName)
 prog.init(net, log, localPC, realTime, lobby, ioName)
 inv.init(log, localPC, lobby, ioName, props)
 require("spot").init(log, localPC, lobby, ioName, props)
+require("resync").init(log, localPC, lobby)
 -- Zones (zone.lua): which game runs the creatures, swarms, floating loot for
 -- whom. The modules hear when this game's part changes; the listeners stay
 -- for the whole run.

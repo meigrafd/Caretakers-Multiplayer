@@ -389,6 +389,7 @@ local function scan()
         if okK and key then
             fresh[key] = a
             pcall(describe, key, a)
+            pcall(function() require("resync").boatHere(key) end)
         end
     end
     boats = fresh
@@ -2695,7 +2696,10 @@ function M.handle(msg)
     -- settled is handed the states kept meanwhile through the tick, among the
     -- live ones of the frame path: an old one put the boat back where it was.
     if prev and st <= prev.st then return true end
-    if not boats[key] and not prev then M.dlog("båt %s från spelare %d, finns inte här än", key, from) end
+    if not boats[key] then
+        if not prev then M.dlog("båt %s från spelare %d, finns inte här än", key, from) end
+        pcall(function() require("resync").boatMissing(key, n[4], n[5], n[6]) end)
+    end
     local off = now() - st
     -- The smallest delay seen is the clock difference; both games run on the
     -- same kind of clock, so it does not drift. It starts over with a new stream.
