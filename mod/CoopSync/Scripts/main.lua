@@ -736,6 +736,11 @@ local function counted(msg)
 end
 local backlog = {}
 local NET_BUDGET = 6
+-- A save cut (lobby.lua savecut) went to the backlog in the frame hook: from
+-- it on every line waits there for the tick, in wire order. Handled in the
+-- frame hook, a pose that came after the cut went into early before the cut
+-- emptied it, and was lost.
+local cutQueued = false
 
 local function pumpNet(fromFrame)
     local c0 = os.clock()
@@ -747,7 +752,8 @@ local function pumpNet(fromFrame)
     if fromFrame then
         local fast = {}
         for _, msg in ipairs(msgs) do
-            if FRAME_KINDS[msg[1]] then fast[#fast + 1] = msg else backlog[#backlog + 1] = msg end
+            if msg[1] == "savecut" then cutQueued = true end
+            if FRAME_KINDS[msg[1]] and not cutQueued then fast[#fast + 1] = msg else backlog[#backlog + 1] = msg end
         end
         msgs = fast
     elseif #backlog > 0 then
@@ -789,6 +795,7 @@ local function pumpNet(fromFrame)
         local crumbed = false
         if counted(msg) then crumb.count(kind) else crumbed = crumb.rx(kind, msg.from, #msg) end
         local ok, err = pcall(handle, msg, inWorld == true)
+        if kind == "savecut" then cutQueued = false end
         if crumbed then crumb.close() end
         -- Folded (faults.lua), never parked: a dropped event would part the games.
         if not ok then faults.fold("m:" .. tostring(kind), "fel i " .. tostring(kind), err) end
@@ -797,6 +804,12 @@ local function pumpNet(fromFrame)
         local ms = (os.clock() - c1) * 1000
         k.sum, k.max = k.sum + ms, math.max(k.max, ms)
         sectionCost[name] = k
+    end
+    -- Host: the save for joining guests and its cut, only once this game
+    -- has applied what coopnet already relayed to them (lobby.afterNet).
+    if not fromFrame then
+        local okC, errC = pcall(lobby.afterNet, #backlog == 0)
+        if not okC then faults.fold("savecut", "överföringsfel", errC) end
     end
 end
 
@@ -927,7 +940,7 @@ local function tick()
         if leftWorld then
             -- Left a world (the guest follows the host to a reload or another world):
             -- nothing of the old world carries over into the next one.
-            early, earlyLast, earlyFullLogged = {}, {}, false
+            early, earlyLast, earlyFullLogged, cutQueued = {}, {}, false, false
             props.reset() power.reset() drops.reset() doors.reset() ladders.reset() prog.reset() quests.reset()
             faults.reset() drift.worldLeft() hostset.worldLeft() slots.reset()
         end
@@ -1133,6 +1146,16 @@ lobby.onPlayerLeft = function(id)
         boxes.forget(id)
     end
     peers.remove(id)
+end
+-- The host's save for this guest is being made (lobby.lua savecut): what
+-- was kept while waiting for the world is in it. Replayed after loading, a
+-- drop made a second copy and a socket switched twice. Emptied whole, the
+-- poses too: one kept without the rest or letgo before it never ends.
+lobby.onSaveCut = function()
+    local n = 0
+    for _, m in ipairs(early) do if m then n = n + 1 end end
+    early, earlyLast, earlyFullLogged = {}, {}, false
+    log("gäst: värdens sparning för oss börjar, %d sparade meddelanden kastas (de finns i världsfilen)", n)
 end
 lobby.onDropped = function() hostlost.hostBye() end
 lobby.onLinkLost = function() hostlost.linkLost() end

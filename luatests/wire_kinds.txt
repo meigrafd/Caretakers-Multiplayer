@@ -94,6 +94,7 @@ recv roster
 recv rotate
 recv sackp
 recv save
+recv savecut
 recv savefile
 recv sockact
 recv steam
@@ -205,6 +206,7 @@ send rest
 send roster
 send sackp
 send save
+send savecut
 send sendfile
 send sockact
 send steam

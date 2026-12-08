@@ -18,7 +18,8 @@ local MAX_PLAYERS = require("maxplayers")
 -- none of this right, so the versions must not mix.
 -- 0.5.1-mp8 (0.3.21, upstream 0.2.32 to 0.2.35): liftpos (the host's
 -- elevator stops), swed (an egg sack burst at the host), questdone and
--- questtask (quests.lua), coopnet's key and typing (the report box), mod (mods.lua, 0.3.23); doorstate
+-- questtask (quests.lua), coopnet's key and typing (the report box), mod (mods.lua, 0.3.23),
+-- savecut (where the host's save for a joining guest was made); doorstate
 -- is sent as 2/0 from the polled wanted state (older games' raw 1/3 are still read).
 -- Raise it once per release that changes the wire, in the smallest step (user
 -- 2026-12-06: the next is 0.5.2-mp8, never a jump like 0.6),
@@ -32,7 +33,7 @@ local MAX_PLAYERS = require("maxplayers")
 M.VERSION = "0.5.1-mp8"
 -- Hash of the kinds sent and handled (luatests/wire_kinds.txt). Only the test
 -- reads it: a reminder to raise VERSION, not something compared on the wire.
-M.WIRE_SIG = "cebc4c615c8c5e58"
+M.WIRE_SIG = "7390c0acb4c92668"
 -- Up to eight players: the host and seven guests (coopnet/session.py gives
 -- every game a slot, the host 1 and guests 2..MAX_PLAYERS from maxplayers.lua).
 M.MAX_PLAYERS = MAX_PLAYERS
@@ -95,6 +96,9 @@ local hostSaved = false          -- guest: the host saved (hsaved), save too
 --   sendJob = { state = "saving" | "sending", name = <save>, at = <os.time>, targets = { [slot] = true } }
 local waiting, sendJob = {}, nil
 local SAVE_JOB_LIMIT = 60        -- s for the save before the guests are put back to waiting
+-- The save cut waits for main's backlog to drain (M.afterNet), CUT_HOLD s at
+-- most; cutHeld is when it began to wait.
+local CUT_HOLD, cutHeld = 5, nil
 -- Guest: the host has let us in (welcome) and a world file is on its way; a
 -- "savefile" at any other time is not loaded.
 local expectWorld = false
@@ -110,6 +114,8 @@ local ROSTER_EVERY, HOSTCMD_EVERY = 10, 3
 M.onPlayer, M.onPlayerLeft, M.onDropped = nil, nil, nil
 -- Set by main.lua: coopnet's linklost for a slot, (slot, why).
 M.onLinkEvent = nil
+-- Set by main.lua: the host's savecut reached this guest (M.afterNet).
+M.onSaveCut = nil
 -- The guest's copy of the host's world, "<host name>-<world>", saved each time the host
 -- saves: either player can host it later and each keeps their own things (user
 -- 2026-12-05, a player wanted to swap host). In the guest's copy the guest is the player.
@@ -1143,17 +1149,8 @@ function M.tick()
     holdAutosave(true)
     checkSave(sub)
 
-    if role == "host" and next(waiting) and not sendJob then
-        -- Everyone waiting now shares this save.
-        sendJob = { state = "saving", name = nextSaveName(), at = os.time(), targets = waiting }
-        waiting = {}
-        for id in pairs(sendJob.targets) do
-            pcall(function() require("props").noteSave(id) end)
-            pcall(function() require("drift").savedFor(id) end)
-        end
-        lastSave = os.time()
-        requestSave(sub, sendJob.name, " inför överföring")
-    elseif sendJob and sendJob.state == "saving" and os.time() - sendJob.at >= 1 and not sub:HasPendingSaveGame() then
+    -- The save for the waiting guests is asked for in M.afterNet.
+    if sendJob and sendJob.state == "saving" and os.time() - sendJob.at >= 1 and not sub:HasPendingSaveGame() then
         hostSend()
     end
 
@@ -1184,6 +1181,38 @@ function M.tick()
             log("sparar Coop/%s: %s", slot, ok and tostring(res) or tostring(res))
         end
     end
+end
+
+-- Host, called by main.lua's pumpNet after the tick's lines are handled
+-- (drained: nothing left in its backlog). A guest waiting for the world keeps
+-- every line of the session until its world has settled, but what happened
+-- before the save is already in the file: savecut tells it, in the same
+-- ordered stream, where the save was made, and it drops what it kept up to
+-- there. Not cut while the backlog holds lines: coopnet has relayed them to
+-- the guest already, before the cut, but this game has not applied them yet,
+-- so they would be in neither the file nor the guest's buffer. A backlog that
+-- does not drain is waited for CUT_HOLD s at most.
+function M.afterNet(drained)
+    if role ~= "host" or not next(waiting) or sendJob or pendingLoad then cutHeld = nil return end
+    if not (inWorldSince and os.time() - inWorldSince > 10) then return end
+    if not drained then
+        cutHeld = cutHeld or os.time()
+        if os.time() - cutHeld < CUT_HOLD then return end
+        log("överföring: kön töms inte, sparar ändå efter %d s", os.time() - cutHeld)
+    end
+    local sub = subsystem()
+    if not sub then return end
+    cutHeld = nil
+    -- Everyone waiting now shares this save.
+    sendJob = { state = "saving", name = nextSaveName(), at = os.time(), targets = waiting }
+    waiting = {}
+    for id in pairs(sendJob.targets) do
+        net.sendTo(id, "savecut")
+        pcall(function() require("props").noteSave(id) end)
+        pcall(function() require("drift").savedFor(id) end)
+    end
+    lastSave = os.time()
+    requestSave(sub, sendJob.name, " inför överföring")
 end
 
 function M.handle(msg)
@@ -1305,6 +1334,12 @@ function M.handle(msg)
         return true
     elseif kind == "worldname" then
         if fromHost then hostWorld = msg[3] end
+        return true
+    elseif kind == "savecut" then
+        -- The host's save for us is being made (M.afterNet): what main.lua
+        -- kept so far is in it. Only while a world file is promised: a guest
+        -- playing keeps nothing, and another guest cannot cut.
+        if role == "guest" and fromHost and expectWorld and M.onSaveCut then M.onSaveCut() end
         return true
     elseif kind == "fileprogress" then
         local pct = math.floor(100 * tonumber(msg[3]) / tonumber(msg[4]))

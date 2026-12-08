@@ -133,6 +133,24 @@ def test_line_for_one_player_reaches_only_that_player():
     assert not any(b"reply|8|y" in l for l in lua[id(guests[0])] + lua[id(guests[2])])
 
 
+def test_save_cut_keeps_its_place_among_relayed_lines():
+    # lobby.lua's savecut to a joining guest marks where the host's save was
+    # made: the other guests' events relayed before it must arrive before it,
+    # those relayed after it after it, on the one reliable stream.
+    host, guests, lua, pump = _table(3)
+    guests[1].from_lua(b"drop|5|a")             # slot 3
+    guests[1].flush()
+    host.step()                                 # relayed to slot 2 and 4, not sent yet
+    host.from_lua(b"@2|savecut|6")
+    guests[1].from_lua(b"drop|7|b")
+    guests[1].flush()
+    host.step()
+    pump()
+    got = [l for l in lua[id(guests[0])] if b"drop|" in l or b"savecut|" in l]
+    assert got == [b"3>drop|5|a", b"1>savecut|6", b"3>drop|7|b"]
+    assert not any(b"savecut" in l for l in lua[id(guests[2])])
+
+
 def test_guest_cannot_speak_for_another():
     host, guests, lua, pump = _table(3)
     # Slot 2 claims to be slot 4 on the wire: the host writes the real one.

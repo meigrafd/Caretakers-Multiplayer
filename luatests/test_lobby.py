@@ -53,9 +53,12 @@ def _lobby(game):
         lobby.onPlayerLeft = function(id) EVENTS[#EVENTS + 1] = "left:" .. id end
         lobby.onDropped = function() EVENTS[#EVENTS + 1] = "dropped" end
         lobby.setPlayerName("Me")
+        -- As main.lua: the lines handled (pumpNet), then the cut with the
+        -- host's backlog drained unless a test says otherwise (DRAINED).
         function pump()
             for _, m in ipairs(net.receive()) do lobby.handle(m) end
             lobby.tick()
+            lobby.afterNet(DRAINED ~= false)
         end
         function later(s)
             local t = os.time
@@ -489,3 +492,92 @@ def test_periodic_save_follows_the_autosave_setting_and_is_silent(game):
     assert game.eval("#SAVES") == n + 1
     game.run("AUTOSAVE = 0 later(4000) pump()")
     assert game.eval("#SAVES") == n + 1            # off: no periodic saves
+
+
+# The save cut (savecut): a guest buffers the session's lines until its world
+# has settled. What happened before the host's save is in the world file, so
+# the guest drops what it buffered up to the cut, which goes in the same
+# ordered stream right when the save is asked for.
+
+def _dests(game, kind):
+    return [l.split("|")[0] for l in _sent(game, kind)]
+
+
+def test_two_guests_in_one_tick_get_the_cut_before_the_world(game):
+    lobby, net = _host_in_world(game)
+    game.write_in("steam|0|peer|2|a\n2>hello|1|x||Anna\nsteam|0|peer|3|b\n3>hello|1|x||Bo\n")
+    game.run("pump()")
+    assert sorted(_dests(game, "savecut")) == ["@2", "@3"]
+    game.run("later(2) pump()")
+    out = game.out_lines()
+    for dest in ("@2", "@3"):
+        cut = out.index(dest + "|" + [l for l in _sent(game, "savecut") if l.startswith(dest)][0].split("|", 1)[1])
+        sent = [i for i, l in enumerate(out) if l.startswith(dest + "|sendfile|")]
+        assert sent and cut < sent[0]
+
+
+def test_joiner_behind_a_transfer_gets_its_cut_with_its_own_save(game):
+    lobby, net = _host_in_world(game)
+    game.write_in("steam|0|peer|2|a\n2>hello|1|x||Anna\n")
+    game.run("pump() later(2) pump()")
+    game.write_in("steam|0|peer|3|b\n3>hello|1|x||Bo\n")
+    game.run("pump() later(2) pump()")
+    assert _dests(game, "savecut") == ["@2"]                 # 3 waits behind 2's transfer
+    saves = game.eval("#SAVES")
+    game.write_in("filesent|0|_klient.sav|2\n")
+    game.run("pump()")
+    assert _dests(game, "savecut") == ["@2", "@3"]
+    assert game.eval("#SAVES") == saves + 1                  # in the same tick as its save
+    out = game.out_lines()
+    cut3 = max(i for i, l in enumerate(out) if l.startswith("@3|savecut|"))
+    assert cut3 > max(i for i, l in enumerate(out) if l.startswith("@2|sendfile|"))
+
+
+def test_a_failed_transfer_gets_a_second_cut(game):
+    lobby, net = _host_in_world(game)
+    game.write_in("steam|0|peer|2|a\n2>hello|1|x||Anna\n")
+    game.run("pump() later(2) pump()")
+    assert _dests(game, "savecut") == ["@2"]
+    game.write_in("fileerror|0|broken|2\n")
+    game.run("pump() later(2) pump()")
+    assert _dests(game, "savecut") == ["@2", "@2"]
+    assert _dests(game, "sendfile") == ["@2", "@2"]
+
+
+def test_cut_waits_for_the_hosts_backlog(game):
+    lobby, net = _host_in_world(game)
+    saves = game.eval("#SAVES")
+    game.run("DRAINED = false")
+    game.write_in("steam|0|peer|2|a\n2>hello|1|x||Anna\n")
+    game.run("pump()")
+    assert _dests(game, "savecut") == [] and game.eval("#SAVES") == saves
+    game.run("DRAINED = true pump()")
+    assert _dests(game, "savecut") == ["@2"] and game.eval("#SAVES") == saves + 1
+
+
+def test_cut_does_not_wait_for_ever_on_a_backlog(game):
+    lobby, net = _host_in_world(game)
+    game.run("DRAINED = false")
+    game.write_in("steam|0|peer|2|a\n2>hello|1|x||Anna\n")
+    game.run("pump() later(2) pump()")
+    assert _dests(game, "savecut") == []
+    game.run("later(10) pump()")
+    assert _dests(game, "savecut") == ["@2"]
+
+
+def test_guest_heeds_only_the_hosts_cut_while_it_waits_for_the_world(game):
+    lobby, net = _lobby(game)
+    game.run('require("lobby").onSaveCut = function() EVENTS[#EVENTS + 1] = "cut" end')
+    lobby.join("76561190000000001")
+    game.write_in("1>savecut|1\n")                         # not let in yet
+    game.run("pump()")
+    assert "cut" not in _events(game)
+    game.write_in("steam|0|slot|2|8\n1>welcome|2|x||Vard|2|8\n3>savecut|1\n")
+    game.run("pump()")
+    assert "cut" not in _events(game)                      # another guest's
+    game.write_in("1>savecut|3\n")
+    game.run("pump()")
+    assert _events(game).count("cut") == 1
+    game.write_in("savefile|0|C:/x/_klient.sav\n1>savecut|4\n")
+    game.run("pump()")
+    assert _events(game).count("cut") == 1                 # the world is in: no cut any more
