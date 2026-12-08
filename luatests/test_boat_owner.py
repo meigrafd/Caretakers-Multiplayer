@@ -245,3 +245,15 @@ def test_a_guest_keeps_the_owner_it_knows_until_the_host_says(game):
     # The host's take-over (a round up) reaches it.
     game.run(f'claim(1, "{KEY}", 3)')
     assert _owner(game) == (1, 3)
+
+
+def test_a_world_change_forgets_the_old_worlds_mooring(game):
+    # power.lua's cable pass sets these; a world change left the boat "moored"
+    # for the next world, where it held a boat no line held and counted a
+    # take-over as no load (LH.taken).
+    _start(game)
+    game.run('boat.moored, boat.mooringLines, boat.mooringCables = true, "1:2:300", { "/Game/L.L:Cable_1" }')
+    game.run('boat.reset()')
+    assert game.eval('boat.moored') is False
+    assert game.eval('boat.mooringLines') == ""
+    assert game.eval('#boat.mooringCables') == 0

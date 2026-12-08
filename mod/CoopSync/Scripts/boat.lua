@@ -2700,6 +2700,10 @@ function M.reset()
     liftTimes, anchorRestUntil, anchorHeld, moduleHeld = {}, {}, {}, {}
     wantControls, lastControls, lastControlSend, orderedPawn, lastRel = {}, {}, 0, nil, nil
     guardUntil, guardHealth, healthSent = 0, {}, {}
+    -- Set only by power.lua's cable pass, again after its first pass in the new
+    -- world. Kept, the old world's mooring held a boat no line holds and made a
+    -- take-over count as no load (LH.taken).
+    M.moored, M.mooringLines, M.mooringCables = false, "", {}
 end
 
 return M
