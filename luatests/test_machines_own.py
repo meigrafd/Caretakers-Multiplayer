@@ -92,3 +92,20 @@ def test_a_parked_claim_replayed_after_another_player_left_still_counts(game):
     game.run('leave(4) HIDDEN = false')
     game.run('PARKED[1]()')
     assert _owner(game) == 2
+
+
+def test_an_unclaimed_machine_runs_in_the_zone_leaders_game(game):
+    # Report 20261208-193925: a guest far from the host made parts in the
+    # fabricator on its boat by itself (no QueueItem, no claim) and its game
+    # emptied the output for the host's game, which had not loaded the boat.
+    m = _machines(game, 2)
+    assert game.eval('MACH.runsJob({ actor = "/Game/P.Fab" })') is False
+    game.run('package.loaded.zone = { leader = function() return 2 end }')
+    assert game.eval('MACH.runsJob({ actor = "/Game/P.Fab" })') is True
+    game.run('package.loaded.zone = { leader = function() return 1 end }')
+    assert game.eval('MACH.runsJob({ actor = "/Game/P.Fab" })') is False
+    # A claim still decides.
+    m.handle(game.eval('{ "mown", 1, "-301", "3", from = 1 }'))
+    game.run('package.loaded.zone = { leader = function() return 2 end }')
+    assert game.eval('MACH.runsJob({ actor = "/Game/P.Fab" })') is (_owner(game) != 3)
+    game.run('package.loaded.zone = nil')

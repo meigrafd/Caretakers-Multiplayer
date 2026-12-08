@@ -41,7 +41,7 @@ local pawn = { K2_GetActorLocation = function() return v3(0, 0, 0) end }
 local fakeNet = { HOST = 1 }
 function fakeNet.send(kind, ...) sent[#sent + 1] = table.concat({ kind, ... }, "|") end
 function fakeNet.sendHost(kind, ...) sent[#sent + 1] = table.concat({ kind, ... }, "|") end
-function fakeNet.sendTo() end
+function fakeNet.sendTo(_, kind, ...) sent[#sent + 1] = table.concat({ kind, ... }, "|") end
 swarms = require("swarms")
 swarms.init(fakeNet, function() end, function() return { Pawn = pawn } end, function() return clock end, false)
 function scan() clock = clock + 0.5 swarms.tick() end

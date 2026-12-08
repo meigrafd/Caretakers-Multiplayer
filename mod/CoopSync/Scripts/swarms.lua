@@ -31,6 +31,17 @@
 -- the answer to a swg (swa) to the guest that asked: the key in it is that
 -- guest's own and means another particle in every other game.
 local M = {}
+-- The game that runs this game's swarms: the leader of its zone (zone.lua),
+-- the host unless this player is far from it; and whether a player is in this
+-- game's zone. Fields: the chunk is near Lua's limit of locals.
+function M.boss()
+    local z = package.loaded.zone
+    return z and z.leader() or 1    -- net is a local further down: the host is slot 1
+end
+function M.mate(slot)
+    local z = package.loaded.zone
+    return not z or z.mate(slot)
+end
 
 local SCAN_SECONDS = 0.5
 local RADIUS = 8000           -- host: sent around each player
@@ -157,7 +168,8 @@ local function centres()
     local l = myPlace()
     if l then list[#list + 1] = l end
     if M.peers then
-        M.peers.each(function(_, actor)
+        M.peers.each(function(slot, actor)
+            if not M.mate(slot) then return end
             pcall(function() list[#list + 1] = actor:K2_GetActorLocation() end)
         end)
     elseif puppetFn then
@@ -184,7 +196,8 @@ local function withinReach(loc)
             reach[1] = { X = me.X, Y = me.Y, Z = me.Z }
             local far = (2 * REACH) ^ 2
             if M.peers then
-                M.peers.each(function(_, actor)
+                M.peers.each(function(slot, actor)
+                    if not M.mate(slot) then return end
                     pcall(function()
                         local c = actor:K2_GetActorLocation()
                         if (c.X - me.X) ^ 2 + (c.Y - me.Y) ^ 2 + (c.Z - me.Z) ^ 2 <= far then
@@ -448,7 +461,7 @@ local function stopSpawners()
     end
 end
 
--- A guest alone far from the host (alone.lua): its stopped spawners run again.
+-- A game that comes to lead a zone (zone.lua): its stopped spawners run again.
 local function resumeSpawners()
     local n = 0
     for p in pairs(spawnersStopped) do
@@ -606,14 +619,7 @@ end
 local lastStop = -100
 local function guestScan(h)
     -- FindObjects walks every object: the spawners are looked for now and then.
-    -- Alone far from the host (alone.lua): this game's own creatures are kept.
-    local alone = require("alone").on()
-    if alone then
-        if next(spawnersStopped) then pcall(resumeSpawners) end
-    elseif now() - lastStop > 10 then
-        lastStop = now()
-        pcall(stopSpawners)
-    end
+    if now() - lastStop > 10 then lastStop = now() pcall(stopSpawners) end
     local tries = 0
     for hk, p in pairs(pending) do
         tries = tries + 1
@@ -646,9 +652,9 @@ local function guestScan(h)
     retire = {}
     hookDeath()
     hookEggs()
-    for _, e in ipairs(alone and {} or eggHits) do
+    for _, e in ipairs(eggHits) do
         -- The last field: "1" this player's own hit, "0" something else hit the sack here.
-        net.sendHost("swe", e[1], string.format("%.1f", e[2] or 0), e[3] and "1" or "0")
+        net.sendTo(M.boss(), "swe", e[1], string.format("%.1f", e[2] or 0), e[3] and "1" or "0")
         dlog("svärm: slog äggsäck %s (%.1f), till värden", e[1]:match("[^.]+$"), e[2] or 0)
     end
     eggHits = {}
@@ -656,7 +662,7 @@ local function guestScan(h)
         local k = copies[hk]
         if k then hostOf[k] = nil end
         copies[hk], meta[hk], killedAt[hk] = nil, nil, now()
-        net.sendHost("swk", hk)
+        net.sendTo(M.boss(), "swk", hk)
     end
     myKills = {}
     -- Copies that vanished without a kill are made again from the host's
@@ -679,7 +685,7 @@ local function guestScan(h)
     -- Own particles: at load the game's (removed); later the guest's doing
     -- (sent to the host once, adopted when it answers).
     local baseline = now() - startedAt < BASELINE_SECONDS
-    for k in pairs(alone and {} or around) do
+    for k in pairs(around) do
         if not hostOf[k] and not sentOwn[k] then
             local ok, fields = pcall(particleFields, h, k)
             local caused = false
@@ -692,7 +698,7 @@ local function guestScan(h)
             end
             if caused then
                 sentOwn[k] = now()
-                net.sendHost("swg", tostring(k), table.unpack(fields))
+                net.sendTo(M.boss(), "swg", tostring(k), table.unpack(fields))
                 dlog("svärm: eget djur %s (%s) till värden", tostring(k), tostring(fields[1]):match("([^/.]+)$"))
             else
                 killLocal(h, k)
@@ -762,6 +768,30 @@ function M.init(netModule, logFn, localPCFn, nowFn, host, puppetFunction)
     end
 end
 
+-- zone.lua: this game leads its zone (runs the swarms for the players in it,
+-- as the host) or follows leaderSlot's game. A follower's copies of the old
+-- leader's creatures go; a game that comes to lead lets its spawners run, and
+-- its own creatures and the copies it kept are its own from now on. Then
+-- everything starts over as in a new world.
+function M.setRole(leader, leaderSlot)
+    if leader == isHost and leaderSlot == M.leaderSlot then return end
+    M.leaderSlot = leaderSlot
+    if leader == isHost and leader then return end
+    if not isHost and not leader then
+        local h = handler()
+        if h then for k in pairs(hostOf) do killLocal(h, k) end end
+    end
+    if leader then pcall(resumeSpawners) end
+    isHost = leader
+    M.reset()
+    if leader then log("svärm: leder zonen, egna djur") else log("svärm: följer spelare %s", tostring(leaderSlot)) end
+end
+
+-- A player came into the zone this game leads: it gets the creatures here.
+function M.joined(slot)
+    if isHost then joiners[slot] = {} end
+end
+
 function M.reset()
     lastScan, startedAt, known, copies, hostOf, pending = -100, nil, {}, {}, {}, {}
     sentOwn, myKills, spawnersStopped, handlerPath = {}, {}, {}, nil
@@ -789,10 +819,10 @@ function M.handle(msg)
     if kind == "ready" then
         -- A guest's world has settled (power.lua sends and answers this): it
         -- gets the particles the others already have, from the next scans on.
-        if isHost and msg.from then joiners[msg.from] = {} end
+        if isHost and msg.from and M.mate(msg.from) then joiners[msg.from] = {} end
         return false
     elseif kind == "swn" then
-        if isHost or msg.from ~= net.HOST then return true end
+        if isHost or msg.from ~= M.boss() then return true end
         local hk = msg[3]
         if copies[hk] then return true end
         local p = parseParticle(msg, 4)
@@ -806,7 +836,7 @@ function M.handle(msg)
         if k then copies[hk], hostOf[k], pending[hk] = k, hk, nil else pending[hk] = p end
         return true
     elseif kind == "swd" then
-        if isHost or msg.from ~= net.HOST then return true end
+        if isHost or msg.from ~= M.boss() then return true end
         local hk = msg[3]
         pending[hk], meta[hk], wanted[hk] = nil, nil, nil
         local k = copies[hk]
@@ -816,7 +846,7 @@ function M.handle(msg)
         end
         return true
     elseif kind == "swp" then
-        if isHost or msg.from ~= net.HOST then return true end
+        if isHost or msg.from ~= M.boss() then return true end
         -- Only noted: guestScan moves the copies (see wanted).
         for hk, x, y, z in (msg[3] or ""):gmatch("(%d+)=([%-%d]+),([%-%d]+),([%-%d]+)") do
             wanted[hk] = { X = tonumber(x), Y = tonumber(y), Z = tonumber(z) }
@@ -857,7 +887,7 @@ function M.handle(msg)
         end
         return true
     elseif kind == "swa" then
-        if isHost or msg.from ~= net.HOST then return true end
+        if isHost or msg.from ~= M.boss() then return true end
         local k, hk = tonumber(msg[3]), msg[4]
         -- Only for a particle this game asked about: the key is a local one.
         if not (k and hk and sentOwn[k]) then return true end
@@ -897,7 +927,7 @@ function M.handle(msg)
         end
         return true
     elseif kind == "swed" then
-        if isHost or msg.from ~= net.HOST then return true end
+        if isHost or msg.from ~= M.boss() then return true end
         local egg = StaticFindObject(msg[3])
         if not (egg and egg:IsValid()) then dlog("svärm: sprucken äggsäck %s finns inte här", tostring(msg[3])) return true end
         local okD, done = pcall(function() return egg.EggSackInfo.bDestroyed end)

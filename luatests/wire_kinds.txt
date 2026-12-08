@@ -130,6 +130,7 @@ recv wtime
 recv wvol
 recv wvols
 recv zap
+recv zone
 send amon
 send bclaim
 send bctl
@@ -250,6 +251,7 @@ send wtime
 send wvol
 send wvols
 send zap
+send zone
 state anim
 state boat
 state cflow

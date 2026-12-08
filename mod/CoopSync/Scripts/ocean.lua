@@ -120,7 +120,7 @@ local function stopAreas()
     end
 end
 
--- A guest alone far from the host (alone.lua): its stopped areas spawn again.
+-- A game that comes to lead a zone (zone.lua): its stopped areas spawn again.
 local function resumeAreas()
     local ok, found = pcall(FindObjects, 0, "VoyageOceanTrashArea", "", 0, 0x10, false)
     for _, a in ipairs((ok and found) or {}) do
@@ -278,7 +278,8 @@ end
 -- The host's word only: a guest also gets what other guests send.
 function M.handle(msg)
     if msg[1] ~= "sackp" then return false end
-    if not isHost and msg.from == net.HOST then
+    local z = package.loaded.zone
+    if not isHost and msg.from == (z and z.leader() or net.HOST) then
         local okR, errR = pcall(receiveSacks, msg)
         if not okR then sackFault("äggsäck", errR) end
     end
@@ -287,6 +288,18 @@ end
 
 function M.init(netModule, logFn, localPCFn, nowFn, propsModule, host)
     net, log, localPC, now, props, isHost = netModule, logFn, localPCFn, nowFn, propsModule, host
+end
+
+-- zone.lua: this game leads its zone (sends the loot made here, as the
+-- host) or follows another game. A game that comes to lead lets its areas
+-- spawn again. Then everything starts over as in a new world: what lies
+-- about now counts as there already (LOAD_GRACE).
+function M.setRole(leader)
+    if leader == isHost then return end
+    if leader then pcall(resumeAreas) end
+    isHost = leader
+    M.reset()
+    if leader then log("hav: leder zonen, eget skräp") else log("hav: följer en annan spelare") end
 end
 
 function M.reset()
@@ -304,15 +317,12 @@ function M.tick()
     end
     if now() - lastScan < SCAN_SECONDS then return end
     lastScan = now()
-    -- Alone far from the host (alone.lua): this game's own loot and sacks
-    -- are kept there; back near the host, guestScan removes them as ever.
-    local alone = not isHost and require("alone").on()
     if not isHost then
-        local okA, errA = pcall(alone and resumeAreas or stopAreas)
+        local okA, errA = pcall(stopAreas)
         if not okA then require("faults").fold("hav-områden", "hav-fel", errA) end
     end
     local baseline = now() - worldSince < LOAD_GRACE
-    if isHost then hostScan(baseline) elseif not alone then guestScan(baseline) end
+    if isHost then hostScan(baseline) else guestScan(baseline) end
 end
 
 return M

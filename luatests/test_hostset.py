@@ -62,7 +62,7 @@ def test_host_cycles_saves_and_sends(game):
     hs.cycle("debuglog")
     assert game.eval("package.loaded.dbg.on") is True
     lines = _hset_lines(game)
-    assert lines[-1].split("|")[2:] == ["1", "0", "0", "0", "2", "1", "10", "1"]
+    assert lines[-1].split("|")[2:] == ["1", "0", "0", "0", "2", "1", "10", "1", "300"]
     assert not hs.cycle("nonsense")
     text = (game.io / "vardinstallningar.txt").read_text(encoding="utf-8")
     assert "hints=0" in text and "max=2" in text and "debuglog=1" in text and "\ndebug=" not in text
@@ -104,7 +104,7 @@ def test_guest_cannot_change_and_applies_the_hosts_values_for_the_session(game):
 def test_skills_setting_cycles_and_an_older_host_means_shared(game):
     net, hs = _hostset(game, 1)
     assert hs.cycle("skills") and hs.get("skills") is False
-    assert _hset_lines(game)[-1].split("|")[-3] == "0"
+    assert _hset_lines(game)[-1].split("|")[-4] == "0"
     assert "skills=0" in (game.io / "vardinstallningar.txt").read_text(encoding="utf-8")
     net2, guest = _hostset(game, 3)
     game.write_in("1>hset|5|0|1|0|0|8|0\n")
@@ -121,7 +121,7 @@ def test_skills_setting_cycles_and_an_older_host_means_shared(game):
 def test_hello_gets_the_values(game):
     _, hs = _hostset(game, 1)
     hs.hello(3)
-    assert _hset_lines(game) == ["@3|hset|1|0|1|0|0|8|1|10|1"]
+    assert _hset_lines(game) == ["@3|hset|1|0|1|0|0|8|1|10|1|300"]
     hs.hello(1)
     hs.hello(9)
     assert len(_hset_lines(game)) == 1
@@ -422,7 +422,7 @@ def test_autosave_setting_cycles_through_its_steps_and_an_older_host_means_ten(g
         seen.append(hs.get("autosave"))
     assert seen == [30, 0, 2, 5, 10]
     hs.cycle("autosave")
-    assert _hset_lines(game)[-1].split("|")[-2] == "30"
+    assert _hset_lines(game)[-1].split("|")[-3] == "30"
     assert "autosave=30" in (game.io / "vardinstallningar.txt").read_text(encoding="utf-8")
     net2, guest = _hostset(game, 3)
     game.write_in("1>hset|5|0|1|0|0|8|1|0\n")
@@ -440,5 +440,5 @@ def test_savenote_is_on_by_default_and_switches(game):
     _, hs = _hostset(game, 1)
     assert hs.get("savenote") is True
     assert hs.cycle("savenote") and hs.get("savenote") is False
-    assert _hset_lines(game)[-1].split("|")[-1] == "0"
+    assert _hset_lines(game)[-1].split("|")[-2] == "0"
     assert "savenote=0" in (game.io / "vardinstallningar.txt").read_text(encoding="utf-8")

@@ -132,7 +132,7 @@ local function scan()
     end
     -- Gone here: the next one with this key starts over (class, gate).
     for key in pairs(npcGates) do
-        if not fresh[key] and not (owner[key] and owner[key] ~= net.HOST) then
+        if not fresh[key] and not (owner[key] and owner[key] ~= M.boss()) then
             npcGates[key], classOf[key], classSentAt[key] = nil, nil, nil
         end
     end
@@ -149,8 +149,15 @@ local function healthOf(a)
     return tonumber(h.Health)
 end
 
+-- The game that runs this game's creatures: the leader of its zone (zone.lua),
+-- the host unless this player is far from it. A field: the chunk is near
+-- Lua's limit of locals.
+function M.boss()
+    local z = package.loaded.zone
+    return z and z.leader() or net.HOST
+end
 -- Owners are slots, so that two guests never both read "guest" as "me".
-local function ownerSlot(key) return owner[key] or net.HOST end
+local function ownerSlot(key) return owner[key] or M.boss() end
 -- The own slot; the host is always 1, also before coopnet has said so.
 local function mySlot() return net.me or (isHost and net.HOST) or nil end
 local function iOwn(key) return ownerSlot(key) == mySlot() end
@@ -349,6 +356,9 @@ local function hunt()
     local dolls = {}
     if M.peers then
         M.peers.each(function(slot, doll)
+            -- Only the players of this zone: the others' creatures are run in their leader's game.
+            local z = package.loaded.zone
+            if z and not z.mate(slot) then return end
             pcall(function()
                 dolls[#dolls + 1] = { slot = slot, doll = doll, addr = doll:GetAddress(), at = doll:K2_GetActorLocation(),
                     wet = inWater(doll) }
@@ -360,7 +370,7 @@ local function hunt()
     local meAt = me and me:IsValid() and me:K2_GetActorLocation()
     local ml = me and me:IsValid() and inWater(me)
     for key, a in pairs(npcs) do
-        if ownerSlot(key) ~= net.HOST then goto continue end
+        if ownerSlot(key) ~= M.boss() then goto continue end
         pcall(function()
             if not a:IsValid() then return end
             local al = a:K2_GetActorLocation()
@@ -438,8 +448,9 @@ end
 
 -- Guest --------------------------------------------------------------------
 
--- Their own numbers by path, for a guest alone far from the host (alone.lua),
--- whose spawners run again. A field: the chunk is at Lua's limit of locals.
+-- Their own numbers by path, for a guest that comes to lead a zone of its own
+-- (zone.lua), whose spawners run again. A field: the chunk is at Lua's limit
+-- of locals.
 M.stoppedSpawners = {}
 local function stopSpawners()
     local ok, found = pcall(FindObjects, 0, "VoyageNPCSpawnerActor", "", 0, 0x10, false)
@@ -541,7 +552,9 @@ end
 local function hide(a, key, quiet)
     local addr = a:GetAddress()
     if hidden[addr] then return end
-    hidden[addr] = true
+    -- The actor, and whether it was this game's own (a copy is hidden quietly):
+    -- an own one is shown again when this game leads its zone (M.setRole).
+    hidden[addr] = { a = a, own = not quiet }
     pcall(function() if a.Controller and a.Controller:IsValid() then a.Controller:SetActorTickEnabled(false) end end)
     pcall(function() a:SetActorTickEnabled(false) end)
     pcall(function() a:SetActorEnableCollision(false) end)
@@ -647,13 +660,7 @@ local function adoptSummon()
 end
 
 local function mirror()
-    -- Alone far from the host (alone.lua): this game's own NPCs are kept.
-    local alone = require("alone").on()
-    if alone then
-        if next(M.stoppedSpawners) then pcall(M.resumeSpawners) end
-    else
-        stopSpawners()
-    end
+    stopSpawners()
     adoptSummon()
     -- Loaded here, in the tick: followHealth runs in the frame hook, where a
     -- LoadAsset kills the game (inbox.lua, FRAME_KINDS).
@@ -681,7 +688,7 @@ local function mirror()
     end
     for key, a in pairs(npcs) do
         if not wanted[a:GetAddress()] then
-            if tamed[a:GetAddress()] then pcall(release, a, key) elseif not alone then pcall(hide, a, key) end
+            if tamed[a:GetAddress()] then pcall(release, a, key) else pcall(hide, a, key) end
         end
     end
 end
@@ -802,7 +809,7 @@ local function hookDamage()
             if byAnotherController(instigator) then return end
             -- Only the host deals it to the real NPC. The last field says
             -- whether this player did it (see takeHit).
-            net.sendHost("npchit", key, f1(d), byMe(instigator) and "1" or "0")
+            net.sendTo(M.boss(), "npchit", key, f1(d), byMe(instigator) and "1" or "0")
             dlog("npc: jag träffade %s (%.0f), skickat", key, d)
         end)
     end)
@@ -1036,7 +1043,7 @@ local function playerLeft(slot)
                 if not (a and a:IsValid()) then return end
                 untame(a, key)
                 local l, r = a:K2_GetActorLocation(), a:K2_GetActorRotation()
-                net.send("npcown", key, net.HOST, f1(l.X), f1(l.Y), f1(l.Z), f1(r.Yaw))
+                net.send("npcown", key, M.boss(), f1(l.X), f1(l.Y), f1(l.Z), f1(r.Yaw))
             end)
         end
     end
@@ -1051,6 +1058,38 @@ function M.init(netModule, logFn, localPCFn, nowFn, consoleFn, host)
         leaveHooked = true
         M.peers.onLeave(playerLeft)
     end
+end
+
+-- zone.lua: this game leads its zone (runs its NPCs for the players in it,
+-- as the host) or follows leaderSlot's game. On a change the copies of the
+-- old leader's NPCs are hidden; a game that comes to lead shows its own NPCs
+-- again and lets its spawners run, one that comes to follow hides its own
+-- (mirror) and stops them. Then everything starts over as in a new world.
+function M.setRole(leader, leaderSlot)
+    if leader == isHost and leaderSlot == M.leaderSlot then return end
+    M.leaderSlot = leaderSlot
+    if leader == isHost and leader then return end
+    for addr, a in pairs(npcs) do
+        pcall(function() if tamed[a:GetAddress()] then hide(a, addr, true) end end)
+    end
+    if leader then
+        for _, h in pairs(hidden) do
+            if type(h) == "table" and h.own then
+                pcall(function()
+                    local a = h.a
+                    if not a:IsValid() then return end
+                    a:SetActorHiddenInGame(false)
+                    a:SetActorEnableCollision(true)
+                    a:SetActorTickEnabled(true)
+                    if a.Controller and a.Controller:IsValid() then a.Controller:SetActorTickEnabled(true) end
+                end)
+            end
+        end
+        pcall(M.resumeSpawners)
+    end
+    isHost = leader
+    M.reset()
+    if leader then log("npc: leder zonen, egna varelser") else log("npc: följer spelare %s", tostring(leaderSlot)) end
 end
 
 function M.reset()
@@ -1099,7 +1138,7 @@ function M.tick()
         local okO, errO = pcall(decideOwners)
         if not okO then log("npc-ägar-fel: %s", tostring(errO)) end
         for key, a in pairs(npcs) do
-            if ownerSlot(key) ~= net.HOST and a:IsValid() then pcall(function() tame(a, key) end) end
+            if ownerSlot(key) ~= M.boss() and a:IsValid() then pcall(function() tame(a, key) end) end
         end
     else
         if now() - lastMirror >= 1 then
@@ -1115,7 +1154,7 @@ end
 function M.handle(msg)
     local kind = msg[1]
     if kind == "npcown" then
-        if isHost or msg.from ~= net.HOST then return true end
+        if isHost or msg.from ~= M.boss() then return true end
         local key = msg[3]
         local who = tonumber(msg[4]) or net.HOST
         if who ~= ownerSlot(key) then
@@ -1194,7 +1233,7 @@ function M.handle(msg)
         if isHost then takeHit(msg[3], tonumber(msg[4]) or 0, msg.from, msg[5] ~= "0") end
         return true
     elseif kind == "npcbite" then
-        if isHost or msg.from ~= net.HOST then return true end
+        if isHost or msg.from ~= M.boss() then return true end
         -- The bitten player's slot, when the line has it: not me, not my bite.
         local victim = tonumber(msg[8])
         if victim and victim ~= mySlot() then return true end
@@ -1216,7 +1255,7 @@ function M.handle(msg)
         if ok then dlog("npc: %s bet mig (%.0f): %s", msg[3], dmg, "ok") else log("npc: %s bet mig (%.0f): %s", msg[3], dmg, tostring(err)) end
         return true
     elseif kind == "npcs" then
-        if isHost or msg.from ~= net.HOST then return true end
+        if isHost or msg.from ~= M.boss() then return true end
         local list = {}
         for key in (msg[3] or ""):gmatch("[^,]+") do list[key] = true end
         for key in pairs(remote) do if not list[key] then remote[key] = nil end end

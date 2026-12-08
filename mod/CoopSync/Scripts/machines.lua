@@ -94,9 +94,15 @@ local function setOwner(actor, slot, wireId)
     if wireId then jobKey[p] = tostring(wireId) end
 end
 
--- A machine nobody has claimed is the host's.
+-- A machine nobody has claimed runs in the game of this game's zone leader
+-- (zone.lua): the host's, unless this player is far from the host. Always the
+-- host's, a fabricator on a guest's boat far away that made the parts for its
+-- blueprints by itself (no QueueItem, no claim) had its output thrown away
+-- there, waiting for the host's game, which had not even loaded the boat
+-- (report 20261208-193925: 33 parts gone).
 local function runsJobAt(actorPath)
-    return (jobOwner[actorPath] or net.HOST) == mine()
+    local z = package.loaded.zone
+    return (jobOwner[actorPath] or (z and z.leader()) or net.HOST) == mine()
 end
 
 -- Host: tells every guest who has the machine now (see the top). id: the

@@ -34,7 +34,7 @@ local modsync = require("modsync")
 M.VERSION = "0.5.1-mp8"
 -- Hash of the kinds sent and handled (luatests/wire_kinds.txt). Only the test
 -- reads it: a reminder to raise VERSION, not something compared on the wire.
-M.WIRE_SIG = "f3ff474b0dd7d2cf"
+M.WIRE_SIG = "6b911978e0d3bdbe"
 -- Up to eight players: the host and seven guests (coopnet/session.py gives
 -- every game a slot, the host 1 and guests 2..MAX_PLAYERS from maxplayers.lua).
 M.MAX_PLAYERS = MAX_PLAYERS
