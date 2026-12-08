@@ -406,3 +406,41 @@ def test_guard_on_refuses_a_file_that_never_settles(tmp_path, monkeypatch):
         s.guard_on()
     assert not os.path.exists(s.vault)
     assert not s.in_session
+
+
+def _gone(monkeypatch, word):
+    """getmtime as if the file named with `word` vanished after listdir."""
+    real = saves.os.path.getmtime
+
+    def getmtime(path):
+        if word in os.path.basename(path):
+            raise FileNotFoundError(2, "gone", path)
+        return real(path)
+
+    monkeypatch.setattr(saves.os.path, "getmtime", getmtime)
+
+
+def test_worlds_skip_a_file_removed_while_listing(tmp_path, monkeypatch):
+    s = _tree(tmp_path)
+    (tmp_path / saves.STORE / "b.sav").write_bytes(b"b")
+    _gone(monkeypatch, "b.sav")
+    assert [n for n, _ in s.worlds()] == ["a"]
+
+
+def test_sp_slots_skip_a_file_removed_while_listing(tmp_path, monkeypatch):
+    s = _tree(tmp_path)
+    _gone(monkeypatch, f"{SID}_1.sav")
+    assert [n for n, _ in s.sp_slots()] == [0, 5]
+
+
+def test_sp_slots_skip_a_folder_removed_while_listing(tmp_path, monkeypatch):
+    s = _tree(tmp_path)
+    real = saves.os.listdir
+
+    def listdir(path):
+        if os.path.basename(path) == SID:
+            raise FileNotFoundError(2, "gone", path)
+        return real(path)
+
+    monkeypatch.setattr(saves.os, "listdir", listdir)
+    assert s.sp_slots() == []

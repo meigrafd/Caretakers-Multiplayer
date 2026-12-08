@@ -93,16 +93,28 @@ class Saves:
         for f in os.listdir(d) if os.path.isdir(d) else []:
             name, ext = os.path.splitext(f)
             if ext == ".sav" and name != CLIENT:
-                out.append((name, os.path.getmtime(os.path.join(d, f))))
+                # Removed or moved since listdir (the game, the other coopnet):
+                # an error here ended coopnet.
+                try:
+                    out.append((name, os.path.getmtime(os.path.join(d, f))))
+                except OSError:
+                    continue
         return sorted(out, key=lambda w: -w[1])
 
     def sp_slots(self):
         out = []
         for sid in self._ids():
-            for f in os.listdir(os.path.join(self.root, sid)):
+            try:
+                names = os.listdir(os.path.join(self.root, sid))
+            except OSError:
+                continue
+            for f in names:
                 m = re.fullmatch(re.escape(sid) + r"_(\d+)\.sav", f)
                 if m:
-                    out.append((int(m.group(1)), os.path.getmtime(os.path.join(self.root, sid, f))))
+                    try:
+                        out.append((int(m.group(1)), os.path.getmtime(os.path.join(self.root, sid, f))))
+                    except OSError:
+                        continue
         return sorted(out)
 
     def import_slot(self, index, target=None):
