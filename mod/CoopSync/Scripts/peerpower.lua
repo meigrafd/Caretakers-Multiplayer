@@ -57,11 +57,14 @@ end
 local BAT_CLASS = "/Game/Blueprints/Modules/Storage/BP_Module_BatterySmall.BP_Module_BatterySmall_C"
 local PERSIST_CLASS = "/Script/Voyage.VoyagePersistentActorComponent"
 local MODULE_CLASS = "/Script/Voyage.VoyageModuleComponent"
--- The puppet's mesh is turned against its actor: the character faces the
--- actor's right vector, and the actor's forward vector is the character's left
--- (tested 2026-11-16: the socket sat on the right and pointed right).
-local POWERSOCKET_HEIGHT = 104 -- cm above the puppet actor, measured standing (1.6 cm in front)
-local SOCKET_FORWARD = 14      -- cm in front of the actor; PowerSocket lies inside the chest
+-- Measured on the body mesh (anim.mesh), not the puppet actor: the character
+-- faces the mesh's right vector, and its forward vector is the character's
+-- left (tested 2026-11-16: the socket sat on the right and pointed right).
+-- With the old mesh puppet the mesh is the actor's root, so that is the
+-- actor's frame; a player-character puppet's actor stands at the capsule
+-- centre facing ahead, with the mesh at the feet turned against it.
+local POWERSOCKET_HEIGHT = 104 -- cm above the mesh's origin (the feet), measured standing (1.6 cm in front)
+local SOCKET_FORWARD = 14      -- cm in front of the body; PowerSocket lies inside the chest
 local SOCKET_UP = 12           -- cm above PowerSocket
 local SOCKET_TILT = 15         -- degrees the socket's face is tilted down
 local CHEST_BONE = "PowerSocket"
@@ -108,7 +111,8 @@ end
 local function turnBody(bat, puppet)
     local mesh = socketMesh(bat)
     if not mesh then return end
-    local f, u = puppet:GetActorRightVector(), puppet:GetActorUpVector()
+    local frame = anim.mesh(puppet)
+    local f, u = frame:GetRightVector(), frame:GetUpVector()
     local c, sn = math.cos(math.rad(SOCKET_TILT)), math.sin(math.rad(SOCKET_TILT))
     local yd = comb(f, u, f, c, -sn, 0)
     local zd = comb(u, f, u, c, sn, 0)
@@ -124,7 +128,8 @@ local function placeBody(body, bat, puppet)
     -- Placed from the actor, not the PowerSocket bone: the bone moves with
     -- the animation, and the socket jumped a few cm sideways when the idle
     -- pose set in after a second of standing still (2026-11-16).
-    local l, f, u = puppet:K2_GetActorLocation(), puppet:GetActorRightVector(), puppet:GetActorUpVector()
+    local frame = anim.mesh(puppet)
+    local l, f, u = frame:K2_GetComponentLocation(), frame:GetRightVector(), frame:GetUpVector()
     local h = POWERSOCKET_HEIGHT + SOCKET_UP
     local chest = { X = l.X + f.X * SOCKET_FORWARD + u.X * h, Y = l.Y + f.Y * SOCKET_FORWARD + u.Y * h, Z = l.Z + f.Z * SOCKET_FORWARD + u.Z * h }
     -- The socket is moved onto the chest, not the battery: the battery's own
@@ -679,7 +684,8 @@ local function reanchor(body, puppet)
     local bat = StaticFindObject(body.batPath)
     local sock = bat and bat:IsValid() and socketMesh(bat)
     if not sock then return end
-    local l, f, u = puppet:K2_GetActorLocation(), puppet:GetActorRightVector(), puppet:GetActorUpVector()
+    local frame = anim.mesh(puppet)
+    local l, f, u = frame:K2_GetComponentLocation(), frame:GetRightVector(), frame:GetUpVector()
     local last = body.lastPos
     body.lastPos = l
     if not last or (l.X - last.X) ^ 2 + (l.Y - last.Y) ^ 2 + (l.Z - last.Z) ^ 2 > 4 then return end
@@ -688,7 +694,7 @@ local function reanchor(body, puppet)
     if math.abs(boneUp - POWERSOCKET_HEIGHT) > 10 then return end
     local s = sock:K2_GetComponentLocation()
     local d = { X = s.X - l.X, Y = s.Y - l.Y, Z = s.Z - l.Z }
-    local r = puppet:GetActorForwardVector()
+    local r = frame:GetForwardVector()
     local off = math.sqrt((dot(d, f) - SOCKET_FORWARD) ^ 2 + dot(d, r) ^ 2 + (dot(d, u) - POWERSOCKET_HEIGHT - SOCKET_UP) ^ 2)
     local c, sn = math.cos(math.rad(SOCKET_TILT)), math.sin(math.rad(SOCKET_TILT))
     local face = dot(sock:GetRightVector(), comb(f, u, f, c, -sn, 0))

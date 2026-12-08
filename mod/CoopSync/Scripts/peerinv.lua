@@ -21,6 +21,7 @@
 local M = {}
 local dbg = require("dbg")
 local dlog = dbg.log
+local anim = require("anim")
 
 local BOX_CLASS = "/Game/Blueprints/Interactives/Containers/BP_Inventory_PlayerBox_Small.BP_Inventory_PlayerBox_Small_C"
 local INV_CLASS = "/Script/Voyage.VoyageBaseInventoryComponent"
@@ -30,7 +31,7 @@ local POLL_EVERY = 0.5
 local SUMMON_AGAIN = 10
 local MAX_STATE_BYTES = 4096
 -- At the head: looking there shows the box's name (peerpower.lua's choices).
-local OFFSET = { X = 0, Y = 0, Z = 155 }   -- the puppet actor stands at its feet; head bone at 160
+local OFFSET = { X = 0, Y = 0, Z = 155 }   -- on the body mesh, whose origin is at the feet; head bone at 160
 
 local net, log, localPC, now, boxes, console
 local own = { fp = nil, counts = {} }          -- our backpack as last sent
@@ -123,7 +124,9 @@ local function applyName(id)
 end
 
 local function attach(made, puppet)
-    pcall(function() made:K2_AttachToActor(puppet, FName("None"), 1, 1, 1, false) end)
+    -- On the body mesh (anim.mesh): a player-character puppet's actor stands
+    -- at the capsule centre, and the box hung a metre above the head.
+    pcall(function() made:K2_AttachToComponent(anim.mesh(puppet), FName("None"), 1, 1, 1, false) end)
     pcall(function() made.RootComponent:K2_SetRelativeLocationAndRotation(OFFSET, Rot(0, 0, 0), false, {}, true) end)
 end
 

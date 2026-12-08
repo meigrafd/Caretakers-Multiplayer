@@ -44,9 +44,10 @@ local function newBox()
     function a:K2_AttachToActor(p)
         self.parent = { IsValid = function() return true end, GetOwner = function() return p end }
     end
+    function a:K2_AttachToComponent(c) self.parent = c end
     a.RootComponent = {
         SetSimulatePhysics = function() end,
-        K2_SetRelativeLocationAndRotation = function() end,
+        K2_SetRelativeLocationAndRotation = function(_, l) a.rel = l end,
         GetAttachParent = function() return a.parent end,
     }
     byPath[path] = a
@@ -66,7 +67,10 @@ FindObjects = function()
 end
 PUPPETS = {}
 for s = 1, 8 do
-    PUPPETS[s] = { slot = s, IsValid = function() return true end, GetAddress = function() return 9000 + s end }
+    local p = { slot = s, IsValid = function() return true end, GetAddress = function() return 9000 + s end }
+    -- The old mesh puppet's body (anim.mesh while not pawnMode).
+    p.SkeletalMeshComponent = { IsValid = function() return true end, GetOwner = function() return p end }
+    PUPPETS[s] = p
 end
 peers.each = function(fn)
     for s = 1, 8 do if PRESENT[s] then fn(s, PUPPETS[s]) end end

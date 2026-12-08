@@ -15,6 +15,7 @@ local FIND_EVERY = 1
 local HEAD_UP, HEAD_AHEAD, PITCH = 160, 20, -10
 
 local dlog = require("dbg").log
+local anim = require("anim")
 local net, log, localPC, now, console, puppetFn
 local lampPath, lastFind, lastPoll = nil, -100, -100
 local sentState
@@ -171,8 +172,9 @@ local function applyShown(id, s)
     if not (pa and pa:IsValid() and pa:GetAddress() == puppet:GetAddress()) then
         pcall(function() l:SetMobility(2) end)
         pcall(function() a.RootComponent:SetMobility(2) end)
-        a:K2_AttachToActor(puppet, FName("None"), 0, 0, 0, false)
-        -- The puppet's character looks along the actor's right vector.
+        -- On the body mesh (anim.mesh): its origin is at the feet and the
+        -- character looks along its right vector, with either kind of puppet.
+        a:K2_AttachToComponent(anim.mesh(puppet), FName("None"), 0, 0, 0, false)
         a.RootComponent:K2_SetRelativeLocationAndRotation({ X = 0, Y = HEAD_AHEAD, Z = HEAD_UP },
             Rot(PITCH, 90, 0), false, {}, true)
         dlog("lampa: lampan för spelare %d fäst vid dockan", id)
