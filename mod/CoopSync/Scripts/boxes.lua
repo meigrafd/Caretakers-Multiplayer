@@ -37,6 +37,12 @@
 -- once, backpack first (refuse); guests cannot use containers outside the
 -- host's loaded area, and one opened there stays empty until the host has it.
 local M = {}
+-- This guest leads a zone of its own (zone.lua): far from the host, whose
+-- game has nothing loaded here. A field: the chunk is near the locals limit.
+function M.ownZone()
+    local z = package.loaded.zone
+    return z ~= nil and z.isLeader() and z.leader() ~= 1
+end
 -- At most one heavy scan per tick (slots.lua): the inventory walk is one.
 local slots = require("slots")
 local dbg = require("dbg")
@@ -397,6 +403,18 @@ local function watch(id, inv, owner)
         if now() - k.asked > ASK_AGAIN then k.asked = now() net.sendHost("boxq", props.wire(id)) end
         return
     end
+    if k.noHost and M.ownZone() then
+        -- This guest leads a zone of its own, far from the host (zone.lua),
+        -- where the host's game has nothing loaded: a change here is kept
+        -- (it cannot reach the host's save). Undone, a guest could not empty
+        -- a buoy out at sea and it never sank (report 20261208-202054).
+        if k.fp == nil or fingerprint(inv) ~= k.fp then
+            k.counts, k.fp, k.short = counts(inv), fingerprint(inv), nil
+            dlog("lådor: %s finns inte hos värden, egen zon: ändringen behålls här", id)
+        end
+        if now() - k.asked > ASK_ABSENT then k.asked = now() net.sendHost("boxq", props.wire(id)) end
+        return
+    end
     if k.noHost then
         -- The host does not have it loaded: asked again now and then. A
         -- change made here meanwhile is undone at once (refuse): it could
@@ -596,7 +614,10 @@ function M.handle(msg)
             -- undoes nothing (each boxd gets its own answer); no seq is an
             -- old host, for which none was applied.
             local which = tonumber(msg[4])
-            if k.out and #k.out > 0 and which ~= 0 then
+            if M.ownZone() then
+                -- Far from the host in a zone of its own: kept here (poll).
+                k.out, k.fp = nil, nil
+            elseif k.out and #k.out > 0 and which ~= 0 then
                 local base, keep, undone = {}, {}, {}
                 for p, n in pairs(k.counts) do base[p] = n end
                 for _, e in ipairs(k.out) do

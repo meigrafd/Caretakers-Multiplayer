@@ -653,3 +653,21 @@ def test_a_box_the_host_loads_later_is_shared_again():
     w.settle()
     assert w[1].box(X) == 1 and w[2].box(X) == 1 and w[2].pack(X) == 1
     assert w.total(X) == 2
+
+
+def test_a_guest_leading_its_own_zone_keeps_its_change():
+    """Report 20261208-202054: a guest far from the host emptied a buoy out
+    at sea, the host did not have it loaded, and each take was undone: the
+    buoy never emptied and never sank. In a zone of its own the take stays."""
+    w = _start(2, {X: 2})
+    w[1].run('props.findById = function() return nil end')
+    w[2].run('package.loaded.zone = { isLeader = function() return true end, leader = function() return 2 end }')
+    w[2].take(X)
+    w[2].tick()
+    w.deliver(2, 1)
+    w.deliver(1, 2)
+    w[2].tick()
+    w[2].run('clock = clock + 5')
+    w[2].tick()
+    assert w[2].box(X) == 1 and w[2].pack(X) == 1
+    w[2].run('package.loaded.zone = nil')

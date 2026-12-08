@@ -472,6 +472,7 @@ return {
     ["lådor-fel %s: %s"] = "crates error %s: %s",
     ["lådor: %s %s finns inte här"] = "crates: %s %s does not exist here",
     ["lådor: %s finns inte hos värden, min ändring ångrad: %s%s"] = "crates: %s not on host, my change undone: %s%s",
+    ["lådor: %s finns inte hos värden, egen zon: ändringen behålls här"] = "crates: %s not on host, own zone: the change is kept here",
     ["lådor: %s finns inte hos värden just nu, frågar igen senare"] = "crates: %s not on host right now, asking again later",
     ["lådor: %s gick inte, spelare %s får tillbaka: %s"] = "crates: %s failed, player %s gets back: %s",
     ["lådor: %s satt som värdens%s: %s%s"] = "crates: %s set as host's%s: %s%s",
