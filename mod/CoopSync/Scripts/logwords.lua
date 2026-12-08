@@ -7,8 +7,17 @@
 -- and errors from the game stay as they are.
 return {
     ["död"] = "dead",
+    ["anim-fel (docka %d)"] = "anim error (puppet %d)",
+    ["anim-sändfel"] = "anim send error",
+    ["bildrute-fel"] = "frame error",
+    ["blixt-fel"] = "lightning error",
+    ["drönare-fel (spelare %s)"] = "drone error (player %s)",
+    ["drönare-fel"] = "drone error",
+    ["däck-fel"] = "deck error",
     ["kroppen långt bort"] = "body far away",
     ["%.0f s kvar"] = "%.0f s left",
+    ["skott-fel"] = "shot error",
+    ["vapeneffekt-fel"] = "weapon effect error",
     ["vid kajen"] = "at the quay",
     ["fastnålad"] = "pinned",
     ["nej"] = "no",

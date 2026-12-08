@@ -984,7 +984,9 @@ local function animateFrame(p, force, checked)
     local dt = math.min(0.25, t - p.lastAnimAt)
     p.lastAnimAt = t
     local okA, errA = pcall(animatePuppet, p, dt)
-    if not okA then log("anim-fel (docka %d): %s", p.id, tostring(errA)) end
+    -- Folded (faults.lua): a lasting error here was a log line every frame
+    -- per puppet, each written to disk at once.
+    if not okA then require("faults").fold("anim:" .. p.id, string.format("anim-fel (docka %d)", p.id), errA) end
 end
 
 -- boat.find for onPos and the tick, kept FIND_MEMO s: it is 3 game calls, and

@@ -522,7 +522,8 @@ local function sendOwnPosition()
         end
     else
         e.x, e.y, e.z, e.yaw, e.key = l.X, l.Y, l.Z, r.Yaw, ""
-        if not okD then log("däck-fel: %s", tostring(d)) end
+        -- Folded (faults.lua): this runs every frame.
+        if not okD then faults.fold("däck", "däck-fel", d) end
         if okF then
             gate.put(posGate, st, f1(l.X), f1(l.Y), f1(l.Z), f1(r.Yaw), "", "", "", "", "", a1, a2, a3, a4, a5)
         else
@@ -539,7 +540,7 @@ local function sendOwnPosition()
     -- the gait above is passed on, not looked up a second time.
     if isChar then
         local okN, errN = pcall(anim.send, pawn, ai)
-        if not okN then log("anim-sändfel: %s", tostring(errN)) end
+        if not okN then faults.fold("anim-sänd", "anim-sändfel", errN) end
     end
     zap.frame()
     local now = os.time()
@@ -1094,7 +1095,7 @@ local function setRole(r)
         -- A part of its own in boat.lua's per-frame log (P19): the drone's
         -- cost shows apart from the puppets'.
         local okDf, errDf = pcall(drone.frame)
-        if not okDf then log("drönare-fel: %s", tostring(errDf)) end
+        if not okDf then faults.fold("drönare", "drönare-fel", errDf) end
     end) boat.addFrame(npc.frame) boat.addFrame(props.frame) boat.addFrame(vehicles.frame) boat.addFrame(power.frame) end
     weather.init(net, log, localPC, realTime, props, console, r == "host")
     ocean.init(net, log, localPC, realTime, props, r == "host")

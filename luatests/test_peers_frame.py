@@ -200,3 +200,35 @@ def test_deck_without_no_leak_places_in_the_world(game):
     ''')
     _walk(game, [2], 100, 101, deck="id1")
     assert game.eval('a.rel') == 0 and game.eval('a.moves') > 20
+
+
+def _anim_lines(game):
+    return game.eval('(function() local n = 0 for _, l in ipairs(logs) do if l:find("anim-fel", 1, true) then n = n + 1 end end return n end)()')
+
+
+def test_a_lasting_anim_error_is_logged_once_per_window(game):
+    # Audit #32: the anim path fails here every frame (the puppet has no
+    # Mesh). It was a log line each frame; now one per puppet per 5 s of the
+    # faults clock (os.clock, the game's clock here), the rest counted.
+    _setup(game)
+    game.run('faults = require("faults") faults.init(function(fmt, ...) logs[#logs + 1] = string.format(fmt, ...) end)')
+    game.run('a = makePuppet(2)')
+    game.clock = 100.0
+    _walk(game, [2], 100, 100.5, ticks=False)
+    assert _anim_lines(game) == 1
+    assert "anim-fel (docka 2) x" in game.eval('faults.repeats()')
+    game.clock = 106.0
+    _walk(game, [2], 100.5, 101, ticks=False)
+    assert _anim_lines(game) == 2
+
+
+def test_two_failing_puppets_give_one_line_each_and_both_go_on(game):
+    _setup(game)
+    game.run('faults = require("faults") faults.init(function(fmt, ...) logs[#logs + 1] = string.format(fmt, ...) end)')
+    game.run('a = makePuppet(2) b = makePuppet(3)')
+    game.clock = 100.0
+    _walk(game, [2, 3], 100, 100.5, ticks=False)
+    assert _anim_lines(game) == 2
+    game.run('before = b.moves')
+    _walk(game, [2, 3], 100.5, 101, ticks=False)
+    assert game.eval('b.moves - before') > 20

@@ -616,23 +616,26 @@ function M.frame()
     -- the hand and nothing shown, none of them has anything to do; with a
     -- weapon just put away each runs once more to send its end (zap 0,
     -- wfx 0) and to forget the weapon.
+    -- Errors are folded (faults.lua), each poll under its own key: this runs
+    -- every frame, and a lasting error was a log line each time.
+    local faults = require("faults")
     local okH, weapon = pcall(heldWeapon)
     if not okH then
-        log("skott-fel: %s", tostring(weapon))
+        faults.fold("zap:hand", "skott-fel", weapon)
         weapon = nil
     end
     if weapon or wasVisible or raysFor then
         local ok, err = pcall(poll, weapon)
-        if not ok then log("blixt-fel: %s", tostring(err)) rays, raysFor = {}, nil end
+        if not ok then faults.fold("zap:rays", "blixt-fel", err) rays, raysFor = {}, nil end
     end
     if okH then
         if weapon or held ~= nil then
             local okS, errS = pcall(pollShots, weapon)
-            if not okS then log("skott-fel: %s", tostring(errS)) held = nil end
+            if not okS then faults.fold("zap:shots", "skott-fel", errS) held = nil end
         end
         if weapon or fxHeld ~= nil then
             local okF, errF = pcall(pollWeaponFx, weapon)
-            if not okF then log("vapeneffekt-fel: %s", tostring(errF)) fxHeld = nil end
+            if not okF then faults.fold("zap:fx", "vapeneffekt-fel", errF) fxHeld = nil end
         end
     else
         held, fxHeld = nil, nil

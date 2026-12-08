@@ -2008,7 +2008,8 @@ local function onFrame(fromHook)
         local cf = os.clock()
         local okF, errF = pcall(fn)
         parts[i + 2] = (parts[i + 2] or 0) + (os.clock() - cf)
-        if not okF then log("bildrute-fel: %s", tostring(errF)) end
+        -- Folded per callback (faults.lua): a lasting error was a line every frame.
+        if not okF then require("faults").fold("bildrute:" .. i, "bildrute-fel", errF) end
     end
     if not ok then log("båt-loop-fel: %s", tostring(err)) end
     -- What this frame sent (pos, carried crates, the boat) out to coopnet

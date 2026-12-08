@@ -137,3 +137,23 @@ def test_swedish_by_default_english_when_chosen_and_kept(game):
 def test_every_language_has_the_menu_row():
     src = (SCRIPTS / "text.lua").read_text(encoding="utf-8")
     assert src.count("log_lang = ") == src.count("joining = ") >= 13
+
+
+def test_folded_frame_error_labels_are_english(game):
+    # Audit #32: the frame paths' errors go through faults.fold, whose line is
+    # "%s: %s" with the label as a value; test_every_log_format_has_an_english_entry
+    # cannot see a missing label.
+    game.run('ll = require("loglang") ll.init("main") if not ll.english then ll.toggle() end')
+    for sv, en in [
+        ("anim-fel (docka 3)", "anim error (puppet 3)"),
+        ("anim-sändfel", "anim send error"),
+        ("bildrute-fel", "frame error"),
+        ("blixt-fel", "lightning error"),
+        ("drönare-fel", "drone error"),
+        ("drönare-fel (spelare 4)", "drone error (player 4)"),
+        ("däck-fel", "deck error"),
+        ("skott-fel", "shot error"),
+        ("vapeneffekt-fel", "weapon effect error"),
+    ]:
+        assert game.eval(f'll.args("{sv}")') == en
+    game.run("ll.toggle()")

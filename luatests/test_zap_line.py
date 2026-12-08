@@ -199,3 +199,38 @@ def test_receiver_keeps_a_still_beam_between_headers(game):
     assert game.eval('count("SetVisibility")') == shown
     game.run('clock = clock + 0.3 zap.frame()')       # no line at all: hidden
     assert game.eval('count("SetVisibility")') == shown + 1
+
+
+def test_a_lasting_shot_error_is_logged_once_per_window(game):
+    # Audit #32: zap.frame runs every frame while a weapon is held; a poll
+    # that fails each time was a log line each frame. Folded now (faults.lua,
+    # its clock is os.clock, the game's clock here): one line per 5 s.
+    game.run(SETUP)
+    game.run('''
+        logs = {}
+        function mklog(fmt, ...) logs[#logs + 1] = string.format(fmt, ...) end
+        faults = require("faults")
+        faults.init(mklog)
+        zap.peers.onLeave, zap.peers.onPuppet = function() end, function() end
+        zap.init({ send = function() end, sendSure = function() end }, mklog, function() return {} end, function() return clock end)
+        local w = StaticFindObject("/W.W")
+        local old = w.K2_GetComponentsByClass
+        function w:K2_GetComponentsByClass(cls)
+            if cls and cls.path == "/Script/Engine.SplineMeshComponent" then return old(self, cls) end
+            error("no sounds here")
+        end
+        function lines()
+            local n = 0
+            for _, l in ipairs(logs) do if l:find("skott-fel", 1, true) then n = n + 1 end end
+            return n
+        end
+    ''')
+    game.clock = 100.0
+    for i in range(30):
+        game.run(f'clock = {10 + i / 30} zap.frame()')
+    assert game.eval('lines()') == 1
+    assert "skott-fel x" in game.eval('faults.repeats()')
+    game.clock = 106.0
+    for i in range(30):
+        game.run(f'clock = {11 + i / 30} zap.frame()')
+    assert game.eval('lines()') == 2

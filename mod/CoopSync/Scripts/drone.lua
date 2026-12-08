@@ -266,7 +266,8 @@ function M.frame()
     local t = now()
     for slot, d in pairs(drones) do
         local ok, err = pcall(frameOne, slot, d, t)
-        if not ok then log("drönare-fel (spelare %s): %s", tostring(slot), tostring(err)) end
+        -- Folded per player (faults.lua): not a log line every frame.
+        if not ok then require("faults").fold("drönare:" .. tostring(slot), string.format("drönare-fel (spelare %s)", tostring(slot)), err) end
     end
 end
 
