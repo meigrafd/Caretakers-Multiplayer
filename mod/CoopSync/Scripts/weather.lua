@@ -26,6 +26,11 @@ local TIME_NUDGE = 0.5            -- s
 local net, log, localPC, now, props, console, isHost
 local lastSend, lastProbe, lastMirror = 0, -100, -100
 local hostVolumes, hostListAt = {}, nil   -- key -> state, time of last list
+-- Guest: the keys in the host's last list. A listed key may have no state yet
+-- (wvol goes only for a changed volume or every VOL_REFRESH s), and a volume
+-- from the shared save was taken for one the host lacks, destroyed and
+-- summoned again seconds later (audit #43).
+local hostListed = {}
 local sentVol = {}                        -- host: key -> { line, at } last sent
 local mirrors = {}                        -- host key -> local actor path
 local pendingSummon                       -- { key, class, before, t }
@@ -294,7 +299,18 @@ local function mirror()
     end
     for _, v in ipairs(vols) do
         if not wanted[v:GetAddress()] and not (pendingSummon and now() - pendingSummon.t < 1) then
-            pcall(destroy, v, "finns inte hos värden")
+            -- Listed but its line not here yet: the host has it, it stays
+            -- (as in localByKey, not a copy summoned for another key).
+            local okK, listed = pcall(function()
+                local key = keyOf(v)
+                if hostListed[key] and not copyOfAnother(v, key) then return true end
+                local p = pathOf(v)
+                for k, path in pairs(mirrors) do
+                    if path == p and hostListed[k] then return true end
+                end
+                return false
+            end)
+            if not (okK and listed) then pcall(destroy, v, "finns inte hos värden") end
         end
     end
 end
@@ -307,6 +323,7 @@ end
 
 function M.reset()
     hostVolumes, hostListAt, mirrors, pendingSummon, stoppedSpawners, lastProbe = {}, nil, {}, nil, {}, -100
+    hostListed = {}
     sentVol = {}
 end
 
@@ -342,7 +359,7 @@ function M.handle(msg)
         for key in pairs(hostVolumes) do
             if not keep[key] then hostVolumes[key] = nil end
         end
-        hostListAt = now()
+        hostListed, hostListAt = keep, now()
         return true
     elseif kind == "wtime" then
         if isHost then return true end
