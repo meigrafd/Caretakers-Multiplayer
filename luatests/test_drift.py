@@ -364,11 +364,12 @@ def test_every_language_has_the_drift_texts():
 
 def test_main_and_the_ledgers_are_wired():
     main = (SCRIPTS / "main.lua").read_text(encoding="utf-8")
-    early = main[main.index("local EARLY_SKIP"):main.index("}", main.index("local EARLY_SKIP"))]
+    inbox = (SCRIPTS / "inbox.lua").read_text(encoding="utf-8")
+    early = inbox[inbox.index("local EARLY_SKIP"):inbox.index("}", inbox.index("local EARLY_SKIP"))]
     assert "sum = true" in early
-    counted = next(l for l in main.splitlines() if l.startswith("local COUNTED"))
+    counted = next(l for l in inbox.splitlines() if l.startswith("local COUNTED"))
     assert "sum = true" in counted
-    frame = next(l for l in main.splitlines() if l.startswith("local FRAME_KINDS"))
+    frame = next(l for l in inbox.splitlines() if l.startswith("local FRAME_KINDS"))
     assert "sum" not in frame
     assert 'if msg[1] == "sum" then drift.apply(msg) return end' in main
     for call in ("drift.saw(id)", "drift.forget(id)", "drift.reset()", "drift.worldLeft()", 'timed("drift", drift.tick)',

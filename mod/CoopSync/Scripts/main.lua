@@ -85,6 +85,8 @@ local hostset = require("hostset")
 -- At most one heavy scan per tick (boxes, machines, power, npc ask it).
 local slots = require("slots")
 local mods = require("mods")
+-- The guest's loading buffer and the tick's backlog (inbox.lua).
+local inbox = require("inbox")
 -- Local additions on the developer's machine (not released): lokal\ next to Scripts.
 local function localModule(name)
     local f = loadfile("ue4ss/Mods/CoopSync/lokal/" .. name .. ".lua")
@@ -564,53 +566,8 @@ local worldSince
 -- The level name, read once at the top of each tick (P11): the tick asked it
 -- ten times, each four game calls. Nil before the first tick.
 local curLevel
--- The guest keeps the host's world messages until its own world has settled
--- (the same 30 s the modules wait). Handled while the world was still loading,
--- the host's first burst (boat, weather, swarms) crashed the guest inside
--- UE4SS a few seconds later, every time the guest joined a world the host had
--- just made (LAN, 2026-11-17). Positions are dropped, the rest is replayed.
-local early = {}
-local EARLY_MAX = 20000
--- Only what is always sent again is not kept: with seven other players the
--- streams filled EARLY_MAX and pushed out the one-off events.
-local EARLY_SKIP = {
-    pos = true, boat = true, bctl = true, npc = true, npcs = true, dron = true,
-    anim = true, amon = true, swp = true, wvol = true, wvols = true, wtime = true, zap = true, fx = true, wfx = true,
-    ping = true, pong = true, sum = true,
-}
--- A crate's, vehicle's or door's last pose goes out once, at the end of the
--- movement: these are kept, but only the newest per sender and object. The
--- older line is blanked (false) and the new one goes to the end, so it stays
--- behind any letgo/rest/weld that came between the two. Which kinds carry
--- their whole state in each line is net.STREAM_KEEP's (the ones kept to one
--- line; bctl and dron are in EARLY_SKIP above): prop, veh, doorpos.
--- A crate's movement is over with these: a later carry must not take away
--- the pose its rest stands on. (net.STREAM_FENCE also has gone and
--- doorstate; kept as before here.)
-local EARLY_ENDS = { rest = true, letgo = true, weld = true }
-local earlyLast = {}
-local earlyFullLogged = false
-
-local function keepEarly(msg)
-    local kind = msg[1]
-    if EARLY_SKIP[kind] then return end
-    if #early >= EARLY_MAX then
-        if not earlyFullLogged then
-            earlyFullLogged = true
-            log("gäst: bufferten under laddningen är full (%d), senare meddelanden tappas", EARLY_MAX)
-        end
-        return
-    end
-    local key = msg[3] and (tostring(msg.from) .. "|" .. kind .. "|" .. msg[3])
-    if key and net.STREAM_KEEP[kind] == 1 then
-        local old = earlyLast[key]
-        if old then early[old] = false end
-        earlyLast[key] = #early + 1
-    elseif EARLY_ENDS[kind] and msg[3] then
-        earlyLast[tostring(msg.from) .. "|prop|" .. msg[3]] = nil
-    end
-    early[#early + 1] = msg
-end
+-- The guest keeps the other players' lines until its own world has settled
+-- (inbox.lua: early, keepEarly, release).
 -- The world counts as settled once it has run calmly: at least SETTLE_MIN s in,
 -- the own pawn there, and no tick later than HITCH for CALM_SECONDS (a world
 -- still streaming in stalls the game). Never later than SETTLE_MAX, the fixed
@@ -667,11 +624,11 @@ local function handle(msg, inWorld)
     if msg[1] == "hset" then hostset.apply(msg) return end
     if not role then return end
     if role == "guest" and not guestSettled(inWorld) then
-        keepEarly(msg)
+        inbox.keepEarly(msg)
         return
     end
     -- The host's ledger digests (drift.lua): after the settle gate, a guest
-    -- still loading has nothing to compare (and EARLY_SKIP drops them).
+    -- still loading has nothing to compare (and inbox.lua's EARLY_SKIP drops them).
     if msg[1] == "sum" then drift.apply(msg) return end
     if doors.handle(msg) or ladders.handle(msg) or quests.handle(msg) or swarms.handle(msg) or props.handle(msg) or drops.handle(msg) or paint.handle(msg) or gear.handle(msg) or zap.handle(msg) or drone.handle(msg) or power.handle(msg) or mods.handle(msg) or prog.handle(msg) or build.handle(msg) or boat.handle(msg) or weather.handle(msg) or npc.handle(msg) or boxes.handle(msg) or machines.handle(msg) or repair.handle(msg) or vehicles.handle(msg) or lamp.handle(msg) or phone.handle(msg) or mapicons.handle(msg) or terminals.handle(msg) or peerinv.handle(msg) or peerpower.handle(msg) or anim.handle(msg) or ocean.handle(msg) then return end
     local kind = msg[1]
@@ -709,39 +666,10 @@ local function timed(name, fn, ...)
 end
 
 -- Messages are read every rendered frame once the world runs (boat.lua's
--- frame hook) and every tick otherwise; read only per tick they waited up to
--- 50 ms in each game. The frame hook runs inside an actor's tick, where a
--- handler's LoadAsset flushed async loading and the guest died with "Loading
--- is stuck, flush will never finish" (a drop of unloaded loot). There only
--- the timing-critical kinds are handled; the rest wait for the tick, which
--- UE4SS runs at the top of the engine tick.
--- doorstate goes with doorpos (in wire order); dron only stores numbers. Not
--- dronm: its handler loads assets.
-local FRAME_KINDS = { pos = true, prop = true, boat = true, bctl = true, npc = true, doorpos = true, doorstate = true, veh = true, dron = true, ping = true, pong = true }
--- The number streams outside FRAME_KINDS (coopnet session.py STATE_KINDS and
--- the other lines sent again and again): only counted by the crash crumbs,
--- like FRAME_KINDS (anim too: a state kind no game sends any more; wvol only
--- stores numbers, weather.lua places the volumes in its tick). Not all of
--- EARLY_SKIP: fx, wfx and amon are sent again but are one-off work here (an
--- effect spawned or attached, a montage played on a puppet), among the
--- likeliest hard crashes, so they get a crumb line. zap is counted except its
--- header line ("H"), which sets mesh and material; a new ray component on
--- the lines between is crumbed in zap.lua.
--- pings: the host's round trip table every 2 s, only stored (latency.lua).
--- sum: the host's ledger digests every 10 s, only compared (drift.lua).
-local COUNTED = { swp = true, cflow = true, charge = true, npcs = true, wvols = true, wtime = true, wvol = true, bctl = true, dron = true, anim = true, pings = true, sum = true }
-local function counted(msg)
-    local kind = msg[1]
-    if FRAME_KINDS[kind] or COUNTED[kind] then return true end
-    return kind == "zap" and msg[3] ~= "H"
-end
-local backlog = {}
+-- frame hook) and every tick otherwise; the frame hook handles only the
+-- timing-critical kinds and the rest wait for the tick (inbox.lua:
+-- FRAME_KINDS, split, take, putBack, and COUNTED for the crash crumbs).
 local NET_BUDGET = 6
--- A save cut (lobby.lua savecut) went to the backlog in the frame hook: from
--- it on every line waits there for the tick, in wire order. Handled in the
--- frame hook, a pose that came after the cut went into early before the cut
--- emptied it, and was lost.
-local cutQueued = false
 
 local function pumpNet(fromFrame)
     local c0 = os.clock()
@@ -750,17 +678,7 @@ local function pumpNet(fromFrame)
     local ms0 = (os.clock() - c0) * 1000
     e.sum, e.max = e.sum + ms0, math.max(e.max, ms0)
     sectionCost["läsa"] = e
-    if fromFrame then
-        local fast = {}
-        for _, msg in ipairs(msgs) do
-            if msg[1] == "savecut" then cutQueued = true end
-            if FRAME_KINDS[msg[1]] and not cutQueued then fast[#fast + 1] = msg else backlog[#backlog + 1] = msg end
-        end
-        msgs = fast
-    elseif #backlog > 0 then
-        for _, msg in ipairs(msgs) do backlog[#backlog + 1] = msg end
-        msgs, backlog = backlog, {}
-    end
+    if fromFrame then msgs = inbox.split(msgs) else msgs = inbox.take(msgs) end
     -- Whether the guest is in the world, read once for the batch and only
     -- when a guest has something to handle (the host never asks): the level
     -- cannot change inside one Lua call (travel waits for the engine), so it
@@ -772,13 +690,7 @@ local function pumpNet(fromFrame)
     -- the next: a burst of messages took 51 ms in one tick (2026-11-17).
     for i, msg in ipairs(msgs) do
         if not fromFrame and i > 1 and (os.clock() - c0) * 1000 > NET_BUDGET then
-            -- Put back in one pass: inserted one by one at the front, a backlog of
-            -- thousands (loose items of a new area) cost 300 ms a tick and never
-            -- drained, only for the guest (2026-11-21).
-            local rest = {}
-            for j = i, #msgs do rest[#rest + 1] = msgs[j] end
-            for _, m in ipairs(backlog) do rest[#rest + 1] = m end
-            backlog = rest
+            inbox.putBack(msgs, i)
             break
         end
         local c1 = os.clock()
@@ -794,9 +706,9 @@ local function pumpNet(fromFrame)
         -- one-off kinds get a line, the number streams only a count.
         local kind = msg[1]
         local crumbed = false
-        if counted(msg) then crumb.count(kind) else crumbed = crumb.rx(kind, msg.from, #msg) end
+        if inbox.counted(msg) then crumb.count(kind) else crumbed = crumb.rx(kind, msg.from, #msg) end
         local ok, err = pcall(handle, msg, inWorld == true)
-        if kind == "savecut" then cutQueued = false end
+        inbox.handled(kind)
         if crumbed then crumb.close() end
         -- Folded (faults.lua), never parked: a dropped event would part the games.
         if not ok then faults.fold("m:" .. tostring(kind), "fel i " .. tostring(kind), err) end
@@ -809,7 +721,7 @@ local function pumpNet(fromFrame)
     -- Host: the save for joining guests and its cut, only once this game
     -- has applied what coopnet already relayed to them (lobby.afterNet).
     if not fromFrame then
-        local okC, errC = pcall(lobby.afterNet, #backlog == 0)
+        local okC, errC = pcall(lobby.afterNet, inbox.backlogEmpty())
         if not okC then faults.fold("savecut", "överföringsfel", errC) end
     end
 end
@@ -941,7 +853,7 @@ local function tick()
         if leftWorld then
             -- Left a world (the guest follows the host to a reload or another world):
             -- nothing of the old world carries over into the next one.
-            early, earlyLast, earlyFullLogged, cutQueued = {}, {}, false, false
+            inbox.worldLeft()
             props.reset() power.reset() drops.reset() doors.reset() ladders.reset() prog.reset() quests.reset()
             faults.reset() drift.worldLeft() hostset.worldLeft() slots.reset()
         end
@@ -972,13 +884,8 @@ local function tick()
     end
     if not settledAt then return end
     timed("värdkoll", hostlost.tick, true)
-    if #early > 0 then
-        dbg.log("gäst: %d meddelanden från laddningen hanteras nu", #early)
-        for _, msg in ipairs(early) do
-            if msg then backlog[#backlog + 1] = msg end
-        end
-        early, earlyLast = {}, {}
-    end
+    local kept = inbox.release()
+    if kept > 0 then dbg.log("gäst: %d meddelanden från laddningen hanteras nu", kept) end
     props.arm()
     boat.arm()
     pcall(build.arm)
@@ -1121,24 +1028,12 @@ lobby.onLeave = function() role = nil mods.setRole(nil) notice.reset() peers.cle
 -- each one (by epoch: a new player in a freed slot starts at zero).
 lobby.onPlayer = function(id, name, epoch) peers.ensure(id) peers.setName(id, name) overview.saw(id, epoch) drift.saw(id) end
 -- What a player who has gone still has waiting here (a guest loading the
--- world, or the tick's backlog) is dropped before the modules forget it:
--- replayed afterwards it built that player's state up again, for an empty
--- slot or for the next one in it. The host's word that a crate is on that
--- player's back goes too.
-local function fromLeaver(m, id)
-    return m and (m.from == id or (m[1] == "onback" and m.from == net.HOST and tonumber(m[4]) == id))
-end
+-- world, or the tick's backlog) is dropped before the modules forget it
+-- (inbox.dropFrom).
 lobby.onPlayerLeft = function(id)
     id = tonumber(id)
     if id then
-        for i, m in ipairs(early) do
-            if fromLeaver(m, id) then early[i] = false end
-        end
-        local keep = {}
-        for _, m in ipairs(backlog) do
-            if not fromLeaver(m, id) then keep[#keep + 1] = m end
-        end
-        backlog = keep
+        inbox.dropFrom(id)
         latency.forget(id)
         overview.forget(id)
         drift.forget(id)
@@ -1152,9 +1047,7 @@ end
 -- drop made a second copy and a socket switched twice. Emptied whole, the
 -- poses too: one kept without the rest or letgo before it never ends.
 lobby.onSaveCut = function()
-    local n = 0
-    for _, m in ipairs(early) do if m then n = n + 1 end end
-    early, earlyLast, earlyFullLogged = {}, {}, false
+    local n = inbox.saveCut()
     log("gäst: värdens sparning för oss börjar, %d sparade meddelanden kastas (de finns i världsfilen)", n)
 end
 lobby.onDropped = function() hostlost.hostBye() end
@@ -1168,6 +1061,7 @@ pausemenu.init(log, localPC, lobby)
 notice.init(log, localPC)
 bugreport.init(log)
 faults.init(log)
+inbox.init(log)
 latency.init(net, log)
 -- The host's link states and times in the session go out with its round
 -- trip table; a guest's own link is judged by how long the host is silent.

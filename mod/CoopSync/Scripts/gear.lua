@@ -33,7 +33,7 @@ local lastPoll, lastSent, sent = -100, -100, nil
 --              (true: a body material, set but no component; false: failed)
 local worn = {}
 -- slot -> true: that player has the list in `sent`. Everyone in the session
--- when it went to all (a player still loading keeps it in main.lua's early
+-- when it went to all (a player still loading keeps it in inbox.lua's early
 -- queue), and whoever got it alone since. Without it the several kB went out
 -- once more for every puppet made, also after a new world where all had it.
 local told = {}

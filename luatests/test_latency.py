@@ -153,7 +153,8 @@ def test_every_language_has_the_ping_texts():
 def test_main_wires_the_table():
     src = (SCRIPTS / "main.lua").read_text(encoding="utf-8")
     # Counted by the crash crumbs, handled before the role check, fed by pongs.
-    counted = next(l for l in src.splitlines() if l.startswith("local COUNTED"))
+    inbox = (SCRIPTS / "inbox.lua").read_text(encoding="utf-8")
+    counted = next(l for l in inbox.splitlines() if l.startswith("local COUNTED"))
     assert "pings = true" in counted
     assert 'if msg[1] == "pings" then latency.apply(msg) overview.apply(msg) return end' in src
     assert "latency.pong(msg.from" in src and "latency.forget(id)" in src and "latency.reset()" in src

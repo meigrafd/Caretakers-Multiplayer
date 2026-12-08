@@ -16,7 +16,7 @@ local SKEL_CLASS = "/Script/Engine.SkeletalMeshComponent"
 local STATIC_CLASS = "/Script/Engine.StaticMeshComponent"
 local KML = "/Script/Engine.Default__KismetMathLibrary"
 -- Silent this long, a drone is taken away. 0.6 s until there were more than
--- two players: the places wait in main's message backlog, and with seven
+-- two players: the places wait in the tick's backlog (inbox.lua), and with seven
 -- players' traffic a wait above the limit took the meshes away and built them
 -- again at the next place.
 local LIST_KEEPALIVE, SILENT_SECONDS = 3, 1.5

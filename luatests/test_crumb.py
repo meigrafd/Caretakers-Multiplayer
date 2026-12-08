@@ -110,9 +110,14 @@ def test_failed_rename_starts_the_file_over_once(game):
     assert _lines(game)[-2].endswith("del anim 299") and _lines(game)[-1] == "ok tick"
 
 
-def _main_src():
+def _main_src(name="main.lua"):
     root = pathlib.Path(__file__).resolve().parent.parent
-    return (root / "mod" / "CoopSync" / "Scripts" / "main.lua").read_text(encoding="utf-8")
+    return (root / "mod" / "CoopSync" / "Scripts" / name).read_text(encoding="utf-8")
+
+
+def _inbox_src():
+    # The kind tables and counted() live in inbox.lua (audit #58).
+    return _main_src("inbox.lua")
 
 
 def _set(src, name):
@@ -125,7 +130,7 @@ def test_every_state_stream_is_only_counted_in_main():
     # A stream kind crumbed line by line would write dozens of lines a second.
     import re
     root = pathlib.Path(__file__).resolve().parent.parent
-    main = _main_src()
+    main = _inbox_src()
     session = (root / "coopnet" / "session.py").read_text(encoding="utf-8")
     state = set(re.findall(r'b"(\w+)"', re.search(r"STATE_KINDS = frozenset\(\((.*?)\)\)", session).group(1)))
     counted = _set(main, "FRAME_KINDS") | _set(main, "COUNTED")
@@ -137,7 +142,7 @@ def test_every_state_stream_is_only_counted_in_main():
 def test_one_off_effects_get_a_crumb():
     # Sent again for the loading queue (EARLY_SKIP) but engine work here:
     # spawned effects and montages must leave a line, not only a count.
-    main = _main_src()
+    main = _inbox_src()
     counted = _set(main, "FRAME_KINDS") | _set(main, "COUNTED")
     for kind in ("fx", "wfx", "amon", "zap"):
         assert kind not in counted, kind

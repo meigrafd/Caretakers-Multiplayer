@@ -161,7 +161,7 @@ function M.init(netModule, logFn, sources)
 end
 
 -- Host: a player joined (lobby.onPlayer); the first time counts. On a first
--- join the guest keeps every line from then on (main.lua's early buffer) and
+-- join the guest keeps every line from then on (inbox.lua's early buffer) and
 -- replays it after the load, so the moment it came is the right cutoff.
 function M.saw(slot)
     slot = tonumber(slot)

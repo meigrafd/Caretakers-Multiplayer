@@ -42,7 +42,7 @@ UPDATE_ENV = "COOPSYNC_UPDATE_WIRE"
 # may be named nowhere else on the receiving side (dropped, kept, counted),
 # and a table that is renamed or removed must fail here, not go unread.
 KIND_TABLES = {
-    "main.lua": ("EARLY_SKIP", "EARLY_ENDS", "FRAME_KINDS", "COUNTED"),
+    "inbox.lua": ("EARLY_SKIP", "EARLY_ENDS", "FRAME_KINDS", "COUNTED"),
     "net.lua": ("LOCAL_ONLY", "QUIET_ALLOWED", "GUARD_KEY", "CLOSES", "CARRY_ENDS", "STREAM_KEEP", "STREAM_FENCE"),
     "bugreport.lua": ("NAME_FIELD",),
 }
@@ -70,7 +70,7 @@ FOREIGN_SENDS = {
 # The first field of something other than msg compared with a literal: a
 # message under another name would look the same. Looked at and listed.
 OTHER_FIRST_READS = {
-    ("main.lua", "m[1]"),           # fromLeaver: onback, handled by name elsewhere
+    ("inbox.lua", "m[1]"),          # fromLeaver: onback, handled by name elsewhere
     ("mods.lua", "fields[1]"),      # a line of a mod's state file
     ("net.lua", "fields[1]"),       # coopnet's own lines (rotate, steam: LOCAL_ONLY)
     ("power.lua", "side[1]"),       # a cable end

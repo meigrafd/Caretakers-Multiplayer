@@ -632,7 +632,7 @@ local function mirror()
     stopSpawners()
     adoptSummon()
     -- Loaded here, in the tick: followHealth runs in the frame hook, where a
-    -- LoadAsset kills the game (main.lua, FRAME_KINDS).
+    -- LoadAsset kills the game (inbox.lua, FRAME_KINDS).
     damageType(true)
     if not hostList then return end
     local wanted = {}
