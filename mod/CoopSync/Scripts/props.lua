@@ -2675,6 +2675,9 @@ function M.reset()
     byId, indexed = {}, {}
     -- A seed pass for the new world on its first tick; nothing parked carries over.
     IX.reset()
+    -- A stuck-piece pass of the old world ends here: its list holds the old
+    -- world's actors and its addresses mean nothing in the next (audit #38).
+    ST.seen, ST.pass, ST.last = {}, nil, -100
     aliased, pairedLocal, ownNew, toPeer, removedByPeer = {}, {}, {}, {}, {}
     known, renamed = {}, {}
     detached, boundsCache, watching, lastReweld, onBack, goneAt = {}, {}, {}, {}, {}, {}
