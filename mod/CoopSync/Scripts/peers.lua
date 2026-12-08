@@ -553,51 +553,6 @@ local function markerSource()
     end
 end
 
--- The players' dots did not show in the game (user 2026-12-04, Update 7.0)
--- while the boat's does: the first F6 writes both locators' fields to the
--- log, to compare.
-local CONFIG_FIELDS = { "Type", "VisibilityRange", "ShowInHud", "ShowIconInHud", "ShowNameInHud", "ShowDistanceInHud",
-    "ShowInMap", "ShowIconInMap", "ShowNameInMap", "ShowGroupInHud", "ShowGroupInMap" }
-local dumped = false
-
-local function describe(v)
-    if type(v) ~= "userdata" then return tostring(v) end
-    for _, how in ipairs({ "ToString", "GetFullName" }) do
-        local ok, s = pcall(function() return v[how](v) end)
-        if ok and type(s) == "string" then return s end
-    end
-    local ok, s = pcall(function() return string.format("%s/%s", tostring(v.X), tostring(v.Y)) end)
-    if ok and not s:find("nil") then return s end
-    return tostring(v)
-end
-
-local function dumpLocator(tag, comp)
-    if not (comp and comp:IsValid()) then log("markör-diagnos %s: ingen", tag) return end
-    local parts = {}
-    pcall(function()
-        comp:GetClass():ForEachProperty(function(prop)
-            local n = prop:GetFName():ToString()
-            local okV, v = pcall(function() return comp[n] end)
-            parts[#parts + 1] = n .. "=" .. (okV and describe(v) or "?")
-        end)
-    end)
-    log("markör-diagnos %s: %s", tag, table.concat(parts, ", "))
-    local q = {}
-    pcall(function()
-        local props = comp.properties
-        for _, f in ipairs({ "Name", "Group", "DisplayName", "bUseConfigAsset" }) do
-            local okV, v = pcall(function() return props[f] end)
-            q[#q + 1] = f .. "=" .. (okV and describe(v) or "?")
-        end
-        local c = props.Config
-        for _, f in ipairs(CONFIG_FIELDS) do
-            local okV, v = pcall(function() return c[f] end)
-            q[#q + 1] = f .. "=" .. (okV and describe(v) or "?")
-        end
-    end)
-    log("markör-diagnos %s properties: %s", tag, table.concat(q, ", "))
-end
-
 -- F6: every player's dot everywhere, with name and distance, or back to
 -- the dot within MARKER_RANGE. Returns the new state.
 function M.toggleShowAll()
@@ -610,13 +565,6 @@ function M.toggleShowAll()
         end
     end
     log("markörer: alla spelare %s (%d markörer)", M.showAll and "på" or "av", n)
-    if not dumped then
-        dumped = true
-        pcall(dumpLocator, "båt", markerSource())
-        for _, p in pairs(M.list) do
-            if p.marker then pcall(dumpLocator, "spelare " .. p.id, p.marker) break end
-        end
-    end
     return M.showAll
 end
 
