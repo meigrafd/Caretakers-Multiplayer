@@ -11,7 +11,10 @@ local SAVE_SECONDS = 20
 
 local log, localPC, lobby, ioName, props
 local restored = false
-local guestOk = false       -- guest: the restore went through (restored only says it was tried)
+-- Guest: the restore broke off (restored only says it was tried). The file
+-- is the only copy of the guest's things: not written over until the next
+-- world load (audit #19), as hostBroken for the host.
+local guestBroken = false
 local keysLogged = false
 local lastSave = 0
 
@@ -217,9 +220,14 @@ local function equipTick()
     end
 end
 
+-- Returns how many slots were filled and the file's lines that were not put
+-- back (as they stand in the file). Throws when it cannot go through.
 local function restore(path, clear)
     local byName = {}
     for _, inv in ipairs(inventories()) do byName[inv:GetFName():ToString()] = inv end
+    -- Nothing to empty or fill: the guest would keep the host's things and
+    -- write them as its own.
+    if clear and not next(byName) then error("no inventories") end
     if clear then
         -- Emptying destroys the equipped items' actors, which share save ids
         -- with the host's (same save): their removal must not reach the host.
@@ -232,7 +240,7 @@ local function restore(path, clear)
     local f = path and io.open(path, "r")
     if not f then
         log("inventarie: inget sparat för %s, börjar tomt", tostring(path))
-        return
+        return 0, {}
     end
     local n, failed = 0, 0
     -- AddToSlot straight into the equipment or holster crashed (headlight, pistol,
@@ -254,6 +262,7 @@ local function restore(path, clear)
         packedAt[#lines] = { orig = line, comp = comp, slot = tonumber(wslot) }
     end
     local packFailed = {}
+    local missed = {}   -- lines not put back, as in the file
     local toEquip = {}
     local wornItems = {}
     local function addWorn(line)
@@ -305,10 +314,12 @@ local function restore(path, clear)
                 failed = failed + 1
                 log("inventarie: kunde inte lägga %s i %s: %s", itemPath, name, tostring(added))
                 packFailed[li] = true
+                missed[#missed + 1] = packedAt[li] and packedAt[li].orig or line
             end
         elseif line ~= "" then
             failed = failed + 1
             packFailed[li] = true
+            missed[#missed + 1] = packedAt[li] and packedAt[li].orig or line
             log("inventarie: hoppar över %s", line:sub(1, 120))
         end
     end
@@ -349,6 +360,7 @@ local function restore(path, clear)
         end
     end
     log("inventarie: återställt %d platser (%d misslyckades) från %s", n, failed, path)
+    return n, missed
 end
 
 local INV_COMP = "/Script/Voyage.VoyageBaseInventoryComponent"
@@ -444,6 +456,18 @@ local function hostTick(now, p)
     if not ok then log("spelare-fel vid sparning: %s", tostring(err)) end
 end
 
+-- Guest: lines of its file that the restore could not put back, added to
+-- inv_<key>.saknas.txt (they would be gone from the file with the next write).
+local function keepAside(missed)
+    local path = filePath()
+    local aside = path and (path:gsub("%.txt$", ".saknas.txt"))
+    local f = aside and io.open(aside, "a")
+    if not f then return end
+    f:write(table.concat(missed, "\n"), "\n")
+    f:close()
+    log("inventarie: %d rader gick inte att lägga tillbaka, sparade i %s", #missed, aside)
+end
+
 -- Guest: the file, and the copy under the host's name (namePath).
 local function guestSave(force)
     save(filePath(), nil, force)
@@ -485,19 +509,27 @@ function M.tick(now)
         -- Back as the guest in a copy of a world it hosted itself: its things are in
         -- its own host file for that world (user 2026-12-05, swapping host).
         local origin = lobby.ownOrigin()
+        local own = origin and ("ue4ss/Mods/CoopSync/io/" .. ioName .. "/spelare_" .. origin .. ".txt")
         if origin and not hasLines(path) then
-            local own = "ue4ss/Mods/CoopSync/io/" .. ioName .. "/spelare_" .. origin .. ".txt"
             if hasLines(own) then
                 log("inventarie: förra värdens egna saker från %s", own)
                 path = own
             end
         end
-        local ok, err = pcall(restore, path, true)
-        if not ok then log("inventarie-fel vid återställning: %s", tostring(err)) end
-        guestOk = ok
+        local ok, n, missed = pcall(restore, path, true)
+        if not ok then
+            guestBroken = true
+            log("inventarie-fel vid återställning, sparar inte över filen: %s", tostring(n))
+        elseif #missed > 0 and path ~= own then
+            -- Kept aside, or they were gone with the next write. Not from the
+            -- own host file: its vault lines are not put back by design.
+            local ok2, err2 = pcall(keepAside, missed)
+            if not ok2 then log("inventarie: %s", tostring(err2)) end
+        end
         lastSave = now
         return
     end
+    if guestBroken then return end
     if now - lastSave >= SAVE_SECONDS then
         lastSave = now
         local ok, err = pcall(guestSave)
@@ -517,7 +549,7 @@ function M.flush(why)
     local okP, p = pcall(function() return localPC().Pawn end)
     if not (okP and p and p:IsValid()) or not p:IsA(StaticFindObject("/Script/Engine.Character")) then return false end
     if lobby.role() ~= "guest" or not lobby.guestKey() then return false end
-    if not (restored and guestOk) or pendingEquip then return false end
+    if not restored or guestBroken or pendingEquip then return false end
     local ok, err = pcall(guestSave, true)
     if ok then dlog("inventarie: sparat före %s: %s", tostring(why), "ok")
     else log("inventarie: sparat före %s: %s", tostring(why), tostring(err)) end
@@ -525,6 +557,6 @@ function M.flush(why)
 end
 
 -- A new world load starts over.
-function M.reset() restored, hostSeen, pendingWorn, pendingEquip, guestOk = false, nil, nil, nil, false end
+function M.reset() restored, hostSeen, pendingWorn, pendingEquip, guestBroken = false, nil, nil, nil, false end
 
 return M
