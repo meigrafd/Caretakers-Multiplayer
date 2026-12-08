@@ -47,6 +47,10 @@ LONG_RTT = 0.15
 TIMER_SLACK = 0.004
 RESENDS_PER_TICK = 64
 HELD_MAX = 2048         # out-of-order frames kept per peer
+# Digits of a sequence number in a reliable header. Real ones count up from 0
+# and stay near 12; a stranger's 5000 digits made int() raise (Python's
+# 4300-digit limit) and ended coopnet.
+SEQ_DIGITS = 18
 SACK_MAX = 32
 IDLE_FORGET = 60.0      # a channel nobody has used or heard on for this long is dropped
 ADDRESSES_MAX = 256     # channels kept at once (strangers cannot grow it without end)
@@ -314,6 +318,8 @@ class DatagramLink:
         head, sep, frame = pkt[1:].partition(b"|")
         parts = head.split(b".")
         if not sep or len(parts) not in (3, 4) or not parts[1].isdigit() or not parts[2].isdigit():
+            return
+        if len(parts[1]) > SEQ_DIGITS or len(parts[2]) > SEQ_DIGITS:
             return
         flag = parts[3] if len(parts) == 4 else b""
         if flag not in (b"", FIRST, MIDDLE, LAST):

@@ -163,3 +163,26 @@ def test_old_receiver_logic_still_reads_the_same_wire(monkeypatch, loss):
     net, a, b = _pair(monkeypatch, delay=0.005, loss=loss)
     delays, got = _run(net, a, b, 300)
     assert got == [b"f%d" % i for i in range(300)]
+
+
+@pytest.mark.parametrize("field", ["seq", "base"])
+def test_header_with_too_many_digits_is_dropped(monkeypatch, field):
+    """A stranger's datagram with 5000 digits passed isdigit() and int() raised
+    (Python's 4300-digit limit), which ended coopnet. Queued straight into the
+    net: Net.push parses the header itself."""
+    net, a, b = _pair(monkeypatch, delay=0.002)
+    big = b"9" * 5000
+    head = b"Rx." + (big + b".0" if field == "seq" else b"0." + big)
+    net.queue.append((0.0, 0, "B", "X", head + b"|x"))
+    assert b.receive() == []
+    assert "X" not in b.channels
+    a.send_to("B", b"after")
+    net.now += 0.01
+    assert [f for _, f in b.receive()] == [b"after"]
+
+
+def test_long_but_parsable_header_makes_no_channel(monkeypatch):
+    net, a, b = _pair(monkeypatch, delay=0.002)
+    net.queue.append((0.0, 0, "B", "X", b"Rx." + b"9" * 4000 + b".0|x"))
+    assert b.receive() == []
+    assert "X" not in b.channels
