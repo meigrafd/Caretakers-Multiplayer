@@ -89,12 +89,17 @@ local firstSave = false          -- a new world: its first save fills its own sl
 local saveWatch                  -- the save asked for last, until the game has written it
 local inWorldSince, lastSave = nil, 0
 local hostSaved = false          -- guest: the host saved (hsaved), save too
--- Host: guests waiting for the world, by slot, and the one save being made or
--- sent for them. Several guests that say hello together share one save; a
--- hello during a transfer is kept for the next one (until 0.2.29 there was
--- one flag for the one guest, and a second guest waited for ever).
---   sendJob = { state = "saving" | "sending", name = <save>, at = <os.time>, targets = { [slot] = true } }
-local waiting, sendJob = {}, nil
+-- Host: guests waiting for the world, by slot, the one save being made for
+-- them, and the transfers under way. Several guests that say hello together
+-- share one save; a hello while it is being made is kept for the next one
+-- (until 0.2.29 there was one flag for the one guest, and a second guest
+-- waited for ever). The next save waits only for the save before it, not for
+-- the transfers: one job for both held every later join behind a slow or
+-- dead receiver (audit #25); coopnet reads the file at sendfile and serves
+-- several transfers at once.
+--   saveJob = { name = <save>, at = <os.time>, targets = { [slot] = true } }
+--   sending = { [slot] = <save> }, until filesent / fileerror / the player leaves
+local waiting, saveJob, sending = {}, nil, {}
 local SAVE_JOB_LIMIT = 60        -- s for the save before the guests are put back to waiting
 -- The save cut waits for main's backlog to drain (M.afterNet), CUT_HOLD s at
 -- most; cutHeld is when it began to wait.
@@ -387,8 +392,8 @@ local function dropPlayer(id)
     if not M.players[id] then return end
     if M.players[id].noticed then pcall(notice.left, M.players[id].name) end
     M.players[id] = nil
-    waiting[id] = nil
-    if sendJob then sendJob.targets[id] = nil end
+    waiting[id], sending[id] = nil, nil
+    if saveJob then saveJob.targets[id] = nil end
     refreshPeerName()
     rebuildWarning()
     syncAlone()
@@ -453,7 +458,7 @@ local function becomeRole(r, w)
         -- A new world from the Esc menu goes through here mid-session: the
         -- guests and the ones waiting for the world stay (coopnet keeps them).
         if was ~= "host" then
-            M.players, waiting, sendJob = {}, {}, nil
+            M.players, waiting, saveJob, sending = {}, {}, nil, {}
             M.players[1] = { name = M.playerName, epoch = 0 }
         end
     end
@@ -876,7 +881,7 @@ function M.join(peer)
     -- at 1 the hello (to the host only) was never written.
     net.reset()
     M.kicked = false
-    M.players, waiting, sendJob, expectWorld = {}, {}, nil, false
+    M.players, waiting, saveJob, sending, expectWorld = {}, {}, nil, {}, false
     staleWorld, M.progress = false, nil
     role = "guest"
     setWorld(CLIENT)
@@ -891,22 +896,22 @@ end
 -- The save made for the waiting guests goes to each of them, and to nobody
 -- else: a guest already playing that got the file would load it mid-game.
 local function hostSend()
+    -- The save is done with: the next one may be made at once.
+    local job = saveJob
+    saveJob = nil
     -- Only the save's name: coopnet finds it in its own Coop folder. A path
     -- from os.getenv is in the ANSI code page and not UTF-8 for coopnet.
-    local path = sendJob.name .. ".sav"
+    local path = job.name .. ".sav"
     local n = 0
-    for id in pairs(sendJob.targets) do
+    for id in pairs(job.targets) do
         if M.players[id] then
             net.sendTo(id, "worldname", home)
             net.sendTo(id, "sendfile", path, CLIENT .. ".sav")
+            sending[id] = job.name
             n = n + 1
-        else
-            sendJob.targets[id] = nil
         end
     end
-    sendJob.state, sendJob.at = "sending", os.time()
     log("skickar världen %s till %d gäst(er)", path, n)
-    if n == 0 then sendJob = nil end
 end
 
 -- Back on the title screen after a multiplayer world: the session is over.
@@ -956,7 +961,7 @@ leave = function()
     net.reset()
     local gone = {}
     for id in pairs(M.players) do gone[#gone + 1] = id end
-    M.players, waiting, sendJob, expectWorld, M.modWarning = {}, {}, nil, false, nil
+    M.players, waiting, saveJob, sending, expectWorld, M.modWarning = {}, {}, nil, {}, false, nil
     for _, id in ipairs(gone) do
         if M.onPlayerLeft then pcall(M.onPlayerLeft, id) end
     end
@@ -1079,10 +1084,10 @@ function M.tick()
         -- written: the guests go back to waiting and get the next one (a
         -- save of the world just left is not sent, and the session can end:
         -- a job left standing held it open for ever).
-        if sendJob and sendJob.state == "saving" and (level ~= MAP or os.time() - sendJob.at > SAVE_JOB_LIMIT) then
+        if saveJob and (level ~= MAP or os.time() - saveJob.at > SAVE_JOB_LIMIT) then
             log("sparningen inför överföring kom aldrig: gästerna väntar på nästa")
-            for id in pairs(sendJob.targets) do waiting[id] = true end
-            sendJob = nil
+            for id in pairs(saveJob.targets) do waiting[id] = true end
+            saveJob = nil
         end
     end
     if level ~= lastLevel then
@@ -1135,7 +1140,7 @@ function M.tick()
         pcall(function() require("props").pause() require("drops").pause() end)
         pcall(function() UEHelpers.GetGameInstance():GotoInitialState() end)
     end
-    if wasInMp and level == "Empty" and not pendingLoad and not pendingNew and not joining and not sendJob and not traveling then
+    if wasInMp and level == "Empty" and not pendingLoad and not pendingNew and not joining and not saveJob and not next(sending) and not traveling then
         onTitleSince = onTitleSince or os.time()
         if os.time() - onTitleSince >= LEAVE_SECONDS then leave() end
     else
@@ -1192,7 +1197,7 @@ function M.tick()
     checkSave(sub)
 
     -- The save for the waiting guests is asked for in M.afterNet.
-    if sendJob and sendJob.state == "saving" and os.time() - sendJob.at >= 1 and not sub:HasPendingSaveGame() then
+    if saveJob and os.time() - saveJob.at >= 1 and not sub:HasPendingSaveGame() then
         hostSend()
     end
 
@@ -1235,7 +1240,7 @@ end
 -- so they would be in neither the file nor the guest's buffer. A backlog that
 -- does not drain is waited for CUT_HOLD s at most.
 function M.afterNet(drained)
-    if role ~= "host" or not next(waiting) or sendJob or pendingLoad then cutHeld = nil return end
+    if role ~= "host" or not next(waiting) or saveJob or pendingLoad then cutHeld = nil return end
     if not (inWorldSince and os.time() - inWorldSince > 10) then return end
     if not drained then
         cutHeld = cutHeld or os.time()
@@ -1245,16 +1250,17 @@ function M.afterNet(drained)
     local sub = subsystem()
     if not sub then return end
     cutHeld = nil
-    -- Everyone waiting now shares this save.
-    sendJob = { state = "saving", name = nextSaveName(), at = os.time(), targets = waiting }
+    -- Everyone waiting now shares this save. Its name (os.date) is a second
+    -- past the one before: hostSend waits a second after asking for that.
+    saveJob ={ name = nextSaveName(), at = os.time(), targets = waiting }
     waiting = {}
-    for id in pairs(sendJob.targets) do
+    for id in pairs(saveJob.targets) do
         net.sendTo(id, "savecut")
         pcall(function() require("props").noteSave(id) end)
         pcall(function() require("drift").savedFor(id) end)
     end
     lastSave = os.time()
-    requestSave(sub, sendJob.name, " inför överföring")
+    requestSave(sub, saveJob.name, " inför överföring")
 end
 
 function M.handle(msg)
@@ -1293,8 +1299,9 @@ function M.handle(msg)
             -- The host's settings (hostset.lua) to the one who came, and its
             -- kick counters start over: it is loading a world again.
             pcall(function() require("hostset").hello(from) end)
-            -- Always remembered, also during a transfer to someone else.
-            if not (sendJob and sendJob.targets[from]) then waiting[from] = true end
+            -- Always remembered, also while a save is made or sent for
+            -- someone else; not again while its own is (a slow welcome).
+            if not ((saveJob and saveJob.targets[from]) or sending[from]) then waiting[from] = true end
             rosterDirty = true
         end
         return true
@@ -1414,10 +1421,7 @@ function M.handle(msg)
         -- msg[4]: the slot it went to.
         log("världen skickad: %s till spelare %s", msg[3], tostring(msg[4]))
         local id = tonumber(msg[4])
-        if sendJob and id then
-            sendJob.targets[id] = nil
-            if not next(sendJob.targets) then sendJob = nil end
-        end
+        if id then sending[id] = nil end
         return true
     elseif kind == "fileerror" then
         log("filfel: %s (spelare %s)", tostring(msg[3]), tostring(msg[4]))
@@ -1429,16 +1433,17 @@ function M.handle(msg)
             joining, expectWorld, pendingLoad, M.progress, rejoinPeer = false, false, nil, nil, nil
             leave()
             status("error", tostring(msg[3]))
-        elseif sendJob and id then
+        elseif id then
             -- Still here: the guest has stopped saying hello and waits, so it
             -- gets the next save. Gone: coopnet's peerleft has removed it.
-            if sendJob.targets[id] and M.players[id] then waiting[id] = true end
-            sendJob.targets[id] = nil
-            if not next(sendJob.targets) then sendJob = nil end
-        elseif sendJob and not id then
-            -- coopnet is not hosting (it started over): everyone waits again.
-            for t in pairs(sendJob.targets) do waiting[t] = true end
-            sendJob = nil
+            if sending[id] and M.players[id] then waiting[id] = true end
+            sending[id] = nil
+        elseif next(sending) then
+            -- coopnet is not hosting (it started over): every transfer waits
+            -- for the next save. A save being made stays: it is sent once
+            -- written, and a transfer that fails then comes back here by slot.
+            for t in pairs(sending) do waiting[t] = true end
+            sending = {}
             lastHostCmd = 0
         end
         return true

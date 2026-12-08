@@ -141,16 +141,15 @@ def test_sendfile_names_only_the_save(game):
 
 
 def test_hello_during_a_transfer_gets_the_next_save(game):
+    # Audit #25: the next save waits only for the save before it, not for
+    # the transfers that follow it (coopnet serves several at once).
     lobby, net = _host_in_world(game)
     game.write_in("steam|0|peer|2|a\n2>hello|1|x||Anna\n")
     game.run("pump() later(2) pump()")
     assert [f.split("|")[0] for f in _sent(game, "sendfile")] == ["@2"]
     game.write_in("steam|0|peer|3|b\n3>hello|1|x||Bo\n")
     game.run("pump() later(2) pump()")
-    assert [f.split("|")[0] for f in _sent(game, "sendfile")] == ["@2"]      # still sending to 2
-    game.write_in("filesent|0|_klient.sav|2\n")
-    game.run("pump() pump() later(2) pump()")
-    assert [f.split("|")[0] for f in _sent(game, "sendfile")] == ["@2", "@3"]
+    assert [f.split("|")[0] for f in _sent(game, "sendfile")] == ["@2", "@3"]  # no filesent for 2
 
 
 def test_repeated_hello_is_not_queued_twice(game):
@@ -533,14 +532,12 @@ def test_joiner_behind_a_transfer_gets_its_cut_with_its_own_save(game):
     lobby, net = _host_in_world(game)
     game.write_in("steam|0|peer|2|a\n2>hello|1|x||Anna\n")
     game.run("pump() later(2) pump()")
-    game.write_in("steam|0|peer|3|b\n3>hello|1|x||Bo\n")
-    game.run("pump() later(2) pump()")
-    assert _dests(game, "savecut") == ["@2"]                 # 3 waits behind 2's transfer
     saves = game.eval("#SAVES")
-    game.write_in("filesent|0|_klient.sav|2\n")
+    game.write_in("steam|0|peer|3|b\n3>hello|1|x||Bo\n")
     game.run("pump()")
-    assert _dests(game, "savecut") == ["@2", "@3"]
+    assert _dests(game, "savecut") == ["@2", "@3"]           # not behind 2's transfer (audit #25)
     assert game.eval("#SAVES") == saves + 1                  # in the same tick as its save
+    game.run("later(2) pump()")
     out = game.out_lines()
     cut3 = max(i for i, l in enumerate(out) if l.startswith("@3|savecut|"))
     assert cut3 > max(i for i, l in enumerate(out) if l.startswith("@2|sendfile|"))
@@ -787,3 +784,71 @@ def test_copy_name_key_matches_the_name_file_written_as_guest_of_the_first_host(
     lobby.cancelJoin()
     _guest_of(game, lobby, "Bo", copy)
     assert first in table(lobby.copyNameKeys())
+
+
+# Audit #25: one sendJob held the save and the transfers after it, so a
+# guest that came during a transfer (or behind a receiver that had died)
+# waited for that transfer to end. The save (saveJob) and the transfers (by
+# slot) are apart now.
+
+def test_a_dead_receiver_holds_up_no_later_join(game):
+    lobby, net = _host_in_world(game)
+    game.write_in("steam|0|peer|2|a\n2>hello|1|x||Anna\n")
+    game.run("pump() later(2) pump()")
+    game.run("later(100) pump()")                             # 2 never answers
+    game.write_in("steam|0|peer|3|b\n3>hello|1|x||Bo\n")
+    game.run("pump() later(2) pump()")
+    game.write_in("steam|0|peer|4|c\n4>hello|1|x||Cia\n")
+    game.run("pump() later(2) pump()")
+    assert _dests(game, "sendfile") == ["@2", "@3", "@4"]
+    assert _dests(game, "savecut") == ["@2", "@3", "@4"]
+
+
+def test_hellos_during_one_save_still_share_the_next(game):
+    lobby, net = _host_in_world(game)
+    game.run("PENDING = true")
+    game.write_in("steam|0|peer|2|a\n2>hello|1|x||Anna\n")
+    game.run("pump()")
+    saves = game.eval("#SAVES")
+    game.write_in("steam|0|peer|3|b\n3>hello|1|x||Bo\n")
+    game.run("pump() later(2) pump()")                        # 2's save is still being written
+    assert game.eval("#SAVES") == saves and _dests(game, "sendfile") == []
+    game.run("PENDING = false pump()")
+    assert _dests(game, "sendfile") == ["@2"]
+    game.run("pump() later(2) pump()")
+    assert _dests(game, "sendfile") == ["@2", "@3"]
+    assert game.eval("#SAVES") == saves + 1
+
+
+def test_file_error_for_a_player_still_here_waits_for_the_next_save(game):
+    lobby, net = _host_in_world(game)
+    game.write_in("steam|0|peer|2|a\n2>hello|1|x||Anna\nsteam|0|peer|3|b\n3>hello|1|x||Bo\n")
+    game.run("pump() later(2) pump()")
+    assert sorted(_dests(game, "sendfile")) == ["@2", "@3"]
+    game.write_in("fileerror|0|broken|2\n")
+    game.run("pump() later(2) pump()")
+    assert sorted(_dests(game, "sendfile")) == ["@2", "@2", "@3"]    # 3's transfer goes on
+    game.write_in("filesent|0|_klient.sav|3\n2>hello|2|x||Anna\n")   # 2 is being sent to again
+    game.run("pump() later(2) pump()")
+    assert sorted(_dests(game, "sendfile")) == ["@2", "@2", "@3"]
+
+
+def test_file_error_without_a_slot_puts_the_transfers_back(game):
+    lobby, net = _host_in_world(game)
+    game.write_in("steam|0|peer|2|a\n2>hello|1|x||Anna\n")
+    game.run("pump() later(2) pump()")
+    game.write_in("fileerror|0|not hosting\n")
+    game.run("pump() later(2) pump()")
+    assert _dests(game, "sendfile") == ["@2", "@2"]
+
+
+def test_session_on_the_title_waits_for_a_transfer(game):
+    lobby, net = _host_in_world(game)
+    game.write_in("steam|0|peer|2|a\n2>hello|1|x||Anna\n")
+    game.run("pump() later(2) pump()")
+    game.run('LEVEL = "Empty"')
+    game.run("pump() later(6) pump() later(6) pump()")
+    assert lobby.role() == "host"                              # still sending to 2
+    game.write_in("filesent|0|_klient.sav|2\n")
+    game.run("pump() later(6) pump()")
+    assert lobby.role() is None
