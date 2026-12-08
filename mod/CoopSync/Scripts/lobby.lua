@@ -182,6 +182,16 @@ local TRAVEL_RETRY_AFTER, TRAVEL_RETRIES = 45, 2
 -- leaving the map counts as part of the load.
 local CREATE_SECONDS = 90
 local creatingUntil = 0
+-- A world on its way in from the title (the session must not end meanwhile).
+local function travelingNow()
+    return (travelingSince and os.time() - travelingSince < TRAVEL_LIMIT) or os.time() < creatingUntil
+end
+-- That, or one asked for and not started yet (waiting for the guard): no
+-- join now, it would load this world as a guest (audit #24). Not for the
+-- tick's "traveling": the host's hostmove must still go out then.
+local function loadingNow()
+    return travelingNow() or pendingLoad ~= nil or pendingNew ~= nil
+end
 local lastLevel
 -- Our name goes to the other player during a session (pname), again when it
 -- changes and now and then, so it arrives whatever the timing of hello.
@@ -497,8 +507,7 @@ function M.joinIp(text)
     local f = io.open(ipPath(), "w")
     if f then f:write(addr) f:close() end
     if not addr:find(":", 1, true) then addr = addr .. ":" .. LAN_PORT end
-    M.join("lan:" .. addr)
-    return levelName() ~= MAP
+    return M.join("lan:" .. addr)
 end
 
 function M.lanList()
@@ -842,15 +851,24 @@ function M.canCancel()
         and not (travelingSince and os.time() - travelingSince < TRAVEL_LIMIT))
 end
 
+local leave
 function M.join(peer)
     -- Joining from inside a running world loaded the host's world on top of
     -- it, and the guest crashed on objects of the old world (2026-11-17): a
-    -- join (Steam's "Join game" too) only starts from the title screen.
-    if levelName() == MAP then
+    -- join (Steam's "Join game" too) only starts from the title screen, and
+    -- not while a world of the own session is loading there.
+    if levelName() == MAP or loadingNow() then
         log("anslutning till %s nekad: inne i en värld", tostring(peer))
         status("join_in_world")
         -- false: friends.lua keeps a Steam invite refused here for the title.
         return false
+    end
+    -- A session still open (a host on the title within LEAVE_SECONDS, a
+    -- guest joining or following its host) ends first, as on the title: with
+    -- wasInMp left set the new join was ended 5 s after its welcome (audit #24).
+    if role then
+        rejoinPeer = nil
+        leave()
     end
     -- On the test bench a friend's id is udp:<port>; the link is fixed there.
     if tostring(peer):match("^udp") then peer = "udp" end
@@ -929,7 +947,7 @@ local function holdAutosave(on)
     end)
 end
 
-local function leave()
+leave = function()
     log("multiplayer slut: vakten av, roll %s nollställd", tostring(role))
     holdAutosave(false)
     if role == "host" then net.send("hostbye") end
@@ -945,7 +963,7 @@ local function leave()
     role, world, home, hostWorld, joinPeer, M.peerName, M.hostMode, hostCopy = nil, nil, nil, nil, nil, nil, nil, nil
     firstSave, saveWatch, M.saveResult = false, nil, nil
     wasInMp, onTitleSince, sentName = false, nil, nil
-    followHost, staleWorld, joinClock = false, false, nil
+    followHost, staleWorld, joinClock, creatingUntil = false, false, nil, 0
     if M.onLeave then M.onLeave() end
     if rejoinPeer then
         local p = rejoinPeer
@@ -1088,7 +1106,7 @@ function M.tick()
         and os.time() - travelingSince >= TRAVEL_RETRY_AFTER then
         travelingSince = nil
     end
-    local traveling = (travelingSince and os.time() - travelingSince < TRAVEL_LIMIT) or os.time() < creatingUntil
+    local traveling = travelingNow()
     if level == MAP then
         moveSent = false
     elseif role == "host" and wasInMp and not moveSent and not traveling then

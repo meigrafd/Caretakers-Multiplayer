@@ -199,9 +199,11 @@ end
 function M.joinInvite()
     local inv = M.invite()
     if not inv then return false end
-    held = nil
     log("går med i %s från sparad inbjudan", tostring(inv.id))
-    return lobby.join(inv.id)
+    -- Refused (the own world still loading, audit #24): kept to click again.
+    if not lobby.join(inv.id) then return false end
+    held = nil
+    return true
 end
 
 local function keepInvite(host)
