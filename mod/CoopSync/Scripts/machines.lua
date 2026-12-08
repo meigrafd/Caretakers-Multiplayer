@@ -57,6 +57,10 @@ local jobKey, jobAt = {}, {}
 -- parked until the machine is indexed sets the owner when it is replayed,
 -- to this, so a later claim settled meanwhile is not undone.
 local said = {}
+-- slot -> how often it has left: a parked line is stamped with these when it
+-- first comes, and replayed after a player it names has left it is dropped
+-- (the leave already gave that player's machines back to the host).
+M.left = {}
 
 -- The own slot. Before it is known (never in a running session) a mark of
 -- its own, so an own claim still counts as mine.
@@ -452,6 +456,7 @@ local function listen()
     if listening or not M.peers then return end
     listening = true
     M.peers.onLeave(function(slot)
+        M.left[slot] = (M.left[slot] or 0) + 1
         for path, owner in pairs(jobOwner) do
             if owner == slot then
                 jobOwner[path], jobKey[path], jobAt[path] = nil, nil, nil
@@ -486,6 +491,13 @@ function M.handle(msg)
     -- A claim or a job always has a sender, and never this game: applied to
     -- its own machine it would give the machine away and queue the job twice.
     if not msg.from or msg.from == mine() then return true end
+    local stamp = (M.left[msg.from] or 0) .. "/" .. (kind == "mown" and (M.left[tonumber(msg[4])] or 0) or "")
+    if msg.leftStamp == nil then
+        msg.leftStamp = stamp
+    elseif msg.leftStamp ~= stamp then
+        dlog("maskiner: %s för %s kastas, spelaren har lämnat", kind, tostring(msg[3]))
+        return true
+    end
     -- Host: a claim is settled as it arrives, once (settled: a parked claim
     -- replayed later sends no second, late mown), and the owner set now when
     -- the machine is here.

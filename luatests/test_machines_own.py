@@ -62,3 +62,33 @@ def test_a_player_who_leaves_gives_its_machines_back_to_the_host(game, slot):
     assert _owner(game) == 3
     game.run('leave(3)')
     assert _owner(game) is None
+
+
+def test_a_parked_claim_replayed_after_its_sender_left_is_dropped(game):
+    m = _machines(game, 1, loaded=True)
+    game.run(LEAVE)
+    game.run('PARK_NEXT = true HIDDEN = true')       # not indexed yet
+    m.handle(game.eval('{ "recin", 1, "-301", from = 2 }'))
+    game.run('leave(2) HIDDEN = false')
+    game.run('PARKED[1]()')
+    assert _owner(game) is None                      # the host's, not the departed slot's
+
+
+def test_a_parked_mown_naming_a_player_who_left_is_dropped_at_a_guest(game):
+    m = _machines(game, 2, loaded=True)
+    game.run(LEAVE)
+    game.run('PARK_NEXT = true HIDDEN = true')
+    m.handle(game.eval('{ "mown", 1, "-301", "3", from = 1 }'))
+    game.run('leave(3) HIDDEN = false')
+    game.run('PARKED[1]()')
+    assert _owner(game) is None
+
+
+def test_a_parked_claim_replayed_after_another_player_left_still_counts(game):
+    m = _machines(game, 1, loaded=True)
+    game.run(LEAVE)
+    game.run('PARK_NEXT = true HIDDEN = true')
+    m.handle(game.eval('{ "recin", 1, "-301", from = 2 }'))
+    game.run('leave(4) HIDDEN = false')
+    game.run('PARKED[1]()')
+    assert _owner(game) == 2
