@@ -827,6 +827,8 @@ return {
     ["brytare %s blev %s fast den andra har %s, växlas igen"] = "switch %s became %s although the other has %s, toggled again",
     ["maskinutmatning visas (%s): %s"] = "machine output shown (%s): %s",
     ["frusna bitar i båten: %d fick fysik, %d fästa i skrovet"] = "frozen pieces in the boat: %d got physics, %d fastened to the hull",
+    ["frusna bitar på land: %d fick fysik"] = "frozen pieces on land: %d got physics",
+    ["frusen bit på land får fysik: %s"] = "frozen piece on land gets physics: %s",
     ["frusna bitar: %s"] = "frozen pieces: %s",
     ["dold utmatning: %s"] = "hidden output: %s",
     ["föremål: gästen får världen, %d egna märken och parningar glömda"] = "items: the guest gets the world, %d own marks and pairings forgotten",

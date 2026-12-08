@@ -2057,7 +2057,24 @@ M.adoptLoose = adoptLoose
 -- being carried, a drop on the boat it only follows); a word that never came left
 -- them so. One found frozen at the same place twice, ST.SECONDS apart, gets
 -- physics back where this game moves the boat, else is fastened to the hull.
-local ST = { SECONDS = 10, PER_TICK = 100, NEAR = 3000, seen = {}, pass = nil, last = -100 }
+--
+-- On land the same happened to drops and copies, and the game saved them so:
+-- after loading, a robot and a bag lay frozen and neither player could lift
+-- them (the game's grab needs physics, user 2026-12-08). A piece the game
+-- spawned while playing (tag PersistentRuntimeSpawned: drops and copies,
+-- never the level's own props) found frozen and unfastened at the same place
+-- for LAND_SECONDS near a player gets physics back. Longer than any wait of
+-- the mod for the other game (drops.lua WAIT_FOR_REST 25 s).
+local ST = { SECONDS = 10, PER_TICK = 100, NEAR = 3000, LAND_SECONDS = 30, SPAWNED = "PersistentRuntimeSpawned",
+    seen = {}, pass = nil, last = -100 }
+
+function ST.spawned(a)
+    local tags = a.Tags
+    for i = 1, #tags do
+        if tags[i]:ToString() == ST.SPAWNED then return true end
+    end
+    return false
+end
 
 function ST.check(a, pass)
     local l = a:K2_GetActorLocation()
@@ -2065,17 +2082,35 @@ function ST.check(a, pass)
     for _, c in ipairs(pass.boats) do
         if (c.X - l.X) ^ 2 + (c.Y - l.Y) ^ 2 < ST.NEAR ^ 2 then near = true break end
     end
-    if not near then return end
+    local onLand = false
+    if not near then
+        for _, c in ipairs(pass.players) do
+            if (c.X - l.X) ^ 2 + (c.Y - l.Y) ^ 2 + (c.Z - l.Z) ^ 2 < ST.NEAR ^ 2 then onLand = true break end
+        end
+        if not onLand then return end
+    end
     local root = a.RootComponent
     if not root:IsValid() or pass.busy[root:GetAddress()] or root:IsSimulatingPhysics(FName("None")) then return end
     local pa = root:GetAttachParent()
     if (pa and pa:IsValid()) or not a:GetActorEnableCollision() then return end
     local b = boatAt(l)
-    if not b then return end
+    if not b and not (onLand or near) then return end
     local key = a:GetAddress()
     local was = ST.seen[key]
     if not (was and (was.X - l.X) ^ 2 + (was.Y - l.Y) ^ 2 + (was.Z - l.Z) ^ 2 < 25) then
-        pass.seen[key] = { X = l.X, Y = l.Y, Z = l.Z }
+        pass.seen[key] = { X = l.X, Y = l.Y, Z = l.Z, since = now() }
+        return
+    end
+    if not b then
+        if not ST.spawned(a) then return end
+        if now() - (was.since or now()) < ST.LAND_SECONDS then
+            pass.seen[key] = was
+            return
+        end
+        root:SetSimulatePhysics(true)
+        root:WakeAllRigidBodies()
+        pass.land = pass.land + 1
+        dbg.log("frusen bit på land får fysik: %s", a:GetFullName())
         return
     end
     if ownsBoatPhysics(b) then
@@ -2097,12 +2132,22 @@ local function freeStuckOnBoat()
         for _, b in pairs(require("boat").list()) do
             pcall(function() boats[#boats + 1] = b:K2_GetActorLocation() end)
         end
-        if #boats == 0 then return end
+        -- Every player: this one and the puppets of the others.
+        local players = {}
+        pcall(function() players[#players + 1] = localPC().Pawn:K2_GetActorLocation() end)
+        pcall(function()
+            for _, pup in pairs(require("peers").puppets()) do
+                pcall(function() if pup:IsValid() then players[#players + 1] = pup:K2_GetActorLocation() end end)
+            end
+        end)
+        if #boats == 0 and #players == 0 then return end
         local busy = {}
         for _, rem in pairs(remote) do pcall(function() busy[rem.comp:GetAddress()] = true end) end
         local grabbedComp = grabbed()
         if grabbedComp then busy[grabbedComp:GetAddress()] = true end
-        ST.pass = { list = FindAllOf("BP_DynamicMeshActor_C") or {}, i = 1, boats = boats, busy = busy, seen = {}, freed = 0, fastened = 0 }
+        local list = FindAllOf("BP_DynamicMeshActor_C") or {}
+        for _, a in ipairs(FindAllOf("BP_DynamicSkeletalMeshActor_C") or {}) do list[#list + 1] = a end
+        ST.pass = { list = list, i = 1, boats = boats, players = players, busy = busy, seen = {}, freed = 0, fastened = 0, land = 0 }
         return
     end
     local pass = ST.pass
@@ -2117,6 +2162,7 @@ local function freeStuckOnBoat()
     if pass.freed + pass.fastened > 0 then
         log("frusna bitar i båten: %d fick fysik, %d fästa i skrovet", pass.freed, pass.fastened)
     end
+    if pass.land > 0 then log("frusna bitar på land: %d fick fysik", pass.land) end
 end
 
 function M.tick()
