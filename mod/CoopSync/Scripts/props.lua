@@ -108,12 +108,15 @@ local indexed = {}          -- component address -> raw save id once in byId
 --   started, done the number of the last pass started / finished
 --   unsure, asked whether the last findById's miss may still be found (no
 --                 pass since it), and for which id
+--   joinNames host: our save id -> wire name, given only in joiners' id
+--                 maps (nameForJoiners); kept here for the file's locals
 local IX = { SLICE_MS = 1.5, MOVE_CM = 5000, BACKOFF_MAX = 10, WANT_SECONDS = 30, PARK_SECONDS = 10, started = 0 }
 function IX.reset()
     IX.wanted, IX.pending, IX.arr, IX.cursor, IX.pass = {}, {}, nil, 1, nil
     IX.done, IX.lastPassAt, IX.backoff = IX.started, -100, 2
     IX.dirty, IX.seenDirty, IX.lastPos, IX.force = 0, 0, nil, true
     IX.unsure, IX.asked, IX.replaying, IX.lastNow, IX.nowAt = false, nil, false, -100, -100
+    IX.joinNames = {}
 end
 IX.reset()
 
@@ -318,6 +321,18 @@ function M.markOwn(id)
     noteMade(id)
     if not ownNew[id] then M.version = M.version + 1 end
     ownNew[id] = true
+end
+-- Host: a name for something here that only a player joining later needs.
+-- build.lua's real copy of a guest's blueprint is in the save under our own
+-- save id, while every game names it by its placer's key; the joiner learns
+-- the pair from the id map and renames its save blueprint. Not in toPeer:
+-- the host's own wire() and lookups stay as they are.
+function M.nameForJoiners(localId, wireId)
+    if not (M.isHost and localId and wireId) then return end
+    localId, wireId = tostring(localId), tostring(wireId)
+    if localId == wireId then return end
+    noteMade(localId)
+    IX.joinNames[localId] = wireId
 end
 -- Our copy of something the peer made.
 function M.isCopy(id) return toPeer[id] ~= nil end
@@ -2293,6 +2308,10 @@ local function queueForJoiner(slot)
     end
     for l, w in pairs(toPeer) do
         if (madeAt[l] or math.huge) < cutoff then add(w, l) end
+    end
+    -- An own new id goes by its own name above, never by another.
+    for l, w in pairs(IX.joinNames) do
+        if not toPeer[l] and not ownNew[l] and (madeAt[l] or math.huge) < cutoff then add(w, l) end
     end
     if #line > 0 then sendQueue[#sendQueue + 1] = { slot = slot, kind = "idmap", f = line } end
     -- The end of the map (one field; a line of names has pairs): see M.idsReady.

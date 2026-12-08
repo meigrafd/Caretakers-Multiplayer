@@ -383,6 +383,9 @@ local function realCopy(key, itemPath, loc, rot, m, from)
         local id = idOf(c)
         if id then
             props.suppressGone(id)
+            -- A player joining later finds it in the save under that id; the
+            -- id map names it by the placer's key there (audit #16).
+            if props.isHost and props.nameForJoiners then props.nameForJoiners(id, key) end
         elseif tries < 20 then
             ExecuteInGameThreadWithDelay(1000, mute)
         end
@@ -716,6 +719,9 @@ local function poll()
             if key ~= f.key then
                 dlog("bygge: blueprint %s från sparfilen heter %s hos de andra", f.key, key)
                 f.key = key
+                -- Built or removed here, bpgone/built say so under the key;
+                -- a gone for it too took the placer's original over there.
+                props.suppressGone(f.raw)
             end
         end
     end
