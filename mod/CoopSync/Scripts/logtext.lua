@@ -786,6 +786,7 @@ return {
     ["båt %s: laddad förtöjd med ankaret nere, ankaret ligger kvar"] = "boat %s: loaded moored with the anchor down, the anchor stays down",
     ["inventarie: inget sparat för %s, tar %s (samma värd och värld)"] = "inventory: nothing saved for %s, taking %s (same host and world)",
     ["inventarie: förra värdens egna saker från %s"] = "inventory: the former host's own things from %s",
+    ["inventarie: inget sparat för %s, tar %s (kopia av en värld vi var gäst i)"] = "inventory: nothing saved for %s, taking %s (copy of a world we were a guest in)",
     ["pausmeny: text via coopnet: %s"] = "pause menu: text through coopnet: %s",
     ["pausmeny: rutan tappade fokus (%d gånger), tar tillbaka"] = "pause menu: the text box lost the focus (%d times), taking it back",
     ["pausmeny: spelet skriver i rutan själv"] = "pause menu: the game types into the box itself",

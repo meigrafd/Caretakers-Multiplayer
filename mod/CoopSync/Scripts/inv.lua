@@ -554,6 +554,18 @@ function M.tick(now)
                 path = own
             end
         end
+        -- In a copy another guest made of a world this game was a guest in
+        -- too: its things are in the name file from then (audit #22).
+        if not hasLines(path) then
+            for _, k in ipairs(lobby.copyNameKeys() or {}) do
+                local p = "ue4ss/Mods/CoopSync/io/" .. ioName .. "/inv_" .. k .. ".txt"
+                if hasLines(p) then
+                    log("inventarie: inget sparat för %s, tar %s (kopia av en värld vi var gäst i)", tostring(path), p)
+                    path = p
+                    break
+                end
+            end
+        end
         local ok, n, missed, carry = pcall(restore, path, true)
         -- Not from the own host file (its vault lines are not the guest's).
         carried = (ok and path ~= own and carry) or {}

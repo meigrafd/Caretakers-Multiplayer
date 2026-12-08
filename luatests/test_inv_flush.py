@@ -96,10 +96,10 @@ function PAWN:K2_GetComponentsByClass()
 end
 PC = { Pawn = PAWN }
 function PC:K2_GetComponentsByClass() return {} end
-ROLE, KEY, NAMEKEY, ORIGIN = "guest", "k1", "n1", nil
+ROLE, KEY, NAMEKEY, ORIGIN, COPYKEYS = "guest", "k1", "n1", nil, nil
 lobby = { role = function() return ROLE end, guestKey = function() return KEY end,
     guestNameKey = function() return NAMEKEY end, home = function() return "W" end,
-    ownOrigin = function() return ORIGIN end }
+    ownOrigin = function() return ORIGIN end, copyNameKeys = function() return COPYKEYS end }
 props = { muteGone = function() end }
 inv = require("inv")
 inv.init(function(fmt, ...) logs[#logs + 1] = string.format(fmt, ...) end, function() return PC end, lobby, "main", props)

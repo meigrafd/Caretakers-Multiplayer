@@ -522,6 +522,24 @@ function M.ownOrigin()
     local p = copyPrefix(M.playerName)
     if hostWorld:sub(1, #p) == p and #hostWorld > #p then return hostWorld:sub(#p + 1) end
 end
+-- A guest in a copy another guest made ("<first host>-<world>", audit #22):
+-- its things are in the name file written as the first host's guest in that
+-- world. The name says neither where the host's name ends nor whether it is a
+-- copy, so every "-" gives a key, left to right; the split of the own name is
+-- ownOrigin's. nil when there is none.
+function M.copyNameKeys()
+    if role ~= "guest" or not hostWorld then return nil end
+    local keys, own = {}, copyPrefix(M.playerName)
+    local i = hostWorld:find("-", 2, true)
+    while i and i < #hostWorld do
+        local prefix = hostWorld:sub(1, i)
+        if prefix ~= own then
+            keys[#keys + 1] = "namn_" .. namePart(hostWorld:sub(1, i - 1)) .. "_" .. hostWorld:sub(i + 1):gsub("[^%w_-]", "_")
+        end
+        i = hostWorld:find("-", i + 1, true)
+    end
+    return keys[1] and keys or nil
+end
 function M.hostCopy() return hostCopy end
 -- The same host's world by its player name: the key above follows the way in (Steam
 -- id, LAN address, which changes), and a friend coming back another way started empty.

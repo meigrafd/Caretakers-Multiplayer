@@ -55,3 +55,25 @@ def test_own_origin_vault_lines_neither_lock_nor_go_aside(game):
     assert game.eval('readf("inv_k1.saknas.txt")') is None
     game.run('tick(21)')
     assert game.eval('readf("inv_k1.txt")') == IRON40
+
+
+def test_former_guest_of_the_copys_first_host_gets_its_things_back(game):
+    # Audit #22: C in B's copy "A-W" of A's world W, its things in the name
+    # file written as A's guest in W.
+    game.run(INV)
+    game.run('''COPYKEYS = { "namn_A_W", "namn_x_y" }
+        writef("inv_namn_A_W.txt", %r) tick()''' % IRON40)
+    assert game.eval('PACK.slots[0].item == IRON')
+    assert any("namn_A_W" in l and "kopia" in l for l in [game.eval("logs[%d]" % i) for i in range(1, game.eval("#logs") + 1)])
+    game.run('tick(21)')
+    assert game.eval('readf("inv_k1.txt")') == IRON40
+    assert game.eval('readf("inv_namn_A_W.txt")') == IRON40
+
+
+def test_own_keys_come_before_the_copy_name_keys(game):
+    game.run(INV)
+    game.run('''COPYKEYS = { "namn_A_W" }
+        writef("inv_namn_A_W.txt", %r)
+        writef("inv_k1.txt", %r) tick()''' % (TWO, IRON40))
+    assert game.eval('PACK.slots[0].item == IRON')
+    assert game.eval('PACK.slots[1]') is None                  # not the copy key's file

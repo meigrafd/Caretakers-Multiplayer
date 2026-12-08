@@ -741,3 +741,49 @@ def test_save_into_another_slot_broadcasts_the_name_once_before_hsaved(game):
     assert saved and names[0] < saved[-1]
     assert lobby.saveNow("Neu")                                # same slot again: no new name
     assert len(_plain(game, "worldname")) == 1
+
+
+# Audit #22: A hosted W with B and C, B hosts its copy "A-W" later. C's things
+# from W are in inv_namn_A_W.txt, but C's keys in "A-W" name B, and ownOrigin
+# only reads the copy for A. copyNameKeys gives the name-file keys of every
+# split of the copy's name, so inv.lua can try them after ownOrigin.
+
+def _guest_of(game, lobby, host, world):
+    lobby.join("76561190000000009")
+    game.write_in("steam|0|slot|3|8\n1>welcome|1|x||%s|3|8\n1>worldname|2|%s\n" % (host, world))
+    game.run("pump()")
+
+
+def test_copy_name_keys_split_the_copy_name(game):
+    lobby, net = _lobby(game)
+    assert lobby.copyNameKeys() is None                        # no role
+    _guest_of(game, lobby, "Bo", "Al-ice-W 1")
+    keys = lobby.copyNameKeys()
+    assert table(keys) == ["namn_Al_ice-W_1", "namn_Al-ice_W_1"]
+    assert lobby.guestKey() == "76561190000000009_Al-ice-W_1"
+    assert lobby.guestNameKey() == "namn_Bo_Al-ice-W_1"
+
+
+def test_copy_name_keys_skip_the_own_split_and_plain_names(game):
+    lobby, net = _lobby(game)
+    lobby.setPlayerName("Al")
+    _guest_of(game, lobby, "Bo", "Al-ice-W 1")
+    assert table(lobby.copyNameKeys()) == ["namn_Al-ice_W_1"]  # "Al-" is ownOrigin's
+    lobby.cancelJoin()
+    _guest_of(game, lobby, "Bo", "Huset")
+    assert lobby.copyNameKeys() is None                        # no "-": not a copy
+
+
+def test_copy_name_key_matches_the_name_file_written_as_guest_of_the_first_host(game):
+    lobby, net = _lobby(game)
+    lobby.setPlayerName("Cia")
+    # As a guest of "Al ice" in "W 1": the name file key, and the copy's name
+    # from the host's hsaved (what B saved as its copy and hosts later).
+    _guest_of(game, lobby, "Al ice", "W 1")
+    game.write_in("1>hsaved|3|Al ice|W 1\n")
+    game.run("pump()")
+    first, copy = lobby.guestNameKey(), lobby.hostCopy()
+    assert first == "namn_Al_ice_W_1" and copy == "Al_ice-W 1"
+    lobby.cancelJoin()
+    _guest_of(game, lobby, "Bo", copy)
+    assert first in table(lobby.copyNameKeys())
