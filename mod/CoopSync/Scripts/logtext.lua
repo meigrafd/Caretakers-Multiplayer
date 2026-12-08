@@ -862,6 +862,7 @@ return {
     ["docka %d: strömningskällan behålls (io/streaming.txt)"] = "puppet %d: streaming source kept (io/streaming.txt)",
     ["docka %d: världen runt den laddas här också (egen zon)"] = "puppet %d: the world around it is loaded here too (own zone)",
     ["docka %d: världen runt den laddas inte längre här"] = "puppet %d: the world around it is no longer loaded here",
+    ["plats: står på marken, vakten slutar"] = "spot: standing on the ground, the watch ends",
     ["världen efter: båten %s finns inte här fast den ligger intill, hämtar världen igen"] = "world behind: boat %s is not here although it lies close by, fetching the world again",
     ["död: ingen backupstation inom %d m, båten i stället"] = "death: no backup station within %d m, the boat instead",
     ["strömning-fel: %s"] = "streaming error: %s",

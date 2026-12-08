@@ -186,3 +186,22 @@ def test_not_ready_until_put_back(game):
     assert game.eval('spot.ready()') is True
     game.run('ROLE = "host"')
     assert game.eval('spot.ready()') is True
+
+
+def test_a_jump_down_after_standing_at_the_place_is_the_players_own(game):
+    # User 2026-12-08: the guest jumped down soon after being put back and was
+    # put back again twice.
+    _setup(game)
+    game.run('writef("plats_k1.txt", "8000 0 1000 0\\n") tick()')
+    assert game.eval('#teleports') == 1
+    game.run('tick()')                                # stands at the place
+    game.run('PAWN.CharacterMovement.MovementMode = 3 AT.Z = 200 tick()')
+    assert game.eval('#teleports') == 1
+
+
+def test_still_falling_at_the_place_keeps_the_watch(game):
+    _setup(game)
+    game.run('writef("plats_k1.txt", "8000 0 1000 0\\n") tick()')
+    game.run('PAWN.CharacterMovement.MovementMode = 3 tick()')   # in the air, ground not there yet
+    game.run('AT.Z = 200 tick()')
+    assert game.eval('#teleports') == 2

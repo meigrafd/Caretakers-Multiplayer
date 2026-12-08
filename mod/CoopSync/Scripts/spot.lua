@@ -154,7 +154,17 @@ local function watchTick(p, now)
     local w = S.watch
     if now > w["until"] then S.watch = nil return end
     local l = p:K2_GetActorLocation()
-    if l.Z >= w.at.Z - FALL then return end
+    if l.Z >= w.at.Z - FALL then
+        -- Standing at the place: the ground is there, and a fall after that
+        -- is the player's own. A guest who jumped down from its place soon
+        -- after it was put there was put back twice (user 2026-12-08).
+        local okM, mode = pcall(function() return p.CharacterMovement.MovementMode end)
+        if okM and (mode == MOVE_WALKING or mode == MOVE_NAVWALKING) then
+            S.watch = nil
+            dlog("plats: står på marken, vakten slutar")
+        end
+        return
+    end
     if w.tries >= TRIES then
         log("plats: föll igenom %d gånger, ger upp", w.tries)
         S.watch = nil
