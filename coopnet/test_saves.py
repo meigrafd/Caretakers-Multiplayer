@@ -256,3 +256,68 @@ def test_prune_keeps_newest_autosaves_of_all_worlds(tmp_path):
     left = [n for n, _ in s.worlds()]
     assert "a" in left and all(n in left for n in names[2:])
     assert sorted(os.listdir(kopior)) == sorted([f"{n}_2026-11-30_18_00_00.sav" for n in names[2:]] + ["Slot1_2026-11-30_18_00_00.sav"])
+
+
+def _vaults_aside(tmp_path):
+    trash = tmp_path / saves.STORE / saves.TRASH
+    return sorted(p.name for p in trash.iterdir() if p.name.startswith("vakt_")) if trash.exists() else []
+
+
+def test_broken_manifest_sets_the_vault_aside(tmp_path):
+    for i, broken in enumerate((b"", b'{"C:/x": {"copy": "C:/', b"[]", b'{"a": 1}', b'{"_dirs": 5}')):
+        base = tmp_path / str(i)
+        base.mkdir()
+        s = _tree(base)
+        s.guard_on()
+        (base / saves.STORE / saves.VAULT / "manifest.json").write_bytes(broken)
+        s2 = saves.Saves(str(base / "SaveGames" / "Coop"))
+        assert s2.guard_check() == []
+        assert not (base / saves.STORE / saves.VAULT).exists()
+        aside = _vaults_aside(base)
+        assert len(aside) == 1
+        assert (base / saves.STORE / saves.TRASH / aside[0] / "manifest.json").read_bytes() == broken
+        assert s2.recover_leftover() == []
+
+
+def test_guard_on_builds_a_fresh_vault_after_a_broken_one(tmp_path):
+    s = _tree(tmp_path)
+    s.guard_on()
+    (tmp_path / saves.STORE / saves.VAULT / "manifest.json").write_bytes(b'{"_dirs": [')
+    s2 = saves.Saves(str(tmp_path / "SaveGames" / "Coop"))
+    s2.guard_on()
+    assert len(_vaults_aside(tmp_path)) == 1
+    sp = tmp_path / "SaveGames" / SID
+    time.sleep(0.05)
+    (sp / f"{SID}_AutoSave_0.sav").write_bytes(b"coop skrev har")
+    assert s2.guard_check()
+    assert (sp / f"{SID}_AutoSave_0.sav").read_bytes() == b"spelarens autosave"
+
+
+def test_manifest_cut_mid_write_is_never_left(tmp_path, monkeypatch):
+    # As a crash or power loss while writing: the half manifest must not be
+    # the vault's (the clean-up after the error never runs then).
+    s = _tree(tmp_path)
+
+    def dump(obj, f):
+        f.write('{"C:/x": {"co')
+        raise OSError(5, "I/O error")
+    monkeypatch.setattr(saves.json, "dump", dump)
+    monkeypatch.setattr(saves.shutil, "rmtree", lambda *a, **k: None)
+    try:
+        s.guard_on()
+        assert False, "guard_on should raise"
+    except OSError:
+        pass
+    assert not (tmp_path / saves.STORE / saves.VAULT / "manifest.json").exists()
+
+
+def test_guard_on_with_a_vault_and_a_file_held_open(tmp_path, monkeypatch):
+    s = _tree(tmp_path)
+    s.guard_on()
+    s2 = saves.Saves(str(tmp_path / "SaveGames" / "Coop"))
+
+    def held():
+        raise PermissionError(32, "The process cannot access the file")
+    monkeypatch.setattr(s2, "guard_check", held)
+    s2.guard_on()       # the periodic check tries again
+    assert s2.in_session

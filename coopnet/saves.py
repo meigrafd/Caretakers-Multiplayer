@@ -180,7 +180,16 @@ class Saves:
         return dirs
 
     def guard_on(self):
-        if not os.path.exists(os.path.join(self.vault, "manifest.json")):
+        mpath = os.path.join(self.vault, "manifest.json")
+        if os.path.exists(mpath):
+            try:
+                self.guard_check()
+            except OSError as e:
+                # A file held open (a virus scanner, a cloud client): the
+                # guard stays on and its periodic check gets it.
+                print(f"coopnet: vakt väntar: {e}", flush=True)
+        if not os.path.exists(mpath):
+            # None yet, or a broken one guard_check set aside.
             os.makedirs(self.vault, exist_ok=True)
             manifest = {}
             try:
@@ -190,15 +199,19 @@ class Saves:
                     st = os.stat(path)
                     manifest[path] = {"copy": copy, "size": st.st_size, "mtime": st.st_mtime}
                 manifest["_dirs"] = self._watched_dirs()
-                with open(os.path.join(self.vault, "manifest.json"), "w", encoding="utf-8") as f:
+                # Written whole or not at all: a manifest cut short by a crash
+                # or a power loss stopped every later start.
+                tmp = mpath + ".tmp"
+                with open(tmp, "w", encoding="utf-8") as f:
                     json.dump(manifest, f)
+                    f.flush()
+                    os.fsync(f.fileno())
+                os.replace(tmp, mpath)
             except OSError:
                 # A half vault without its manifest would only fill the disk further
                 # (full disk, WinError 112, user report 2026-11-26).
                 shutil.rmtree(self.vault, ignore_errors=True)
                 raise
-        else:
-            self.guard_check()
         # The client copy is not moved in: the guest has just received a new one.
         _move_all(self.store, self.coop, skip=(VAULT, TRASH, BACKUPS, CLIENT + ".sav"))
         self.in_session = True
@@ -211,13 +224,46 @@ class Saves:
         os.makedirs(dst, exist_ok=True)
         os.replace(path, os.path.join(dst, f"{time.strftime('%Y%m%d_%H%M%S')}_{os.path.basename(path)}"))
 
-    def guard_check(self):
-        """Puts protected files back; returns the paths it touched."""
+    @staticmethod
+    def _sound(manifest):
+        """Whether a manifest has the shape guard_on writes."""
+        if not isinstance(manifest, dict) or not isinstance(manifest.get("_dirs"), list):
+            return False
+        if not all(isinstance(d, list) and len(d) == 2 and all(isinstance(x, str) for x in d) for d in manifest["_dirs"]):
+            return False
+        return all(isinstance(info, dict) and isinstance(info.get("copy"), str)
+                   and isinstance(info.get("size"), int) and isinstance(info.get("mtime"), (int, float))
+                   for path, info in manifest.items() if path != "_dirs")
+
+    def _manifest(self):
+        """The vault's manifest, None without one. One that cannot be read
+        whole (cut short before writes were atomic, or changed by hand) would
+        stop every start: its vault goes to .borttagna/vakt_<time>, nothing
+        is deleted, and the next guard_on builds a fresh one."""
         mpath = os.path.join(self.vault, "manifest.json")
         if not os.path.exists(mpath):
+            return None
+        try:
+            with open(mpath, encoding="utf-8") as f:
+                manifest = json.load(f)
+        except ValueError:      # not JSON, or not UTF-8
+            manifest = None
+        if self._sound(manifest):
+            return manifest
+        trash = os.path.join(self.store, TRASH)
+        os.makedirs(trash, exist_ok=True)
+        dst, n = os.path.join(trash, f"vakt_{time.strftime('%Y%m%d_%H%M%S')}"), 2
+        while os.path.exists(dst):
+            dst, n = os.path.join(trash, f"vakt_{time.strftime('%Y%m%d_%H%M%S')}_{n}"), n + 1
+        os.rename(self.vault, dst)
+        print(f"coopnet: vaktens manifest gick inte att läsa, valvet flyttat till {dst}", flush=True)
+        return None
+
+    def guard_check(self):
+        """Puts protected files back; returns the paths it touched."""
+        manifest = self._manifest()
+        if manifest is None:
             return []
-        with open(mpath, encoding="utf-8") as f:
-            manifest = json.load(f)
         dirs = manifest.pop("_dirs")
         touched = []
         for path, info in manifest.items():

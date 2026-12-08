@@ -279,6 +279,7 @@ class Bridge:
         os.makedirs(savedir, exist_ok=True)
         self.saves = saves.Saves(savedir)
         self.guarding = False
+        self.guard_ending = False   # guard off not done yet (a file held open)
         self.last_guard = 0.0
         self.outgoing = []
         self.file_rate = FILE_RATE
@@ -567,6 +568,7 @@ class Bridge:
         if cmd == "guard":
             self.guarding = args[1] == "on"
             if self.guarding:
+                self.guard_ending = False
                 try:
                     self.saves.guard_on()
                 except OSError as e:
@@ -574,13 +576,36 @@ class Bridge:
                     print(f"coopnet: vakten kunde inte slås på: {e}", flush=True)
                     return [f"save|0|guardfail|{'disk' if disk_full(e) else 'other'}|{str(e).replace('|', '/')}"]
             else:
-                self.saves.guard_check()
-                self.saves.guard_off()
+                self.end_guard()
             return [f"save|0|guard|{args[1]}"]
         return [f"save|0|error|okänt kommando {cmd}"]
 
+    def end_guard(self):
+        """The singleplayer files back one last time and the worlds out of
+        SaveGames. A file held open (a virus scanner, a cloud client) leaves
+        guard_ending set: check_guard tries again while no session runs,
+        and guard on drops it."""
+        try:
+            self.saves.guard_check()
+            self.saves.guard_off()
+        except OSError as e:
+            self.guard_ending = True
+            print(f"coopnet: vakten kunde inte stängas av, försöker igen: {e}", flush=True)
+            return
+        self.guard_ending = False
+
     def check_guard(self, now, lua_lines):
-        if not self.guarding or now - self.last_guard < GUARD_EVERY:
+        if now - self.last_guard < GUARD_EVERY:
+            return
+        if self.guard_ending:
+            # Not in a session or while a file arrives: it would move a
+            # guest's new client copy out of Coop (guard on drops it too).
+            s = self.session
+            if s.role is None and not self.rx.pending and not self.guarding:
+                self.last_guard = now
+                self.end_guard()
+            return
+        if not self.guarding:
             return
         self.last_guard = now
         try:
@@ -942,7 +967,10 @@ def game_closed(bridge, code):
         print(f"coopnet: sessionen sparad i {r.paths.last_dir} (krasch: {'ja' if info['crashed'] else 'nej'}, exitkod {code})", flush=True)
     except OSError as e:
         print(f"coopnet: sessionen gick inte att spara: {e}", flush=True)
-    bridge.saves.recover_leftover()
+    try:
+        bridge.saves.recover_leftover()
+    except OSError as e:
+        print(f"coopnet: vakten kunde inte stängas av, försöker igen: {e}", flush=True)   # at the next start
     r.wait(60)
     print("coopnet: spelet har stängts, avslutar", flush=True)
     bridge.updater.install()
@@ -986,7 +1014,13 @@ def main():
         game = None
     with open(os.path.join(args.dir, "coopnet.pid"), "w") as f:
         f.write(str(os.getpid()))
-    leftover = saves.Saves(args.savedir).recover_leftover() if os.path.isdir(args.savedir) else []
+    try:
+        leftover = saves.Saves(args.savedir).recover_leftover() if os.path.isdir(args.savedir) else []
+        leftover_held = False
+    except OSError as e:
+        # A file held open: the bridge's check_guard tries again.
+        print(f"coopnet: vakten kunde inte stängas av, försöker igen: {e}", flush=True)
+        leftover, leftover_held = [], True
     if leftover:
         print(f"coopnet: återställde singleplayer-filer från förra sessionen: {leftover}", flush=True)
     if args.udp:
@@ -1007,6 +1041,7 @@ def main():
         lan_link = None
         print(f"coopnet: LAN saknas: {e}", flush=True)
     bridge = Bridge(args.dir, link, args.savedir, lan=lan_link)
+    bridge.guard_ending = leftover_held
     bridge.file_rate = max(0, args.filerate) * 1024
     bridge.to_lua(link.hello_lines())
     try:

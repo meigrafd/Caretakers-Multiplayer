@@ -652,3 +652,80 @@ def test_game_closed_says_goodbye_before_the_snapshot(tmp_path, monkeypatch):
     coopnet.game_closed(b, 0)
     assert calls == ["goodbye", "snapshot", "recover", "wait", "install"]
     b.link.sock.close()
+
+
+def _guard_bridge(tmp_path, port, peer=None):
+    sid = "76561190000000001"
+    root = tmp_path / "SaveGames"
+    (root / sid).mkdir(parents=True)
+    (root / sid / f"{sid}_AutoSave_0.sav").write_bytes(b"spelare")
+    d = tmp_path / "io"
+    d.mkdir()
+    return coopnet.Bridge(str(d), coopnet.UdpLink(port, peer), str(root / "Coop")), root
+
+
+def test_guard_off_held_open_ends_at_the_next_check(tmp_path, monkeypatch):
+    import saves
+    b, root = _guard_bridge(tmp_path, 47161)
+    _lua(b, "save|1|guard|on")
+    b.step()
+    real, calls = b.saves.guard_off, []
+
+    def guard_off():
+        calls.append(1)
+        if len(calls) == 1:
+            raise PermissionError(32, "The process cannot access the file")
+        real()
+    monkeypatch.setattr(b.saves, "guard_off", guard_off)
+    _lua(b, "save|2|guard|off")
+    b.step()
+    assert "save|0|guard|off" in _in(b) and b.guard_ending
+    assert (tmp_path / saves.STORE / saves.VAULT).exists()
+    b.last_guard = 0
+    b.step()
+    assert len(calls) == 2 and not b.guard_ending
+    assert not (tmp_path / saves.STORE / saves.VAULT).exists() and not (root / "Coop").exists()
+    b.link.sock.close()
+
+
+def test_guard_on_with_a_file_held_open_stays_on(tmp_path, monkeypatch):
+    b, _ = _guard_bridge(tmp_path, 47162)
+    _lua(b, "save|1|guard|on")
+    b.step()
+
+    def held():
+        raise PermissionError(32, "The process cannot access the file")
+    monkeypatch.setattr(b.saves, "guard_check", held)
+    _lua(b, "save|2|guard|on")      # "New world" from the Esc menu
+    b.step()
+    assert "guardfail" not in _in(b) and _in(b).count("save|0|guard|on") == 2
+    assert b.guarding
+    b.link.sock.close()
+
+
+def test_guard_on_drops_a_pending_end(tmp_path, monkeypatch):
+    b, _ = _guard_bridge(tmp_path, 47163)
+    b.guard_ending = True
+    _lua(b, "save|1|guard|on")
+    b.step()
+    assert not b.guard_ending and b.guarding
+    b.link.sock.close()
+
+
+def test_pending_end_waits_while_in_a_session(tmp_path, monkeypatch):
+    # It would move a guest's new _klient.sav out of Coop while it arrives.
+    b, _ = _guard_bridge(tmp_path, 47164, "127.0.0.1:47165")
+    calls = []
+    monkeypatch.setattr(b.saves, "guard_off", lambda: calls.append(1))
+    b.guard_ending = True
+    _lua(b, "steam|1|join|udp")
+    b.step()
+    b.last_guard = 0
+    b.step()
+    assert calls == [] and b.guard_ending
+    _lua(b, "steam|2|leave")
+    b.step()
+    b.last_guard = 0
+    b.step()
+    assert calls == [1] and not b.guard_ending
+    b.link.sock.close()
