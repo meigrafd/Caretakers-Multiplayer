@@ -94,6 +94,31 @@ def test_scrub_steam_id_stable():
     assert a.split()[-1].startswith("sid-") and len(a.split()[-1]) == 12
 
 
+def _win(*parts):
+    return "\\".join(parts)
+
+
+def test_scrub_user_paths_with_a_space_in_the_name():
+    users = "Us" + "ers"
+    win = _win("C:", users, "Alice Example", "AppData", "Local", "x.log")
+    assert report.scrub(win, []) == _win("<user>", "AppData", "Local", "x.log")
+    assert report.scrub("c:/" + users + "/Alice Example/AppData", []) == "<user>/AppData"
+    quoted = 'open "' + _win("C:", users, "Alice Example") + '" failed'
+    assert report.scrub(quoted, []) == 'open "<user>" failed'
+    assert "Example" not in report.scrub(_win("C:", users, "Alice Example"), [])
+
+
+def test_scrub_two_user_paths_in_one_line():
+    users = "Us" + "ers"
+    line = _win("C:", users, "Alice Example") + " " + _win("D:", users, "Bob Sample", "x")
+    assert report.scrub(line, []) == "<user>" + _win("<user>", "x")
+
+
+def test_scrub_linux_home_with_a_space_in_the_name():
+    assert report.scrub(_win("Z:", "home", "Alice Example", ".steam"), []) == _win("<home>", ".steam")
+    assert report.scrub("open '/home/Alice Example/.local' failed", []) == "open '<home>/.local' failed"
+
+
 def test_scrub_names_and_crash_ids():
     assert report.scrub("Bemno joined, Ox left", ["Bemno", "Ox"]) == "<player1> joined, Ox left"
     xml = "<MachineId>97528F</MachineId><LoginId>abc</LoginId><EpicAccountId>16</EpicAccountId>"
@@ -107,16 +132,18 @@ def _report_dir(tmp_path):
     return d
 
 
-def test_build_zip_drops_dump_over_limit(tmp_path):
+def test_build_zip_never_sends_dumps(tmp_path):
+    """A minidump holds the profile path (ASCII and UTF-16) that scrub() never
+    sees: files that are not text stay on this computer, at any size."""
     import io
     import zipfile
     d = _report_dir(tmp_path)
-    (d / "crash_1.dmp").write_bytes(os.urandom(2_000_000))
-    data, dropped = report.build_zip(str(d), [], limit=1_000_000)
-    names = zipfile.ZipFile(io.BytesIO(data)).namelist()
-    assert names == ["UE4SS.log"] and dropped == ["crash_1.dmp"]
-    data, dropped = report.build_zip(str(d), [])
-    assert "crash_1.dmp" in zipfile.ZipFile(io.BytesIO(data)).namelist() and dropped == []
+    (d / "crash_1.dmp").write_bytes(b"MDMP" + _win("C:", "Us" + "ers", "Alice Example", "x").encode("utf-16-le"))
+    (d / "crash").mkdir()
+    (d / "crash" / "UEMinidump.dmp").write_bytes(b"MDMP")
+    data, kept = report.build_zip(str(d), [])
+    assert zipfile.ZipFile(io.BytesIO(data)).namelist() == ["UE4SS.log"]
+    assert kept == ["crash/UEMinidump.dmp", "crash_1.dmp"]
 
 
 def test_build_zip_tails_and_scrubs_logs(tmp_path):
@@ -430,6 +457,27 @@ def test_failed_post_keeps_last_run_for_next_report(tmp_path):
     s = report.Sender("https://discord.test/hook", p, time.time() - 60, post=FakePost(fail=urllib.error.URLError("x")), spawn=lambda f: f())
     s.command(SEND)
     assert not s._last_info().get("uploaded")
+
+
+def test_dumps_of_this_and_the_last_run_stay_here(tmp_path):
+    import io
+    import zipfile
+    p = _game(tmp_path, "old")
+    with open(os.path.join(p.ue4ss_dir, "crash_1.dmp"), "wb") as f:
+        f.write(b"MDMP old")
+    report.snapshot(p, p.last_dir, time.time() - 600)
+    assert "crash_1.dmp" in os.listdir(p.last_dir)
+    with open(os.path.join(p.ue4ss_dir, "crash_2.dmp"), "wb") as f:
+        f.write(b"MDMP new")
+    post = FakePost()
+    s = report.Sender("https://discord.test/hook", p, time.time() - 60, post=post, spawn=lambda f: f())
+    s.command(SEND)
+    body = post.calls[0][1]
+    zdata = body.split(b"Content-Type: application/zip\r\n\r\n")[1].rsplit(b"\r\n--", 1)[0]
+    names = zipfile.ZipFile(io.BytesIO(zdata)).namelist()
+    assert "prev/UE4SS.log" in names
+    assert not [n for n in names if n.endswith(".dmp")]
+    assert b"Not sent (kept on this computer): crash_2.dmp, prev/crash_1.dmp" in body
 
 
 def test_dismissed_last_run_still_goes_along(tmp_path):

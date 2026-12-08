@@ -21,14 +21,17 @@ TAIL = 3_000_000
 # The start of a session (versions, world, who joined) was cut from long logs:
 # the host's report of 2026-11-29 began an hour in. Kept along with the end.
 HEAD = 200_000
-LIMIT = 9_500_000   # Discord takes 10 MB per webhook call
 TEXT_EXT = (".log", ".txt", ".xml", ".runtime-xml", ".json", ".ini")
 MIN_GAP = 60
 KEEP_CRASHES = 2
 AGENT = "CaretakersMultiplayer (https://github.com/meigrafd/Caretakers-Multiplayer)"
-USER_RE = re.compile(r"[A-Za-z]:[\\/]+users[\\/]+[^\\/\s\"'<>|]+", re.I)
+# A profile folder's name up to the next path separator, spaces included
+# (C:\Users\First Last\...). It stops at a quote, at a character no Windows
+# file name has, and before the drive of a second path in the same line.
+NAME = r"(?:(?![A-Za-z]:[\\/])[^\\/\r\n\"'<>|:*?])+"
+USER_RE = re.compile(r"[A-Za-z]:[\\/]+users[\\/]+" + NAME, re.I)
 # Under Proton the Linux home shows up as Z:\home\<name> or /home/<name>.
-HOME_RE = re.compile(r"(?:[A-Za-z]:)?[\\/]+(?:var[\\/]+)?home[\\/]+[^\\/\s\"'<>|]+", re.I)
+HOME_RE = re.compile(r"(?:[A-Za-z]:)?[\\/]+(?:var[\\/]+)?home[\\/]+" + NAME, re.I)
 SID_RE = re.compile(r"7656119\d{10}")
 CRASH_ID_RE = re.compile(r"<(MachineId|LoginId|EpicAccountId|UserName)>[^<]*</\1>")
 IP_RE = re.compile(r"(?<![\d.])(?!0\.0\.0\.0|127\.)(?:\d{1,3}\.){3}\d{1,3}(?![\d.])")
@@ -209,9 +212,11 @@ def scrub(text, names):
     return text
 
 
-def build_zip(src_dir, names, limit=LIMIT):
-    """The report as a zip, and the dumps left out to stay under the limit."""
-    texts, dumps = [], []
+def build_zip(src_dir, names):
+    """The report as a zip of the text files, each scrubbed, and the names of
+    the other files, which stay on this computer: a minidump holds the profile
+    path and more (ASCII and UTF-16) that scrub() never sees."""
+    texts, kept = [], []
     for root, _, files in os.walk(src_dir):
         for name in sorted(files):
             path = os.path.join(root, name)
@@ -227,21 +232,12 @@ def build_zip(src_dir, names, limit=LIMIT):
                         data = head + f"\n[... {size - TAIL} bytes left out ...]\n".encode() + f.read()
                 texts.append((arc, scrub(data.decode("utf-8", "replace"), names).encode("utf-8")))
             else:
-                dumps.append((arc, path))
-
-    def pack(with_dumps):
-        buf = io.BytesIO()
-        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
-            for arc, data in texts:
-                z.writestr(arc, data)
-            for arc, path in with_dumps:
-                z.write(path, arc)
-        return buf.getvalue()
-
-    data = pack(dumps)
-    if len(data) <= limit or not dumps:
-        return data, []
-    return pack([]), [arc for arc, _ in dumps]
+                kept.append(arc)
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+        for arc, data in texts:
+            z.writestr(arc, data)
+    return buf.getvalue(), sorted(kept)
 
 
 def load_webhook():
@@ -374,14 +370,14 @@ class Sender:
                 if prev:
                     info = dict(info, names=info.get("names", []) + prev.get("names", []))
             names = names + [n for n in sorted(self.names) + info.get("names", []) if n not in names]
-            data, dropped = build_zip(src, names)
+            data, kept = build_zip(src, names)
             role = (re.search(r"role=(\w+)", header) or [None, self.paths.io_name])[1]
             content = (f"**Bug report {rid}** ({which}, crash: {'yes' if info.get('crashed') else 'no'})\n"
                        f"{scrub(header, names)} net={self.transport()} {environment(self.paths)} {platform()} {gamepads()}\n> {scrub(text.strip(), names) or '(no text)'}")
             if prev:
                 content += f"\nPrevious run in prev/ (crash: {'yes' if prev.get('crashed') else 'no'})"
-            if dropped:
-                content += f"\nLeft out (too big): {', '.join(dropped)}"
+            if kept:
+                content += f"\nNot sent (kept on this computer): {', '.join(kept)}"
             body, ctype = multipart({"content": content[:2000], "allowed_mentions": {"parse": []}},
                                     f"report-{rid}-{role}.zip", data)
             self.post(self.webhook, body, ctype)
