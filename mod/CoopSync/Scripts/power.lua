@@ -2880,7 +2880,7 @@ end
 --   wishing   the wish being tried: its handler reports a miss to it
 NP.wish = {}
 NP.W = { AGE = 1200, PER_TICK = 4, I_EVERY = 15, P_EVERY = 3, CHECK = 12, CHECK_EVERY = 4, REAPPLY = 3, PRESSES = 30,
-    BACKOFF_MAX = 60 }
+    BACKOFF_MAX = 60, BUDGET = 0.004, MOVED = 20000 }
 -- A wish that keeps missing is tried less often: after n misses in a row at
 -- the earliest every min(BACKOFF_MAX, 2^n) s, an indexed one too (else every
 -- index pass). A miss costs a lookup of a path that is not there, about 8 ms,
@@ -2903,21 +2903,46 @@ function NP.wishMiss(kind, key, msg)
     end
     local id = kind .. " " .. key
     local e = NP.wish[id]
+    -- A newer word for an object still not here keeps the misses: a far
+    -- base whose machines changed state every few seconds started each wish
+    -- over at once, and a guest in its own zone spent up to 125 ms a second
+    -- looking them up (report 20261208-212056).
+    local kept = NP.wishKept[id]
+    NP.wishKept[id] = nil
+    local misses = (e and e.misses) or (kept and now() - kept.t < 2 * NP.W.BACKOFF_MAX and kept.n) or 0
     if kind == "sockact" and e then
         if #e.msgs < NP.W.PRESSES then e.msgs[#e.msgs + 1] = msg end
     else
         e = { kind = kind, key = key, msgs = { msg } }
         NP.wish[id] = e
     end
-    e.at, e.tryAt, e.pass, e.applied, e.re, e.misses = now(), now(), NP.passNo(), nil, 0, 0
+    e.at, e.tryAt, e.pass, e.applied, e.re, e.misses = now(), now(), NP.passNo(), nil, 0, misses
+end
+
+-- Moved MOVED cm since the waits last started over: other things are loaded
+-- now, every wish is tried soon again.
+function NP.wishMoved()
+    local ok, l = pcall(function() return localPC().Pawn:K2_GetActorLocation() end)
+    if not (ok and l) then return end
+    local m = NP.wishFrom
+    if not m then NP.wishFrom = l return end
+    if (l.X - m.X) ^ 2 + (l.Y - m.Y) ^ 2 < NP.W.MOVED ^ 2 then return end
+    NP.wishFrom = l
+    for _, e in pairs(NP.wish) do e.misses = 0 end
 end
 
 -- Newer word about the key (a message, a change made here). Not the wish
 -- being tried: its own handler drops it on the way in.
+-- What a dropped wish had missed, for a miss right after (NP.wishMiss): a
+-- newer word drops the wish before its handler misses again.
+NP.wishKept = {}
 function NP.wishDrop(kind, key)
     local w = NP.wishing
     if w and w.kind == kind and w.key == key then return end
-    NP.wish[kind .. " " .. key] = nil
+    local id = kind .. " " .. key
+    local e = NP.wish[id]
+    if e and (e.misses or 0) > 0 then NP.wishKept[id] = { n = e.misses, t = now() } end
+    NP.wish[id] = nil
 end
 
 -- The object is gone: its wishes and those of the switches inside it.
@@ -2985,6 +3010,7 @@ end
 -- One step from the tick: the due wishes, at most PER_TICK.
 function NP.wishStep()
     if not next(NP.wish) then return end
+    NP.wishMoved()
     local W, t, passNo = NP.W, now(), NP.passNo()
     local due = {}
     for id, e in pairs(NP.wish) do
@@ -3003,7 +3029,10 @@ function NP.wishStep()
             end
         end
     end
+    -- At most BUDGET s of lookups a step; the rest waits for the next.
+    local started = os.clock()
     for _, e in ipairs(due) do
+        if os.clock() - started > W.BUDGET then break end
         if e.applied then
             local ok, same = pcall(NP.WISH_CHECK[e.kind], e)
             e.checkAt = t + W.CHECK_EVERY
@@ -3893,7 +3922,7 @@ function M.reset()
     NP.REG.reset()
     NP.chargeTo = {}
     NP.keptReal, NP.present = {}, {}
-    NP.wish, NP.wishing = {}, nil
+    NP.wish, NP.wishing, NP.wishFrom, NP.wishKept = {}, nil, nil, {}
 end
 
 return M

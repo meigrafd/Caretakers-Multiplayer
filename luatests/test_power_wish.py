@@ -333,3 +333,19 @@ def test_a_wish_that_keeps_missing_is_tried_less_often(game):
         game.run('clock = clock + 1 pass() step()')
     # Without the backoff one try a pass, 60; with it 1, 2, 4, ... 32 s apart.
     assert 4 <= game.eval('tries') <= 7
+
+
+def test_a_newer_word_for_a_missing_object_keeps_its_wait(game):
+    # Report 20261208-212056: a far base's machines changed state every few
+    # seconds; each new word started the wish over and the guest lagged.
+    _setup(game)
+    game.run('tries = 0 local fn = power.NP.WISH_FN.switch '
+             'power.NP.WISH_FN.switch = function(m) tries = tries + 1 return fn(m) end')
+    for i in range(60):
+        game.run(f'msg("switch", "2", "i77", "{i % 2}") clock = clock + 1 pass() step()')
+    assert game.eval('tries') <= 8
+    # Far away from there: tried soon again.
+    game.run('pawn.K2_GetActorLocation = function() return { X = 50000, Y = 0, Z = 0 } end')
+    game.run('before = tries clock = clock + 1 pass() step()')
+    game.run('clock = clock + 1 pass() step()')
+    assert game.eval('tries') > game.eval('before')
