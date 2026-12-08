@@ -221,7 +221,7 @@ def test_unanchored_cable_is_copied_only_into_free_sockets(game):
     # The sockets come, taken by this game's own cable (not indexed yet): no copy.
     game.run('sa.used, sb.used = true, true load(a) load(b) pass() step()')
     assert game.eval('#consoles') == 0 and game.eval('wish("cable", "i900") ~= nil') is True
-    game.run('sa.used, sb.used = false, false pass() step()')
+    game.run('sa.used, sb.used = false, false clock = clock + 2 pass() step()')   # after the miss's backoff
     assert game.eval('#consoles') == 1 and game.eval("consoles[1]").startswith("summon ")
     assert game.eval('wish("cable", "i900")') is None
 
@@ -320,3 +320,16 @@ def test_waiting_direction_goes_with_reset(game):
         game.run('clock = clock + 1.1 power.tick()')
     assert g.c.DirectionA == 0 and g.c.DirectionB == 0
     assert game.eval('#dirsSet') == 0
+
+
+def test_a_wish_that_keeps_missing_is_tried_less_often(game):
+    # Report 20261208-200447: a guest far from its boat's cables spent 370 ms
+    # a second looking them up again.
+    _setup(game)
+    game.run('msg("switch", "2", "i77", "1")')
+    game.run('tries = 0 local fn = power.NP.WISH_FN.switch '
+             'power.NP.WISH_FN.switch = function(m) tries = tries + 1 return fn(m) end')
+    for _ in range(60):
+        game.run('clock = clock + 1 pass() step()')
+    # Without the backoff one try a pass, 60; with it 1, 2, 4, ... 32 s apart.
+    assert 4 <= game.eval('tries') <= 7

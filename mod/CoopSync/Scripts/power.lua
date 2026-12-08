@@ -2879,7 +2879,17 @@ end
 --   wish      kind .. " " .. key -> { kind, key, msgs, at, tryAt, pass, applied, checkAt, re, dir }
 --   wishing   the wish being tried: its handler reports a miss to it
 NP.wish = {}
-NP.W = { AGE = 1200, PER_TICK = 4, I_EVERY = 15, P_EVERY = 3, CHECK = 12, CHECK_EVERY = 4, REAPPLY = 3, PRESSES = 30 }
+NP.W = { AGE = 1200, PER_TICK = 4, I_EVERY = 15, P_EVERY = 3, CHECK = 12, CHECK_EVERY = 4, REAPPLY = 3, PRESSES = 30,
+    BACKOFF_MAX = 60 }
+-- A wish that keeps missing is tried less often: after n misses in a row at
+-- the earliest every min(BACKOFF_MAX, 2^n) s, an indexed one too (else every
+-- index pass). A miss costs a lookup of a path that is not there, about 8 ms,
+-- and a guest whose boat with many cables lay far off spent 370 ms a second on
+-- them (report 20261208-200447).
+function NP.wishWait(e)
+    local n = e.misses or 0
+    return n == 0 and 0 or math.min(NP.W.BACKOFF_MAX, 2 ^ n)
+end
 
 function NP.passNo() return props.passNo and props.passNo() or 0 end
 function NP.wishOf(kind, key) return NP.wish[kind .. " " .. key] end
@@ -2899,7 +2909,7 @@ function NP.wishMiss(kind, key, msg)
         e = { kind = kind, key = key, msgs = { msg } }
         NP.wish[id] = e
     end
-    e.at, e.tryAt, e.pass, e.applied, e.re = now(), now(), NP.passNo(), nil, 0
+    e.at, e.tryAt, e.pass, e.applied, e.re, e.misses = now(), now(), NP.passNo(), nil, 0, 0
 end
 
 -- Newer word about the key (a message, a change made here). Not the wish
@@ -2957,8 +2967,10 @@ function NP.wishRun(e)
     if NP.wish[id] ~= e then return end
     if e.miss then
         e.applied = nil
+        e.misses = (e.misses or 0) + 1
         return
     end
+    e.misses = 0
     if not NP.WISH_CHECK[e.kind] then
         NP.wish[id] = nil
         NP.dlog("önskan %s: satt", id)
@@ -2985,7 +2997,8 @@ function NP.wishStep()
             local indexed = (e.key:sub(1, 1) == "c" and e.key:sub(2, 2) or e.key:sub(1, 1)) == "i"
             if e.applied then
                 if t >= e.checkAt then due[#due + 1] = e end
-            elseif (indexed and e.pass ~= passNo) or t - e.tryAt >= (indexed and W.I_EVERY or W.P_EVERY) then
+            elseif t - e.tryAt >= NP.wishWait(e)
+                and ((indexed and e.pass ~= passNo) or t - e.tryAt >= (indexed and W.I_EVERY or W.P_EVERY)) then
                 due[#due + 1] = e
             end
         end
