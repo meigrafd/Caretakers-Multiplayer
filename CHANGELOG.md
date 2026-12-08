@@ -4,22 +4,83 @@
 
 Takes in upstream 0.2.40 and 0.2.41 for up to 8 players and fixes the problems a full review of the project found (one commit each, "Fix audit #N"). Same network protocol version as 0.3.21 and 0.3.22 (0.5.1-mp8), with three new line kinds (mod bridge, save cut, material receipt) and extra fields on some lines: every player needs 0.3.23, and the mod and coopnet must come from the same build.
 
-Fixes, most serious first:
-- Containers the host has not loaded: a guest's change there is undone at once instead of being lost or doubled later
-- A cancelled blueprint is no longer reported as built when another module stands nearby (no more duplicated modules)
-- A player who joins while another player's world is still being sent no longer replays events that are already in their save (no more doubled items or cables)
-- Cables from the save are handed back correctly with 3 or more players, and switches, machines, sockets and cables changed far away from a player are applied once that player loads them
-- coopnet: a name with an odd character, a profile path with non-ASCII characters, a held file or a broken guard manifest no longer stop it; a guest whose game closes says goodbye to the host; the game is watched through its process handle (no stutter every 3 s); the key reader only reads while the game is in front; one malformed packet can no longer stop it; a failed Steam session or a world file the guest cannot take ends the join cleanly instead of leaving two drifting worlds or a guest waiting for ever
-- Bug reports no longer contain the Windows user name when it has a space, and crash dumps are no longer uploaded (they stay on the computer)
-- Inventory: a guest's inventory is written when they leave, a broken restore no longer writes over the file, things that could not be put back are kept and tried again, the right world's key is used after the host changes world, and a third player finds their things in another guest's copy of the world
-- Joining: a join ends the open session first and is refused while a world loads; a slow or lost receiver no longer holds up later joins
-- Machines, tamed creatures, other players' backpacks (a full backpack gives items back), the character puppet's chest socket, lamp and backpack box, fuel levels, cable copies, progress after a world change, stuck pieces, two players taking the same piece, swarms and weather volumes are kept in step with several players
-- Material handed over for building is confirmed and given back when it was not taken; elevator stops are kept in step by every player; boat anchors follow the moored state at take-over
-- Shared experience gains of several players add up instead of only the largest counting; a quest is completed only once; a switch pressed right after another player's change is no longer lost
-- The updater checks the installer again right before starting it; reports are built one at a time; the release build runs the Lua tests
-- F6 no longer runs the marker diagnosis that read game properties live
-- Fewer log lines for routine cases, and errors in send paths are logged once every few seconds instead of every frame or not at all
-- Many new offline tests (1262 in all)
+Fixes, in the order of the review (most serious first). Numbers are the review numbers in the commit titles ("Fix audit #N"):
+
+Serious:
+- #1 Containers the host has not loaded: a guest's change there is undone at once instead of being lost or doubled later
+- #2 A cancelled blueprint is no longer reported as built when another module stands nearby (no more duplicated modules)
+- #3 A player who joins while another player's world is still being sent no longer replays events that are already in their save (new line kind `savecut`; this also covers dropped items, review #39)
+- #4 Cables from the save are handed back by the game that really kept them, also with 3 or more players
+- #5 Switches, machines, sockets and cables changed far away from a player are applied once that player loads them
+
+coopnet (the network helper):
+- #6 A player name with an odd character no longer stops coopnet
+- #7 Only the save name is sent, so a profile path with non-ASCII characters works
+- #8 A guest whose game closes says goodbye to the host
+- #9 The game is watched through its process handle instead of `tasklist` (no stutter every 3 s)
+- #10 A file held by another program or a broken guard manifest no longer stops the guard
+- #11 The key reader only reads while the game is in front
+- #12 Bug reports no longer contain the Windows user name when it has a space, and crash dumps are no longer uploaded (they stay on the computer)
+- #13 One malformed packet can no longer stop coopnet
+- #14 A failed Steam session ends the join cleanly instead of losing lines
+- #15 A world file the guest cannot take ends the join with an error instead of a guest waiting for ever
+
+Building:
+- #16 A player who joins later knows other players' blueprints under the right key
+- #17 A blueprint that is out of reach of the player is parked instead of being reported as gone
+- #54 Material handed over for building is confirmed and given back when it was not taken (new line kind `gotmat`)
+
+Inventory:
+- #18 A guest's inventory is written when they leave, not only every 20 s
+- #19 A restore that failed no longer writes over the inventory file
+- #20 Things that could not be put back are kept and tried again
+- #21 The old world's inventory is no longer stored under the new world's key (this also covers review #23)
+- #22 After the host changes, a third player finds their things in another guest's copy of the world
+- #28 Items put into another player's full backpack go back to the giver
+
+Joining and sessions:
+- #24 A join ends the open session first and is refused while a world loads
+- #25 A slow or lost receiver no longer holds up later joins
+
+Kept in step with several players:
+- #26 Machine ownership is settled by the host
+- #27 Copies of tamed creatures the host no longer lists are let go
+- #30 The character puppet's chest socket, lamp and backpack box follow the body
+- #33 Fuel levels no longer compare against an outdated value
+- #34 Cables given away hand over their own consumed count
+- #35 The right cable copy is taken over after a spawn
+- #36 Only live cable sends mark a cable, not the join snapshot
+- #37 Progress from the old world is no longer mixed into a new world
+- #38 Stuck pieces of the old world are forgotten when the world changes
+- #40 Pieces that were destroyed are no longer touched
+- #41 Two players taking the same piece: the lower slot wins, and an inventory pick beats a hand pick
+- #42 Swarms are no longer read after they are gone
+- #43 Weather volumes are no longer removed when their list arrives before their line
+- #53 Boat anchors follow the moored state at take-over
+- #56 Elevator stops are sent by every player; the lowest slot counts
+- #59, #60 Key lines from other players are ignored
+- #62 A switch pressed right after another player's change is no longer lost
+- #63 Shared experience gains of several players add up instead of only the largest counting
+- #67 A quest is completed only once
+- #69 Swarm edits come only from the host
+
+Logging and diagnosis:
+- #32 Errors in the per-frame path are logged once every few seconds instead of every frame
+- #50 Character puppets keep their state between frames (fewer game calls, no double hook)
+- #61 F6 no longer runs the marker diagnosis that read game properties live
+- #65 The container poll does the cheap check first
+- #66 "Not here" is a debug line instead of an error, and its notes are cleaned up
+- #70 Errors in the vehicle, lever and egg sack send paths are logged instead of swallowed
+
+Updater, reports and release:
+- #44 The release build runs the Lua tests
+- #45 Bug reports are built one at a time
+- #46 The updater checks the installer again right before starting it
+- #49 The protocol check fails closed, and the update lock checks release tags
+
+Tests only (no change in the game):
+- #29 other players' backpacks, #31 leaving a session, #47 session state changes, #48 and #51 character puppets, #52 boat, vehicles, weather and ocean, #55 building, #57 dropped items and death, #58 the loading buffer (moved to `inbox.lua`), #64 `props.lua` with several players, #68 quests, mods, creatures, swarms and progress, #71 bug report upload
+- 1262 offline tests in all (744 before)
 
 Upstream:
 
