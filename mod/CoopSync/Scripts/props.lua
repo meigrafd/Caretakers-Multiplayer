@@ -691,12 +691,24 @@ end
 
 local function onEndPlay(ctx, reason)
     local okR, r = pcall(function() return reason:get() end)
+    local actor = ctx:get()
+    -- In a pcall: this runs for every actor that ends play, unloads too, and
+    -- an error here must not fill the log.
+    local okP, pc = pcall(function()
+        local c = actor:GetComponentByClass(StaticFindObject(PERSIST_CLASS))
+        return c and c:IsValid() and c or nil
+    end)
+    -- Its address is free again, whatever the reason (an unload frees it too):
+    -- the game gave it to a new loose item of the same class, and stableId
+    -- linked that one to this object's wire id.
+    if okP and pc then
+        local okA, addr = pcall(function() return pc:GetAddress() end)
+        if okA and addr then known[addr], indexed[addr] = nil, nil end
+    end
     if not okR or r ~= END_DESTROYED then return end
     if os.time() < muteUntil then return end
-    local actor = ctx:get()
     if onPlayerBody(actor) then return end
-    local pc = actor:GetComponentByClass(StaticFindObject(PERSIST_CLASS))
-    if not (pc and pc:IsValid()) then return end
+    if not (okP and pc) then return end
     local id = idOf(pc)
     if not id then return end
     -- The wire name is taken before the id is freed below: the other game knows

@@ -81,3 +81,47 @@ def test_another_thing_at_a_freed_address_is_not_linked(game):
         function pc2:GetOwner() return a2 end
         new = props.stableId(pc2)""")
     assert game.eval("props.wire(new)") == "-9223372031111111111"
+
+
+ENDPLAY = '''
+RegisterHook = function() end
+RegisterEndPlayPreHook = function(fn) endPlay = fn end
+props.arm()
+function ends(pc, reason)
+    endPlay({ get = function() return pc:GetOwner() end }, { get = function() return reason end })
+end
+-- Another loose item of the same class, given the freed address by the game.
+function another(id)
+    local comp, pc = loot(id)
+    return pc
+end
+'''
+
+
+def test_a_destroyed_copy_does_not_link_the_next_item_at_its_address(game):
+    # The copy of a peer's drop went (picked up); the game put a new loose item
+    # of the same class at its address, and that one went out under the dead
+    # copy's wire id.
+    game.run(SETUP)
+    game.run(ENDPLAY)
+    game.run('comp, pc = loot(-9223372031000000001) props.alias("g555", "-9223372031000000001", pc)')
+    assert game.eval('props.wire("-9223372031000000001")') == "g555"
+    game.run('ends(pc, 0) b = another(-9223372032222222222) new = props.stableId(b)')
+    assert game.eval("props.wire(new)") == "-9223372032222222222"
+
+
+def test_an_unloaded_item_does_not_link_the_next_item_at_its_address(game):
+    # Streaming out frees the address too, and is no removal.
+    game.run(SETUP)
+    game.run(ENDPLAY)
+    game.run("comp, pc = loot(0) id = props.adoptLoose(comp) props.registerOwn(id, pc)")
+    game.run('ends(pc, 2) b = another(-9223372032222222222) new = props.stableId(b)')
+    assert game.eval("props.wire(new)") == "-9223372032222222222"
+
+
+def test_a_destroyed_item_while_muted_does_not_link_the_next_item(game):
+    game.run(SETUP)
+    game.run(ENDPLAY)
+    game.run('comp, pc = loot(-9223372031000000001) props.alias("g555", "-9223372031000000001", pc)')
+    game.run('props.muteGone(30) ends(pc, 0) b = another(-9223372032222222222) new = props.stableId(b)')
+    assert game.eval("props.wire(new)") == "-9223372032222222222"
