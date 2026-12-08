@@ -109,3 +109,32 @@ def test_a_guest_takes_creatures_only_from_the_host(game):
     assert game.eval('next(parts)') is None
     game.run('swn("9", 10) scan()')
     assert game.eval('next(parts)') is not None
+
+
+FAIL_ONCE = '''
+failOnce = {}
+local get = h.GetParticle
+function h:GetParticle(k)
+    if failOnce[k] then failOnce[k] = nil error("not readable yet") end
+    return get(self, k)
+end
+'''
+
+
+def test_a_creature_whose_fields_failed_is_sent_on_the_next_scan(game):
+    _host(game)
+    game.run(FAIL_ONCE)
+    game.run('failOnce[7] = true parts[7] = { X = 10, Y = 0, Z = 0 } scan()')
+    assert not any(l.startswith("swn|7|") for l in game.eval('sent').values())
+    game.run('scan()')
+    assert any(l.startswith("swn|7|") for l in game.eval('sent').values())
+
+
+def test_a_joiner_gets_a_creature_whose_fields_failed_on_the_next_scan(game):
+    _host(game)
+    game.run(FAIL_ONCE)
+    game.run('parts[7] = { X = 10, Y = 0, Z = 0 } scan()')
+    game.run('failOnce[7] = true swarms.handle({ "ready", "1", from = 3 }) scan()')
+    assert not any(l.startswith("swn|7|") for l in game.eval('answers(3)').values())
+    game.run('scan()')
+    assert any(l.startswith("swn|7|") for l in game.eval('answers(3)').values())

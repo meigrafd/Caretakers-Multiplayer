@@ -363,12 +363,16 @@ local function hostScan(h)
         end
         return m or nil
     end
+    -- Marked as sent only once its fields could be read: a failed read is
+    -- tried again in the next scan, not lost for good.
     for k in pairs(near) do
         if not known[k] then
-            known[k] = true
-            for _, sent in pairs(joiners) do sent[k] = true end
             local fields = fieldsOf(k)
-            if fields then net.send("swn", tostring(k), table.unpack(fields)) end
+            if fields then
+                known[k] = true
+                for _, sent in pairs(joiners) do sent[k] = true end
+                net.send("swn", tostring(k), table.unpack(fields))
+            end
         end
     end
     for k in pairs(known) do
@@ -386,10 +390,15 @@ local function hostScan(h)
         for k in pairs(near) do
             if not sent[k] then
                 if count >= SNAPSHOT_PER_SCAN then more = true break end
-                sent[k] = true
-                count = count + 1
                 local fields = fieldsOf(k)
-                if fields then net.sendTo(slot, "swn", tostring(k), table.unpack(fields)) end
+                if fields then
+                    sent[k] = true
+                    count = count + 1
+                    net.sendTo(slot, "swn", tostring(k), table.unpack(fields))
+                elseif known[k] then
+                    -- The others have it: this joiner is kept until it has too.
+                    more = true
+                end
             end
         end
         if not more then joiners[slot] = nil end
