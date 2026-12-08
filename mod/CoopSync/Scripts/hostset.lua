@@ -25,7 +25,10 @@
 --            written (notice.lua), so the host can see it works. On by default.
 --   zone     how far, in metres, a player may be from a zone's leader and still
 --            share its creatures (zone.lua); farther off a player leads a zone
---            of its own, for itself and those near it. Last in the hset line.
+--            of its own, for itself and those near it.
+--   autokeep how many autosaves are kept, of all worlds together (lobby.lua);
+--            older ones go, with the game's backups of them. Last in the hset
+--            line.
 --
 -- The host keeps its values in a small file in its io folder, like the
 -- player name (lobby.lua). They go to the guests as "hset" when one changes
@@ -47,6 +50,7 @@ M.PING_STEPS = { 0, 500, 1000, 2000 }
 M.SILENCE_STEPS = { 0, 30, 60, 120 }
 M.AUTOSAVE_STEPS = { 0, 2, 5, 10, 30 }
 M.ZONE_STEPS = { 150, 200, 300, 500, 1000 }
+M.AUTOKEEP_STEPS = { 3, 5, 10, 20, 50 }
 M.MAX_MIN, M.MAX_MAX = 2, MAX_PLAYERS
 -- How long the round trip must stay over the limit: a single save or a
 -- world streaming in on the guest lifts it for a few seconds, which is no
@@ -61,9 +65,9 @@ M.STEP_MAX = 1
 -- The second click on a player row must come within this to kick.
 M.KICK_CONFIRM = 5
 
-M.DEFAULTS = { debuglog = false, hints = true, ping = 0, silence = 0, max = MAX_PLAYERS, skills = true, autosave = 10, savenote = true, zone = 300 }
+M.DEFAULTS = { debuglog = false, hints = true, ping = 0, silence = 0, max = MAX_PLAYERS, skills = true, autosave = 10, savenote = true, zone = 300, autokeep = 5 }
 -- The order of the hset fields and of the page's rows.
-local KEYS = { "debuglog", "hints", "ping", "silence", "max", "skills", "autosave", "savenote", "zone" }
+local KEYS = { "debuglog", "hints", "ping", "silence", "max", "skills", "autosave", "savenote", "zone", "autokeep" }
 local function isBool(key) return key == "debuglog" or key == "hints" or key == "skills" or key == "savenote" end
 
 local net, log, lobby
@@ -107,6 +111,7 @@ local function parse(key, s)
     if key == "silence" then return inSteps(M.SILENCE_STEPS, n) and n or nil end
     if key == "autosave" then return inSteps(M.AUTOSAVE_STEPS, n) and n or nil end
     if key == "zone" then return inSteps(M.ZONE_STEPS, n) and n or nil end
+    if key == "autokeep" then return inSteps(M.AUTOKEEP_STEPS, n) and n or nil end
     if key == "max" then return (n >= M.MAX_MIN and n <= M.MAX_MAX) and n or nil end
 end
 
@@ -184,9 +189,9 @@ function M.cycle(key)
     local v = cur[key]
     if isBool(key) then
         v = not v
-    elseif key == "ping" or key == "silence" or key == "autosave" or key == "zone" then
+    elseif key == "ping" or key == "silence" or key == "autosave" or key == "zone" or key == "autokeep" then
         local steps = key == "ping" and M.PING_STEPS or key == "silence" and M.SILENCE_STEPS
-            or key == "zone" and M.ZONE_STEPS or M.AUTOSAVE_STEPS
+            or key == "zone" and M.ZONE_STEPS or key == "autokeep" and M.AUTOKEEP_STEPS or M.AUTOSAVE_STEPS
         local nextV = steps[1]
         for i, s in ipairs(steps) do
             if s == v then nextV = steps[i % #steps + 1] break end
@@ -392,6 +397,7 @@ function M.label(key)
     end
     if key == "savenote" then return T("hs_savenote", onOff(cur.savenote)) end
     if key == "zone" then return T("hs_zone", cur.zone) end
+    if key == "autokeep" then return T("hs_autokeep", cur.autokeep) end
     if key == "drift" then return T("hs_drift", driftWord()) end
     if key == "parked" then return T("hs_parked", parkedWord()) end
     if key == "retry" then return T("hs_retry") end
@@ -416,11 +422,11 @@ M.KEYS = KEYS
 
 -- For the bug report: one Swedish line.
 function M.describe()
-    return string.format("felsökning %s, ledtrådar %s, ping %s, tystnad %s, max %d, skills %s, autosparning %s, zon %d m%s",
+    return string.format("felsökning %s, ledtrådar %s, ping %s, tystnad %s, max %d, skills %s, autosparning %s, zon %d m, %d autosparningar behålls%s",
         cur.debuglog and "på" or "av", cur.hints and "på" or "av",
         cur.ping == 0 and "av" or (cur.ping .. " ms"), cur.silence == 0 and "av" or (cur.silence .. " s"),
         cur.max, cur.skills and "delade" or "egna", cur.autosave == 0 and "av" or (cur.autosave .. " min"),
-        cur.zone, fromHost and " (från värden)" or "")
+        cur.zone, cur.autokeep, fromHost and " (från värden)" or "")
 end
 
 return M

@@ -70,7 +70,11 @@ local function guestEvery() return hostEvery() or SAVE_EVERY end
 -- The ten slots are written only by the player's own Save (user 2026-11-30); the
 -- periodic saves and the save before sending the world to a guest go to
 -- autosaves, Auto-<world>-<time>, of which the newest AUTOSAVES of all worlds are kept.
-local AUTOSAVES = 5
+-- The host's setting "autokeep" (hostset.lua); 5 when it cannot be read.
+local function AUTOSAVES()
+    local ok, n = pcall(function() return require("hostset").get("autokeep") end)
+    return ok and tonumber(n) or 5
+end
 -- RequestSaveGame answered true for a save from the Esc menu that was never
 -- written (user 2026-11-30, the player left the world 4 s later): every save is
 -- watched until the game says it is done, asked once more if not, and reported.
@@ -783,7 +787,7 @@ local function checkSave(sub)
                 if hs.get("savenote") ~= false then require("notice").saved() end
             end)
         end
-        if M.isAuto(w.name) then net.send("save", "prune", AUTOSAVES) end
+        if M.isAuto(w.name) then net.send("save", "prune", AUTOSAVES()) end
         M.refresh()
         return
     end
@@ -1492,7 +1496,7 @@ function M.handle(msg)
         elseif what == "renamed" then
             status("renamed", msg[5])
             M.refresh()
-        elseif what == "pruned" then dlog("autosparning %s borttagen (de %d senaste behålls)", tostring(msg[4]), AUTOSAVES)
+        elseif what == "pruned" then dlog("autosparning %s borttagen (de %d senaste behålls)", tostring(msg[4]), AUTOSAVES())
         elseif what == "deleted" then
             status("deleted", msg[4])
             M.refresh()
