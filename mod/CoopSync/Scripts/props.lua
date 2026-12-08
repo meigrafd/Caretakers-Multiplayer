@@ -334,6 +334,10 @@ M.findById = function(id) return findById(id) end
 -- (make a copy, say it is missing for good) wait for the pass instead.
 function M.missUnsure(id) return IX.unsure and IX.asked == id end
 
+-- The number of the last index pass that finished: power.lua tries the
+-- states it could not apply again when this moves (audit #5).
+function M.passNo() return IX.done end
+
 -- Park a one-off event whose object findById(id) just missed while that
 -- miss is unsure: fn runs again (once) when a pass that started after the
 -- miss is done, or after PARK_SECONDS; then the lookup's answer is final

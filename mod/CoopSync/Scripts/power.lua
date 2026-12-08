@@ -262,6 +262,10 @@ local function processSwitch(path)
     -- IsOn lags the lever, so a quick on-off from the peer looked like local
     -- changes and the two games bounced the switch between them.
     if (quietSwitch[key] or 0) > now() then return end
+    -- A wish just applied (audit #5): this is the game setting its loaded
+    -- state over it, which the wish's check undoes; not a change to send.
+    local w = NP.wishOf("switch", key)
+    if w and w.applied then return end
     -- An engine's two buttons (SwitchEngine, SwitchEngine1) move together: one press
     -- is sent once, or the peer toggled the engine twice (bench 2026-12-05).
     local g = NP.groupOf(key)
@@ -272,6 +276,7 @@ local function processSwitch(path)
         end
         quietSwitch["sent " .. g] = { untilT = now() + 0.5, on = on }
     end
+    NP.wishDrop("switch", key)
     net.send("switch", key, on and 1 or 0)
     NP.dlog("brytare %s -> %s", key, on and "på" or "av")
 end
@@ -304,13 +309,20 @@ end
 
 local function handleSwitch(msg)
     local key, on = msg[3], msg[4] == "1"
+    -- A newer word replaces a wish for it (audit #5).
+    NP.wishDrop("switch", key)
     local sw = resolveSwitch(key)
     -- Here but not indexed yet: flipped once props' next index pass is done (P18).
     -- Parked under the id findById actually missed: for a switch inside a module
     -- ("c<parentKey>/<component>") that is the parent module's, not the key's.
     local lookedUp = key:sub(1, 1) == "c" and key:sub(2):match("^(.*)/[^/]+$") or key
-    if not sw and props.parkIfUnsure and props.parkIfUnsure("switch", lookedUp:sub(2), function() handleSwitch(msg) end) then return end
-    if not sw then log("brytare %s finns inte här", key) return end
+    if not sw and not NP.wishing and props.parkIfUnsure
+        and props.parkIfUnsure("switch", lookedUp:sub(2), function() handleSwitch(msg) end) then return end
+    if not sw then
+        if not NP.wishing then log("brytare %s finns inte här", key) end
+        NP.wishMiss("switch", key, msg)
+        return
+    end
     -- The boat's levers are boat.lua's (see processSwitch); never set from here.
     local name = sw:GetFName():ToString()
     if name:find("BP_Throttle_C", 1, true) or name:find("BP_Steering_C", 1, true) then return end
@@ -593,6 +605,8 @@ local function sendCable(key, c, a, b, to)
     elseif to then
         net.sendTo(to, "cable", key, class, a, b, maxLen, len, held, x, y, z, consumed, holder)
     else
+        -- A change made here: a wish for the cable is older (audit #5).
+        NP.wishDrop("cable", key)
         net.send("cable", key, class, a, b, maxLen, len, held, x, y, z, consumed, holder)
     end
 end
@@ -782,8 +796,12 @@ local function pollDir(c, key, a, b, first)
     -- The game sets some cables itself in the first seconds after loading;
     -- sent, that overwrote the other game's own state.
     if not baselineAt or now() - baselineAt < LOAD_GRACE then return end
+    -- A wish just applied: the game setting its own over it (see processSwitch).
+    local w = NP.wishOf("cdir", key)
+    if w and w.applied then return end
     local da, db = d:match("^(%d+),(%d+)$")
     if not da then return end
+    NP.wishDrop("cdir", key)
     net.send("cdir", key, a, da, db)
     NP.dlog("kabel %s: riktning %s -> %s, skickas", key, prev, d)
 end
@@ -811,6 +829,7 @@ local function onSocketAct(ctx, sockParam, charParam)
     if not (char and char:IsValid() and pawn and pawn:IsValid() and char:GetAddress() == pawn:GetAddress()) then return end
     local sock = sockParam:get()
     local key = keyOf(ctx:get():GetOwner())
+    NP.wishDrop("sockact", key)
     net.send("sockact", key, sock:GetFName():ToString())
     NP.dlog("uttag %s#%s: läge bytt med F", key, sock:GetFName():ToString())
 end
@@ -827,12 +846,24 @@ end
 
 local function handleSocketAct(msg)
     local key, name = msg[3], msg[4]
+    -- Presses still waiting as a wish go first: the mode steps in order (audit #5).
+    local w = not NP.wishing and NP.wishOf("sockact", key)
+    if w then
+        NP.wishMiss("sockact", key, msg)
+        NP.wishRun(w)
+        return
+    end
     local actor = resolve(key)
     -- Here but not indexed yet: pressed once props' next index pass is done (P18).
-    if not actor and props.parkIfUnsure and props.parkIfUnsure(nil, key:sub(2), function() handleSocketAct(msg) end) then return end
+    if not actor and not NP.wishing and props.parkIfUnsure
+        and props.parkIfUnsure(nil, key:sub(2), function() handleSocketAct(msg) end) then return end
     local m = actor and actor:GetComponentByClass(StaticFindObject(MODULE_CLASS))
     local pawn = localPC().Pawn
-    if not (m and m:IsValid() and pawn and pawn:IsValid()) then log("uttag %s: finns inte här", tostring(key)) return end
+    if not (m and m:IsValid() and pawn and pawn:IsValid()) then
+        if not NP.wishing then log("uttag %s: finns inte här", tostring(key)) end
+        NP.wishMiss("sockact", key, msg)
+        return
+    end
     for _, e in ipairs(actor:K2_GetComponentsByClass(StaticFindObject(SOCKET_CLASS)) or {}) do
         local c = e
         pcall(function() c = e:get() end)
@@ -1645,12 +1676,18 @@ local function pollModuleStates()
             local st = m:GetDesiredModuleState()
             local was = MS.seen[e.key]
             MS.seen[e.key] = st
+            -- A wish for it (audit #5): just applied, a change is the game
+            -- setting its loaded state over it (the wish's check undoes it);
+            -- still waiting, the first read is only the baseline.
+            local w = NP.wishOf("mstate", e.key)
+            if w and w.applied then return end
             -- First read here: the baseline, unless the state last on the
             -- wire for it differs (switched while it was out of the list,
             -- e.g. carried off; the other games still have the wire state).
-            if was == nil then was = MS.wire[e.key] end
+            if was == nil and not w then was = MS.wire[e.key] end
             if was == nil or was == st then return end
             MS.wire[e.key] = st
+            NP.wishDrop("mstate", e.key)
             net.send("mstate", e.key, st)
             NP.dlog("maskin %s -> läge %d", e.key, st)
         end)
@@ -1660,11 +1697,17 @@ end
 local function handleModuleState(msg)
     local key, st = msg[3], tonumber(msg[4])
     if not st then return end
+    NP.wishDrop("mstate", key)
     local a = resolve(key)
     local m = a and a:GetComponentByClass(StaticFindObject(MODULE_CLASS))
     -- Here but not indexed yet: set once props' next index pass is done (P18).
-    if not a and props.parkIfUnsure and props.parkIfUnsure("mstate", key:sub(2), function() handleModuleState(msg) end) then return end
-    if not (m and m:IsValid()) then log("maskin %s finns inte här", key) return end
+    if not a and not NP.wishing and props.parkIfUnsure
+        and props.parkIfUnsure("mstate", key:sub(2), function() handleModuleState(msg) end) then return end
+    if not (m and m:IsValid()) then
+        if not NP.wishing then log("maskin %s finns inte här", key) end
+        NP.wishMiss("mstate", key, msg)
+        return
+    end
     MS.seen[key], MS.wire[key] = st, st
     if m:GetDesiredModuleState() == st then return end
     m:SetDesiredModuleState(st)
@@ -1915,6 +1958,8 @@ end
 -- from: the slot of the player whose game said so, when props.lua passes it
 -- on; without it only "the one other player" is known.
 props_goneHook = function(owner, id, from)
+    -- Gone: no wish for it may bring it back (a copy of a cable that is no more).
+    NP.wishGone("i" .. id)
     local cableClass = StaticFindObject("/Script/Voyage.ModulesConnectCable")
     if not (cableClass and cableClass:IsValid() and owner:IsA(cableClass)) then return false end
     local pc = owner:GetComponentByClass(StaticFindObject(PERSIST_CLASS))
@@ -2316,8 +2361,11 @@ end
 local function handleDir(msg)
     local key, theirA, da, db = msg[3], NP.fromWire(msg[4], msg.from), tonumber(msg[5]), tonumber(msg[6])
     if not (key and da and db) then return end
+    NP.wishDrop("cdir", key)
     local c = resolve(key)
     if not (c and c:IsValid()) then
+        -- Tried again as a wish (audit #5): it stays one.
+        if NP.wishing then NP.wishMiss("cdir", key, msg) return end
         -- The host's snapshot arrives before the guest's world has its cables,
         -- and before the world change that resets this module.
         -- The newest one waits: with several players a later direction for the
@@ -2347,6 +2395,10 @@ local MISSING_WAIT = 6
 local function handleCable(msg)
     local key, class = msg[3], msg[4]
     limited[key] = nil
+    -- A newer word replaces a wish for it; tried again as a wish, the waits
+    -- below are skipped and a copy needs every socket here and free (audit #5).
+    NP.wishDrop("cable", key)
+    local wishing = NP.wishing ~= nil
     local from = msg.from
     local sockA, sockB = bodyEnd(msg[5], from), bodyEnd(msg[6], from)
     local maxLen, len = tonumber(msg[7]), tonumber(msg[8])
@@ -2366,7 +2418,7 @@ local function handleCable(msg)
     -- An end in something the other just built (a cable extender laid on land) comes a
     -- second before the build: the copy was made with one end, made again when the
     -- module came, and hit the copy limit (report 20261124-213026). Held a moment instead.
-    for _, sk in ipairs({ sockA, sockB }) do
+    for _, sk in ipairs(wishing and {} or { sockA, sockB }) do
         if sk ~= "-" and sk:sub(1, 1) == "i" and not findSocket(sk) then
             if not missingSince[key] or now() - missingSince[key] > 30 then missingSince[key] = now() end
             if now() - missingSince[key] < MISSING_WAIT then
@@ -2378,10 +2430,15 @@ local function handleCable(msg)
     missingSince[key] = nil
     local cable = resolve(key)
     if cable then deferred[key] = nil applyCable(cable, key, sockA, sockB, class, maxLen, len, from) return end
-    if key:sub(1, 1) ~= "i" then log("kabel %s finns inte här", key) return end
+    if key:sub(1, 1) ~= "i" then
+        if not wishing then log("kabel %s finns inte här", key) end
+        NP.wishMiss("cable", key, msg)
+        return
+    end
     -- Maybe here and not indexed yet (props' index pass runs over ticks,
     -- P18): a copy made now would sit next to the real cable. Asked again
-    -- in half a second, until a pass has looked.
+    -- in half a second, until a pass has looked; a wish waits for the pass.
+    if wishing and props.missUnsure and props.missUnsure(key:sub(2)) then NP.wishMiss("cable", key, msg) return end
     if props.missUnsure and props.missUnsure(key:sub(2)) then
         limited[key] = { msg = msg, at = now() + 0.5, quiet = true }
         pcall(props.hurry)
@@ -2401,6 +2458,9 @@ local function handleCable(msg)
             if not sock or not okC or used then ready = false end
         end
     end
+    -- A cable that was not here: copied only into sockets that are here and
+    -- free, or it would sit next to this game's own cable streamed in with them.
+    if wishing and not ready then NP.wishMiss("cable", key, msg) return end
     if (not baselineAt or now() - baselineAt < LOAD_GRACE) and not ready then
         if not deferred[key] then NP.dlog("kabel %s: inte inladdad än, väntar", key) end
         deferred[key] = msg
@@ -2410,6 +2470,7 @@ local function handleCable(msg)
     local anchored = (sockA ~= "-" and findSocket(sockA)) or (sockB ~= "-" and findSocket(sockB))
     if not anchored then
         log("kabel %s: inget av uttagen %s|%s finns här, ingen kopia", key, sockA, sockB)
+        NP.wishMiss("cable", key, msg)
         return
     end
     -- A copy already summoned and not yet found takes the newer state: two messages in
@@ -2623,6 +2684,154 @@ function NP.snapDrop(slot)
     end
 end
 
+-- Wishes (audit #5) ---------------------------------------------------------
+-- The power sync goes by changes: a switch, a machine state, an F on a
+-- socket, a cable or its direction is sent once. A game where that object
+-- was not loaded (its player far off at another base) logged "not here", and
+-- when the player got there its game loaded its own old state; nothing evened
+-- it out until somebody changed the same object again. The state that could
+-- not be applied is kept per kind and key (the newest; F presses all, in
+-- order) and tried again: keys props' index finds (i, and c inside an i
+-- module) when an index pass has finished (props.passNo) or every I_EVERY s,
+-- level objects (p) every P_EVERY s; at most PER_TICK a tick, without the
+-- handlers' short holds (parkIfUnsure, the cable's waits). A newer message for
+-- the key replaces it, a change made here (sent) drops it, so does the
+-- object's removal (props' gone), and after AGE s it goes. Once applied,
+-- switches, machines and directions are checked for CHECK s: a game that
+-- sets its loaded state over it is undone (at most REAPPLY times), and that
+-- is not sent as a change. In memory only: a wish still open at the host is
+-- not in the save a joiner loads.
+--   wish      kind .. " " .. key -> { kind, key, msgs, at, tryAt, pass, applied, checkAt, re, dir }
+--   wishing   the wish being tried: its handler reports a miss to it
+NP.wish = {}
+NP.W = { AGE = 1200, PER_TICK = 4, I_EVERY = 15, P_EVERY = 3, CHECK = 12, CHECK_EVERY = 4, REAPPLY = 3, PRESSES = 30 }
+
+function NP.passNo() return props.passNo and props.passNo() or 0 end
+function NP.wishOf(kind, key) return NP.wish[kind .. " " .. key] end
+
+-- A handler found no object for msg: kept (or, while it is being tried, still open).
+function NP.wishMiss(kind, key, msg)
+    local w = NP.wishing
+    if w and w.kind == kind and w.key == key then
+        w.miss = true
+        return
+    end
+    local id = kind .. " " .. key
+    local e = NP.wish[id]
+    if kind == "sockact" and e then
+        if #e.msgs < NP.W.PRESSES then e.msgs[#e.msgs + 1] = msg end
+    else
+        e = { kind = kind, key = key, msgs = { msg } }
+        NP.wish[id] = e
+    end
+    e.at, e.tryAt, e.pass, e.applied, e.re = now(), now(), NP.passNo(), nil, 0
+end
+
+-- Newer word about the key (a message, a change made here). Not the wish
+-- being tried: its own handler drops it on the way in.
+function NP.wishDrop(kind, key)
+    local w = NP.wishing
+    if w and w.kind == kind and w.key == key then return end
+    NP.wish[kind .. " " .. key] = nil
+end
+
+-- The object is gone: its wishes and those of the switches inside it.
+function NP.wishGone(key)
+    local inside = "c" .. key .. "/"
+    for id, e in pairs(NP.wish) do
+        if e.key == key or e.key:sub(1, #inside) == inside then NP.wish[id] = nil end
+    end
+end
+
+NP.WISH_FN = { switch = handleSwitch, mstate = handleModuleState, sockact = handleSocketAct, cable = handleCable, cdir = handleDir }
+
+-- Is the applied state still there? nil: the object is not (any more).
+NP.WISH_CHECK = {
+    switch = function(e)
+        local sw = resolveSwitch(e.key)
+        if not sw then return nil end
+        return sw:IsOn() == (e.msgs[1][4] == "1")
+    end,
+    mstate = function(e)
+        local a = resolve(e.key)
+        local m = a and a:GetComponentByClass(StaticFindObject(MODULE_CLASS))
+        if not (m and m:IsValid()) then return nil end
+        return m:GetDesiredModuleState() == tonumber(e.msgs[1][4])
+    end,
+    cdir = function(e)
+        local c = resolve(e.key)
+        if not (c and c:IsValid()) then return nil end
+        return e.dir == nil or readDir(c) == e.dir
+    end,
+}
+
+-- Tries a wish: its messages through their handler, F presses one after the
+-- other until one misses.
+function NP.wishRun(e)
+    local id, fn = e.kind .. " " .. e.key, NP.WISH_FN[e.kind]
+    NP.wishing = e
+    while e.msgs[1] do
+        e.miss = false
+        local ok, err = pcall(fn, e.msgs[1])
+        if not ok then log("önskan %s: %s", id, tostring(err)) end
+        if e.miss or e.kind ~= "sockact" then break end
+        table.remove(e.msgs, 1)
+    end
+    NP.wishing = nil
+    e.tryAt, e.pass = now(), NP.passNo()
+    if NP.wish[id] ~= e then return end
+    if e.miss then
+        e.applied = nil
+        return
+    end
+    if not NP.WISH_CHECK[e.kind] then
+        NP.wish[id] = nil
+        NP.dlog("önskan %s: satt", id)
+        return
+    end
+    if not e.applied then NP.dlog("önskan %s: satt, kontrolleras %d s", id, NP.W.CHECK) end
+    e.applied = e.applied or now()
+    e.checkAt = now() + NP.W.CHECK_EVERY
+    if e.kind == "cdir" then e.dir = dirStates[e.key] end
+end
+
+-- One step from the tick: the due wishes, at most PER_TICK.
+function NP.wishStep()
+    if not next(NP.wish) then return end
+    local W, t, passNo = NP.W, now(), NP.passNo()
+    local due = {}
+    for id, e in pairs(NP.wish) do
+        if t - e.at > W.AGE then
+            NP.wish[id] = nil
+            log("önskan %s: kom inte på %d s, släpps", id, W.AGE)
+        elseif e.applied and t - e.applied > W.CHECK then
+            NP.wish[id] = nil
+        elseif #due < W.PER_TICK then
+            local indexed = (e.key:sub(1, 1) == "c" and e.key:sub(2, 2) or e.key:sub(1, 1)) == "i"
+            if e.applied then
+                if t >= e.checkAt then due[#due + 1] = e end
+            elseif (indexed and e.pass ~= passNo) or t - e.tryAt >= (indexed and W.I_EVERY or W.P_EVERY) then
+                due[#due + 1] = e
+            end
+        end
+    end
+    for _, e in ipairs(due) do
+        if e.applied then
+            local ok, same = pcall(NP.WISH_CHECK[e.kind], e)
+            e.checkAt = t + W.CHECK_EVERY
+            if ok and same == nil then
+                e.applied, e.tryAt = nil, t
+            elseif ok and same == false and e.re < W.REAPPLY then
+                e.re = e.re + 1
+                NP.dlog("önskan %s: ändrad av spelet efter den sattes, sätts igen", e.kind .. " " .. e.key)
+                NP.wishRun(e)
+            end
+        else
+            NP.wishRun(e)
+        end
+    end
+end
+
 -- Module interface ----------------------------------------------------------
 
 -- fn(slot) -> path of the body socket actor on that player's puppet (peerpower.lua).
@@ -2654,7 +2863,10 @@ function M.init(netModule, logFn, localPCFn, nowFn, propsModule, consoleFn, host
     -- The cable went before our copy of it existed (the guest unplugged its
     -- charging cable, the game reeled it in at once): the copy then hung at
     -- the puppet in the host's game (2026-11-16).
-    props.missingGoneHook = function(id) goneEarly["i" .. id] = now() end
+    props.missingGoneHook = function(id)
+        goneEarly["i" .. id] = now()
+        NP.wishGone("i" .. id)
+    end
     isHost = hostRole
     console = consoleFn
     -- Once: init runs again for every session.
@@ -3238,7 +3450,11 @@ function M.tick()
     sendReady()
     hookSocketAct()
     for key, w in pairs(dirWaiting) do
-        if now() > w.untilT then dirWaiting[key] = nil log("kabel %s: riktning, kabeln kom aldrig", key)
+        if now() > w.untilT then
+            -- Not here after a minute: kept as a wish for when it comes (audit #5).
+            dirWaiting[key] = nil
+            NP.wishMiss("cdir", key, w.msg)
+            NP.dlog("kabel %s: riktning, kabeln inte här på en minut, väntar", key)
         elseif now() >= (w.at or 0) then
             -- Once a second: looking a missing cable up every tick, for each of
             -- several players' messages, is a scan of the saved objects each.
@@ -3275,6 +3491,11 @@ function M.tick()
             local okD, errD = pcall(handleCable, msg)
             if not okD then log("kabel-fel: %s", tostring(errD)) end
         end
+    end
+    local okW, errW = part("önskningar", NP.wishStep)
+    if not okW then
+        NP.wishing = nil
+        log("önske-fel: %s", tostring(errW))
     end
     if now() - FZ.followAt > 0.2 then FZ.followEnds() end
     local okM, errM = part("förtöjningskopior", keepMooringCopies)
@@ -3349,7 +3570,12 @@ function M.handle(msg)
             pcall(function()
                 local a = resolve(key)
                 local m = a and a:GetComponentByClass(StaticFindObject(MODULE_CLASS))
-                if not (m and m:IsValid()) then return end
+                -- Not loaded here: set when it comes (audit #5).
+                if not (m and m:IsValid()) then
+                    NP.wishMiss("mstate", key, { "mstate", msg[2], key, st, from = msg.from })
+                    return
+                end
+                NP.wishDrop("mstate", key)
                 MS.seen[key], MS.wire[key] = tonumber(st), tonumber(st)
                 if m:GetDesiredModuleState() ~= tonumber(st) then
                     m:SetDesiredModuleState(tonumber(st))
@@ -3423,6 +3649,7 @@ function M.reset()
     NP.REG.reset()
     NP.chargeTo = {}
     NP.keptReal, NP.present = {}, {}
+    NP.wish, NP.wishing = {}, nil
 end
 
 return M

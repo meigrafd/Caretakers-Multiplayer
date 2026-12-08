@@ -216,3 +216,16 @@ def test_rest_after_poses_that_missed_places_the_last_pose_first(game):
     ''')
     assert game.eval('settled') == 1
     assert game.eval('moved[#moved]') == 7
+
+
+def test_pass_counter_moves_when_a_pass_is_done(game):
+    # power.lua's wishes (audit #5) are tried again after each finished pass.
+    g = _setup(game)
+    assert game.eval('props.passNo()') == 0
+    game.run('step()')                                   # the seed pass at settle
+    assert game.eval('props.passNo()') == 1
+    game.run('props.findById("-3")')                     # a miss: wanted
+    game.run('step()')
+    assert game.eval('props.passNo()') == 1              # no new pass within 2 s
+    game.run('props.noteBegin() clock = clock + 2 step()')
+    assert game.eval('props.passNo()') == 2

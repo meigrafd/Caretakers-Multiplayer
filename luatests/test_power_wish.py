@@ -1,0 +1,298 @@
+"""power.lua: the receiver's wish store (audit #5). A switch, a machine state,
+an F on a socket, a cable or its direction for an object not loaded in this
+game (another player far away at another base) was logged as "not here" and
+never applied: the game loaded its own old state when the player got there.
+Now the last state that could not be applied is kept per kind and key and
+tried again after props' index passes (props.passNo) or, for level objects,
+after a while, with mock game objects."""
+
+SETUP = '''
+clock = 100
+sent, consoles, presses, toggles, dirsSet = {}, {}, {}, {}, {}
+objects = {}
+cables = {}
+package.loaded.boat = { addFrame = function() end }
+FindObjects = function(_, cls)
+    if cls == "ModulesConnectCable" then return cables end
+    return {}
+end
+StaticFindObject = function(path) return objects[path] end
+FName = function(s) return s end
+ExecuteInGameThreadWithDelay = function() end
+LoadAsset = function() end
+local function rec(dest)
+    return function(...) sent[#sent + 1] = { dest, table.concat({ ... }, "|") } end
+end
+fakeNet = { HOST = 1, me = 1, send = rec("*"), sendSure = rec("*R") }
+function fakeNet.sendTo(slot, ...) rec(tostring(slot))(...) end
+function fakeNet.sendToSure(slot, ...) rec(slot .. "R")(...) end
+function fakeNet.sendHost(...) end
+
+function name(s) return { ToString = function() return s end } end
+local addr = 0
+function obj(path, fields)
+    local o = fields or {}
+    o.path = path
+    addr = addr + 16
+    o.addr = addr
+    function o:IsValid() return not self.gone end
+    function o:GetFullName() return "Class " .. self.path end
+    function o:GetAddress() return self.addr end
+    function o:GetFName() return name(self.path:match("[^.:]+$")) end
+    objects[path] = o
+    return o
+end
+MODULE_CLS = obj("/Script/Voyage.VoyageModuleComponent")
+PERSIST_CLS = obj("/Script/Voyage.VoyagePersistentActorComponent")
+SOCKET_CLS = obj("/Script/Voyage.ModuleSocketComponent")
+obj("/Script/Engine.Character")
+
+-- What props' index has found: wire id -> persistent component. A thing not
+-- in it is not loaded here; pass() is an index pass that finished.
+byId = {}
+fakeProps = { wire = function(s) return s end, version = 0, passes = 0, unsure = false, parked = {} }
+function fakeProps.passNo() return fakeProps.passes end
+function fakeProps.findById(id) return byId[tostring(id)] end
+function fakeProps.missUnsure() return fakeProps.unsure end
+function fakeProps.parkIfUnsure(kind, id, fn)
+    if not fakeProps.unsure then return false end
+    fakeProps.parked[#fakeProps.parked + 1] = fn
+    return true
+end
+function fakeProps.isCopy() return false end
+function fakeProps.suppressGone() end
+function fakeProps.alias() end
+function pass() fakeProps.passes = fakeProps.passes + 1 end
+
+-- An actor with a save id, not loaded until load(a).
+function addActor(n, id, cls)
+    local a = obj("/Game/L.L:PersistentLevel." .. n)
+    a.id, a.cls = id, cls or "BP_Tank_C"
+    a.pc = obj(a.path .. ".Persist", { PersistentUniqueId = id })
+    a.pc.owner = a
+    function a.pc:GetOwner() return self.owner end
+    a.comps = { [PERSIST_CLS] = a.pc }
+    function a:GetComponentByClass(c) return self.comps[c] end
+    a.sockets = {}
+    function a:K2_GetComponentsByClass(c) if c == SOCKET_CLS then return self.sockets end return {} end
+    function a:GetClass()
+        local cls = self.cls
+        return { GetFName = function() return name(cls) end, GetFullName = function() return "Class /Game/X." .. cls end }
+    end
+    function a:K2_GetActorLocation() return { X = 0, Y = 0, Z = 0 } end
+    function a:IsA() return false end
+    return a
+end
+function load(a) byId[tostring(a.id)] = a.pc end
+
+function addModule(n, id, state)
+    local a = addActor(n, id)
+    local m = obj(a.path .. ".Module", { state = state })
+    m.owner = a
+    function m:GetOwner() return self.owner end
+    function m:GetDesiredModuleState() return self.state end
+    function m:SetDesiredModuleState(s) self.state = s end
+    function m:SocketInteractAction(c) presses[#presses + 1] = c:GetFName():ToString() end
+    a.comps[MODULE_CLS] = m
+    return a, m
+end
+function addSocket(a, sname)
+    local s = obj(a.path .. "." .. sname, { used = false })
+    s.owner = a
+    function s:GetOwner() return self.owner end
+    function s:IsSocketConnected() return self.used end
+    function s:K2_GetComponentLocation() return { X = 0, Y = 0, Z = 0 } end
+    function s:SetSocketDirectionType(d) dirsSet[#dirsSet + 1] = d end
+    a.sockets[#a.sockets + 1] = s
+    return s
+end
+function addSwitch(n, id, on)
+    local a = addActor(n, id, "BP_Module_Generic_Switch_C")
+    a.on = on
+    function a:IsOn() return self.on end
+    function a:ToggleSwitch() self.on = not self.on toggles[#toggles + 1] = self.path end
+    function a:TurnON() self.on = true end
+    function a:TurnOFF() self.on = false end
+    return a
+end
+
+pawn = addActor("BP_FirstPersonCharacter_New_C_1", 7, "BP_FirstPersonCharacter_New_C")
+power = require("power")
+power.peers = {
+    ids = function() return { 2 } end, each = function() end,
+    puppet = function() return nil end, any = function() return nil end,
+    onLeave = function() end, onPuppet = function() end,
+}
+power.init(fakeNet, function() end, function() return { Pawn = pawn } end, function() return clock end, fakeProps,
+    function(cmd) consoles[#consoles + 1] = cmd end, false, nil)
+
+function msg(...) local t = { ... } t.from = 2 power.handle(t) end
+function step() power.NP.wishStep() end
+function wish(kind, key) return power.NP.wish[kind .. " " .. key] end
+function sentKind(kind)
+    local n = 0
+    for _, s in ipairs(sent) do if s[2]:sub(1, #kind + 1) == kind .. "|" then n = n + 1 end end
+    return n
+end
+'''
+
+
+def _setup(game):
+    game.run(SETUP)
+    return game.lua.globals()
+
+
+def test_machine_state_applied_after_an_index_pass_and_not_sent_back(game):
+    g = _setup(game)
+    game.run('a, m = addModule("Tank_5", 5, 0)')
+    game.run('msg("mstate", "2", "i5", "1")')              # not loaded here
+    assert game.eval('wish("mstate", "i5") ~= nil') is True
+    # It streams in with this game's old state; the poll lists it.
+    game.run('load(a) power.MS.list = { { path = m.path, key = "i5" } } power.MS.wire.i5 = 0')
+    game.run('clock = clock + 1.1 power.pollModuleStates()')
+    for _ in range(5):
+        game.run('power.pollModuleStates()')
+    assert g.m.state == 0
+    game.run('step()')                                      # no pass yet: not due
+    assert g.m.state == 0
+    game.run('pass() step()')
+    assert g.m.state == 1
+    game.run('clock = clock + 1.1 for i = 1, 5 do power.pollModuleStates() end')
+    assert game.eval('sentKind("mstate")') == 0
+    # The game sets its loaded state over it: not sent, undone by the check.
+    game.run('m.state = 0 clock = clock + 1.1 for i = 1, 5 do power.pollModuleStates() end')
+    assert game.eval('sentKind("mstate")') == 0
+    game.run('clock = clock + 4 step()')
+    assert g.m.state == 1
+    game.run('clock = clock + 13 step() step()')
+    assert game.eval('wish("mstate", "i5")') is None
+
+
+def test_switch_keeps_only_the_last_state(game):
+    g = _setup(game)
+    game.run('sw = addSwitch("Lever_7", 7, false)')
+    game.run('msg("switch", "2", "i7", "1") msg("switch", "2", "i7", "0")')
+    assert game.eval('#wish("switch", "i7").msgs') == 1
+    game.run('load(sw) pass() step()')
+    assert game.eval('#toggles') == 0 and g.sw.on is False
+    game.run('msg("switch", "2", "i7", "1")')               # loaded now: applied at once
+    assert g.sw.on is True and game.eval('wish("switch", "i7")') is None
+
+    game.run('sw2 = addSwitch("Lever_8", 8, false)')
+    game.run('msg("switch", "2", "i8", "0") msg("switch", "2", "i8", "1")')
+    game.run('load(sw2) pass() step()')
+    assert g.sw2.on is True and game.eval('#toggles') == 2
+
+
+def test_a_change_made_here_drops_the_wish(game):
+    g = _setup(game)
+    game.run('a, m = addModule("Tank_6", 6, 0)')
+    game.run('msg("mstate", "2", "i6", "1")')
+    game.run('load(a) power.MS.list = { { path = m.path, key = "i6" } }')
+    game.run('clock = clock + 1.1 for i = 1, 5 do power.pollModuleStates() end')   # baseline 0
+    game.run('m.state = 2 clock = clock + 1.1 for i = 1, 5 do power.pollModuleStates() end')
+    assert game.eval('sentKind("mstate")') == 1
+    assert game.eval('wish("mstate", "i6")') is None
+    game.run('pass() step()')
+    assert g.m.state == 2
+
+
+def test_socket_presses_are_replayed_in_order(game):
+    g = _setup(game)
+    game.run('a = addModule("Tank_8", 8, 0) addSocket(a, "In") addSocket(a, "Out") addSocket(a, "Balance")')
+    game.run('msg("sockact", "2", "i8", "In") msg("sockact", "2", "i8", "Out")')
+    assert game.eval('#presses') == 0
+    # Loaded, no pass yet: a third press waits behind the two older ones.
+    game.run('load(a) msg("sockact", "2", "i8", "Balance")')
+    assert [game.eval(f'presses[{i}]') for i in (1, 2, 3)] == ["In", "Out", "Balance"]
+    assert game.eval('wish("sockact", "i8")') is None
+
+
+def test_unanchored_cable_is_copied_only_into_free_sockets(game):
+    g = _setup(game)
+    game.run('power.pollCables() clock = clock + 61')        # past the load grace
+    game.run('a = addModule("Tank_50", 50, 0) b = addModule("Tank_51", 51, 0)')
+    game.run('sa, sb = addSocket(a, "S1"), addSocket(b, "S1")')
+    cable = 'msg("cable", "2", "i900", "/Game/Cable.BP_ModuleCable_Electric_C", "i50#S1", "i51#S1", "1000", "500")'
+    game.run(cable)
+    game.run('clock = clock + 7 ' + cable)                   # after the missing-socket wait
+    assert game.eval('wish("cable", "i900") ~= nil') is True
+    assert game.eval('#consoles') == 0
+    # The sockets come, taken by this game's own cable (not indexed yet): no copy.
+    game.run('sa.used, sb.used = true, true load(a) load(b) pass() step()')
+    assert game.eval('#consoles') == 0 and game.eval('wish("cable", "i900") ~= nil') is True
+    game.run('sa.used, sb.used = false, false pass() step()')
+    assert game.eval('#consoles') == 1 and game.eval("consoles[1]").startswith("summon ")
+    assert game.eval('wish("cable", "i900")') is None
+
+
+def test_cable_direction_outlives_sixty_seconds(game):
+    g = _setup(game)
+    game.run('a = addModule("Tank_60", 60, 0) b = addModule("Tank_61", 61, 0)')
+    game.run('sa, sb = addSocket(a, "S1"), addSocket(b, "S1")')
+    game.run('''
+        c = addActor("Cable_901", 901, "BP_ModuleCable_Electric_C")
+        c.ConnectorMeshA, c.ConnectorMeshB = "A", "B"
+        c.socks = { A = sa, B = sb }
+        function c:GetSocket(conn) return self.socks[conn] end
+        c.DirectionA, c.DirectionB = 0, 0
+        c.SphereA = { K2_GetComponentLocation = function() return { X = 0, Y = 0, Z = 0 } end }
+        c.SphereB = c.SphereA
+    ''')
+    game.run('msg("cdir", "2", "i901", "i60#S1", "1", "2")')
+    for _ in range(70):
+        game.run('clock = clock + 1 power.tick()')
+    assert game.eval('wish("cdir", "i901") ~= nil') is True
+    game.run('load(a) load(b) load(c) pass() step()')
+    assert g.c.DirectionA == 1 and g.c.DirectionB == 2
+
+
+def test_level_objects_are_tried_again_by_time(game):
+    g = _setup(game)
+    path = "/Game/L.L:PersistentLevel.Pump_UAID_X"
+    game.run(f'''
+        lm = {{ state = 0 }}
+        function lm:IsValid() return true end
+        function lm:GetDesiredModuleState() return self.state end
+        function lm:SetDesiredModuleState(s) self.state = s end
+        la = {{ comps = {{ [MODULE_CLS] = lm }} }}
+        function la:IsValid() return true end
+        function la:GetComponentByClass(c) return self.comps[c] end
+    ''')
+    game.run(f'msg("mstate", "2", "p{path}", "2")')
+    assert game.eval(f'wish("mstate", "p{path}") ~= nil') is True
+    game.run(f'objects["{path}"] = la clock = clock + 1 step()')
+    assert g.lm.state == 0
+    game.run('clock = clock + 3 step()')                     # no index pass for level objects
+    assert g.lm.state == 2
+
+
+def test_wishes_go_with_gone_reset_and_age(game):
+    g = _setup(game)
+    game.run('msg("mstate", "2", "i70", "1") msg("switch", "2", "ci70/Switch_1", "1")')
+    game.run('msg("mstate", "2", "i71", "1")')
+    assert game.eval('wish("switch", "ci70/Switch_1") ~= nil') is True
+    owner = 'local o = {} function o:IsA() return false end return o'
+    game.run(f'fakeProps.goneHook((function() {owner} end)(), "70", 2)')
+    assert game.eval('wish("mstate", "i70")') is None
+    assert game.eval('wish("switch", "ci70/Switch_1")') is None
+    game.run('fakeProps.missingGoneHook("71")')
+    assert game.eval('wish("mstate", "i71")') is None
+    game.run('msg("mstate", "2", "i72", "1")')
+    game.run('clock = clock + power.NP.W.AGE + 1 step()')
+    assert game.eval('wish("mstate", "i72")') is None
+    game.run('msg("mstate", "2", "i73", "1") power.reset()')
+    assert game.eval('next(power.NP.wish)') is None
+
+
+def test_retries_are_limited_per_tick(game):
+    g = _setup(game)
+    game.run('mods = {} for i = 1, 12 do local a, m = addModule("T" .. i, 100 + i, 0) mods[i] = m '
+             'msg("mstate", "2", "i" .. (100 + i), "1") load(a) end')
+    game.run('pass() step()')
+    done = game.eval('(function() local n = 0 for _, m in ipairs(mods) do if m.state == 1 then n = n + 1 end end return n end)()')
+    assert done == game.eval('power.NP.W.PER_TICK')
+    for _ in range(3):
+        game.run('step()')
+    done = game.eval('(function() local n = 0 for _, m in ipairs(mods) do if m.state == 1 then n = n + 1 end end return n end)()')
+    assert done == 12
