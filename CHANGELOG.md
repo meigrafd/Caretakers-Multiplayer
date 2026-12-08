@@ -1,8 +1,27 @@
 # Changelog
 
-## 0.3.23 (unreleased) — upstream 0.2.40 and 0.2.41: worn things kept on rejoin, a bridge for other mods
+## 0.3.23 (unreleased) — upstream 0.2.40 and 0.2.41, and fixes from a full review of the 8-player code
 
-Takes in upstream 0.2.40 and 0.2.41 for up to 8 players. Same network protocol version as 0.3.21 and 0.3.22 (0.5.1-mp8), with one new line kind for the mod bridge: every player should have 0.3.23.
+Takes in upstream 0.2.40 and 0.2.41 for up to 8 players and fixes the problems a full review of the project found (one commit each, "Fix audit #N"). Same network protocol version as 0.3.21 and 0.3.22 (0.5.1-mp8), with three new line kinds (mod bridge, save cut, material receipt) and extra fields on some lines: every player needs 0.3.23, and the mod and coopnet must come from the same build.
+
+Fixes, most serious first:
+- Containers the host has not loaded: a guest's change there is undone at once instead of being lost or doubled later
+- A cancelled blueprint is no longer reported as built when another module stands nearby (no more duplicated modules)
+- A player who joins while another player's world is still being sent no longer replays events that are already in their save (no more doubled items or cables)
+- Cables from the save are handed back correctly with 3 or more players, and switches, machines, sockets and cables changed far away from a player are applied once that player loads them
+- coopnet: a name with an odd character, a profile path with non-ASCII characters, a held file or a broken guard manifest no longer stop it; a guest whose game closes says goodbye to the host; the game is watched through its process handle (no stutter every 3 s); the key reader only reads while the game is in front; one malformed packet can no longer stop it; a failed Steam session or a world file the guest cannot take ends the join cleanly instead of leaving two drifting worlds or a guest waiting for ever
+- Bug reports no longer contain the Windows user name when it has a space, and crash dumps are no longer uploaded (they stay on the computer)
+- Inventory: a guest's inventory is written when they leave, a broken restore no longer writes over the file, things that could not be put back are kept and tried again, the right world's key is used after the host changes world, and a third player finds their things in another guest's copy of the world
+- Joining: a join ends the open session first and is refused while a world loads; a slow or lost receiver no longer holds up later joins
+- Machines, tamed creatures, other players' backpacks (a full backpack gives items back), the character puppet's chest socket, lamp and backpack box, fuel levels, cable copies, progress after a world change, stuck pieces, two players taking the same piece, swarms and weather volumes are kept in step with several players
+- Material handed over for building is confirmed and given back when it was not taken; elevator stops are kept in step by every player; boat anchors follow the moored state at take-over
+- Shared experience gains of several players add up instead of only the largest counting; a quest is completed only once; a switch pressed right after another player's change is no longer lost
+- The updater checks the installer again right before starting it; reports are built one at a time; the release build runs the Lua tests
+- F6 no longer runs the marker diagnosis that read game properties live
+- Fewer log lines for routine cases, and errors in send paths are logged once every few seconds instead of every frame or not at all
+- Many new offline tests (1262 in all)
+
+Upstream:
 
 - A guest who rejoins keeps what they wear: weapons, grenades, injectors, headlight and backpack are put back on in the same holster and equipment slots, with their wear and attachments (before, they were laid on the ground behind the loading screen and often lost). A full backpack still lays them down as before
 - New: a small bridge for other UE4SS mods (`Scripts/mods.lua`). A mod appends a line to `io/<game>/mods_out.txt` and every other player's game gets it in `mods_in.txt`, with object ids (`#<save id>`) translated to that game's ids; `mods_role.txt` says whether this game is the host or a guest. With several players a line goes to all of them. The first user is the RemoteSwitch mod (remote switch for junction boxes on the boat), still in testing
