@@ -606,6 +606,8 @@ local function examine(entry)
     -- its copy fall and streams it back (claimForPeer); welded at the outlet in both
     -- games, grinder output hung in the air there (2026-11-19).
     local kind = entry.frozen and (mine and "m" or "f") or ""
+    -- Grabbed loose loot (adopt): the others link their own piece at the place.
+    if entry.adopted then kind = "a" end
     props.sentDrops[id] = true
     pcall(props.registerOwn, id, ownPc)
     local rawId = id
@@ -642,6 +644,111 @@ local function examine(entry)
     if dbg.on then
         dlog("släppte %s (id %s = %s, %.0f cm från mig, antal %d%s)", pathOf(item), rawId, id, d, countOf(actor, item), entry.frozen and ", fryst på båten" or "")
     end
+end
+
+-- Loose loot the games do not share (user 2026-12-08): what the game lays
+-- about as an area loads has no save id, or one each game gave it at its own
+-- save, so the same crate or robot body went by another id or none in every
+-- game. Carried by one, it was seen by nobody; picked up or recycled by one,
+-- it stayed with the others; and the drop sent for it when grabbed made a
+-- second one beside theirs. Such a piece is found by item and place instead:
+-- the nearest one here showing the same item within a few metres that no
+-- other game knows yet (not a copy, not made and sent here, not in the hand).
+-- A = a grab ("a" drop, the piece just lifted), W = the host's new world loot
+-- ("w" drop, at rest), GONE = a removal (props.lua).
+-- The pieces and their places are read once per pass of the mod's loop (CACHE
+-- seconds of os.clock, under the loop's 50 ms): the host's new world loot
+-- comes in bursts as an area loads, and reading every place of 1700 pieces
+-- for each one stalled the frame (ocean.lua's numbers). Never kept longer: a
+-- call through an actor the game freed meanwhile crashed it (props.lua).
+M.LOOSE = { A = 200, W = 100, GONE = 100, CACHE = 0.03, at = -100, list = {} }
+local function looseList()
+    local L = M.LOOSE
+    local t = os.clock()
+    if t - L.at < L.CACHE and t >= L.at then return L.list end
+    L.at, L.list = t, {}
+    local ok, found = pcall(FindObjects, 0, "VoyageDynamicMeshActor", "", 0, 0x10, false)
+    for _, a in ipairs((ok and found) or {}) do
+        pcall(function()
+            if a:IsValid() then L.list[#L.list + 1] = { a = a, loc = a:K2_GetActorLocation() } end
+        end)
+    end
+    return L.list
+end
+function M.nearLoose(itemPath, loc, radius)
+    local heldAddr = props.grabbedOwnerAddr and props.grabbedOwnerAddr()
+    local best, bestD, n = nil, math.huge, 0
+    for _, e in ipairs(looseList()) do
+        pcall(function()
+            if dist(e.loc, loc) > radius + 100 then return end
+            local a = e.a
+            if not a:IsValid() then return end
+            local d = dist(a:K2_GetActorLocation(), loc)
+            if d > radius or d >= bestD then return end
+            local item = itemOf(a)
+            if not (item and pathOf(item) == itemPath) then return end
+            if props.claimedPaths[pathOf(a)] then return end
+            if heldAddr and a:GetAddress() == heldAddr then return end
+            local id = saveId(a)
+            if id and (props.wire(id) ~= id or props.sentDrops[id]) then return end
+            best, bestD = a, d
+            n = n + 1
+        end)
+    end
+    return best, bestD, n
+end
+
+-- An "a" or "w" drop: this game's own unshared piece at the place is taken for
+-- the copy (claimForPeer, as if spawned for it). An "a" drop whose id is known
+-- here needs nothing: this game has that very piece. Returns true when no copy
+-- is to be made.
+local function linkLoose(rec)
+    if rec.mode ~= "a" and rec.mode ~= "w" then return false end
+    if rec.mode == "a" and props.findByIdNow and props.findByIdNow(rec.peerId) then
+        dlog("släpp från spelare %s: %s finns redan här, ingen kopia", tostring(rec.from), rec.peerId)
+        return true
+    end
+    if not (rec.loc.X and rec.loc.Y and rec.loc.Z) then return false end
+    local a, d = M.nearLoose(rec.path, rec.loc, rec.mode == "a" and M.LOOSE.A or M.LOOSE.W)
+    if not a then return false end
+    if not saveId(a) and not (props.giveId and props.giveId(a)) then return false end
+    local pending = { from = rec.from, peerId = rec.peerId, item = rec.path, loc = rec.loc, rot = rec.rot, t = now(),
+        count = rec.count, world = rec.mode == "w", frozen = false, state = rec.state, flags = rec.flags, map = rec.map }
+    pendingPeer[#pendingPeer + 1] = pending
+    local claimed = claimForPeer(a, itemOf(a), a:K2_GetActorLocation(), pending)
+    if not claimed then
+        for i = #pendingPeer, 1, -1 do
+            if pendingPeer[i] == pending then table.remove(pendingPeer, i) end
+        end
+        return false
+    end
+    log("släpp från spelare %s: eget %s %.0f cm bort taget för %s, ingen kopia", tostring(rec.from), pathOf(a), d, rec.peerId)
+    return true
+end
+M.linkLoose = linkLoose
+
+-- A loose piece the own player just grabbed that has a save id the others
+-- may not know (a bare id: not a copy, not made here): sent as an "a" drop,
+-- so a game without it links its own piece at the place or makes a copy, and
+-- the carrying is seen. Once per id and world. True when it went out.
+function M.announce(actor, id)
+    if not (actor and actor:IsValid() and isDynamic(actor)) then return false end
+    local item = itemOf(actor)
+    if not item then return false end
+    local loc, r = actor:K2_GetActorLocation(), actor:K2_GetActorRotation()
+    local bkey, rel = "", nil
+    local b = props.deckBoat(loc, actor)
+    if b then
+        bkey = require("boat").keyOf(b)
+        rel = const(KML):InverseTransformLocation(b:GetTransform(), loc)
+    end
+    local okS, hex, flags = pcall(stateOf, actor)
+    if not okS then hex, flags = "", "" end
+    local okM, map = pcall(mapOf, actor)
+    net.send("drop", id, pathOf(item), f1(loc.X), f1(loc.Y), f1(loc.Z), f1(RotP(r)), f1(r.Yaw), f1(r.Roll), countOf(actor, item),
+        "a", bkey, rel and f1(rel.X) or "", rel and f1(rel.Y) or "", rel and f1(rel.Z) or "", hex, flags, okM and map or "")
+    dlog("lyft %s (id %s) meddelat de andra", pathOf(item), id)
+    return true
 end
 
 -- A loose item the own player just grabbed that has no save id (props.lua
@@ -955,8 +1062,18 @@ spawnQueued = function()
             end
         end
         local rec = spawnQueue[pick]
-        local item, why = findItem(rec.path)
-        if not item and why == "missing" then
+        local okL, linked = pcall(linkLoose, rec)
+        if not okL then log("släpp-fel (eget föremål): %s", tostring(linked)) end
+        local item, why
+        if okL and linked then
+            table.remove(spawnQueue, pick)
+            item, why = nil, "linked"
+        else
+            item, why = findItem(rec.path)
+        end
+        if why == "linked" then
+            spawned = spawned + 1
+        elseif not item and why == "missing" then
             table.remove(spawnQueue, pick)
             log("släpp från spelare %s: hittar inte föremålet %s", tostring(rec.from), rec.path)
         elseif not item then

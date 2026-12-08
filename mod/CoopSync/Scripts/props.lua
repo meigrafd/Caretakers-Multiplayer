@@ -121,6 +121,9 @@ local indexed = {}          -- component address -> raw save id once in byId
 --             #41; see IX.crossedGone); here for the file's locals too
 --   dropNext  list of { id, from }: a piece let go for an inventory over
 --             there, removed on the next tick
+--   announced own bare ids sent as an "a" drop when grabbed (drops.announce)
+--   quiet     address -> true: a piece removed by place for another player's
+--             gone, whose own end of play is not sent back
 local IX = { SLICE_MS = 1.5, MOVE_CM = 5000, BACKOFF_MAX = 10, WANT_SECONDS = 30, PARK_SECONDS = 10, started = 0 }
 function IX.reset()
     IX.wanted, IX.pending, IX.arr, IX.cursor, IX.pass = {}, {}, nil, 1, nil
@@ -129,6 +132,7 @@ function IX.reset()
     IX.unsure, IX.asked, IX.replaying, IX.lastNow, IX.nowAt = false, nil, false, -100, -100
     IX.joinNames = {}
     IX.ownGone, IX.dropNext = {}, {}
+    IX.announced, IX.quiet = {}, {}
 end
 IX.reset()
 
@@ -362,6 +366,16 @@ function M.nameForJoiners(localId, wireId)
 end
 -- Our copy of something the peer made.
 function M.isCopy(id) return toPeer[id] ~= nil end
+-- The address of the actor the own player holds now, or nil (drops.nearLoose
+-- never takes that one for another player's piece).
+function M.grabbedOwnerAddr()
+    local ok, addr = pcall(function()
+        local grab = localPC().Pawn:GetComponentByClass(IX.cls(GRAB_CLASS))
+        local comp = grab.GrabbedComponent:Get()
+        if comp and comp:IsValid() then return comp:GetOwner():GetAddress() end
+    end)
+    return ok and addr or nil
+end
 function M.suppressGone(localId) removedByPeer[localId] = true end
 -- Local clean-ups (the guest emptying its copy of the host's inventory) are
 -- not removals the peer should mirror.
@@ -689,6 +703,32 @@ local function onPlayerBody(actor)
     return ok and res
 end
 
+-- An actor destroyed more than 30 m from this player is the world unloading
+-- it, not a removal (a safety net from Not The Last Caretaker).
+function IX.farAway(actor)
+    local far = false
+    pcall(function()
+        local pawn = localPC().Pawn
+        local a, b = pawn:K2_GetActorLocation(), actor:K2_GetActorLocation()
+        local dx, dy, dz = a.X - b.X, a.Y - b.Y, a.Z - b.Z
+        far = dx * dx + dy * dy + dz * dz > 3000 * 3000
+    end)
+    return far
+end
+
+-- "class|x|y|z|item" for a loose piece of loot (a dynamic mesh actor showing
+-- an item), the place a gone carries when the others may not know its id.
+function IX.loosePlace(actor)
+    local dyn = IX.cls("/Script/Voyage.VoyageDynamicMeshActor")
+    if not (dyn and dyn:IsValid() and actor:IsA(dyn)) then return nil end
+    local it = actor.CurrentVisualizeItem
+    if not (it and it:IsValid()) then return nil end
+    local path = it:GetFullName():match("%S+%s+(%S+)")
+    if not path then return nil end
+    local l = actor:K2_GetActorLocation()
+    return string.format("%s|%.0f|%.0f|%.0f|%s", actor:GetClass():GetFName():ToString(), l.X, l.Y, l.Z, path)
+end
+
 local function onEndPlay(ctx, reason)
     local okR, r = pcall(function() return reason:get() end)
     local actor = ctx:get()
@@ -713,8 +753,20 @@ local function onEndPlay(ctx, reason)
     if os.time() < muteUntil then return end
     if onPlayerBody(actor) then return end
     if not (okP and pc) then return end
+    -- Removed here for another player's gone by place (IX.goneByPlace): the
+    -- removal came from there and is not sent back.
+    local okQ, qa = pcall(function() return actor:GetAddress() end)
+    if okQ and IX.quiet[qa] then IX.quiet[qa] = nil return end
     local id = idOf(pc)
-    if not id then return end
+    -- Loose loot without a save id: the others have their own piece of it,
+    -- found by item and place (wire id "0", drops.nearLoose).
+    if not id then
+        local okL, loose = pcall(IX.loosePlace, actor)
+        if okL and loose and not IX.farAway(actor) then
+            goneQueue[#goneQueue + 1] = { id = "0", wireId = "0", name = actor:GetFullName(), place = loose }
+        end
+        return
+    end
     -- The wire name is taken before the id is freed below: the other game knows
     -- this object by it ("h"/"g" for something made this session).
     local wireId = wire(id)
@@ -735,14 +787,7 @@ local function onEndPlay(ctx, reason)
     -- Two safety nets from Not The Last Caretaker: an actor destroyed more than
     -- 30 m from this player is the world unloading it, not a removal; and a tick
     -- with more than 25 removals is a mass unload, sent as nothing (flushGone).
-    local far = false
-    pcall(function()
-        local pawn = localPC().Pawn
-        local a, b = pawn:K2_GetActorLocation(), actor:K2_GetActorLocation()
-        local dx, dy, dz = a.X - b.X, a.Y - b.Y, a.Z - b.Z
-        far = dx * dx + dy * dy + dz * dz > 3000 * 3000
-    end)
-    if far then
+    if IX.farAway(actor) then
         if dbg.on then dbg.log("borta långt bort, räknas som urladdning: %s (id %s)", actor:GetFullName(), id) end
         return
     end
@@ -751,6 +796,11 @@ local function onEndPlay(ctx, reason)
     if M.BY_PLACE[klass] then
         local l = actor:K2_GetActorLocation()
         g.place = string.format("%s|%.0f|%.0f|%.0f", klass, l.X, l.Y, l.Z)
+    elseif wireId == id then
+        -- A bare id the others may not know (unshared loose loot): item and
+        -- place go with it.
+        local okL, loose = pcall(IX.loosePlace, actor)
+        if okL and loose then g.place = loose end
     end
     goneQueue[#goneQueue + 1] = g
     local okN, errN = pcall(IX.noteOwnGone, actor, wireId)
@@ -1887,17 +1937,24 @@ local housekeeping
 -- made-up id there could meet a real one) and goes to the others as a drop
 -- (drops.adopt): they make their copy, and the hand's poses move it.
 local ADOPT_BASE = math.mininteger + 0x100000000000
-local function adoptLoose(comp)
-    local owner = comp:GetOwner()
+-- A made-up save id for a loose piece without one; also drops.linkLoose, for
+-- this game's own piece taken for another player's. Nil when it has one.
+function M.giveId(owner)
     local pc = owner and owner:IsValid() and owner:GetComponentByClass(StaticFindObject(PERSIST_CLASS))
     if not (pc and pc:IsValid()) or pc.PersistentUniqueId ~= 0 then return nil end
-    local drops = package.loaded.drops
-    if not (drops and drops.adopt) then return nil end
     local want = ADOPT_BASE + math.random(0, 0xFFFFFFFFFF)
     pc.PersistentUniqueId = want
     if pc.PersistentUniqueId ~= want then return nil end
     local id = idOf(pc)
     remember(pc, id)
+    return id, pc
+end
+local function adoptLoose(comp)
+    local owner = comp:GetOwner()
+    local drops = package.loaded.drops
+    if not (drops and drops.adopt) then return nil end
+    local id, pc = M.giveId(owner)
+    if not id then return nil end
     if not drops.adopt(owner) then
         pc.PersistentUniqueId = 0
         dbg.log("föremål utan spar-id: %s skickades inte, utan id igen", owner:GetFName():ToString())
@@ -2062,6 +2119,15 @@ function M.tick()
             if not id then
                 local okA, aid = pcall(adoptLoose, comp)
                 if okA then id = aid else log("föremål utan spar-id: %s", tostring(aid)) end
+            elseif wire(id) == id and not M.sentDrops[id] and not IX.announced[id] then
+                -- A bare id: the others may know this piece by another id or
+                -- not at all (drops.announce).
+                IX.announced[id] = true
+                local drops = package.loaded.drops
+                if drops and drops.announce then
+                    local okN, errN = pcall(drops.announce, comp:GetOwner(), id)
+                    if not okN then log("lyft-fel: %s", tostring(errN)) end
+                end
             end
             held, heldId, weldSent = comp, id, false
             heldPath = pathOf(comp)
@@ -2218,6 +2284,25 @@ end
 function IX.goneByPlace(id, place)
     local klass = place and place[1]
     local x, y, z = tonumber(place and place[2]), tonumber(place and place[3]), tonumber(place and place[4])
+    -- Unshared loose loot (place[5] its item): this game's own unshared piece
+    -- of that item at the place (drops.nearLoose).
+    local itemPath = place and place[5]
+    if itemPath and itemPath ~= "" and x and y and z then
+        local drops = package.loaded.drops
+        if not (drops and drops.nearLoose) then return false end
+        local a, d = drops.nearLoose(itemPath, { X = x, Y = y, Z = z }, drops.LOOSE.GONE)
+        if not a then
+            dbg.log("borta %s: inget eget %s på platsen", id, itemPath:match("([^.]+)$") or itemPath)
+            return false
+        end
+        local apc = a:GetComponentByClass(IX.cls(PERSIST_CLASS))
+        local aid = apc and apc:IsValid() and idOf(apc)
+        if aid then removedByPeer[aid] = true end
+        IX.quiet[a:GetAddress()] = true
+        log("tar bort eget %s på platsen (%.0f cm, id %s här, %s där)", a:GetFullName(), d, tostring(aid), id)
+        a:K2_DestroyActor()
+        return true
+    end
     if not (klass and M.BY_PLACE[klass] and x and y and z) then return false end
     local a, d = IX.nearestByPlace(klass, x, y, z)
     if a and d > IX.PLACE_RADIUS then
@@ -2236,6 +2321,12 @@ end
 -- again: the second try after this game let go of it (IX.dropNext). place:
 -- class and place of junk taken apart (msg[4..7]), or nil.
 local function handleGone(id, from, again, place)
+    -- Loose loot without a save id over there: only its place names it.
+    if id == "0" then
+        local okP, gone = pcall(IX.goneByPlace, id, place)
+        if not okP then log("borta-fel: %s", tostring(gone)) end
+        return
+    end
     goneAt[id], goneFrom[id], IX.gonePlace[id] = now(), from, place
     -- Its removal is newer than anything still waiting for it.
     clearParked(id)
@@ -2669,7 +2760,7 @@ end
 
 function M.handle(msg)
     if msg[1] == "gone" then
-        handleGone(msg[3], msg.from, nil, msg[7] and { msg[4], msg[5], msg[6], msg[7] } or nil)
+        handleGone(msg[3], msg.from, nil, msg[7] and { msg[4], msg[5], msg[6], msg[7], msg[8] } or nil)
         return true
     end
     if msg[1] == "weld" then handleWeld(msg) return true end

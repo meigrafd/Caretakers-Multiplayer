@@ -778,6 +778,13 @@ return {
     ["föremål utan spar-id: %s"] = "item without save id: %s",
     ["föremål utan spar-id: %s fick id %s, skickat som släpp"] = "item without save id: %s got id %s, sent as a drop",
     ["föremål utan spar-id: %s skickades inte, utan id igen"] = "item without save id: %s was not sent, id cleared again",
+    ["släpp från spelare %s: %s finns redan här, ingen kopia"] = "drop from player %s: %s is already here, no copy",
+    ["släpp från spelare %s: eget %s %.0f cm bort taget för %s, ingen kopia"] = "drop from player %s: own %s %.0f cm away taken for %s, no copy",
+    ["lyft %s (id %s) meddelat de andra"] = "lifted %s (id %s), told the others",
+    ["släpp-fel (eget föremål): %s"] = "drop error (own item): %s",
+    ["lyft-fel: %s"] = "lift error: %s",
+    ["borta %s: inget eget %s på platsen"] = "gone %s: no own %s at the place",
+    ["tar bort eget %s på platsen (%.0f cm, id %s här, %s där)"] = "removing own %s at the place (%.0f cm, id %s here, %s there)",
     ["progression: %d ur valvet (skills jag inte har): %s"] = "progression: %d out of the vault (skills I do not hold): %s",
     -- upstream 0.2.32
     ["hiss %s: stannade på %.0f här, %.0f hos spelare %s, flyttad"] = "elevator %s: stopped at %.0f here, %.0f at player %s, moved",
