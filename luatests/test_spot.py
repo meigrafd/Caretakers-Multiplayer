@@ -8,7 +8,26 @@ SURV = {}
 StaticFindObject = function(p)
     if p == "/Script/Engine.Character" then return CHARACTER end
     if p == "/Script/Voyage.VoyageSurvivalComponent" then return SURV end
+    if p == "/Script/Engine.Default__KismetMathLibrary" then return KML end
+    if p == "/Script/Engine.Default__KismetSystemLibrary" then return KSL end
 end
+-- A boat's transform is a plain offset and a yaw that turns nothing here.
+KML = {}
+function KML:InverseTransformLocation(t, l) return { X = l.X - t.X, Y = l.Y - t.Y, Z = l.Z - t.Z } end
+function KML:TransformLocation(t, l) return { X = l.X + t.X, Y = l.Y + t.Y, Z = l.Z + t.Z } end
+KSL = {}
+function KSL:LineTraceSingle(_, from, to, _, _, _, _, out) out.OutHit = { Location = { X = from.X, Y = from.Y, Z = DECK_Z } } return true end
+DECK_Z = 400
+function makeBoat(x, y, z, yaw)
+    local b = { X = x, Y = y, Z = z, yaw = yaw }
+    function b:GetTransform() return { X = self.X, Y = self.Y, Z = self.Z } end
+    function b:K2_GetActorRotation() return { Pitch = 0, Yaw = self.yaw, Roll = 0 } end
+    function b:GetActorBounds(_, o, e) o.X, o.Y, o.Z = self.X, self.Y, self.Z e.X, e.Y, e.Z = 1000, 300, 500 end
+    return b
+end
+BOATS = {}
+package.loaded.boat = { list = function() return BOATS end, find = function(k) return BOATS[k] end,
+    keyOf = function(b) for k, v in pairs(BOATS) do if v == b then return k end end end }
 Rot = function(p, y, r) return { Pitch = p, Yaw = y, Roll = r } end
 DEAD = false
 AT = { X = 0, Y = 0, Z = 100 }
@@ -29,7 +48,7 @@ ROLE, KEY, NAMEKEY = "guest", "k1", "n1"
 lobby = { role = function() return ROLE end, guestKey = function() return KEY end,
     guestNameKey = function() return NAMEKEY end }
 BOAT = false
-props = { onBoat = function() return BOAT end }
+props = { onBoat = function() return BOAT ~= false end, boatAt = function() return BOAT or nil end }
 spot = require("spot")
 spot.init(function(fmt, ...) logs[#logs + 1] = string.format(fmt, ...) end, function() return PC end, lobby, "main", props)
 DIR = "ue4ss/Mods/CoopSync/io/main/"
@@ -74,11 +93,47 @@ def test_nothing_kept_or_close_by_means_no_move(game):
     assert game.eval('#teleports') == 0
 
 
-def test_on_a_boat_the_guest_starts_at_the_host(game):
+def test_on_a_boat_the_guest_is_put_back_on_that_boat_wherever_it_lies(game):
+    # User 2026-12-08: started beside the host, the guest's boat lay far away.
     _setup(game)
-    game.run('tick() BOAT = true AT = { X = 9000, Y = 0, Z = 100 } tick(5)')
-    assert game.eval('readf("plats_k1.txt")') == "boat\n"
-    game.run('spot.reset() AT = { X = 0, Y = 0, Z = 100 } tick()')
+    game.run('BOATS.id7 = makeBoat(9000, 0, 0, 30) BOAT = BOATS.id7')
+    game.run('tick() AT = { X = 9200, Y = 50, Z = 300 } YAW = 40 tick(5)')
+    assert game.eval('readf("plats_k1.txt")') == "boat id7 200 50 300 10 9200 50 300\n"
+    # The boat has sailed on since.
+    game.run('BOATS.id7.X = 50000 BOATS.id7.yaw = 90 BOAT = false')
+    game.run('spot.reset() AT = { X = 0, Y = 0, Z = 100 } teleports = {} tick()')
+    assert game.eval('#teleports') == 1
+    assert (game.eval('AT.X'), game.eval('AT.Y'), game.eval('AT.Z')) == (50200, 50, 350)
+
+
+def test_a_boat_not_there_yet_is_waited_for_then_the_host(game):
+    _setup(game)
+    game.run('writef("plats_k1.txt", "boat id9 0 0 300 0\\n") tick()')
+    assert game.eval('#teleports') == 0
+    game.run('BOATS.id9 = makeBoat(7000, 0, 0, 0) tick(3)')
+    assert game.eval('AT.X') == 7000
+    # Never there: beside the host after the wait.
+    game.run('spot.reset() BOATS = {} teleports = {} tick() tick(5) tick(6)')
+    assert game.eval('#teleports') == 0
+    assert any("inte finns här" in l for l in game.eval('logs').values())
+
+
+def test_a_boat_not_loaded_where_the_guest_starts_is_gone_to_and_boarded(game):
+    # The boat lay 2 km from the host and was loaded in no game (2026-12-08).
+    _setup(game)
+    game.run('writef("plats_k1.txt", "boat id5 100 0 300 0 334700 67100 490\\n") tick() tick(5) tick(6)')
+    assert (game.eval('AT.X'), game.eval('AT.Y')) == (334700, 67100)
+    assert game.eval('readf("plats_k1.txt")') == "boat id5 100 0 300 0 334700 67100 490\n"   # not overwritten meanwhile
+    game.run('BOATS.id5 = makeBoat(334600, 67100, 100, 0) tick()')
+    assert (game.eval('AT.X'), game.eval('AT.Y'), game.eval('AT.Z')) == (334700, 67100, 450)
+
+
+def test_an_older_boat_line_goes_on_the_deck_of_the_only_boat(game):
+    _setup(game)
+    game.run('BOATS.id3 = makeBoat(30000, 500, 0, 0) writef("plats_k1.txt", "boat\\n") tick()')
+    assert (game.eval('AT.X'), game.eval('AT.Y'), game.eval('AT.Z')) == (30000, 500, 550)
+    # Two boats: which one is not known, beside the host.
+    game.run('spot.reset() BOATS.id4 = makeBoat(0, 9000, 0, 0) AT = { X = 0, Y = 0, Z = 100 } teleports = {} tick()')
     assert game.eval('#teleports') == 0
 
 

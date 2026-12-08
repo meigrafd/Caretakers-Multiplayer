@@ -1629,6 +1629,7 @@ end
 -- guest's frozen drop until it rests and is welded.
 function M.onBoat(l) return boatAt(l) ~= nil end
 M.boatAt = boatAt
+M.boatAt = boatAt
 -- own: this game's own drop (the game welds it itself), not another player's copy.
 function M.watch(id, comp, own)
     watching[id] = { comp = comp, path = pathOf(comp), untilT = now() + WATCH_SECONDS, still = 0, own = own or nil }

@@ -3,8 +3,17 @@
 -- Now the guest keeps where it last stood on its own feet in a file per host
 -- and world on its own computer (as its inventory, inv.lua), and is put back
 -- there once its world has settled, while the loading view still covers it.
--- On a boat no place is kept: the boat has moved since, and the guest starts
--- beside the host as before. The same for a place nearer than NEAR.
+-- On a boat the place is kept on the boat (its key and the place in the
+-- boat's own frame) and the guest is put back on that boat wherever it lies
+-- now: started beside the host, a guest whose boat lay far away had no way
+-- back to it (user 2026-12-08). A line "boat" from an older build has no
+-- place: with one boat in the world the guest goes on its deck, else beside
+-- the host. A place nearer than NEAR is left alone.
+-- The boat may come in a little after the world has settled: it is looked
+-- for up to BOAT_WAIT s. A boat far from the host is not loaded at all where
+-- the guest starts: the guest then goes to where the boat lay when the place
+-- was kept (the line has that too), the boat loads around it, and the guest
+-- is set on its deck once it is there (up to BOAT_AFTER s).
 -- The ground at the place may stream in after the move: a guest that falls
 -- more than FALL cm below it within WATCH s is put back (TRIES times).
 local M = {}
@@ -15,9 +24,11 @@ local NEAR = 1000
 local LIFT = 50
 local WATCH, FALL, TRIES = 15, 600, 3
 local MOVE_WALKING, MOVE_NAVWALKING = 1, 2
+local BOAT_WAIT, BOAT_AFTER = 10, 30
+local KML = "/Script/Engine.Default__KismetMathLibrary"
 
 local log, localPC, lobby, ioName, props
-local S = { done = false, lastSave = -100, watch = nil, last = nil }
+local S = { done = false, lastSave = -100, watch = nil, last = nil, since = nil, after = nil }
 
 local function dir() return "ue4ss/Mods/CoopSync/io/" .. ioName .. "/" end
 local function paths()
@@ -29,14 +40,24 @@ local function paths()
     return out
 end
 
--- "x y z yaw" or "boat"; nil when there is no file.
+-- "x y z yaw", "boat <key> x y z yaw wx wy wz" (on the boat, in its frame,
+-- and where that was in the world) or the older "boat"; nil when there is
+-- no file.
 local function read()
     for _, p in ipairs(paths()) do
         local f = io.open(p, "r")
         if f then
             local line = f:read("*l")
             f:close()
-            if line == "boat" then return "boat" end
+            if line == "boat" then return { boat = true } end
+            local key, rest = (line or ""):match("^boat (%S+) (.+)$")
+            local n = {}
+            for v in (rest or ""):gmatch("%S+") do n[#n + 1] = tonumber(v) end
+            if key and #n >= 4 and n[1] and n[2] and n[3] and n[4] then
+                local at = { boat = key, X = n[1], Y = n[2], Z = n[3], yaw = n[4] }
+                if n[5] and n[6] and n[7] then at.world = { X = n[5], Y = n[6], Z = n[7], yaw = 0 } end
+                return at
+            end
             local x, y, z, yaw = (line or ""):match("^(%S+) (%S+) (%S+) (%S+)$")
             x, y, z, yaw = tonumber(x), tonumber(y), tonumber(z), tonumber(yaw)
             if x and y and z and yaw then return { X = x, Y = y, Z = z, yaw = yaw } end
@@ -68,16 +89,65 @@ local function moveTo(p, at)
     p:K2_TeleportTo({ X = at.X, Y = at.Y, Z = at.Z + LIFT }, Rot(0, at.yaw, 0))
 end
 
+-- The deck under the middle of a boat, for an older "boat" line: one trace
+-- down from above the boat's bounds.
+local function deckOf(b)
+    local o, e = {}, {}
+    b:GetActorBounds(true, o, e, false)
+    local c, x = (o.X and o) or o.Origin, (e.X and e) or e.BoxExtent
+    local out = {}
+    local col = { R = 0, G = 0, B = 0, A = 0 }
+    local hit = StaticFindObject("/Script/Engine.Default__KismetSystemLibrary"):LineTraceSingle(b,
+        { X = c.X, Y = c.Y, Z = c.Z + x.Z + 300 }, { X = c.X, Y = c.Y, Z = c.Z - x.Z }, 0, false, {}, 0, out, true, col, col, 0)
+    if hit ~= true then return nil end
+    local h = out.OutHit or out
+    local l = h.Location or h.ImpactPoint
+    return l and { X = l.X, Y = l.Y, Z = l.Z + 100, yaw = b:K2_GetActorRotation().Yaw }
+end
+
+-- The place on the boat the line names, in the world as the boat lies now;
+-- nil while the boat is not there (yet); false when none will be.
+local function onBoatNow(at)
+    local boat = require("boat")
+    if at.boat == true then
+        local only, n = nil, 0
+        for _, b in pairs(boat.list()) do only, n = b, n + 1 end
+        if n ~= 1 then return n == 0 and nil or false end
+        return deckOf(only) or false
+    end
+    local b = boat.find(at.boat)
+    if not b then return nil end
+    local l = StaticFindObject(KML):TransformLocation(b:GetTransform(), { X = at.X, Y = at.Y, Z = at.Z })
+    return { X = l.X, Y = l.Y, Z = l.Z, yaw = b:K2_GetActorRotation().Yaw + at.yaw }
+end
+
+-- true when done (moved or left), false to try again on a later tick.
 local function restore(p, now)
     local at = read()
-    if at == nil then dlog("plats: inget sparat, börjar hos värden") return end
-    if at == "boat" then dlog("plats: senast på en båt, börjar hos värden") return end
+    if at == nil then dlog("plats: inget sparat, börjar hos värden") return true end
+    if at.boat then
+        local place = onBoatNow(at)
+        if place == nil and now - S.since < BOAT_WAIT then return false end
+        if place == nil and at.world then
+            moveTo(p, at.world)
+            S.watch = { at = at.world, ["until"] = now + WATCH, tries = 0 }
+            S.after = { at = at, ["until"] = now + BOAT_AFTER }
+            log("plats: båten är inte laddad här, till dess plats %.0f %.0f %.0f", at.world.X, at.world.Y, at.world.Z)
+            return true
+        end
+        if not place then log("plats: senast på en båt som inte finns här, börjar hos värden") return true end
+        moveTo(p, place)
+        S.watch = { at = place, ["until"] = now + WATCH, tries = 0 }
+        log("plats: tillbaka på båten vid %.0f %.0f %.0f", place.X, place.Y, place.Z)
+        return true
+    end
     local l = p:K2_GetActorLocation()
     local d = math.sqrt((l.X - at.X) ^ 2 + (l.Y - at.Y) ^ 2 + (l.Z - at.Z) ^ 2)
-    if d < NEAR then dlog("plats: sparad plats %.0f cm bort, stannar", d) return end
+    if d < NEAR then dlog("plats: sparad plats %.0f cm bort, stannar", d) return true end
     moveTo(p, at)
     S.watch = { at = at, ["until"] = now + WATCH, tries = 0 }
     log("plats: tillbaka till %.0f %.0f %.0f (%.0f m från värdens plats)", at.X, at.Y, at.Z, d / 100)
+    return true
 end
 
 local function watchTick(p, now)
@@ -105,7 +175,12 @@ local function current(p)
     local mode = p.CharacterMovement.MovementMode
     if mode ~= MOVE_WALKING and mode ~= MOVE_NAVWALKING then return nil end
     local l = p:K2_GetActorLocation()
-    if props.onBoat(l) then return "boat" end
+    local b = props.boatAt(l)
+    if b then
+        local r = StaticFindObject(KML):InverseTransformLocation(b:GetTransform(), l)
+        return string.format("boat %s %.0f %.0f %.0f %.0f %.0f %.0f %.0f", require("boat").keyOf(b), r.X, r.Y, r.Z,
+            p:K2_GetActorRotation().Yaw - b:K2_GetActorRotation().Yaw, l.X, l.Y, l.Z)
+    end
     return string.format("%.0f %.0f %.0f %.0f", l.X, l.Y, l.Z, p:K2_GetActorRotation().Yaw)
 end
 
@@ -128,17 +203,32 @@ function M.tick(now)
     local p = pawnOf()
     if not p then return end
     if not S.done then
-        S.done, S.lastSave = true, now
-        local ok, err = pcall(restore, p, now)
-        if not ok then log("plats-fel: %s", tostring(err)) end
+        S.since = S.since or now
+        local ok, res = pcall(restore, p, now)
+        if not ok then log("plats-fel: %s", tostring(res)) end
+        if not ok or res then S.done, S.lastSave = true, now end
         return
+    end
+    -- Sent to where the boat lay: on its deck once it has loaded.
+    if S.after then
+        local a = S.after
+        local okB, place = pcall(onBoatNow, a.at)
+        if okB and place then
+            S.after = nil
+            moveTo(p, place)
+            S.watch = { at = place, ["until"] = now + WATCH, tries = 0 }
+            log("plats: tillbaka på båten vid %.0f %.0f %.0f", place.X, place.Y, place.Z)
+        elseif not okB or now > a["until"] then
+            S.after = nil
+            log("plats: båten kom inte, stannar här")
+        end
     end
     if S.watch then
         local ok, err = pcall(watchTick, p, now)
         if not ok then S.watch = nil log("plats-fel: %s", tostring(err)) end
         return
     end
-    if now - S.lastSave < SAVE_SECONDS then return end
+    if S.after or now - S.lastSave < SAVE_SECONDS then return end
     S.lastSave = now
     local ok, err = pcall(save)
     if not ok then log("plats-fel vid sparning: %s", tostring(err)) end
@@ -153,7 +243,7 @@ function M.flush(why)
 end
 
 function M.reset()
-    S.done, S.lastSave, S.watch, S.last = false, -100, nil, nil
+    S.done, S.lastSave, S.watch, S.last, S.since, S.after = false, -100, nil, nil, nil, nil
 end
 
 return M
