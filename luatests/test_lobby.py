@@ -664,3 +664,80 @@ def test_file_error_from_another_player_is_not_ours(game):
     game.write_in("1>fileerror|1|x\n")
     game.run("pump()")
     assert lobby.role() == "guest"
+
+
+# Audit #21: on a world change the host's "worldname" went out as a broadcast
+# from setWorld; a guest still in the old world took the next world's name and
+# its inventory save wrote the old world's things under the new world's key.
+# Only saveNow (the same world under another name) broadcasts it now; the next
+# world's name goes to each guest just before its world file (hostSend).
+
+def _plain(game, kind):
+    """Broadcast lines of a kind (no @dest prefix)."""
+    return [l for l in _sent(game, kind) if not l.startswith("@")]
+
+
+def _host_with_guest(game):
+    lobby, net = _host_in_world(game)
+    game.write_in("steam|0|peer|2|a\n2>hello|1|x||Anna\n")
+    game.run("pump() later(2) pump()")
+    game.write_in("filesent|0|_klient.sav|2\n")
+    game.run("pump()")
+    assert _dests(game, "sendfile") == ["@2"]
+    return lobby, net
+
+
+def _back_in_world_and_rehello(game):
+    game.write_in("save|0|guard|on\n")
+    game.run('LEVEL = "VoyageWorld2"')
+    game.run("pump() later(11) pump()")
+    game.write_in("2>hello|2|x||Anna\n")
+    game.run("pump() later(2) pump()")
+
+
+def _worldname_before_sendfile(game, dest, name):
+    out = game.out_lines()
+    names = [i for i, l in enumerate(out) if l.startswith(dest + "|worldname|")]
+    files = [i for i, l in enumerate(out) if l.startswith(dest + "|sendfile|")]
+    assert len(files) == 2 and names
+    last = max(i for i in names if i < files[-1])
+    assert out[last].split("|")[-1] == name
+
+
+def test_loading_another_world_sends_no_broadcast_worldname(game):
+    lobby, net = _host_with_guest(game)
+    assert lobby.loadWorld("Andra")
+    game.run('LEVEL = "Empty"')
+    game.write_in("save|0|guard|on\n")
+    game.run("pump()")
+    assert _sent(game, "hostmove")
+    assert _plain(game, "worldname") == []
+    assert lobby.world() == "Andra"
+    _back_in_world_and_rehello(game)
+    assert _plain(game, "worldname") == []
+    _worldname_before_sendfile(game, "@2", "Andra")
+
+
+def test_new_world_from_the_game_sends_no_broadcast_worldname(game):
+    lobby, net = _host_with_guest(game)
+    assert lobby.newWorldFromGame("Nytt")
+    game.run('LEVEL = "Empty"')
+    game.run("pump()")
+    assert _sent(game, "hostmove")
+    assert _plain(game, "worldname") == []
+    assert lobby.world() == "Nytt"
+    _back_in_world_and_rehello(game)
+    assert _plain(game, "worldname") == []
+    _worldname_before_sendfile(game, "@2", "Nytt")
+
+
+def test_save_into_another_slot_broadcasts_the_name_once_before_hsaved(game):
+    lobby, net = _host_with_guest(game)
+    assert lobby.saveNow("Neu")
+    out = game.out_lines()
+    names = [i for i, l in enumerate(out) if l.startswith("worldname|")]
+    saved = [i for i, l in enumerate(out) if l.startswith("hsaved|")]
+    assert len(names) == 1 and out[names[0]].split("|")[-1] == "Neu"
+    assert saved and names[0] < saved[-1]
+    assert lobby.saveNow("Neu")                                # same slot again: no new name
+    assert len(_plain(game, "worldname")) == 1

@@ -264,13 +264,12 @@ local function nextSaveName()
     return "Auto-" .. home .. "-" .. os.date("%Y%m%d-%H%M%S")
 end
 
+-- No worldname here: on a world change (loadWorld, newWorldFromGame) a
+-- broadcast reached guests still in the old world, and their inventory save
+-- wrote the old world's things under the next world's key (audit #21). The
+-- next world's name goes to each guest before its file (hostSend).
 local function setWorld(name)
-    local was = home
     world, home = name, originOf(name)
-    -- The guest keeps its inventory per world name: told only at join, it went
-    -- on writing the old name after the host saved into another slot and
-    -- started empty there next time (user 2026-12-01).
-    if role == "host" and was and home ~= was then pcall(net.send, "worldname", home) end
 end
 
 local function readModList()
@@ -707,7 +706,13 @@ function M.saveNow(name)
         return false
     end
     M.saveResult = "saving"
+    local was = home
     setWorld(name)
+    -- The guest keeps its inventory per world name: told only at join, it went
+    -- on writing the old name after the host saved into another slot and
+    -- started empty there next time (user 2026-12-01). The same world under
+    -- a new name, so the guests in it take it over (before hsaved).
+    if was and home ~= was then pcall(net.send, "worldname", home) end
     -- The guest's copy follows the host's own saves too.
     hostSaved = false
     net.send("hsaved", M.playerName or "", home or "")
