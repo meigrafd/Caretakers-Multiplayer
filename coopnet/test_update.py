@@ -133,3 +133,100 @@ def test_wine_without_ini_reads_release_lua(tmp_path):
     (d / "Scripts" / "release.lua").write_text('return "0.2.30"\n')
     assert update.Updater(d, fake(release("v0.3.0")), wine=True).version == (0, 2, 30)
     assert not update.Updater(d, fake(release("v0.3.0")), wine=False).enabled
+
+
+def _ready(tmp_path, monkeypatch, wine=False):
+    """A downloaded and verified update, with %TEMP% inside tmp_path."""
+    import tempfile
+    tmp = tmp_path / "temp"
+    tmp.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp))
+    d = mod(tmp_path)
+    if wine:
+        data = _zip("0.3.0")
+        u = update.Updater(d, fake(wine_release("v0.3.0", data), data), wine=True)
+    else:
+        u = update.Updater(d, fake(release("v0.3.0")), wine=False)
+    u.check()
+    events(u)
+    u.command(["get"])
+    assert events(u)[-1] == "update|0|ready|0.3.0"
+    return u, d, tmp
+
+
+class FakeShell:
+    def __init__(self):
+        self.calls = []
+
+    def ShellExecuteW(self, *args):
+        self.calls.append(args)
+        return 42
+
+
+def _fake_windll(monkeypatch):
+    import ctypes
+    import types
+    shell = FakeShell()
+    monkeypatch.setattr(ctypes, "windll", types.SimpleNamespace(shell32=shell), raising=False)
+    return shell
+
+
+def test_download_goes_to_a_private_folder(tmp_path, monkeypatch):
+    import os
+    u, _, tmp = _ready(tmp_path, monkeypatch)
+    parent = os.path.dirname(u.ready)
+    assert os.path.normcase(parent) != os.path.normcase(str(tmp))
+    assert os.path.normcase(os.path.dirname(parent)) == os.path.normcase(str(tmp))
+    assert os.path.basename(parent).startswith("CaretakersMP-")
+
+
+def test_installer_changed_after_download_is_not_started(tmp_path, monkeypatch):
+    shell = _fake_windll(monkeypatch)
+    u, _, _ = _ready(tmp_path, monkeypatch)
+    with open(u.ready, "wb") as f:
+        f.write(b"MZ something else")
+    assert u.install() is False
+    assert shell.calls == [] and u.ready is None
+
+
+def test_unchanged_installer_is_started_once(tmp_path, monkeypatch):
+    shell = _fake_windll(monkeypatch)
+    u, _, _ = _ready(tmp_path, monkeypatch)
+    path = u.ready
+    assert u.install() is True
+    assert len(shell.calls) == 1 and shell.calls[0][1] == "runas" and shell.calls[0][2] == path
+
+
+def test_a_later_check_does_not_change_the_verified_hash(tmp_path, monkeypatch):
+    shell = _fake_windll(monkeypatch)
+    u, _, _ = _ready(tmp_path, monkeypatch)
+    u.fetch = fake(release("v0.3.1", data=b"MZ other build"))
+    u.check()
+    events(u)
+    assert u.install() is True and len(shell.calls) == 1
+
+
+def test_deleted_installer_gives_false_without_an_exception(tmp_path, monkeypatch):
+    import os
+    shell = _fake_windll(monkeypatch)
+    u, _, _ = _ready(tmp_path, monkeypatch)
+    os.remove(u.ready)
+    assert u.install() is False and shell.calls == []
+
+
+def test_wine_zip_changed_after_download_is_not_unpacked(tmp_path, monkeypatch):
+    started = []
+    monkeypatch.setattr(update.os, "startfile", started.append, raising=False)
+    u, d, _ = _ready(tmp_path, monkeypatch, wine=True)
+    with open(u.ready, "wb") as f:
+        f.write(_zip("6.6.6"))
+    assert u.install() is False
+    assert (d / "update.ini").read_text() == "[update]\nversion=0.2.5\nenabled=1\n"
+    assert not (d / "Scripts").exists() and started == []
+
+
+def test_wine_deleted_zip_gives_false(tmp_path, monkeypatch):
+    import os
+    u, d, _ = _ready(tmp_path, monkeypatch, wine=True)
+    os.remove(u.ready)
+    assert u.install() is False

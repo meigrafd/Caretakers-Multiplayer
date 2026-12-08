@@ -7,6 +7,7 @@ has closed, silently, and starts the game again through Steam.
 """
 import configparser
 import hashlib
+import io
 import json
 import os
 import pathlib
@@ -22,6 +23,15 @@ import tls
 API = "https://api.github.com/repos/meigrafd/Caretakers-Multiplayer/releases/latest"
 AGENT = "Caretakers-Multiplayer-updater"
 SETUP_PREFIX = "Caretakers-Multiplayer-Setup-"
+TEMP_PREFIX = "CaretakersMP-"
+
+
+def sha256_of(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for block in iter(lambda: f.read(1 << 20), b""):
+            h.update(block)
+    return h.hexdigest()
 
 
 def parse_version(text):
@@ -91,6 +101,7 @@ class Updater:
         self.latest = None
         self.asset = None
         self.ready = None       # downloaded and verified installer
+        self.ready_sha = None   # its verified hash (a later check replaces self.asset)
         self.busy = False
 
     def _fetch(self, url, dest=None, progress=None):
@@ -157,7 +168,8 @@ class Updater:
     def _download(self):
         url, sha, size = self.asset
         version = ".".join(map(str, self.latest))
-        dest = pathlib.Path(tempfile.gettempdir()) / url.rsplit("/", 1)[-1]
+        # A folder of its own, not a fixed name in %TEMP%.
+        dest = pathlib.Path(tempfile.mkdtemp(prefix=TEMP_PREFIX)) / url.rsplit("/", 1)[-1]
         step = [-1]
 
         def progress(got, total):
@@ -166,14 +178,10 @@ class Updater:
                 step[0] = pct // 5
                 self._emit(f"update|0|progress|{pct}")
         self.fetch(url, dest, progress)
-        h = hashlib.sha256()
-        with open(dest, "rb") as f:
-            for block in iter(lambda: f.read(1 << 20), b""):
-                h.update(block)
-        if h.hexdigest() != sha:
+        if sha256_of(dest) != sha:
             dest.unlink(missing_ok=True)
             raise ValueError("checksum mismatch")
-        self.ready = str(dest)
+        self.ready, self.ready_sha = str(dest), sha
         self._emit(f"update|0|ready|{version}")
 
     def command(self, args):
@@ -187,20 +195,36 @@ class Updater:
         installer starts the game through Steam (runasoriginaluser)."""
         if not self.ready:
             return False
-        if self.wine:
-            return self._install_zip()
+        # Checked again right before use: the file sat in %TEMP% since the
+        # download, possibly for hours.
+        try:
+            if self.wine:
+                with open(self.ready, "rb") as f:
+                    data = f.read()
+                if hashlib.sha256(data).hexdigest() == self.ready_sha:
+                    return self._install_zip(data)
+            elif sha256_of(self.ready) == self.ready_sha:
+                return self._run_setup()
+            print(f"coopnet: uppdateringen ändrades efter nedladdningen, installeras inte: {self.ready}", flush=True)
+        except OSError as e:
+            print(f"coopnet: uppdateringen kunde inte installeras: {e}", flush=True)
+        self.ready = self.ready_sha = None
+        return False
+
+    def _run_setup(self):
         import ctypes
         params = f'/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /RESTARTGAME=1 /DIR="{game_dir(self.mod_dir)}"'
         r = ctypes.windll.shell32.ShellExecuteW(None, "runas", self.ready, params, None, 0)
         print(f"coopnet: installerar {self.ready}: {r}", flush=True)
         return r > 32
 
-    def _install_zip(self):
+    def _install_zip(self, data):
         """Linux: the manual zip over the game folder. coopnet.exe is still
         running, so every existing file is moved aside first (*.old, removed at
-        the next start); then the game is started again through Steam."""
+        the next start); then the game is started again through Steam.
+        data: the zip's bytes, read once and verified by install()."""
         game = game_dir(self.mod_dir)
-        with zipfile.ZipFile(self.ready) as z:
+        with zipfile.ZipFile(io.BytesIO(data)) as z:
             for info in z.infolist():
                 parts = pathlib.PurePosixPath(info.filename).parts
                 if info.is_dir() or not parts or parts[0] != "Voyage" or ".." in parts:

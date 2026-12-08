@@ -51,6 +51,8 @@ LINES = {
     "coopnet: tog emot {}": "coopnet: received {}",
     "coopnet: trasig fildel ignoreras: {}": "coopnet: broken file chunk ignored: {}",
     "coopnet: uppdatering: {}": "coopnet: update: {}",
+    "coopnet: uppdateringen kunde inte installeras: {}": "coopnet: the update could not be installed: {}",
+    "coopnet: uppdateringen ändrades efter nedladdningen, installeras inte: {}": "coopnet: the update changed after the download, not installed: {}",
     "coopnet: uppströmmen fri igen, filer utan gräns": "coopnet: uplink free again, files uncapped",
     "coopnet: uppströmmen full, filer dras ner till {} KB/s": "coopnet: uplink full, files capped at {} KB/s",
     "coopnet: vakt väntar: {}": "coopnet: guard waiting: {}",
