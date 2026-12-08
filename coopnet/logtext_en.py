@@ -47,6 +47,9 @@ LINES = {
     "coopnet: spelare {} hinner inte med ({} rader väntar), kopplas bort": "coopnet: player {} cannot keep up ({} lines waiting), disconnected",
     "coopnet: spelare {} sparkas ut av värden ({})": "coopnet: player {} kicked by the host ({})",
     "coopnet: spelet har stängts, avslutar": "coopnet: the game has closed, exiting",
+    "coopnet: spelet har stängts, avslutar (städning {} s, rapportsändning {} s)":
+        "coopnet: the game has closed, exiting (cleanup {} s, report upload {} s)",
+    "coopnet: spelet är borta, städar": "coopnet: the game is gone, cleaning up",
     "coopnet: sändfel till {}: errno {}, {} byte": "coopnet: send error to {}: errno {}, {} bytes",
     "coopnet: tog emot {}": "coopnet: received {}",
     "coopnet: trasig fildel ignoreras: {}": "coopnet: broken file chunk ignored: {}",

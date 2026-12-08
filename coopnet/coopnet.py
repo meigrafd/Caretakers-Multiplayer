@@ -66,6 +66,10 @@ ACTIVE_HOLD = 0.25
 # A guest whose game has gone says !bye to its host and waits at most this
 # long for it to be acknowledged before coopnet ends.
 BYE_DRAIN = 2.0
+# How often coopnet looks whether the game has ended (a handle wait, no
+# subprocess). Every 3 s with the alive file, coopnet and with it the game in
+# Steam's list ran on for seconds after the game had closed (user 2026-12-08).
+GAME_CHECK = 0.5
 ACCEPTED_FILE = (saves.CLIENT + ".sav").encode()
 # The host's mod pack (modpack.py), taken only after the player said yes.
 MOD_FILE = modpack.STAGE.encode()
@@ -1128,7 +1132,10 @@ class Bridge:
 
 def game_closed(bridge, code):
     """The game has ended (exit code, None when not known): goodbye to the
-    host first, then the session's logs, the saves and the update."""
+    host first, then the session's logs, the saves and the update. Each step
+    says how long it took: Steam counts the game as running until coopnet ends."""
+    t0 = time.monotonic()
+    print("coopnet: spelet är borta, städar", flush=True)
     bridge.goodbye()
     r = bridge.reporter
     try:
@@ -1140,8 +1147,9 @@ def game_closed(bridge, code):
         bridge.saves.recover_leftover()
     except OSError as e:
         print(f"coopnet: vakten kunde inte stängas av, försöker igen: {e}", flush=True)   # at the next start
+    t1 = time.monotonic()
     r.wait(60)
-    print("coopnet: spelet har stängts, avslutar", flush=True)
+    print(f"coopnet: spelet har stängts, avslutar (städning {t1 - t0:.1f} s, rapportsändning {time.monotonic() - t1:.1f} s)", flush=True)
     bridge.updater.install()
 
 
@@ -1233,7 +1241,7 @@ def main():
     bridge.updater.check()
     print(f"coopnet: {args.dir} ({'udp' if args.udp else 'steam'})", flush=True)
 
-    last_report = last_alive = time.monotonic()
+    last_report = last_alive = last_check = time.monotonic()
     while True:
         bridge.step()
         now = time.monotonic()
@@ -1241,6 +1249,10 @@ def main():
             last_alive = now
             with open(os.path.join(args.dir, "coopnet.alive"), "w") as f:
                 f.write(str(int(time.time())))
+        # Without a handle (or one that cannot tell) game_gone runs tasklist,
+        # 75-130 ms: then only every 3 s as before.
+        if now - last_check > (GAME_CHECK if game else 3):
+            last_check = now
             if game_gone(args, game):
                 game_closed(bridge, game_exit_code(game) if game else None)
                 return
