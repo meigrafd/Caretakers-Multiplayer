@@ -152,9 +152,13 @@ end
 -- (2026-11-17). Here only sacks from the save and the mod's copies stay.
 local sackPaths = {}           -- guest: path -> true for sacks present at load
 
+-- Errors in the sack paths are folded (faults.lua): thrown away, a sack that
+-- never followed left nothing in the log (audit #70).
+local function sackFault(key, err) require("faults").fold(key, "äggsäck-fel", err) end
+
 local function guestSacks(baseline, items)
     for _, x in ipairs(items) do
-        pcall(function()
+        local okG, errG = pcall(function()
             if not x.sack then return end
             local path = x.actor:GetFullName():match("%S+%s+(%S+)")
             if baseline then sackPaths[path] = true return end
@@ -170,12 +174,14 @@ local function guestSacks(baseline, items)
                 x.actor:K2_DestroyActor()
             end
         end)
+        if not okG then sackFault("äggsäck-gäst", errG) end
     end
 end
 
 local function guestScan(baseline)
     local items = loot()
-    pcall(guestSacks, baseline, items)
+    local okG, errG = pcall(guestSacks, baseline, items)
+    if not okG then sackFault("äggsäck-gäst", errG) end
     for _, x in ipairs(items) do
         if not known[x.id] then
             if baseline or isLinked(x.id) or props.sentDrops[x.id] or nearOwnPawn(x.actor) then
@@ -216,7 +222,7 @@ end
 
 local function receiveSacks(msg)
     for id, x, y, z in (msg[3] or ""):gmatch("([^:;]+):([%d%.%-]+):([%d%.%-]+):([%d%.%-]+)") do
-        pcall(function()
+        local okR, errR = pcall(function()
             local to = { X = tonumber(x), Y = tonumber(y), Z = tonumber(z) }
             local f = sackFollow[id]
             if not (f and f.comp:IsValid()) then
@@ -235,6 +241,7 @@ local function receiveSacks(msg)
             f.from = { X = f.from.X + (f.to.X - f.from.X) * k, Y = f.from.Y + (f.to.Y - f.from.Y) * k, Z = f.from.Z + (f.to.Z - f.from.Z) * k }
             f.to, f.t0 = to, t
         end)
+        if not okR then sackFault("äggsäck", errR) end
     end
 end
 
@@ -254,7 +261,10 @@ end
 -- The host's word only: a guest also gets what other guests send.
 function M.handle(msg)
     if msg[1] ~= "sackp" then return false end
-    if not isHost and msg.from == net.HOST then pcall(receiveSacks, msg) end
+    if not isHost and msg.from == net.HOST then
+        local okR, errR = pcall(receiveSacks, msg)
+        if not okR then sackFault("äggsäck", errR) end
+    end
     return true
 end
 
@@ -269,10 +279,18 @@ end
 
 function M.tick()
     worldSince = worldSince or now()
-    if isHost then pcall(sendSacks) else followSacks() end
+    if isHost then
+        local okS, errS = pcall(sendSacks)
+        if not okS then sackFault("äggsäck-sänd", errS) end
+    else
+        followSacks()
+    end
     if now() - lastScan < SCAN_SECONDS then return end
     lastScan = now()
-    if not isHost then pcall(stopAreas) end
+    if not isHost then
+        local okA, errA = pcall(stopAreas)
+        if not okA then require("faults").fold("hav-områden", "hav-fel", errA) end
+    end
     local baseline = now() - worldSince < LOAD_GRACE
     if isHost then hostScan(baseline) else guestScan(baseline) end
 end

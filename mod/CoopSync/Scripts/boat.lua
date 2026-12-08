@@ -1629,7 +1629,8 @@ local function followAll()
         if key ~= tickMyKey and M.peerControls(key) and now() - s.t <= 1.0 and actor and actor:IsValid() then
             do
                 local ok, err = pcall(follow, key, actor, s)
-                if not ok then log("båt-följ-fel: %s", tostring(err)) remote[key] = nil end
+                -- Folded (faults.lua): up to once per state received, per boat (audit #70).
+                if not ok then require("faults").fold("båt-följ", "båt-följ-fel", err) remote[key] = nil end
             end
         end
     end
@@ -2070,7 +2071,7 @@ local function controlLevers()
     local list, seen = {}, {}
     local ok, found = pcall(FindObjects, 0, "VoyageModuleGenericSwitchActor", "", 0, 0x10, false)
     for _, sw in ipairs((ok and found) or {}) do
-        pcall(function()
+        local okL, errL = pcall(function()
             if not sw:IsValid() then return end
             local parent = sw:GetParentActor()
             if not (parent and parent:IsValid()) then return end
@@ -2080,6 +2081,8 @@ local function controlLevers()
                 if pcls == cls then list[#list + 1] = { key = keyOf(parent), lever = sw } end
             end
         end)
+        -- Folded (faults.lua): a lever that fails here is one nobody follows (audit #70).
+        if not okL then require("faults").fold("båt-spakar", "båt-spakfel", errL) end
     end
     if not leverLogged and M.dbg.on then
         leverLogged = true
@@ -2414,7 +2417,13 @@ function M.tick()
     -- Lever values are sent only by a game that moves a saved boat: a guest
     -- whose boat had not streamed in yet sent its own, and through the host
     -- they would reach every other guest.
-    if anyPeer then pcall(applyControls) elseif anyOwn then pcall(sendControls) end
+    -- Errors folded (faults.lua): thrown away, the levers stood still for the
+    -- others with nothing in the log (audit #70).
+    do
+        local okC, errC = true, nil
+        if anyPeer then okC, errC = pcall(applyControls) elseif anyOwn then okC, errC = pcall(sendControls) end
+        if not okC then require("faults").fold("båt-spak", "båt-spakfel", errC) end
+    end
     -- Seconds of this game's own time: after a hitch here the owner's states
     -- are still waiting to be read, and it has not been silent.
     local tickDt = math.min(0.1, math.max(0, now() - (own.tickAt or now())))
@@ -2479,7 +2488,10 @@ function M.tick()
                 local took = not iOwn(key)
                 if took then take(key) end
                 own.forced[key] = nil
-                if usable(key, actor) then pcall(updateHold, key, actor, true) end
+                if usable(key, actor) then
+                    local okH, errH = pcall(updateHold, key, actor, true)
+                    if not okH then require("faults").fold("båt-håll", "båt-förtöjningsfel", errH) end
+                end
                 sendState(key, actor, true, took)
             elseif not M.peerControls(key) then
                 -- Taken from an owner that went away while the boat was not

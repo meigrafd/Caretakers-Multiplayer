@@ -366,7 +366,12 @@ function M.sendOwned()
             -- A driver change is an end line: never thinned.
             if wants and (s and s.drv ~= drv or onThisRun(key, s, ws)) then
                 local a = actorOf(key)
-                if a then pcall(send, key, a) end
+                if a then
+                    -- Folded (faults.lua): a line failing every tick left the
+                    -- others' copy standing and no line in the log (audit #70).
+                    local okS, errS = pcall(send, key, a)
+                    if not okS then require("faults").fold("fordon-sänd", "fordon-sändfel", errS) end
+                end
             end
         end
     end

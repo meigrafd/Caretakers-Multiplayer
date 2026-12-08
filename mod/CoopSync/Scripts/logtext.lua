@@ -158,7 +158,6 @@ return {
     ["båt drift: %d bildrutor, egen förflyttning snitt %.2f max %.2f cm, höjd max %.2f cm, kurs max %.3f grader; lagd fart snitt %.0f max %.0f cm/s"] = "boat drift: %d frames, own displacement avg %.2f max %.2f cm, height max %.2f cm, heading max %.3f degrees; applied speed avg %.0f max %.0f cm/s",
     ["båt jämnhet: %d bildrutor/5 s, fart %.0f cm/s, avvikelse snitt %.0f max %.0f cm/s (%s)"] = "boat smoothness: %d frames/5 s, speed %.0f cm/s, deviation avg %.0f max %.0f cm/s (%s)",
     ["båt-frisläppningsfel: %s"] = "boat release error: %s",
-    ["båt-följ-fel: %s"] = "boat follow error: %s",
     ["båt-förtöjningsfel: %s"] = "boat mooring error: %s",
     ["båt-inställningsfel: %s"] = "boat setup error: %s",
     ["båt-loop-fel: %s"] = "boat loop error: %s",
