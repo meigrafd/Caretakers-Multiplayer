@@ -977,7 +977,7 @@ def game_closed(bridge, code):
     bridge.goodbye()
     r = bridge.reporter
     try:
-        info = report.snapshot(r.paths, r.paths.last_dir, r.session_start, code, sorted(r.names))
+        info = r.save_last(code)
         print(f"coopnet: sessionen sparad i {r.paths.last_dir} (krasch: {'ja' if info['crashed'] else 'nej'}, exitkod {code})", flush=True)
     except OSError as e:
         print(f"coopnet: sessionen gick inte att spara: {e}", flush=True)

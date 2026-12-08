@@ -518,3 +518,95 @@ def test_name_with_a_bad_byte_stays_scrubbed(tmp_path):
     body = post.calls[0][1]
     z = zipfile.ZipFile(io.BytesIO(body[body.index(b"PK\x03\x04"):body.rindex(b"\r\n--")]))
     assert b"Gast" not in z.read("coopsync_main.log")
+
+
+def _zip_info(body):
+    import io
+    import zipfile
+    zdata = body.split(b"Content-Type: application/zip\r\n\r\n")[1].rsplit(b"\r\n--", 1)[0]
+    return json.loads(zipfile.ZipFile(io.BytesIO(zdata)).read("info.json"))
+
+
+def test_two_reports_at_once_each_zip_their_own_snapshot(tmp_path, monkeypatch):
+    # Two guests report within seconds: the second build must not empty the
+    # shared now/ folder while the first is still packing it.
+    import threading
+    p = _game(tmp_path, "one")
+    first_in_zip, go, second_snapped = threading.Event(), threading.Event(), threading.Event()
+    own, zipped = {}, {}
+    snapshot, build_zip = report.snapshot, report.build_zip
+
+    def snap(*a, **k):
+        info = snapshot(*a, **k)
+        own[threading.get_ident()] = info["time"]
+        if first_in_zip.is_set():
+            second_snapped.set()
+        return info
+
+    def pack(src, names):
+        if not first_in_zip.is_set():
+            first_in_zip.set()
+            go.wait(5)
+        return build_zip(src, names)
+
+    def post(url, body, ctype):
+        zipped[threading.get_ident()] = _zip_info(body)["time"]
+
+    monkeypatch.setattr(report, "snapshot", snap)
+    monkeypatch.setattr(report, "build_zip", pack)
+    s = report.Sender("https://discord.test/hook", p, time.time() - 60, post=post)
+    s.command(["send", "peer-a", "peer"] + SEND[3:])
+    assert first_in_zip.wait(5)
+    time.sleep(0.02)
+    s.command(["send", "peer-b", "peer"] + SEND[3:])
+    second_snapped.wait(0.5)
+    go.set()
+    s.wait(5)
+    assert sorted(s.take_events()) == [b"report|0|sent|peer-a", b"report|0|sent|peer-b"]
+    assert len(zipped) == 2 and zipped == own
+
+
+def test_game_end_during_last_upload_keeps_the_new_run_pending(tmp_path):
+    p = _game(tmp_path, "old")
+    report.snapshot(p, p.last_dir, time.time() - 600, exit_code=1)
+    s = report.Sender("https://discord.test/hook", p, time.time() - 60, post=None, spawn=lambda f: f())
+    old = s._last_info()["time"]
+
+    def post(url, body, ctype):
+        time.sleep(0.02)
+        s.save_last(1)   # the game ends while the old run is uploading
+    s.post = post
+    s.command(["send", "id-1", "last", "", "role=guest", "it crashed"])
+    assert s.take_events() == [b"report|0|sent|id-1"]
+    info = s._last_info()
+    assert info["time"] != old and not info.get("sent") and not info.get("uploaded")
+    assert s.pending() is not None
+
+
+def test_game_end_during_now_upload_with_prev_keeps_the_new_run_pending(tmp_path):
+    p = _game(tmp_path, "old")
+    report.snapshot(p, p.last_dir, time.time() - 600)
+    s = report.Sender("https://discord.test/hook", p, time.time() - 60, post=None, spawn=lambda f: f())
+
+    def post(url, body, ctype):
+        time.sleep(0.02)
+        s.save_last(0)
+    s.post = post
+    s.command(SEND)
+    assert s.take_events() == [b"report|0|sent|20261123-101500-ab12"]
+    info = s._last_info()
+    assert not info.get("sent") and not info.get("uploaded") and s.pending() is not None
+
+
+def test_failed_build_does_not_block_later_reports(tmp_path, monkeypatch):
+    p = _game(tmp_path, "one")
+    post = FakePost()
+    s = report.Sender("https://discord.test/hook", p, time.time() - 60, post=post, spawn=lambda f: f())
+    real = report.build_zip
+    monkeypatch.setattr(report, "build_zip", lambda *a: (_ for _ in ()).throw(OSError("disk")))
+    s.command(SEND)
+    assert s.take_events()[0].startswith(b"report|0|failed|")
+    monkeypatch.setattr(report, "build_zip", real)
+    s.command(SEND)
+    assert s.take_events() == [b"report|0|sent|20261123-101500-ab12"]
+    assert s.save_last(0)["exit_code"] == 0

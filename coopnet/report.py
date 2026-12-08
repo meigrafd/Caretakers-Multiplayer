@@ -280,6 +280,10 @@ class Sender:
         self.transport = transport
         self.post, self.spawn, self.clock = post, spawn, clock
         self.events, self.lock = [], threading.Lock()
+        # The staging folders (now/, last/) are shared: one build at a time,
+        # and the end-of-game snapshot waits for a build in progress.
+        # Uploads stay parallel (the lock is released before the post).
+        self.build_lock = threading.Lock()
         self.done_ids, self.last_send = set(), None
         self.threads = []
         # Every name seen this session; a "last" report is sent after the
@@ -305,13 +309,21 @@ class Sender:
         except (OSError, ValueError):
             return None
 
-    def _mark_sent(self, uploaded=False):
+    def _mark_sent(self, uploaded=False, run=None):
+        """run: the time of the last run that was packed; a newer run saved
+        meanwhile (the game ended during the upload) stays pending."""
         info = self._last_info()
-        if info:
+        if info and (run is None or info.get("time") == run):
             info["sent"] = True
             info["uploaded"] = info.get("uploaded") or uploaded
             with open(self._info_path(), "w", encoding="utf-8") as f:
                 json.dump(info, f)
+
+    def save_last(self, exit_code):
+        """The session's logs when the game has closed; waits for a report
+        that is building from the same folders."""
+        with self.build_lock:
+            return snapshot(self.paths, self.paths.last_dir, self.session_start, exit_code, sorted(self.names))
 
     def pending(self):
         info = self._last_info()
@@ -358,19 +370,22 @@ class Sender:
 
     def _send(self, rid, which, names, header, text):
         try:
-            if which == "last" and not os.path.isdir(self.paths.last_dir):
-                which = "now"
-            prev = None
-            if which == "last":
-                src, info = self.paths.last_dir, self._last_info() or {}
-            else:
-                src = self.paths.now_dir
-                info = snapshot(self.paths, src, self.session_start)
-                prev = add_previous(self.paths, src)
-                if prev:
-                    info = dict(info, names=info.get("names", []) + prev.get("names", []))
-            names = names + [n for n in sorted(self.names) + info.get("names", []) if n not in names]
-            data, kept = build_zip(src, names)
+            with self.build_lock:
+                if which == "last" and not os.path.isdir(self.paths.last_dir):
+                    which = "now"
+                prev, run = None, None
+                if which == "last":
+                    src, info = self.paths.last_dir, self._last_info() or {}
+                    run = info.get("time")
+                else:
+                    src = self.paths.now_dir
+                    info = snapshot(self.paths, src, self.session_start)
+                    prev = add_previous(self.paths, src)
+                    if prev:
+                        run = prev.get("time")
+                        info = dict(info, names=info.get("names", []) + prev.get("names", []))
+                names = names + [n for n in sorted(self.names) + info.get("names", []) if n not in names]
+                data, kept = build_zip(src, names)
             role = (re.search(r"role=(\w+)", header) or [None, self.paths.io_name])[1]
             content = (f"**Bug report {rid}** ({which}, crash: {'yes' if info.get('crashed') else 'no'})\n"
                        f"{scrub(header, names)} net={self.transport()} {environment(self.paths)} {platform()} {gamepads()}\n> {scrub(text.strip(), names) or '(no text)'}")
@@ -388,7 +403,8 @@ class Sender:
             detail = re.sub(r"[|\r\n]+", "/", str(e))[:120]
             self._event(f"report|0|failed|{rid}|{detail}")
             return
-        if which == "last" or prev:
-            self._mark_sent(uploaded=True)
+        if run is not None:
+            with self.build_lock:
+                self._mark_sent(uploaded=True, run=run)
         print(f"coopnet: felrapport {rid} skickad ({len(data)} byte)", flush=True)
         self._event(f"report|0|sent|{rid}")
