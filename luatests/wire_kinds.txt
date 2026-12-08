@@ -39,6 +39,7 @@ recv gear
 recv give
 recv givemat
 recv gone
+recv gotmat
 recv hello
 recv hostbye
 recv hostmove
@@ -154,6 +155,7 @@ send gear
 send give
 send givemat
 send gone
+send gotmat
 send hello
 send hostbye
 send hostmove

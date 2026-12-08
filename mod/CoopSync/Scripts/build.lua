@@ -1015,9 +1015,71 @@ function M.playerInventory()
 end
 local playerInventory = M.playerInventory
 
+-- What this game gave and the receiver has not confirmed yet (audit #54): the
+-- items left this inventory before the asker had them. A receiver that left
+-- (crashed, or its slot taken again) before the line arrived, or could not
+-- take everything, lost them. Each handover has an id (givemat field 5); the
+-- receiver answers with gotmat and what it could not take, which comes back
+-- here, and a receiver that leaves first gets nothing: all of it comes back.
+-- A gotmat lost on the way leaves the handover open until KEEP s have passed.
+--   pending: id -> { to = slot, key, items = { {item, n} }, at }
+local hand = { pending = {}, seq = 0, KEEP = 60 }
+
+-- Items back into this player's inventory.
+function hand.back(list, why)
+    if #list == 0 then return end
+    local inv = playerInventory()
+    if not inv then log("bygge: hittar inte inventariet, %s kommer inte tillbaka (%s)", encodeItems(list), why) return end
+    for _, e in ipairs(list) do
+        local ok, err = pcall(function() inv:AddItems({ [e.item] = e.n }, true, true, 0) end)
+        if not ok then log("bygge: kunde inte ta tillbaka %s: %s", pathOf(e.item), tostring(err)) end
+    end
+    log("bygge: %s tillbaka (%s)", encodeItems(list), why)
+end
+
+function hand.prune()
+    for id, p in pairs(hand.pending) do
+        if now() - p.at > hand.KEEP then hand.pending[id] = nil end
+    end
+end
+
+-- gotmat: the receiver took the handover, rest (path=n;...) it could not.
+function hand.confirmed(id, rest, from)
+    local p = id and hand.pending[id]
+    if not (p and p.to == from) then return end
+    hand.pending[id] = nil
+    local back = {}
+    for _, r in ipairs(decodeItems(rest)) do
+        for _, e in ipairs(p.items) do
+            if e.n > 0 and pathOf(e.item) == r.path then
+                local k = math.min(e.n, r.n)
+                e.n = e.n - k
+                back[#back + 1] = { item = e.item, n = k }
+                break
+            end
+        end
+    end
+    hand.back(back, string.format("spelare %d tog inte emot allt till %s", from, p.key))
+end
+
+-- The receiver left before it confirmed. Not when this game ends the session
+-- itself (net.me is gone then): the others may have the items already.
+function hand.left(slot)
+    if net.me == nil then return end
+    for id, p in pairs(hand.pending) do
+        if p.to == slot then
+            hand.pending[id] = nil
+            if now() - p.at <= hand.KEEP then
+                hand.back(p.items, string.format("spelare %d lämnade före kvittot för %s", slot, p.key))
+            end
+        end
+    end
+end
+
 local function giveMaterials(key, partsText, rawText, from)
     -- The items go back to the asker alone; without a sender they would be lost.
     if not from then return end
+    hand.prune()
     if from == net.HOST then hostAsked[key] = now() end
     if (quietUntil[key] or 0) > now() then return end
     -- bad: something is wrong (always logged); the other reasons are routine.
@@ -1068,14 +1130,19 @@ local function giveMaterials(key, partsText, rawText, from)
     if #given == 0 then given = take(decodeItems(rawText)) end
     if #given == 0 then return skip("har inget av det som behövs") end
     quietUntil[key] = now() + 4
-    net.sendTo(from, "givemat", key, encodeItems(given))
+    hand.seq = hand.seq + 1
+    local id = tostring(hand.seq)
+    hand.pending[id] = { to = from, key = key, items = given, at = now() }
+    net.sendTo(from, "givemat", key, encodeItems(given), id)
     if dbg.on then dlog("bygge: gav %s till blueprint %s hos %s", encodeItems(given), key, who(from)) end
 end
 
 -- givemat is sent to the asker only, so what arrives is for this player. The
 -- giver has already taken the items out of its inventory: they are taken in
--- even when the blueprint has gone meanwhile, or they would be lost.
-local function receiveMaterials(key, text, from)
+-- even when the blueprint has gone meanwhile, or they would be lost. rest is
+-- decodeItems(text): each entry's n is lowered by what the inventory took, the
+-- rest goes back to the giver (gotmat, M.handle), also when this fails.
+local function receiveMaterials(key, text, from, rest)
     local inv = playerInventory()
     if not inv then log("bygge: hittar inte mitt inventarie för givet material") return end
     local mine = false
@@ -1084,11 +1151,20 @@ local function receiveMaterials(key, text, from)
     end
     if not mine then log("bygge: material från %s till %s, som inte är min blueprint (tas emot ändå)", who(from), key) end
     quietUntil[key] = now() + 4
-    for _, e in ipairs(decodeItems(text)) do
+    for _, e in ipairs(rest) do
         local item = StaticFindObject(e.path)
         if item and item:IsValid() then
+            local okB, before = pcall(function() return inv:GetNumItems(item) end)
             local ok, err = pcall(function() inv:AddItems({ [item] = e.n }, true, true, 0) end)
-            if not ok then log("bygge: kunde inte ta emot %s: %s", e.path, tostring(err)) end
+            if not ok then log("bygge: kunde inte ta emot %s: %s", e.path, tostring(err))
+            else
+                -- Not counted: taken as all in, rather than given twice.
+                local okA, after = pcall(function() return inv:GetNumItems(item) end)
+                local took = (okB and okA and tonumber(before) and tonumber(after)) and after - before or e.n
+                e.n = math.max(0, e.n - math.max(0, took))
+            end
+        else
+            log("bygge: %s finns inte här, går tillbaka", e.path)
         end
     end
     dlog("bygge: fick %s till blueprint %s från %s", text, key, who(from))
@@ -1110,6 +1186,7 @@ local function peerLeft(slot)
     for _, f in pairs(fabs or {}) do
         if f.owner == slot then f.owner = nil end
     end
+    hand.left(slot)
 end
 
 local listening = false
@@ -1129,6 +1206,7 @@ function M.tick()
     if now() - lastPoll < POLL_SECONDS then return end
     lastPoll = now()
     fabs = fabs or {}
+    hand.prune()
     poll()
     askForMaterials()
 end
@@ -1154,6 +1232,7 @@ function M.reset()
     spawnedBy, waitingId = {}, {}
     describeTried, recentRemote, dormant = {}, {}, {}
     quietUntil, askTurn, hostAsked, lastAsk = {}, {}, {}, -100
+    hand.pending = {}
 end
 
 local function num(s) return tonumber(s) or 0 end
@@ -1179,8 +1258,21 @@ function M.handle(msg)
         if not ok then log("bygge-fel (ge): %s", tostring(err)) end
         return true
     elseif kind == "givemat" then
-        local ok, err = pcall(receiveMaterials, msg[3], msg[4], msg.from)
+        -- 5: the handover's id, answered on every path (gotmat).
+        local rest = decodeItems(msg[4])
+        local ok, err = pcall(receiveMaterials, msg[3], msg[4], msg.from, rest)
         if not ok then log("bygge-fel (ta emot): %s", tostring(err)) end
+        if msg[5] and msg.from then
+            local back = {}
+            for _, e in ipairs(rest) do
+                if e.n > 0 then back[#back + 1] = e.path .. "=" .. e.n end
+            end
+            net.sendTo(msg.from, "gotmat", msg[3], msg[5], table.concat(back, ";"))
+        end
+        return true
+    elseif kind == "gotmat" then
+        local ok, err = pcall(hand.confirmed, msg[4], msg[5], msg.from)
+        if not ok then log("bygge-fel (kvitto): %s", tostring(err)) end
         return true
     elseif kind == "built" then
         local ok, err = pcall(buildRemote, msg[3], msg[4], { X = num(msg[5]), Y = num(msg[6]), Z = num(msg[7]) },

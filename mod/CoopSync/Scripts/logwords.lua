@@ -231,6 +231,8 @@ return {
     ["spanar"] = "watching",
     ["spelare "] = "player ",
     ["spelare %d lämnade"] = "player %d left",
+    ["spelare %d lämnade före kvittot för %s"] = "player %d left before the receipt for %s",
+    ["spelare %d tog inte emot allt till %s"] = "player %d did not take all for %s",
     ["spelare %d utsparkad (%s)"] = "player %d kicked (%s)",
     ["spelare %d är tyst"] = "player %d is silent",
     ["ström-fel"] = "power error",
