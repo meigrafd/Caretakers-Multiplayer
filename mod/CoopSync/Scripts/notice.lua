@@ -267,6 +267,9 @@ function M.reset()
     queue, current, ready, waitSince, shownOverBusy = {}, nil, false, nil, false
     small, pendingSmall = false, nil
     pcall(hide)
+    -- A failure may be passing (the game's notice not there yet): each world
+    -- tries again, with at most one log line per world.
+    broken = false
 end
 
 return M

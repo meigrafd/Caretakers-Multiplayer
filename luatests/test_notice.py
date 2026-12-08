@@ -214,3 +214,20 @@ def test_saved_waits_for_the_games_notice_and_not_before_settling(game):
     game.run("BUSY = false")
     n.tick(2, True)
     assert _shown(game) == ["Saved"]
+
+
+def test_a_failure_in_one_world_does_not_stop_the_notes_in_the_next(game):
+    # The game's notice can be missing for a moment (no noticeClass yet): off
+    # for the rest of that world only, not for the whole process.
+    n = _notice(game)
+    game.run("FAIL = true")
+    n.tick(0, True)
+    n.joined("Anna")
+    n.tick(1, True)
+    assert _shown(game) == []
+    game.run("FAIL = false")
+    n.reset()
+    n.tick(2, True)
+    n.joined("Bo")
+    n.tick(3, True)
+    assert _shown(game) == ["Bo joined the game"]
