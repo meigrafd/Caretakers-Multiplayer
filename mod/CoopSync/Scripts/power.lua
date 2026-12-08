@@ -40,18 +40,29 @@ local function keyOf(actor)
     return "p" .. stablePath(pathOf(actor))
 end
 
-local instanceN = 1
+-- A boat that is not loaded here (another player sailed it away) made every
+-- try of a wish for a cable on it look up all twenty numbers, for every
+-- socket, several times: about 190 ms each, three such cables stuttered the
+-- game of the player left in the dock (user 2026-12-08). The other numbers
+-- are searched once per STABLE.PATH_EVERY s per path, and only one path per
+-- STABLE.ANY_EVERY s; in between only the last good number is tried.
+local STABLE = { n = 1, PATH_EVERY = 30, ANY_EVERY = 5, scanAt = {}, lastScan = -100 }
 local function findStable(path)
     if not path:find("_LevelInstance_#.", 1, true) then return StaticFindObject(path) end
     local function try(n)
         local a = StaticFindObject((path:gsub("_LevelInstance_#%.", "_LevelInstance_" .. n .. ".", 1)))
         if a and a:IsValid() then return a end
     end
-    local a = try(instanceN)
-    if a then return a end
+    local a = try(STABLE.n)
+    if a then STABLE.scanAt[path] = nil return a end
+    local t = now()
+    if t - (STABLE.scanAt[path] or -1e9) < STABLE.PATH_EVERY or t - STABLE.lastScan < STABLE.ANY_EVERY then return nil end
+    STABLE.scanAt[path], STABLE.lastScan = t, t
     for n = 1, 20 do
-        a = try(n)
-        if a then instanceN = n return a end
+        if n ~= STABLE.n then
+            a = try(n)
+            if a then STABLE.n = n STABLE.scanAt[path] = nil return a end
+        end
     end
 end
 
@@ -77,6 +88,7 @@ M.unsaved = {}
 -- main.lua before init). Kept in one table: the file is close to Lua's limit
 -- of 200 locals.
 local NP = { sockAt = -100, sockByPath = {}, sockN = 0, shapeKeys = {}, hooked = false }
+NP.STABLE, NP.findStable = STABLE, findStable
 -- key -> path: a switch that changed inside its quiet window, looked at again
 -- when the window is over (NP.switchTick).
 NP.switchRecheck = {}
