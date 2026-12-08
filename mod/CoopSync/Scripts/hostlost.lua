@@ -145,12 +145,15 @@ function M.tick(settled)
         if a == NO then
             log("värden borta: gästen avslutar")
             -- What the teardown removes is not news for the others.
+            -- The guest's inventory file now, not up to 20 s old (audit #18).
+            pcall(function() require("inv").flush("hostlost") end)
             pcall(function() require("props").pause() require("drops").pause() end)
             pcall(function() require("UEHelpers").GetGameInstance():GotoInitialState() end)
             return
         end
         log("värden borta: gästen väntar, till titelskärmen och ansluter därifrån")
         lobby.rejoinFromTitle()
+        pcall(function() require("inv").flush("hostlost") end)
         pcall(function() require("props").pause() require("drops").pause() end)
         pcall(function() require("UEHelpers").GetGameInstance():GotoInitialState() end)
         return

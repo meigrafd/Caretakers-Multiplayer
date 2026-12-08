@@ -288,6 +288,7 @@ return {
     ["inventarie: inget sparat för %s, börjar tomt"] = "inventory: nothing saved for %s, starting empty",
     ["inventarie: kunde inte lägga %s i %s: %s"] = "inventory: could not put %s in %s: %s",
     ["inventarie: lägger %s i %s plats %s"] = "inventory: putting %s in %s slot %s",
+    ["inventarie: sparat före %s: %s"] = "inventory: saved before %s: %s",
     ["inventarie: tillstånd för %s (%d byte): %s"] = "inventory: state for %s (%d bytes): %s",
     ["inventarie: tillstånd för buren %s (%d byte) på marken"] = "inventory: state for backpack %s (%d bytes) on the ground",
     ["inventarie: tillstånd på marken: %s"] = "inventory: state on the ground: %s",

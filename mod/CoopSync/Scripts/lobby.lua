@@ -1078,6 +1078,8 @@ function M.tick()
         -- Repeated now and then: a GotoInitialState asked during a load is lost.
         kickedGoAt = os.time()
         log("utsparkad: till titelskärmen")
+        -- The inventory file now, not up to 20 s old (audit #18).
+        pcall(function() require("inv").flush("kicked") end)
         pcall(function() require("props").pause() require("drops").pause() end)
         pcall(function() UEHelpers.GetGameInstance():GotoInitialState() end)
     end
@@ -1088,6 +1090,7 @@ function M.tick()
         log("följer värden: till titelskärmen och ansluter igen")
         M.rejoinFromTitle()
         status("joining")
+        pcall(function() require("inv").flush("followhost") end)
         pcall(function() require("props").pause() require("drops").pause() end)
         pcall(function() UEHelpers.GetGameInstance():GotoInitialState() end)
     end

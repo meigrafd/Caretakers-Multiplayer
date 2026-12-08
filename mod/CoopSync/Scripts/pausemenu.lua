@@ -583,6 +583,9 @@ function M.tick()
         local ok, err = pcall(change, menu)
         if not ok then log("pausmeny-fel: %s", tostring(err)) end
         dlog("pausmeny: Save/Load dolda (%s)", tostring(lobby.role()))
+        -- A guest about to leave goes through this menu: its inventory file
+        -- is written now, not up to 20 s later (audit #18).
+        pcall(function() require("inv").flush("pausemenu") end)
     end
     -- The game may show its buttons again when the menu reopens.
     pcall(function()

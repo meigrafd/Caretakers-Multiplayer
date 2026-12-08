@@ -11,6 +11,7 @@ local SAVE_SECONDS = 20
 
 local log, localPC, lobby, ioName, props
 local restored = false
+local guestOk = false       -- guest: the restore went through (restored only says it was tried)
 local keysLogged = false
 local lastSave = 0
 
@@ -131,13 +132,14 @@ local function fingerprint()
     return table.concat(parts, "|")
 end
 
-local function save(path, extra)
+-- force: written even when the fingerprint is unchanged (flush).
+local function save(path, extra, force)
     if not path then return end
     local okF, fp = pcall(fingerprint)
     -- A new file (the host saved into another slot, so the world has a new name)
     -- is written even if nothing changed: skipped, the new slot's file stayed an
     -- old one and 2an lost the grinder and backpack at the next start (2026-12-01).
-    if okF and fp == lastPrint and path == lastPath and os.time() - lastFull < FULL_EVERY then return end
+    if not force and okF and fp == lastPrint and path == lastPath and os.time() - lastFull < FULL_EVERY then return end
     local lines, unreadable = snapshot()
     -- A partial file would lose the rest of the guest's things next time.
     if unreadable > 0 then return end
@@ -442,6 +444,20 @@ local function hostTick(now, p)
     if not ok then log("spelare-fel vid sparning: %s", tostring(err)) end
 end
 
+-- Guest: the file, and the copy under the host's name (namePath).
+local function guestSave(force)
+    save(filePath(), nil, force)
+    local np = namePath()
+    if not np then return end
+    local src = io.open(filePath(), "r")
+    local data = src and src:read("*a")
+    if src then src:close() end
+    if data and data ~= "" then
+        local dst = io.open(np, "w")
+        if dst then dst:write(data) dst:close() end
+    end
+end
+
 -- Called on the mod tick once the world has settled (main.lua waits 30 s).
 function M.tick(now)
     local okW, errW = pcall(wornTick)
@@ -478,27 +494,37 @@ function M.tick(now)
         end
         local ok, err = pcall(restore, path, true)
         if not ok then log("inventarie-fel vid återställning: %s", tostring(err)) end
+        guestOk = ok
         lastSave = now
         return
     end
     if now - lastSave >= SAVE_SECONDS then
         lastSave = now
-        local ok, err = pcall(save, filePath())
+        local ok, err = pcall(guestSave)
         if not ok then log("inventarie-fel vid sparning: %s", tostring(err)) end
-        local np = namePath()
-        if ok and np then
-            local src = io.open(filePath(), "r")
-            local data = src and src:read("*a")
-            if src then src:close() end
-            if data and data ~= "" then
-                local dst = io.open(np, "w")
-                if dst then dst:write(data) dst:close() end
-            end
-        end
     end
 end
 
+-- Guest: the file written at once, when the player is about to leave the
+-- world (the pause menu opens, the lost-host dialog is answered, a kick,
+-- following the host). Every SAVE_SECONDS alone, what went into a box in the
+-- last seconds before leaving was in the file and the box both at the next
+-- join (audit #18). Only where the tick would write: in the body, after a
+-- restore that went through, with no worn thing still waiting for its slot.
+-- why: for the log. Returns whether it wrote.
+function M.flush(why)
+    if not (lobby and localPC) then return false end
+    local okP, p = pcall(function() return localPC().Pawn end)
+    if not (okP and p and p:IsValid()) or not p:IsA(StaticFindObject("/Script/Engine.Character")) then return false end
+    if lobby.role() ~= "guest" or not lobby.guestKey() then return false end
+    if not (restored and guestOk) or pendingEquip then return false end
+    local ok, err = pcall(guestSave, true)
+    if ok then dlog("inventarie: sparat före %s: %s", tostring(why), "ok")
+    else log("inventarie: sparat före %s: %s", tostring(why), tostring(err)) end
+    return ok
+end
+
 -- A new world load starts over.
-function M.reset() restored, hostSeen, pendingWorn, pendingEquip = false, nil, nil, nil end
+function M.reset() restored, hostSeen, pendingWorn, pendingEquip, guestOk = false, nil, nil, nil, false end
 
 return M
