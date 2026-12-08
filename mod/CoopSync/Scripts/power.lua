@@ -2253,7 +2253,8 @@ spawnCopy = function(key, class, sockA, sockB, maxLen, len, from)
     spawnLog[key] = recent
     local before = {}
     for _, c in ipairs(allCables()) do before[c:GetAddress()] = true end
-    pendingCables[#pendingCables + 1] = { key = key, class = class, sockA = sockA, sockB = sockB, maxLen = maxLen, len = len, before = before, t = now(), from = from }
+    local entry = { key = key, class = class, sockA = sockA, sockB = sockB, maxLen = maxLen, len = len, before = before, t = now(), from = from }
+    pendingCables[#pendingCables + 1] = entry
     -- class is the full class path; a cable type nobody has nearby is not
     -- loaded yet, and summon only finds loaded classes.
     local cls = StaticFindObject(class)
@@ -2280,13 +2281,65 @@ spawnCopy = function(key, class, sockA, sockB, maxLen, len, from)
                 { Value = 0 }, nil, nil)
         end)
         if okS and made and made:IsValid() then
+            -- The copy is the actor the spawn returned (audit #35): kept by
+            -- path, adopted from it in adoptPending.
+            local okP, path = pcall(pathOf, made)
+            if okP and path then entry.path, entry.before = path, nil end
             NP.dlog("kabel %s: skapar %s som runtime-aktör", key, class)
             return
         end
         log("kabel %s: runtime-skapande misslyckades (%s), summon i stället", key, tostring(made))
     end
     console("summon " .. (class:match("%.([^%.]+)$") or class))
+    -- summon makes the actor within the call: the new cable of this class
+    -- is the copy, taken now, before any other cable can come.
+    local okN, path = pcall(NP.newCablePath, before, class)
+    if okN and path then entry.path, entry.before = path, nil end
     NP.dlog("kabel %s: skapar %s", key, class)
+end
+
+-- A cable of the class (nil: any) that is not one of our copies already
+-- (copies) nor the one kept for another pending copy.
+function NP.copyCandidate(c, class)
+    local okC, cpath = pcall(function() return pathOf(c:GetClass()) end)
+    if class and not (okC and cpath == class) then return false end
+    local pc = c:GetComponentByClass(StaticFindObject(PERSIST_CLASS))
+    local id = pc and pc:IsValid() and pc.PersistentUniqueId
+    if id and id ~= 0 and copies[tostring(id)] then return false end
+    local path = pathOf(c)
+    for _, p in ipairs(pendingCables) do
+        if p.path == path then return false end
+    end
+    return true
+end
+
+-- The path of a cable that was not there before (address set) and may be a copy.
+function NP.newCablePath(before, class)
+    for _, c in ipairs(allCables()) do
+        if not before[c:GetAddress()] and select(2, pcall(NP.copyCandidate, c, class)) == true then return pathOf(c) end
+    end
+end
+
+-- The cable for a pending copy: the one its spawn gave (by path), else the
+-- first new one that may be a copy. nil: not there (yet); false: the kept
+-- cable is of another class, removed here.
+function NP.pendingCable(p)
+    if p.path then
+        local c = StaticFindObject(p.path)
+        if not (c and c:IsValid()) then return nil end
+        local okC, cpath = pcall(function() return pathOf(c:GetClass()) end)
+        if not p.class or (okC and cpath == p.class) then return c end
+        -- Left alone it would be taken for a cable laid here and sent.
+        local pc = c:GetComponentByClass(StaticFindObject(PERSIST_CLASS))
+        local id = pc and pc:IsValid() and pc.PersistentUniqueId
+        if id and id ~= 0 then props.suppressGone(tostring(id)) end
+        pcall(function() c:K2_DestroyActor() end)
+        log("kabel %s: skapad kabel %s är av klassen %s, inte %s, borttagen", p.key, p.path, tostring(cpath), tostring(p.class))
+        return false
+    end
+    for _, c in ipairs(allCables()) do
+        if not p.before[c:GetAddress()] and select(2, pcall(NP.copyCandidate, c, p.class)) == true then return c end
+    end
 end
 
 -- The guest's copies stay out of the save room and the Lazarus modules:
@@ -2524,34 +2577,34 @@ local function adoptPending()
     if #pendingCables == 0 then return end
     local p = pendingCables[1]
     if now() - p.t < 0.5 then return end
-    for _, c in ipairs(allCables()) do
-        if not p.before[c:GetAddress()] then
-            table.remove(pendingCables, 1)
-            local pc = c:GetComponentByClass(StaticFindObject(PERSIST_CLASS))
-            local id = pc and pc:IsValid() and pc.PersistentUniqueId
-            if id and id ~= 0 then
-                props.alias(p.key:sub(2), tostring(id), pc)
-                copies[tostring(id)] = p.from or true
-            end
-            if NP.dbg.on then NP.dlog("kabel %s: skapad som %s (id %s)", p.key, pathOf(c), tostring(id)) end
-            if goneEarly[p.key] and now() - goneEarly[p.key] < 30 then
-                goneEarly[p.key] = nil
-                if id and id ~= 0 then props.suppressGone(tostring(id)) end
-                pcall(function() c:K2_DestroyActor() end)
-                NP.dlog("kabel %s: redan borta hos den andra, kopian borttagen", p.key)
-                return
-            end
-            -- With the length field the sweep stores (its value does not matter
-            -- for a copy): without it the two plugs read as changed, and the
-            -- new copy reported itself to everyone.
-            local st = p.sockA .. "|" .. p.sockB .. "|" .. math.floor((p.len or 0) / 50)
-            if cableStates then cableStates[p.key] = st end
-            if pass and pass.states[p.key] then pass.states[p.key] = st end
-            if NP.dbg.on then NP.dlog("kabel %s: standardlängd max %s, kabel %s", p.key, lengthOf(c)) end
-            applyCable(c, p.key, p.sockA, p.sockB, p.class, p.maxLen, p.len, p.from)
-            if shapeLast[p.key] then M.wantShape(p.key, shapeLast[p.key]) end
+    local c = NP.pendingCable(p)
+    if c == false then table.remove(pendingCables, 1) return end
+    if c then
+        table.remove(pendingCables, 1)
+        local pc = c:GetComponentByClass(StaticFindObject(PERSIST_CLASS))
+        local id = pc and pc:IsValid() and pc.PersistentUniqueId
+        if id and id ~= 0 then
+            props.alias(p.key:sub(2), tostring(id), pc)
+            copies[tostring(id)] = p.from or true
+        end
+        if NP.dbg.on then NP.dlog("kabel %s: skapad som %s (id %s)", p.key, pathOf(c), tostring(id)) end
+        if goneEarly[p.key] and now() - goneEarly[p.key] < 30 then
+            goneEarly[p.key] = nil
+            if id and id ~= 0 then props.suppressGone(tostring(id)) end
+            pcall(function() c:K2_DestroyActor() end)
+            NP.dlog("kabel %s: redan borta hos den andra, kopian borttagen", p.key)
             return
         end
+        -- With the length field the sweep stores (its value does not matter
+        -- for a copy): without it the two plugs read as changed, and the
+        -- new copy reported itself to everyone.
+        local st = p.sockA .. "|" .. p.sockB .. "|" .. math.floor((p.len or 0) / 50)
+        if cableStates then cableStates[p.key] = st end
+        if pass and pass.states[p.key] then pass.states[p.key] = st end
+        if NP.dbg.on then NP.dlog("kabel %s: standardlängd max %s, kabel %s", p.key, lengthOf(c)) end
+        applyCable(c, p.key, p.sockA, p.sockB, p.class, p.maxLen, p.len, p.from)
+        if shapeLast[p.key] then M.wantShape(p.key, shapeLast[p.key]) end
+        return
     end
     if now() - p.t > 5 then
         table.remove(pendingCables, 1)
@@ -3564,7 +3617,9 @@ M.findSocket, M.stateOf, M.keyOf, M.resolve = findSocket, stateOf, keyOf, resolv
 -- For the offline tests (luatests): the flow stream, the module registry and
 -- the per-guest charge and machine-state rounds.
 M.FLOW, M.NP, M.sendCharges, M.MS = FLOW, NP, sendCharges, MS
-M.CS, M.pollCables = CS, pollCables
+M.CS, M.pollCables, M.adoptPending = CS, pollCables, adoptPending
+-- For the tests: spawnCopy is set further up, at load.
+M.spawnCopy = spawnCopy
 M.listModuleStates, M.pollModuleStates = listModuleStates, pollModuleStates
 
 -- For the boat's jolt log: cables with an end within radius cm of loc, how many are

@@ -335,6 +335,7 @@ return {
     ["kabel %s: skapar %s"] = "cable %s: creating %s",
     ["kabel %s: skapar %s som runtime-aktör"] = "cable %s: creating %s as runtime actor",
     ["kabel %s: standardlängd max %s, kabel %s"] = "cable %s: default length max %s, cable %s",
+    ["kabel %s: skapad kabel %s är av klassen %s, inte %s, borttagen"] = "cable %s: spawned cable %s is of class %s, not %s, removed",
     ["kabel %s: summon gav ingen kabel"] = "cable %s: summon gave no cable",
     ["kabel %s: tagen över här, inte längre kopia"] = "cable %s: taken over here, no longer a copy",
     ["kabel %s: tar %d från %s -> %s, nu %s"] = "cable %s: takes %d from %s -> %s, now %s",
