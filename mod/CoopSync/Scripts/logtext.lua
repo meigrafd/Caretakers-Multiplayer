@@ -479,7 +479,7 @@ return {
     ["maskin %s finns inte här"] = "machine %s does not exist here",
     ["maskin %s satt till läge %d (nu %s)"] = "machine %s set to mode %d (now %s)",
     ["maskiner: %s för %s kastas, spelaren har lämnat"] = "machines: %s for %s dropped, the player has left",
-    ["maskiner: %s körs nu hos %s"] ="machines: %s now runs on %s",
+    ["maskiner: %s körs nu hos %s"] = "machines: %s now runs on %s",
     ["maskiner: %s tillbaka hos värden, spelare %d har lämnat"] = "machines: %s back on host, player %d has left",
     ["maskiner: avbröt %s %s i %s som spelare %s: %s, kö %d"] = "machines: canceled %s %s in %s as player %s: %s, queue %d",
     ["maskiner: hittar inte %s"] = "machines: cannot find %s",
