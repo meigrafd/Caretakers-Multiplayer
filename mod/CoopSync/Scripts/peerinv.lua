@@ -387,14 +387,20 @@ local function pollOwn()
     sendOwn(inv, nil)
 end
 
-local function pollBox(id)
+-- force: compare the counts even when the fingerprint (total:slots) is the
+-- same. Taking one item and putting another in within one poll keeps it: the
+-- swap was never sent, and the owner's next pinv set the box back (the taken
+-- item doubled, the one put in gone). Forced before every setBox from a pinv
+-- and every RESEND_EVERY in the tick.
+local function pollBox(id, force)
     local m = mirror[id]
     local a, inv = box(id)
     if not (m and a and inv and inv:IsValid()) or not m.counts then return end
     local fp = fingerprint(inv)
-    if fp == m.fp then return end
+    if fp == m.fp and not force then return end
     local c = boxes.counts(inv)
     local d, any = boxes.diff(m.counts, c)
+    if fp == m.fp and not any then return end
     local okS, st = pcall(slotStates, inv)
     st = okS and st or {}
     local added = encodeStates(addedStates(m.states or {}, st))
@@ -574,7 +580,9 @@ function M.tick()
             -- Neither may keep the box from being read.
             pcall(keepOnPuppet, id, a, puppet)
             pcall(applyName, id)
-            pollBox(id)
+            local due = now() - (m.lastCounted or -100) >= RESEND_EVERY
+            if due then m.lastCounted = now() end
+            pollBox(id, due)
             -- A box with nothing received for it yet (this game or that player
             -- loaded later than the other sent): its owner is asked.
             if not m.last and now() - m.lastAsked >= SUMMON_AGAIN then
@@ -628,7 +636,7 @@ function M.handle(msg)
         -- What the local player just moved in that box is sent first: set over
         -- it, the box was put back and the change never reached the owner (the
         -- taker kept the item and so did the owner).
-        local okP, errP = pcall(pollBox, id)
+        local okP, errP = pcall(pollBox, id, true)
         if not okP then log("kompisens ryggsäck: spelare %d: %s", id, tostring(errP)) end
         local raw = (msg[3] or "") .. "|" .. (msg[4] or "")
         m.last = { counts = boxes.decode(msg[3]), states = msg[4] and decodeStates(msg[4]) or nil, raw = raw }
