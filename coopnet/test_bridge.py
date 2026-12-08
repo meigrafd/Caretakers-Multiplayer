@@ -795,3 +795,25 @@ def test_without_steam_a_steam_host_or_join_starts_no_session(tmp_path):
     a.step()
     assert a.session.role is None
     assert "steam|0|joinfail|76561190000000001" in _in(a) and "steam|0|error|join kräver Steam" in _in(a)
+
+
+def test_new_session_drops_a_half_received_world(tmp_path):
+    a, b = _pair(tmp_path)
+    try:
+        _lua(b, "steam|1|join|udp")
+        b.step()
+        half = {"n": 3, "digest": "x", "name": "_klient.sav", "parts": {0: b"a"}}
+        b.rx.pending["t1"] = dict(half)
+        # The mod repeats join while it joins: the world on its way stays.
+        _lua(b, "steam|2|join|udp")
+        b.step()
+        assert "t1" in b.rx.pending
+        # Hosting without a leave first: the old transfer never finishes,
+        # and kept the loop busy and the guard's retry waiting.
+        _lua(b, "steam|3|host|8|0.5")
+        b.step()
+        assert b.rx.pending == {}
+        assert not b.busy(time.monotonic() + 3600)
+    finally:
+        a.link.sock.close()
+        b.link.sock.close()

@@ -475,9 +475,21 @@ class Bridge:
         self.out_index, self.out_path, self.out_offset, self.out_pending = self.out_pending, path, 0, None
         return True
 
+    def _drop_old_transfer(self, was):
+        """A host or join that started another session without a leave first:
+        a world half received in the old one never finishes, and its pending
+        entry kept busy() true and check_guard's retry waiting. A repeated
+        command for the same session (the mod repeats join while it joins)
+        keeps the transfer on its way."""
+        s = self.session
+        if (s.role, s.link, s.host_addr) != was:
+            self.rx.clear()
+
     def control(self, args):
         """steam|<seq>|<cmd>|... from Lua; returns lines for Lua."""
         link, cmd = self.link, args[0]
+        s = self.session
+        was = (s.role, s.link, s.host_addr)
         if cmd == "lanhost" and self.lan:
             world, name, version, most = (args[1:5] + ["", "", "", ""])[:4]
             try:
@@ -487,6 +499,7 @@ class Bridge:
             self.game = self.lan
             self.session.version = version
             self.session.host(self.lan, most if most.isdigit() else session.MAX_PLAYERS)
+            self._drop_old_transfer(was)
             return []
         if isinstance(link, NoSteamLink) and self.game is not self.lan and (
                 cmd == "host" or (cmd == "join" and len(args) > 1 and not args[1].startswith("lan:"))):
@@ -505,6 +518,7 @@ class Bridge:
             if self.session.role != "host":
                 self.game = link
             self.session.host(self.game, most)
+            self._drop_old_transfer(was)
             return []
         if cmd == "join" and len(args) > 1 and args[1].startswith("lan:") and self.lan:
             try:
@@ -514,6 +528,7 @@ class Bridge:
             if addr:
                 self.game = self.lan
                 self.session.join(self.lan, addr)
+                self._drop_old_transfer(was)
             return []
         if cmd == "join" and len(args) > 1:
             # Steam id, or "udp" on the bench (the host is the --peer).
@@ -531,6 +546,7 @@ class Bridge:
                 self.lan.leave()
                 self.game = link
             self.session.join(link, addr)
+            self._drop_old_transfer(was)
             return []
         if cmd == "kick":
             # Host: steam|<seq>|kick|<slot> (a host setting or the Kick in the
