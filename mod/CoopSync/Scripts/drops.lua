@@ -516,6 +516,10 @@ local function examine(entry)
         -- Spawned here for another player's drop: linked to exactly that one,
         -- and never sent as a drop of this game (the dropper would get it back
         -- as a second item, through every other game).
+        -- The save id comes a moment after BeginPlay, and claimForPeer reads it
+        -- once: claimed without it, the copy was never linked. Waited for here
+        -- (its pending lasts BOUND_TIMEOUT).
+        if not saveId(actor) and now() - entry.t < 2 then return "retry" end
         if not claimForPeer(actor, item, actor:K2_GetActorLocation(), entry.pending) then
             log("släpp från andra: kopian %s hör inte till något väntande släpp längre", actor:GetFullName())
         end
@@ -528,6 +532,8 @@ local function examine(entry)
         end)
     end
     local loc = actor:K2_GetActorLocation()
+    -- The same wait for a copy found by item and place (PENDING_TIMEOUT is longer).
+    if not saveId(actor) and now() - entry.t < 2 then return "retry" end
     if claimForPeer(actor, item, loc) then return end
     if entry.module then
         local okL, loose = pcall(looseModule, actor, entry.frozen ~= nil)

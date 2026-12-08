@@ -162,3 +162,30 @@ def test_a_copy_whose_drop_timed_out_is_neither_linked_nor_sent(game):
     # Now an unknown item at the spot: the dropper's id is gone, it goes out
     # as this game's own (it is near this player).
     assert table(game.eval('drops_sent()')) == ["1:501"]
+
+
+def test_a_tied_copy_without_its_save_id_yet_waits_for_it(game):
+    # The copy's save id comes a moment after BeginPlay: claimed without it,
+    # the copy was never linked and went out again as this game's own drop.
+    game.run(SETUP)
+    game.run('drop("3:77", 100) tick()')
+    assert game.eval('#copies') == 1
+    game.run('copies[1].id = nil tick() tick()')
+    assert table(game.eval('aliases')) == []
+    game.run('copies[1].id = "501" tick()')
+    assert table(game.eval('aliases')) == ["3:77=501"]
+    game.run('clock = clock + 10 tick()')
+    assert table(game.eval('drops_sent()')) == []
+    assert _errors(game) == []
+
+
+def test_a_late_copy_without_its_save_id_yet_waits_for_it(game):
+    game.run(SETUP)
+    game.run('LATE = true drop("3:77", 100) tick()')
+    game.run('copies[1].id = nil begin(copies[1]) tick() tick()')
+    assert table(game.eval('aliases')) == []
+    game.run('copies[1].id = "501" tick()')
+    assert table(game.eval('aliases')) == ["3:77=501"]
+    game.run('clock = clock + 10 tick()')
+    assert table(game.eval('drops_sent()')) == []
+    assert _errors(game) == []
