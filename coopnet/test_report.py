@@ -610,3 +610,44 @@ def test_failed_build_does_not_block_later_reports(tmp_path, monkeypatch):
     s.command(SEND)
     assert s.take_events() == [b"report|0|sent|20261123-101500-ab12"]
     assert s.save_last(0)["exit_code"] == 0
+
+
+def test_refused_upload_reports_failed_and_allows_a_retry(tmp_path):
+    import urllib.error
+    fail = urllib.error.HTTPError("https://example.invalid/hook", 429, "Too Many Requests", {}, None)
+    s, _ = _sender(tmp_path, FakePost(fail=fail), webhook="https://example.invalid/hook")
+    s.command(SEND)
+    assert s.take_events() == [b"report|0|failed|20261123-101500-ab12|HTTP Error 429: Too Many Requests"]
+    assert s.done_ids == set() and s.last_send is None
+    post = FakePost()
+    s.post = post
+    s.command(SEND)
+    assert s.take_events() == [b"report|0|sent|20261123-101500-ab12"] and len(post.calls) == 1
+
+
+def _webhook_dir(tmp_path, monkeypatch, text=None):
+    monkeypatch.setattr(report, "__file__", str(tmp_path / "report.py"))
+    monkeypatch.delenv("COOPNET_WEBHOOK", raising=False)
+    if text is not None:
+        (tmp_path / "webhook.txt").write_text(text, encoding="utf-8")
+
+
+def test_load_webhook_reads_the_file_next_to_the_module(tmp_path, monkeypatch):
+    _webhook_dir(tmp_path, monkeypatch, "  https://example.invalid/hook\n")
+    monkeypatch.setenv("COOPNET_WEBHOOK", "https://example.invalid/env")
+    assert report.load_webhook() == "https://example.invalid/hook"
+
+
+def test_load_webhook_without_file_falls_back_to_the_environment(tmp_path, monkeypatch):
+    _webhook_dir(tmp_path, monkeypatch)
+    assert report.load_webhook() is None
+    monkeypatch.setenv("COOPNET_WEBHOOK", "https://example.invalid/env")
+    assert report.load_webhook() == "https://example.invalid/env"
+    monkeypatch.setenv("COOPNET_WEBHOOK", "")
+    assert report.load_webhook() is None
+
+
+def test_load_webhook_empty_file_disables_reports(tmp_path, monkeypatch):
+    _webhook_dir(tmp_path, monkeypatch, " \n")
+    monkeypatch.setenv("COOPNET_WEBHOOK", "https://example.invalid/env")
+    assert report.load_webhook() is None
