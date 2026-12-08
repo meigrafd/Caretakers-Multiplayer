@@ -78,3 +78,64 @@ def test_a_reset_forgets_the_list(game):
     assert game.eval("destroyed") is False      # nothing listed: mirror waits
     game.run('wvols("7") tick(1.5)')
     assert game.eval("destroyed") is True
+
+
+# Audit #52: the guest takes weather and time from the host only, the host
+# takes none of it, and a volume the host has and this game lacks is summoned.
+CLOCK = '''
+worldClock = { WorldTime = 1000 }
+function worldClock:IsValid() return true end
+function worldClock:GetFullName() return "BP_PersistentWorldTime_C /Game/L.L:Time" end
+local findVols = FindObjects
+FindObjects = function(_, cls)
+    if cls == "BP_PersistentWorldTime_C" then return { worldClock } end
+    return findVols(_, cls)
+end
+function wtime(t, from) weather.handle({ "wtime", "1", tostring(t), from = from or 1 }) end
+'''
+
+
+def test_a_guest_takes_no_weather_line_from_another_guest(game):
+    game.run(SETUP)
+    game.run('weather.handle({ "wvols", "1", "7", from = 3 }) tick(1.5)')
+    assert game.eval("destroyed") is False           # no list: nothing mirrored
+    game.run('wvols("42") tick(1.5)')
+    game.run('weather.handle({ "wvol", "1", "42", "/Game/W.WeatherVolumeActor_C", "9000", "2000", "0", "0", '
+             '"10", "500", "1.000", "-", "-", "1", "1", "1", "1.000", "0", "1.000", from = 3 }) tick(1.5)')
+    assert game.eval("moved") is None
+    game.run('wvol("42", 5000) tick(1.5)')
+    assert game.eval("moved") == 5000
+
+
+def test_the_host_mirrors_nothing(game):
+    game.run(SETUP)
+    game.run('weather.init({ HOST = 1, send = function() end }, function() end, function() end, '
+             'function() return clock end, { suppressGone = function() end }, '
+             'function(cmd) summons[#summons + 1] = cmd end, true)')
+    assert game.eval('weather.handle({ "wvols", "1", "7", from = 1 })') is True
+    game.run('wvol("42", 5000) tick(1.5)')
+    assert game.eval("destroyed") is False and game.eval("moved") is None
+
+
+def test_the_world_time_jumps_on_a_big_gap_and_closes_a_small_one_by_half(game):
+    game.run(SETUP)
+    game.run(CLOCK)
+    game.run('wtime(1100)')
+    assert game.eval("worldClock.WorldTime") == 1100
+    game.run('wtime(1104)')
+    assert game.eval("worldClock.WorldTime") == 1102
+    game.run('wtime(1102.3)')                        # within the nudge: left alone
+    assert game.eval("worldClock.WorldTime") == 1102
+    game.run('wtime(5000, 4)')                       # another guest's clock
+    assert game.eval("worldClock.WorldTime") == 1102
+
+
+def test_a_volume_the_host_has_and_this_game_lacks_is_summoned_once(game):
+    game.run(SETUP)
+    game.run('wvols("42,55") wvol("42", 1000)')
+    game.run('''weather.handle({ "wvol", "1", "55", "/Game/W.WeatherVolumeActor_C", "300", "400", "0", "0",
+        "10", "500", "1.000", "-", "-", "1", "1", "1", "1.000", "0", "1.000", from = 1 })''')
+    game.run('tick(1.5) tick(1.5)')
+    assert game.eval("#summons") == 1
+    assert game.eval("summons[1]") == "summon WeatherVolumeActor_C"
+    assert game.eval("destroyed") is False
