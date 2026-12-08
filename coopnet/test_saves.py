@@ -363,3 +363,46 @@ def test_guard_on_with_a_vault_and_a_file_held_open(tmp_path, monkeypatch):
     monkeypatch.setattr(s2, "guard_check", held)
     s2.guard_on()       # the periodic check tries again
     assert s2.in_session
+
+
+def _game_writes_during_copy(monkeypatch, times):
+    """copy2 that lets the game rewrite the source right after copying it,
+    the first `times` copies of the autosave."""
+    real = saves.shutil.copy2
+    left = [times]
+
+    def copy2(src, dst, *a, **k):
+        out = real(src, dst, *a, **k)
+        if left[0] > 0 and src.endswith("_AutoSave_0.sav"):
+            left[0] -= 1
+            with open(src, "wb") as f:
+                f.write(b"spelet skrev igen %d" % left[0])
+            t = os.stat(src).st_mtime + 10 + left[0]
+            os.utime(src, (t, t))
+        return out
+
+    monkeypatch.setattr(saves.shutil, "copy2", copy2)
+
+
+def test_guard_on_copies_again_when_the_game_writes_during_the_copy(tmp_path, monkeypatch):
+    s = _tree(tmp_path)
+    _game_writes_during_copy(monkeypatch, 1)
+    s.guard_on()
+    monkeypatch.undo()
+    auto = tmp_path / "SaveGames" / SID / f"{SID}_AutoSave_0.sav"
+    # The vault holds what the manifest describes: a later change is undone
+    # to the state the session started with, not to a torn or older copy.
+    assert s.guard_check() == []
+    auto.write_bytes(b"coop skrev har")
+    assert s.guard_check() == [str(auto)]
+    assert auto.read_bytes() == b"spelet skrev igen 0"
+
+
+def test_guard_on_refuses_a_file_that_never_settles(tmp_path, monkeypatch):
+    import pytest
+    s = _tree(tmp_path)
+    _game_writes_during_copy(monkeypatch, 100)
+    with pytest.raises(OSError):
+        s.guard_on()
+    assert not os.path.exists(s.vault)
+    assert not s.in_session

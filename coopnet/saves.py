@@ -204,8 +204,7 @@ class Saves:
             try:
                 for i, path in enumerate(self._watched()):
                     copy = os.path.join(self.vault, f"{i}.sav")
-                    shutil.copy2(path, copy)
-                    st = os.stat(path)
+                    st = self._settled_copy(path, copy)
                     manifest[path] = {"copy": copy, "size": st.st_size, "mtime": st.st_mtime}
                 manifest["_dirs"] = self._watched_dirs()
                 # Written whole or not at all: a manifest cut short by a crash
@@ -224,6 +223,21 @@ class Saves:
         # The client copy is not moved in: the guest has just received a new one.
         _move_all(self.store, self.coop, skip=(VAULT, TRASH, BACKUPS, CLIENT + ".sav"))
         self.in_session = True
+
+    @staticmethod
+    def _settled_copy(path, copy, tries=3):
+        """Copies `path` to `copy` and returns its stat, the same before and
+        after the copy. The game writing the file meanwhile left a vault copy
+        older (or torn) than the manifest, and a later check put that back.
+        A file that never settles raises OSError: the session is refused
+        rather than the file left out (the check would then set it aside)."""
+        for _ in range(tries):
+            before = os.stat(path)
+            shutil.copy2(path, copy)
+            after = os.stat(path)
+            if (before.st_size, before.st_mtime) == (after.st_size, after.st_mtime):
+                return after
+        raise OSError(f"{path} changed while being copied")
 
     def _set_aside(self, path):
         """Nothing the guard replaces or removes is deleted: a vault left by a killed
