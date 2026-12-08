@@ -287,6 +287,7 @@ return {
     ["inventarie: hittade inte buren %s på marken"] = "inventory: did not find backpack %s on the ground",
     ["inventarie: hittar inte föremålet %s i %s"] = "inventory: cannot find item %s in %s",
     ["inventarie: hoppar över %s"] = "inventory: skipping %s",
+    ["inventarie: ingen ledig plats i %s för %s"] = "inventory: no free slot in %s for %s",
     ["inventarie: inget sparat för %s, börjar tomt"] = "inventory: nothing saved for %s, starting empty",
     ["inventarie: kunde inte lägga %s i %s: %s"] = "inventory: could not put %s in %s: %s",
     ["inventarie: lägger %s i %s plats %s"] = "inventory: putting %s in %s slot %s",

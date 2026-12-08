@@ -15,6 +15,9 @@ local restored = false
 -- is the only copy of the guest's things: not written over until the next
 -- world load (audit #19), as hostBroken for the host.
 local guestBroken = false
+-- Guest: lines of its file that the restore could neither put back nor lay
+-- down; written on in both guest files and tried again at the next load.
+local carried = {}
 local keysLogged = false
 local lastSave = 0
 
@@ -135,8 +138,9 @@ local function fingerprint()
     return table.concat(parts, "|")
 end
 
--- force: written even when the fingerprint is unchanged (flush).
-local function save(path, extra, force)
+-- force: written even when the fingerprint is unchanged (flush). tail: lines
+-- written after the snapshot (the guest's carried lines).
+local function save(path, extra, force, tail)
     if not path then return end
     local okF, fp = pcall(fingerprint)
     -- A new file (the host saved into another slot, so the world has a new name)
@@ -149,6 +153,7 @@ local function save(path, extra, force)
     lastPrint, lastFull, lastPath = okF and fp or nil, os.time(), path
     if type(extra) == "function" then extra = extra() end
     if extra then table.insert(lines, 1, extra) end
+    for _, line in ipairs(tail or {}) do lines[#lines + 1] = line end
     local f = io.open(path, "w")
     if not f then return end
     f:write(table.concat(lines, "\n"), "\n")
@@ -220,8 +225,17 @@ local function equipTick()
     end
 end
 
--- Returns how many slots were filled and the file's lines that were not put
--- back (as they stand in the file). Throws when it cannot go through.
+-- A line carried on in the guest's file: a backpack line goes into a free
+-- slot next time (its own may be taken by then); any other line as it was.
+local function carryLine(line)
+    local rest = line:match("^WeightInventory|%d+|(.*)$")
+    return rest and ("WeightInventory|ledig|" .. rest) or line
+end
+
+-- Returns how many slots were filled, the file's lines that were not put
+-- back (as they stand in the file), and of those the ones not laid on the
+-- ground either, to be carried on (carryLine). Throws when it cannot go
+-- through.
 local function restore(path, clear)
     local byName = {}
     for _, inv in ipairs(inventories()) do byName[inv:GetFName():ToString()] = inv end
@@ -272,18 +286,29 @@ local function restore(path, clear)
         if bytes and not bytes:find("Remote", 1, true) then
             for b in bytes:gmatch("%d+") do list[#list + 1] = tonumber(b) end
         end
-        if item then wornItems[#wornItems + 1] = { item = item, count = tonumber(count), path = itemPath, flags = tonumber(flags), bytes = list } end
+        if item then wornItems[#wornItems + 1] = { item = item, count = tonumber(count), path = itemPath, flags = tonumber(flags), bytes = list, orig = line } end
+        return item ~= nil
     end
     for li, line in ipairs(lines) do
         local name, slot, itemPath, count, flags, version, bytes = line:match("^([^|]*)|([%dledig]+)|([^|]*)|(%d+)|(%d+)|(%-?%d+)|(.*)$")
         local inv = name and byName[name]
-        if inv and slot == "ledig" then slot = tostring(inv:GetNextEmptySlot()) end
+        local full = false
+        if inv and slot == "ledig" then
+            local free = inv:GetNextEmptySlot()
+            -- No free slot: not into slot -1, carried on (or laid down, worn).
+            if free < 0 then full = true else slot = tostring(free) end
+        end
         local item = itemPath and loadItem(itemPath)
         local battery, health = line:match("^#kropp|([%d%.]+)|([%d%.]+)$")
         if battery then
             local ok, err = pcall(setBody, localPC().Pawn, tonumber(battery), tonumber(health))
             if ok then dlog("spelare: batteri %s, liv %s: %s", battery, health, "ok")
             else log("spelare: batteri %s, liv %s: %s", battery, health, tostring(err)) end
+        elseif inv and item and full then
+            failed = failed + 1
+            packFailed[li] = true
+            missed[#missed + 1] = packedAt[li] and packedAt[li].orig or line
+            log("inventarie: ingen ledig plats i %s för %s", name, itemPath)
         elseif inv and item then
             local data = { ItemCount = tonumber(count), Flags = tonumber(flags), Version = tonumber(version) }
             local list = {}
@@ -324,9 +349,19 @@ local function restore(path, clear)
         end
     end
     f:close()
-    -- A full backpack: laid down as before rather than lost.
-    for li, p in pairs(packedAt) do
-        if packFailed[li] then log("inventarie: ryggsäcken tog inte %s, läggs på marken", p.comp) addWorn(p.orig) end
+    -- A full backpack: laid down as before rather than lost. What can be
+    -- neither put back nor laid down is carried on in the file (audit #20).
+    local carry = {}
+    for li, line in ipairs(lines) do
+        if packFailed[li] then
+            local p = packedAt[li]
+            if not p then
+                carry[#carry + 1] = carryLine(line)
+            else
+                log("inventarie: ryggsäcken tog inte %s, läggs på marken", p.comp)
+                if not addWorn(p.orig) then carry[#carry + 1] = p.orig end
+            end
+        end
     end
     if #toEquip > 0 then pendingEquip = { at = os.clock() + 1, items = toEquip } end
     if #wornItems > 0 then
@@ -356,11 +391,14 @@ local function restore(path, clear)
         end)
         for _, w in ipairs(wornItems) do
             if okD then dlog("inventarie: buren %s läggs på marken: %s", w.path:match("[^%.]+$") or w.path, "ok")
-            else log("inventarie: buren %s läggs på marken: %s", w.path:match("[^%.]+$") or w.path, tostring(errD)) end
+            else
+                log("inventarie: buren %s läggs på marken: %s", w.path:match("[^%.]+$") or w.path, tostring(errD))
+                carry[#carry + 1] = w.orig
+            end
         end
     end
     log("inventarie: återställt %d platser (%d misslyckades) från %s", n, failed, path)
-    return n, missed
+    return n, missed, carry
 end
 
 local INV_COMP = "/Script/Voyage.VoyageBaseInventoryComponent"
@@ -470,7 +508,7 @@ end
 
 -- Guest: the file, and the copy under the host's name (namePath).
 local function guestSave(force)
-    save(filePath(), nil, force)
+    save(filePath(), nil, force, carried)
     local np = namePath()
     if not np then return end
     local src = io.open(filePath(), "r")
@@ -516,7 +554,9 @@ function M.tick(now)
                 path = own
             end
         end
-        local ok, n, missed = pcall(restore, path, true)
+        local ok, n, missed, carry = pcall(restore, path, true)
+        -- Not from the own host file (its vault lines are not the guest's).
+        carried = (ok and path ~= own and carry) or {}
         if not ok then
             guestBroken = true
             log("inventarie-fel vid återställning, sparar inte över filen: %s", tostring(n))
@@ -557,6 +597,8 @@ function M.flush(why)
 end
 
 -- A new world load starts over.
-function M.reset() restored, hostSeen, pendingWorn, pendingEquip, guestBroken = false, nil, nil, nil, false end
+function M.reset()
+    restored, hostSeen, pendingWorn, pendingEquip, guestBroken, carried = false, nil, nil, nil, false, {}
+end
 
 return M
