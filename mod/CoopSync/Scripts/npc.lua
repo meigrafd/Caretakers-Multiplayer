@@ -438,15 +438,33 @@ end
 
 -- Guest --------------------------------------------------------------------
 
+-- Their own numbers by path, for a guest alone far from the host (alone.lua),
+-- whose spawners run again. A field: the chunk is at Lua's limit of locals.
+M.stoppedSpawners = {}
 local function stopSpawners()
     local ok, found = pcall(FindObjects, 0, "VoyageNPCSpawnerActor", "", 0, 0x10, false)
     for _, s in ipairs((ok and found) or {}) do
         pcall(function()
             if s:IsValid() and (s.MaxSpawn ~= 0 or s.ToSpawn ~= 0) then
+                M.stoppedSpawners[pathOf(s)] = M.stoppedSpawners[pathOf(s)] or { s.MaxSpawn, s.ToSpawn }
                 s.MaxSpawn, s.ToSpawn = 0, 0
             end
         end)
     end
+end
+function M.resumeSpawners()
+    local n = 0
+    for p, was in pairs(M.stoppedSpawners) do
+        pcall(function()
+            local s = StaticFindObject(p)
+            if s and s:IsValid() and s.MaxSpawn == 0 and s.ToSpawn == 0 then
+                s.MaxSpawn, s.ToSpawn = was[1], was[2]
+                n = n + 1
+            end
+        end)
+    end
+    M.stoppedSpawners = {}
+    if n > 0 then log("npc: %d egna spawnare igång igen", n) end
 end
 
 -- The copy is moved by the mod: no AI, no movement of its own.
@@ -629,7 +647,13 @@ local function adoptSummon()
 end
 
 local function mirror()
-    stopSpawners()
+    -- Alone far from the host (alone.lua): this game's own NPCs are kept.
+    local alone = require("alone").on()
+    if alone then
+        if next(M.stoppedSpawners) then pcall(M.resumeSpawners) end
+    else
+        stopSpawners()
+    end
     adoptSummon()
     -- Loaded here, in the tick: followHealth runs in the frame hook, where a
     -- LoadAsset kills the game (inbox.lua, FRAME_KINDS).
@@ -657,7 +681,7 @@ local function mirror()
     end
     for key, a in pairs(npcs) do
         if not wanted[a:GetAddress()] then
-            if tamed[a:GetAddress()] then pcall(release, a, key) else pcall(hide, a, key) end
+            if tamed[a:GetAddress()] then pcall(release, a, key) elseif not alone then pcall(hide, a, key) end
         end
     end
 end
