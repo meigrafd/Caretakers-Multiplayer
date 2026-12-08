@@ -35,6 +35,8 @@ end
 function SUB:CompleteQuest(_, quest) calls.quest[#calls.quest + 1] = quest.name return true end
 function SUB:CompleteTask(_, quest, i)
     calls.task[#calls.task + 1] = quest.name .. "#" .. i
+    -- A logic task (type 18) is not changed by CompleteTask (quests.lua).
+    if LOGIC_TASKS then return true end
     DONE[quest.name] = DONE[quest.name] or {}
     DONE[quest.name][i] = true
     return true
@@ -94,3 +96,54 @@ def test_after_reset_a_quest_is_completed_again(game):
     _setup(game)
     game.run('msg("questdone", 2, "Q") quests.reset() msg("questdone", 2, "Q")')
     assert game.eval('nQuest()') == 2
+
+
+# Audit #68: several senders, and the poll's own words.
+
+def test_tasks_from_two_players_make_the_union_here(game):
+    game.run(SETUP)
+    game.run('addQuest("Q") LOGIC_TASKS = true')           # nothing done here, nor by CompleteTask
+    game.run('msg("questtask", 2, "Q", "0")')
+    assert game.eval('nQuest()') == 0
+    game.run('msg("questtask", 3, "Q", "1")')
+    assert game.eval('nQuest()') == 1 and game.eval('nSent("questdone")') == 1
+    assert sorted(game.eval('calls.task').values()) == ["Q#0", "Q#1"]
+
+
+def test_an_optional_task_is_not_needed(game):
+    game.run(SETUP)
+    game.run('addQuest("Q", { false, true }) msg("questtask", 4, "Q", "0")')
+    assert game.eval('nQuest()') == 1
+
+
+POLL = '''
+-- The player's quest state the poll reads: name -> { status, tasks = { [i] = n } }.
+STATE = {}
+local function arr(t)
+    return { ForEach = function(_, fn) for k, v in pairs(t) do fn({ get = function() return k end }, { get = function() return v end }) end end }
+end
+PS = { IsValid = function() return true end }
+PS.PlayerGameProgress = { Quests = { QuestState = { ForEach = function(_, fn)
+    for name, d in pairs(STATE) do
+        fn({ get = function() return { PrimaryAssetName = { ToString = function() return name end } } end },
+           { get = function() return { Status = d.status, TaskProgress = arr(d.tasks) } end })
+    end
+end } } }
+PC.PlayerState = PS
+function poll(t) quests.tick(t) end
+'''
+
+
+def test_the_poll_sends_own_progress_but_not_what_came_from_others(game):
+    game.run(SETUP)
+    game.run(POLL)
+    game.run('addQuest("Q") addQuest("R") STATE.Q = { status = 4, tasks = {} } STATE.R = { status = 4, tasks = {} } poll(10)')
+    game.run('STATE.Q.tasks[0] = 1 DONE.Q = { [0] = true } poll(20)')
+    assert list(game.eval('sent').values()) == ["questtask|Q|0"]
+    game.run('STATE.Q.status = 6 poll(30)')                 # finished here
+    assert game.eval('nSent("questdone")') == 1
+    # R's task done here on another player's word: not sent back.
+    game.run('msg("questtask", 3, "R", "0") STATE.R.tasks[0] = 1 poll(40)')
+    assert game.eval('nSent("questtask")') == 1
+    game.run('msg("questdone", 3, "R") STATE.R.status = 6 poll(50)')
+    assert game.eval('nSent("questdone")') == 1            # R was the other's word
