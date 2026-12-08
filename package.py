@@ -89,6 +89,14 @@ def build_nexus_zip(version):
     return path
 
 
+def build_setup_zip(setup):
+    """The installer in a zip, for sharing where a bare .exe is blocked. Not a release asset."""
+    path = setup.with_suffix(".zip")
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
+        z.write(setup, setup.name)
+    return path
+
+
 def write_sums(files):
     path = DIST / "SHA256SUMS.txt"
     path.write_text("".join(f"{sha256(f)}  {f.name}\n" for f in files), encoding="ascii")
@@ -104,7 +112,8 @@ def main(version):
     files = [build_installer(version), build_zip(version)]
     files.append(write_sums(files))
     nexus = build_nexus_zip(version)
-    for f in files + [nexus]:
+    setup_zip = build_setup_zip(files[0])
+    for f in files + [nexus, setup_zip]:
         print("Built:", f)
     return files
 
