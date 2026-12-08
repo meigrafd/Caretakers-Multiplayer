@@ -1754,11 +1754,15 @@ local function pollBoxes()
             local key, p = boxPlace(root)
             local o = boxSeen[addr]
             boxSeen[addr] = { key = key, p = p }
-            if not o or boxBusy(root) or (boxQuiet[addr] or 0) > now() then return end
-            -- Stowed on a back it moves with the character: not an F move.
-            if onPlayerBody(root:GetAttachParent() and root:GetAttachParent():GetOwner()) then return end
+            if not o then return end
+            -- Not moved, the case of nearly every box: decided in Lua first.
+            -- The checks below only return, but boxBusy went through every
+            -- crate followed or watched, for each box (audit #65).
             local d = math.sqrt((p.X - o.p.X) ^ 2 + (p.Y - o.p.Y) ^ 2 + (p.Z - o.p.Z) ^ 2)
             if key == o.key and d < BOX_MOVE then return end
+            if boxBusy(root) or (boxQuiet[addr] or 0) > now() then return end
+            -- Stowed on a back it moves with the character: not an F move.
+            if onPlayerBody(root:GetAttachParent() and root:GetAttachParent():GetOwner()) then return end
             -- A box that fell or was knocked is physics; F places it still.
             if root:IsSimulatingPhysics(FName("None")) then return end
             local pc = e.actor:GetComponentByClass(StaticFindObject(PERSIST_CLASS))
