@@ -772,6 +772,7 @@ local worldModules = {
     { "pausemenu", function() return pausemenu.tick() end, "pausmeny-fel" },
     { "prog", function() return prog.tick() end, "progressions-fel" },
     { "inv", function(t) return inv.tick(t) end, "inventarie-fel", true },
+    { "spot", function(t) return require("spot").tick(t) end, "plats-fel", true },
     { "build", function() return build.tick() end, "bygge-fel" },
     { "weather", function() return weather.tick() end, "väder-fel" },
     { "ocean", function() return ocean.tick() end, "hav-fel" },
@@ -882,7 +883,7 @@ local function tick()
         -- GetRealTimeSeconds starts over with each world: with the old stamps kept, no own
         -- position was sent and the other's new ones were dropped as older (user 2026-11-27).
         lastPosSent = -100 posGate = gate.newPos() peers.worldLeft() lane.last = -100
-        worldSince = nil posReady = false death.reset() inv.reset() build.reset() boat.reset() weather.reset() ocean.reset() swarms.reset() npc.reset() loading.reset() boxes.reset() machines.reset() repair.reset() vehicles.reset() lamp.reset() phone.reset() paint.reset() gear.reset() zap.reset() drone.reset() mapicons.reset() terminals.reset() peerinv.reset() peerpower.reset() hostlost.reset() notice.reset()
+        worldSince = nil posReady = false death.reset() inv.reset() build.reset() boat.reset() weather.reset() ocean.reset() swarms.reset() npc.reset() loading.reset() boxes.reset() machines.reset() repair.reset() vehicles.reset() lamp.reset() phone.reset() paint.reset() gear.reset() zap.reset() drone.reset() mapicons.reset() terminals.reset() peerinv.reset() peerpower.reset() hostlost.reset() notice.reset() require("spot").reset()
         if leftWorld then collectAtSafePoint("världsbyte") end
         return
     end
@@ -1107,6 +1108,7 @@ hostset.init(net, log, lobby, ioName)
 reportstate.init(localPC, peers, function() return role end, levelName)
 prog.init(net, log, localPC, realTime, lobby, ioName)
 inv.init(log, localPC, lobby, ioName, props)
+require("spot").init(log, localPC, lobby, ioName, props)
 build.init(net, log, realTime, props, console, localPC)
 npc.peer = anyPuppet
 npc.boats = boat.list

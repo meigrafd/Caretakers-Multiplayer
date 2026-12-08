@@ -605,6 +605,8 @@ end
 -- why: for the log. Returns whether it wrote.
 function M.flush(why)
     if not (lobby and localPC) then return false end
+    -- The guest's place too (spot.lua), at the same moments.
+    pcall(function() require("spot").flush(why) end)
     local okP, p = pcall(function() return localPC().Pawn end)
     if not (okP and p and p:IsValid()) or not p:IsA(StaticFindObject("/Script/Engine.Character")) then return false end
     if lobby.role() ~= "guest" or not lobby.guestKey() then return false end
