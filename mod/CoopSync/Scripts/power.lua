@@ -3849,7 +3849,7 @@ function M.reset()
     spawnLog, skippedMooring, blockedEnds, deferred, limited, missingSince = {}, {}, {}, {}, {}, {}
     lastShapeRound, shapeQueue, shapeSent, shapeWanted, shapeLast, shapeLogged, shapeBuilt, shapeSkip = -100, {}, {}, {}, {}, {}, {}, {}
     snapshotWanted, worldSince, readySent = {}, nil, false
-    dirWaiting = {}
+    dirWaiting, heldSent = {}, {}
     pass, chargeSlice = nil, nil
     -- The old world's cable paths, fingerprints and addresses mean nothing in
     -- the next one; a snapshot under way is for a world that is gone.

@@ -366,3 +366,38 @@ def test_the_join_snapshot_does_not_mark_cables_for_shapes(game):
     for _ in range(80):
         game.run('tick()')
     assert _shape_keys(game) == ["i102"]
+
+
+def test_reset_forgets_the_held_state_last_sent(game):
+    # heldSent is per world like the rest of the cable state (review L8).
+    game.run(SETUP)
+    game.run('''
+        function findUp(name)
+            -- Through the module's functions and tables, to a function that
+            -- has it as an upvalue.
+            local seen, queue = {}, { power }
+            while #queue > 0 do
+                local x = table.remove(queue)
+                if not seen[x] then
+                    seen[x] = true
+                    if type(x) == "table" then
+                        for _, v in pairs(x) do
+                            if type(v) == "function" or type(v) == "table" then queue[#queue + 1] = v end
+                        end
+                    else
+                        local i = 1
+                        while true do
+                            local n, v = debug.getupvalue(x, i)
+                            if not n then break end
+                            if n == name then return v end
+                            if type(v) == "function" or type(v) == "table" then queue[#queue + 1] = v end
+                            i = i + 1
+                        end
+                    end
+                end
+            end
+        end
+        findUp("heldSent")["i1"] = "1"
+        power.reset()
+    ''')
+    assert game.eval('next(findUp("heldSent"))') is None
