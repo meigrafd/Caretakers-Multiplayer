@@ -31,16 +31,22 @@ local held, heldId = nil, nil
 -- destroys an item let go into it, and once the game had freed it, the next
 -- call through the kept object read freed memory and crashed the game
 -- (guest, 2026-12-04). StaticFindObject never touches the old object.
+-- The same for every component kept over ticks (watching, awaiting, remote):
+-- each entry keeps its path from when it was made, and stillHere is asked
+-- before any call through the component (audit #40).
 local heldPath = nil
-local function keepHeld(comp)
+local function pathOf(comp)
     local ok, full = pcall(function() return comp:GetFullName() end)
-    heldPath = ok and full and full:match("%S+%s+(%S+)") or nil
+    return ok and full and full:match("%S+%s+(%S+)") or nil
 end
-local function heldGone()
-    if not held then return false end
-    if not heldPath then return true end
-    local o = StaticFindObject(heldPath)
-    return not (o and o:IsValid() and o:GetAddress() == held:GetAddress())
+-- Whether the object at path is still this component; no path: gone.
+local function stillHere(comp, path)
+    if not (comp and path) then return false end
+    local ok, here = pcall(function()
+        local o = StaticFindObject(path)
+        return o ~= nil and o:IsValid() and o:GetAddress() == comp:GetAddress()
+    end)
+    return ok and here == true
 end
 local hiddenOnBack = {}   -- wired id -> slot of the player who carries it on the back
 local HELD_INTERVAL = 1 / 30
@@ -1264,7 +1270,7 @@ local function handOver(id, comp, b)
     pcall(function() comp:GetOwner():SetActorEnableCollision(false) end)
     local okK, key = pcall(function() return require("boat").keyOf(b) end)
     key = okK and key or nil
-    remote[id] = { comp = root, lastUpdate = now() + FREEZE_GRACE, boatKey = key, released = true, waited = true }
+    remote[id] = { comp = root, path = pathOf(root), lastUpdate = now() + FREEZE_GRACE, boatKey = key, released = true, waited = true }
     -- The pose watchTick just sent went unreliable: once more, reliably.
     pcall(sendProp, id, comp, nil, true)
     net.send("letgo", id, f1(v.X), f1(v.Y), f1(v.Z), key or "")
@@ -1273,6 +1279,8 @@ end
 
 local function watchTick(id, w)
     local comp = w.comp
+    -- Destroyed by the game (recycled, picked up): nothing is called through it.
+    if not stillHere(comp, w.path) then watching[id] = nil return end
     local okO, gone = pcall(function()
         local o = comp:GetOwner()
         return not comp:IsValid() or comp:IsBeingDestroyed() or not (o and o:IsValid())
@@ -1333,7 +1341,7 @@ local function watchTick(id, w)
     if w.own then
         sendProp(id, comp, nil, true)
         net.send("rest", id)
-        awaiting[id] = { comp = comp, untilT = now() + AWAIT_WELD_SECONDS }
+        awaiting[id] = { comp = comp, path = w.path, untilT = now() + AWAIT_WELD_SECONDS }
         dbg.log("egen låda %s ligger still, spelet svetsar den själv", id)
         return
     end
@@ -1356,12 +1364,13 @@ function M.onBoat(l) return boatAt(l) ~= nil end
 M.boatAt = boatAt
 -- own: this game's own drop (the game welds it itself), not another player's copy.
 function M.watch(id, comp, own)
-    watching[id] = { comp = comp, untilT = now() + WATCH_SECONDS, still = 0, own = own or nil }
+    watching[id] = { comp = comp, path = pathOf(comp), untilT = now() + WATCH_SECONDS, still = 0, own = own or nil }
 end
 
 -- This game's own piece after its watch: only the game's weld is looked for,
 -- and passed on like one seen while watched.
 local function awaitTick(id, a)
+    if not stillHere(a.comp, a.path) then awaiting[id] = nil return end
     local okO, gone = pcall(function()
         local o = a.comp:GetOwner()
         return not a.comp:IsValid() or a.comp:IsBeingDestroyed() or not (o and o:IsValid())
@@ -1376,6 +1385,8 @@ end
 M.awaitTick = awaitTick
 M.watchTick = function(id) if watching[id] then return watchTick(id, watching[id]) end end   -- tests
 M.awaiting = function(id) return awaiting[id] ~= nil end            -- tests
+M.watching = function(id) return watching[id] ~= nil end            -- tests
+M.remoteOf = function(id) return remote[id] ~= nil end              -- tests
 
 -- The other player stopped carrying. On the host, a crate the guest let go
 -- of is set down; otherwise physics comes back on.
@@ -1385,6 +1396,7 @@ function M.takeOver(id, asOwner)
     local rem = remote[id]
     if not rem then return end
     remote[id] = nil
+    if not stillHere(rem.comp, rem.path) then dbg.log("låda %s finns inte längre här, tas inte över", id) return end
     if asOwner == nil then asOwner = ownsPhysicsForKey(rem.boatKey) end
     -- The game merges piles of the same material; the merged-away one stays
     -- valid without an owner at the origin and was welded into the hull.
@@ -1401,7 +1413,7 @@ function M.takeOver(id, asOwner)
         pcall(function() rem.comp:SetSimulatePhysics(true) end)
         pcall(function() rem.comp:WakeAllRigidBodies() end)
         if rem.throw then pcall(function() rem.comp:SetPhysicsLinearVelocity(rem.throw, false, FName("None")) end) end
-        watching[id] = { comp = rem.comp, untilT = now() + WATCH_SECONDS, still = 0 }
+        watching[id] = { comp = rem.comp, path = rem.path, untilT = now() + WATCH_SECONDS, still = 0 }
         if dbg.on then dbg.log("tar över den andras låda %s: %s (senast %s), %s", id, where(rem.comp), rem.boatKey and "relativt båten" or "i världen", physState(rem.comp)) end
         return
     end
@@ -1586,7 +1598,7 @@ local function checkBack()
             onBack[w] = nil
             sendProp(w, root, nil, true)
             held, heldId, weldSent = root, localId, false
-            keepHeld(root)
+            heldPath = pathOf(root)
             releasedAt = now()
             dbg.log("låda %s av ryggen", tostring(localId))
             return
@@ -1649,14 +1661,16 @@ local function boxPlace(root)
     return (pa and pa:IsValid()) and pa:GetAddress() or 0, p
 end
 
+-- Addresses only: a kept component may have been destroyed by the game, and
+-- even IsValid through it read freed memory (audit #40).
 local function boxBusy(root)
     local addr = root:GetAddress()
-    if held and held:IsValid() and held:GetAddress() == addr then return true end
+    if held and held:GetAddress() == addr then return true end
     for _, r in pairs(remote) do
-        if r.comp and r.comp:IsValid() and r.comp:GetAddress() == addr then return true end
+        if r.comp and r.comp:GetAddress() == addr then return true end
     end
     for _, w in pairs(watching) do
-        if w.comp and w.comp:IsValid() and w.comp:GetAddress() == addr then return true end
+        if w.comp and w.comp:GetAddress() == addr then return true end
     end
     return false
 end
@@ -1844,7 +1858,7 @@ function M.tick()
     if not okBx then log("låd-fel: %s", tostring(errBx)) end
     local comp, id = grabbed()
     -- Still in the hand is still there; only a let-go one is looked up.
-    if held and not (comp and comp:GetAddress() == held:GetAddress()) and heldGone() then
+    if held and not (comp and comp:GetAddress() == held:GetAddress()) and not stillHere(held, heldPath) then
         dbg.log("släppt id %s: finns inte längre (skrotad eller borttagen)", tostring(heldId))
         held, heldId, releasedAt, weldSent, heldPath = nil, nil, nil, false, nil
     end
@@ -1904,7 +1918,7 @@ function M.tick()
                 if okA then id = aid else log("föremål utan spar-id: %s", tostring(aid)) end
             end
             held, heldId, weldSent = comp, id, false
-            keepHeld(comp)
+            heldPath = pathOf(comp)
             -- In the hand it is nobody else's: a watch of it here (let go a
             -- moment ago, or taken over from another player) welded it into
             -- the hull while carried, and a copy still following someone was
@@ -1964,7 +1978,7 @@ function M.tick()
                 return b and require("boat").keyOf(b) or nil
             end)
             key = okK and key or nil
-            remote[wire(heldId)] = { comp = root, lastUpdate = now() + FREEZE_GRACE, boatKey = key, released = true, waited = true }
+            remote[wire(heldId)] = { comp = root, path = pathOf(root), lastUpdate = now() + FREEZE_GRACE, boatKey = key, released = true, waited = true }
             -- The carry stream's last pose, reliably: the others take the
             -- throw from where their copy is (props were unreliable).
             pcall(sendProp, wire(heldId), held, true, true)
@@ -1978,7 +1992,7 @@ function M.tick()
         -- The host's own crate is streamed until it rests or the game welds
         -- it, so the guest's copy ends exactly where it lies here.
         if heldId and held:IsValid() and not weldSent then
-            watching[wire(heldId)] = { comp = held, untilT = now() + WATCH_SECONDS, still = 0, own = true }
+            watching[wire(heldId)] = { comp = held, path = heldPath, untilT = now() + WATCH_SECONDS, still = 0, own = true }
         end
         if heldId and held:IsValid() then sendLevels(held, wire(heldId)) end
         dbg.log("släppt id %s, svetsad %s", tostring(heldId), tostring(weldSent))
@@ -2386,7 +2400,7 @@ local function offLeaversBack(id)
         local b = boatAt(root:K2_GetComponentLocation())
         key = b and require("boat").keyOf(b) or nil
     end)
-    remote[id] = { comp = root, lastUpdate = now(), boatKey = key, released = true, waited = true }
+    remote[id] = { comp = root, path = pathOf(root), lastUpdate = now(), boatKey = key, released = true, waited = true }
     if ownsPhysicsForKey(key) then M.takeOver(id, true) end
     dbg.log("låda %s låg på ryggen hos en spelare som lämnade, kopian syns igen", id)
 end
@@ -2608,7 +2622,7 @@ function M.handle(msg)
         -- Moved by teleport through the boat it shoved the boat; no collision
         -- while the other player carries it.
         pcall(function() owner:SetActorEnableCollision(false) end)
-        rem = { comp = root }
+        rem = { comp = root, path = pathOf(root) }
         remote[id] = rem
         if dbg.on then dbg.log("tar emot föremål %s: %s", id, owner:GetFullName()) end
     end

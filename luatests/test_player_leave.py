@@ -68,6 +68,9 @@ function crateRoot:K2_GetComponentLocation() return { X = 0, Y = 0, Z = 0 } end
 function crateRoot:SetSimulatePhysics(on) self.sim = on end
 function crateRoot:WakeAllRigidBodies() end
 function crateRoot:SetCollisionEnabled() end
+-- Found by its path while it exists (props.lua's takeOver looks first).
+function crateRoot:GetFullName() return "StaticMeshComponent /Game/L.L:BP_Crate_C_1.Mesh" end
+objects["/Game/L.L:BP_Crate_C_1.Mesh"] = crateRoot
 crate.RootComponent = crateRoot
 function crate:IsValid() return true end
 function crate:SetActorHiddenInGame(h) self.hidden = h end

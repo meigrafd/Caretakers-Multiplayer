@@ -126,16 +126,23 @@ lib = {
     MakeRelativeTransform = function() return { Translation = zero, Rotation = {} } end,
     Quat_Rotator = function() return { Pitch = 0, Yaw = 0, Roll = 0 } end,
 }
-StaticFindObject = function(path) return lib end
+-- Pieces are found by their path while they exist (audit #40), the rest is lib.
+pieces = {}
+StaticFindObject = function(path) return pieces[path] or lib end
 wallOwner = { IsValid = function() return true end, GetFullName = function() return "Wall /Game/L.L:Wall" end,
     GetComponentByClass = function() return nil end, GetClass = function() return { GetFName = function()
         return { ToString = function() return "Wall" end } end } end }
 wall = { IsValid = function() return true end, GetOwner = function() return wallOwner end,
     K2_GetComponentToWorld = function() return {} end, GetAddress = function() return 5 end,
     GetFName = function() return { ToString = function() return "Mesh" end } end }
+local nextAddr = 100
 function piece()
     local o = { IsValid = function() return true end }
-    local c = { welded = false }
+    nextAddr = nextAddr + 1
+    local c = { welded = false, addr = nextAddr, path = "/Game/L.L:Piece" .. nextAddr .. ".Mesh" }
+    pieces[c.path] = c
+    function c:GetFullName() return "StaticMeshComponent " .. self.path end
+    function c:GetAddress() return self.addr end
     function c:IsValid() return true end
     function c:IsBeingDestroyed() return false end
     function c:GetOwner() return o end
@@ -167,7 +174,7 @@ def test_own_piece_at_rest_is_not_welded_by_the_mod(game):
         rested("h1")
         restSent, waiting, weldSent = has("rest"), props.awaiting("h1"), has("weld")
         c.welded = true                         -- the game welds it a moment later
-        props.awaitTick("h1", { comp = c, untilT = clock + 30 })
+        props.awaitTick("h1", { comp = c, path = c.path, untilT = clock + 30 })
         weldLater = has("weld")
     ''')
     assert game.eval('welds') == 0
@@ -183,7 +190,7 @@ def test_the_wait_for_the_games_weld_ends(game):
         props.watch("h2", c, true)
         rested("h2")
         clock = clock + 31
-        props.awaitTick("h2", { comp = c, untilT = clock - 1 })
+        props.awaitTick("h2", { comp = c, path = c.path, untilT = clock - 1 })
     ''')
     assert game.eval('has("weld")') is False
 
