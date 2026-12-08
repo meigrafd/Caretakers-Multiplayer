@@ -504,6 +504,7 @@ return {
     ["montage-sändfel: %s"] = "assembly error: %s",
     ["multiplayer slut: vakten av, roll %s nollställd"] = "multiplayer ended: guard off, role %s reset",
     ["mynning-fel: %s"] = "muzzle error: %s",
+    ["nivå %s typ %d: senaste gemensamma nivån är %.0f s gammal, värdens %.1f gäller (här %.1f)"] = "level %s type %d: last shared level is %.0f s old, the host's %.1f counts (here %.1f)",
     ["nivå %s typ %d från spelare %s: %.1f -> %.1f"] = "level %s type %d from player %s: %.1f -> %.1f",
     ["nivå %s typ %d ändrad här: %.1f -> %.1f (värden %.1f), skickas"] = "level %s type %d changed here: %.1f -> %.1f (host %.1f), sending",
     ["nivå för %s satt (%s)"] = "level for %s set (%s)",

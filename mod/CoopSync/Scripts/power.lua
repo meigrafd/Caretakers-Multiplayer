@@ -1298,6 +1298,13 @@ local CHARGE_SECONDS, CHARGE_RADIUS = 2, 6000
 local lastCharge, chargeSent = -100, {}
 local typesOf = {}   -- module key -> resource types with a capacity (fixed per module)
 local agreed = {}    -- guest: "key|type" -> level both games last had
+-- When agreed was last set. The host sends a module only while it is within
+-- CHARGE_RADIUS of this player: no line means away, and a baseline from
+-- before then may be minutes old. Older than AGREED_SECONDS (five charge
+-- rounds) it is not trusted and the host's level counts: away from the tank
+-- this player cannot have changed it, while the host (or another guest) may
+-- have filled it in, which a returning guest sent back over (audit #33).
+NP.agreedAt, NP.AGREED_SECONDS = {}, 10
 
 -- Custom1-3 are a machine's own working state, not a store: the recycler's
 -- Custom2 ran to 0 in the guest's copy and stayed 30 at the host, and the two
@@ -1753,6 +1760,14 @@ local function receiveCharges(msg)
                     local k = key .. "|" .. t
                     local mine, was = m:GetTotalResourcesAmountForType(t), agreed[k]
                     local tol = math.max(1, host * 0.02)
+                    local age = now() - (NP.agreedAt[k] or now())
+                    if was and age > NP.AGREED_SECONDS then
+                        if math.abs(mine - host) > tol then
+                            NP.dlog("nivå %s typ %d: senaste gemensamma nivån är %.0f s gammal, värdens %.1f gäller (här %.1f)", key, t, age, host, mine)
+                        end
+                        was = nil
+                    end
+                    NP.agreedAt[k] = now()
                     if (t ~= 0 or feedsMe(key)) and was and math.abs(mine - was) > math.abs(host - was) + tol then
                         agreed[k] = mine
                         back[#back + 1] = string.format("%s=%d:%.1f", key, t, mine)
@@ -3630,6 +3645,7 @@ function M.reset()
     cableStates, lastPoll, baselineAt, settling = nil, 0, nil, {}
     mooringCopies, mooringPlugged, emptiedAt, returned, lastMooringCheck = {}, {}, {}, {}, 0
     follow, givenAway, lastCharge, chargeSent, typesOf, agreed = {}, {}, -100, {}, {}, {}
+    NP.agreedAt = {}
     NP.follow, NP.shapeKeys, NP.sockAt, NP.sockByPath, NP.sockN = follow, {}, -100, {}, 0
     FZ.list = {}
     goneEarly, consumedOf, looseInfo, retries, dirStates, chargeMiss = {}, {}, {}, {}, {}, {}
