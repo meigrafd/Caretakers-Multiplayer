@@ -338,3 +338,31 @@ def test_a_leaver_is_dropped_from_the_pass(game):
     game.run(SNAP)
     game.run('ready(2) tick() tick() power.NP.left(2)')
     assert game.eval('power.NP.snap') is None
+
+
+def _shape_keys(game):
+    s = game.eval('(function() local t = {} for k in pairs(power.NP.shapeKeys) do t[#t + 1] = k end '
+                  'table.sort(t) return table.concat(t, ",") end)()')
+    return s.split(",") if s else []
+
+
+def test_the_join_snapshot_does_not_mark_cables_for_shapes(game):
+    # Audit #36: the snapshot only repeats the state for a newcomer whose save
+    # has every cable real; marking them made the host read and send the
+    # shape of every save cable to everyone.
+    g = _setup(game)
+    game.run(SNAP)
+    game.run('poll() poll()')
+    game.run('ready(2)')
+    for _ in range(80):
+        game.run('tick()')
+    assert len([ln for ln in _lines(g, "2") if ln.startswith("cable|")]) == 3
+    assert _shape_keys(game) == []
+    # A change made here goes to everyone and marks that cable alone.
+    game.run('c2.socks.B = nil poll()')
+    assert any(ln.startswith("cable|i102|") for ln in _lines(g, "*"))
+    assert _shape_keys(game) == ["i102"]
+    game.run('ready(3)')
+    for _ in range(80):
+        game.run('tick()')
+    assert _shape_keys(game) == ["i102"]

@@ -571,6 +571,8 @@ local heldSent = {}          -- key -> held as last sent for an own cable with a
 local function weaponSocket(sk) return sk ~= "-" and sk:find("DA_Weapon_", 1, true) ~= nil end
 
 -- to: the one player it is for (the host's snapshot); without it, everyone.
+-- Only a send to everyone (a change made here) marks the cable for shapes:
+-- the snapshot repeats the state for a newcomer whose save has the cable real.
 -- The last field says who holds the loose end when that is not the sender: a
 -- copy end that follows another player's puppet here (the host's snapshot is
 -- all a newcomer hears about a cable some other guest is holding).
@@ -594,7 +596,10 @@ local function sendCable(key, c, a, b, to)
     end
     -- Shapes are only sent for cables this game has told the others about:
     -- nobody else can have a copy of one it never sent (see sendShapes).
-    NP.shapeKeys[key] = true
+    -- Not for the join snapshot (to set): the newcomer loaded a save made
+    -- for its join and has the cable real, no copy; marked there, the host
+    -- read and sent every save cable's shape to everyone (audit #36).
+    if not to then NP.shapeKeys[key] = true end
     local okC, consumed = pcall(function() return c.ItemsConsumed end)
     local class = pathOf(c:GetClass())
     a, b = NP.toWire(a), NP.toWire(b)
@@ -3031,6 +3036,8 @@ end
 -- left a guest's moved one straight through the wall, bench 2026-11-25).
 -- And only for a cable this game has sent (NP.shapeKeys): another game makes
 -- its copy from a cable message, so of a cable never sent nobody has one.
+-- Sent as a change, not in a join snapshot (sendCable): the newcomer's save
+-- has those cables real.
 -- Without that every game sent every save cable's shape, kilobytes each, to
 -- every other game, where it was thrown away.
 local function sendsShape(isCopy, key) return not isCopy and NP.shapeKeys[key] == true end
