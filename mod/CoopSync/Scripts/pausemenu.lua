@@ -72,6 +72,10 @@ local SLOTS = 10
 -- The drifting domains the drift row was made for, kept for its label once
 -- the drift is over while the menu stays open.
 local driftText
+-- Free a stuck boat (boat.unstuck, user 2026-12-08): the first click asks, a
+-- second within CONFIRM seconds moves the boat; the row then says how it went
+-- for SHOW seconds.
+local UN = { armedAt = -100, result = nil, at = -100, CONFIRM = 4, SHOW = 5 }
 
 -- The menu sits inside the game's overlay widget, so it is never "in the
 -- viewport" itself; an open menu is the one that has a parent.
@@ -187,6 +191,12 @@ local function labelOf(action)
     end
     if action == "players" then return T("players", lobby.playerCount(), net.max or lobby.MAX_PLAYERS) end
     if action == "hset" then return T("host_settings") end
+    if action == "unstuck" then
+        local t = os.clock()
+        if UN.result and t - UN.at < UN.SHOW then return T("unstuck_" .. UN.result) end
+        if t - UN.armedAt <= UN.CONFIRM then return T("unstuck_confirm") end
+        return T("unstuck")
+    end
     local key = action:match("^hs:(%w+)$")
     if key then return hostset.label(key) end
     if action == "khint" then return T("kick_hint") end
@@ -254,7 +264,7 @@ local function change(menu)
     page = "main"
     save:SetVisibility(COLLAPSED)
     pcall(function() menu.LoadFromFileBtn:SetVisibility(COLLAPSED) end)
-    local actions = lobby.role() == "host" and { "save", "load", "players", "hset", "report" } or { "players", "hset", "report" }
+    local actions = lobby.role() == "host" and { "save", "load", "players", "hset", "unstuck", "report" } or { "players", "hset", "unstuck", "report" }
     -- Checked when the menu opens: a drift is no news that must appear while
     -- the menu is up.
     local okD, hint = pcall(drift.hint)
@@ -444,6 +454,19 @@ M.labelOf = function(action) return labelOf(action) end
 -- The test bench opens the report page as the Report button does.
 function M.openReport() pending = "report" end
 function M.press(action) pending = action end
+
+-- A click on the "Free a stuck boat" row (the label follows in pollHover).
+function M.unstuckClick()
+    local t = os.clock()
+    if t - UN.armedAt <= UN.CONFIRM and t >= UN.armedAt then
+        UN.armedAt = -100
+        local ok, res = pcall(function() return require("boat").unstuck() end)
+        UN.result, UN.at = ok and res or "fail", t
+        if not ok then log("pausmeny: lossa båten: %s", tostring(res)) end
+    else
+        UN.armedAt, UN.result = t, nil
+    end
+end
 
 -- coopnet's own typed key (key|0|<cp>); one from another player is dropped
 -- by net.lua and here, as for mouse.
@@ -642,6 +665,8 @@ function M.tick()
         else
             hostset.cycle(key)
         end
+    elseif act == "unstuck" then
+        M.unstuckClick()
     elseif act and act:sub(1, 2) == "p:" then
         if lobby.role() == "host" then hostset.click(act:sub(3)) end
     elseif act and act:sub(1, 2) == "s:" then

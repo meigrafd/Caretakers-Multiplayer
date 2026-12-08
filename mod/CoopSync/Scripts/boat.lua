@@ -1455,6 +1455,36 @@ function own.checkStuck(key, actor)
         #M.mooringCables, tostring(hulls[key] == nil), #hits > 0 and table.concat(hits, ", ") or "inget")
 end
 
+-- Pause menu "Free the boat" (user 2026-12-08: the barge's bow wedged under a
+-- quay railing, no throttle or rudder got it out). The boat this game drives
+-- is lifted UNSTUCK.up cm and set UNSTUCK.back cm against its bow, level and
+-- at rest, with moveActor, the call the guest moves the barge with every
+-- frame. Only the driver's game moves the boat; the others follow its stream.
+-- Returns "ok", "nodrive" (not at a boat's helm) or "fail".
+own.UNSTUCK = { up = 200, back = 500 }
+function M.unstuck()
+    local okD, key, a = pcall(drivenKey)
+    if not (okD and key and a) then return "nodrive" end
+    local ok, err = pcall(function()
+        local root = a.RootComponent
+        local l = root:K2_GetComponentLocation()
+        local r = root:K2_GetComponentRotation()
+        local yaw = math.rad(r.Yaw)
+        local U = own.UNSTUCK
+        local loc = { X = l.X - math.cos(yaw) * U.back, Y = l.Y - math.sin(yaw) * U.back, Z = l.Z + U.up }
+        M.moveActor(a, loc, { Pitch = 0, Yaw = r.Yaw, Roll = 0 })
+        pcall(function()
+            root:SetPhysicsLinearVelocity(ZERO, false, FName("None"))
+            root:SetPhysicsAngularVelocityInDegrees(ZERO, false, FName("None"))
+        end)
+        log("båt %s: lossad från menyn, från %.0f %.0f %.0f (lutning %.1f/%.1f) till %.0f %.0f %.0f",
+            key, l.X, l.Y, l.Z, r.Pitch, r.Roll, loc.X, loc.Y, loc.Z)
+    end)
+    if ok then return "ok" end
+    log("båt %s: lossa: %s", key, tostring(err))
+    return "fail"
+end
+
 -- Taking the boat without driving it is refused with more throttle than this
 -- left in this game's boat (M.claim); a boat the host had to take is pinned
 -- instead (forcedTake).

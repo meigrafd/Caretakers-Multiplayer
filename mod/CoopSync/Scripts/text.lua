@@ -75,6 +75,7 @@ local S = {
         update_to = "Update multiplayer to %s", update_downloading = "Downloading update %d %%",
         update_restart = "Restart and install %s", update_failed = "Update to %s failed, try again",
         slots_host = "Multiplayer: save the world from the Esc menu", slots_guest = "Multiplayer: the host saves the world",
+        unstuck = "Free a stuck boat", unstuck_confirm = "Lift the boat free? Click again", unstuck_ok = "Boat lifted free", unstuck_nodrive = "Only at a boat's helm", unstuck_fail = "Could not move the boat",
     },
     sv = {
         full = "Servern är full", join_lan_n = "Anslut till %s (LAN, %s, %d/%d)", lan_full = "%s (LAN, %s) är full (%d/%d)", host_version = "%s (%s): annan version, CoopSync %s",
@@ -82,6 +83,7 @@ local S = {
         save_game = "Spara…", saving = "Sparar %s…", save_failed = "Sparningen misslyckades, försök igen", autosaves = "Autosparningar…", no_autosaves = "Inga autosparningar än", autosave_entry = "Autosparning %s  (%s)", slot_name = "Plats %d",
         save_world = "Spara %s", saved = "Sparade %s", load_list = "Ladda värld…", reconnecting = "Väntar på att återansluta…",
         slots_host = "Multiplayer: spara världen från Esc-menyn", slots_guest = "Multiplayer: värden sparar världen",
+        unstuck = "Lossa en båt som sitter fast", unstuck_confirm = "Lyfta båten loss? Klicka igen", unstuck_ok = "Båten är lossad", unstuck_nodrive = "Bara vid en båts roder", unstuck_fail = "Kunde inte flytta båten",
         create_world = "Skapa värld", save_name = "Spara namn", rename = "Byt namn", name_hint = "Världens namn", bad_name = "Ogiltigt namn", name_taken = "%s finns redan", renamed = "Bytte namn till %s",
         join = "Anslut", join_invite = "Anslut med inbjudan", join_name = "Anslut till %s", offline = "%s (offline)", no_recent = "Inga tidigare servrar", archive = "Arkiv", delete = "Ta bort %s", confirm_delete = "Ja, ta bort %s", cancel = "Avbryt", deleted = "Tog bort %s",
         multiplayer = "Multiplayer", host = "Värd", join_clip = "Anslut (inbjudan i urklipp)", back = "Tillbaka",
@@ -217,6 +219,7 @@ local S = {
         update_to = "Mehrspieler auf %s aktualisieren", update_downloading = "Lade Update %d %%",
         update_restart = "Neu starten und %s installieren", update_failed = "Update auf %s fehlgeschlagen, erneut versuchen",
         slots_host = "Mehrspieler: Welt über das Esc-Menü speichern", slots_guest = "Mehrspieler: der Host speichert die Welt",
+        unstuck = "Festsitzendes Boot befreien", unstuck_confirm = "Boot freiheben? Erneut klicken", unstuck_ok = "Boot freigehoben", unstuck_nodrive = "Nur am Steuer eines Boots", unstuck_fail = "Boot konnte nicht bewegt werden",
     },
     fr = {
         full = "Le serveur est complet", join_lan_n = "Rejoindre %s (LAN, %s, %d/%d)", lan_full = "%s (LAN, %s) est complet (%d/%d)", host_version = "%s (%s) : autre version, CoopSync %s",
@@ -288,6 +291,7 @@ local S = {
         update_to = "Mettre à jour le multijoueur vers %s", update_downloading = "Téléchargement de la mise à jour %d %%",
         update_restart = "Redémarrer et installer %s", update_failed = "Échec de la mise à jour vers %s, réessaie",
         slots_host = "Multijoueur : sauvegarde le monde depuis le menu Échap", slots_guest = "Multijoueur : l'hôte sauvegarde le monde",
+        unstuck = "Dégager un bateau coincé", unstuck_confirm = "Soulever le bateau ? Cliquez à nouveau", unstuck_ok = "Bateau dégagé", unstuck_nodrive = "Seulement à la barre d'un bateau", unstuck_fail = "Impossible de déplacer le bateau",
     },
     es = {
         full = "El servidor está lleno", join_lan_n = "Unirse a %s (LAN, %s, %d/%d)", lan_full = "%s (LAN, %s) está lleno (%d/%d)", host_version = "%s (%s): otra versión, CoopSync %s",
@@ -359,6 +363,7 @@ local S = {
         update_to = "Actualizar multijugador a %s", update_downloading = "Descargando actualización %d %%",
         update_restart = "Reiniciar e instalar %s", update_failed = "Falló la actualización a %s, inténtalo de nuevo",
         slots_host = "Multijugador: guarda el mundo desde el menú Esc", slots_guest = "Multijugador: el anfitrión guarda el mundo",
+        unstuck = "Liberar un barco atascado", unstuck_confirm = "¿Levantar el barco? Haz clic otra vez", unstuck_ok = "Barco liberado", unstuck_nodrive = "Solo al timón de un barco", unstuck_fail = "No se pudo mover el barco",
     },
     pt = {
         full = "O servidor está cheio", join_lan_n = "Entrar com %s (LAN, %s, %d/%d)", lan_full = "%s (LAN, %s) está cheio (%d/%d)", host_version = "%s (%s): outra versão, CoopSync %s",
@@ -430,6 +435,7 @@ local S = {
         update_to = "Atualizar multijogador para %s", update_downloading = "Baixando atualização %d %%",
         update_restart = "Reiniciar e instalar %s", update_failed = "Falha ao atualizar para %s, tente novamente",
         slots_host = "Multijogador: salve o mundo pelo menu Esc", slots_guest = "Multijogador: o anfitrião salva o mundo",
+        unstuck = "Soltar um barco preso", unstuck_confirm = "Levantar o barco? Clique de novo", unstuck_ok = "Barco solto", unstuck_nodrive = "Só no leme de um barco", unstuck_fail = "Não foi possível mover o barco",
     },
     it = {
         full = "Il server è pieno", join_lan_n = "Unisciti a %s (LAN, %s, %d/%d)", lan_full = "%s (LAN, %s) è pieno (%d/%d)", host_version = "%s (%s): altra versione, CoopSync %s",
@@ -501,6 +507,7 @@ local S = {
         update_to = "Aggiorna il multigiocatore a %s", update_downloading = "Download aggiornamento %d %%",
         update_restart = "Riavvia e installa %s", update_failed = "Aggiornamento a %s non riuscito, riprova",
         slots_host = "Multigiocatore: salva il mondo dal menu Esc", slots_guest = "Multigiocatore: l'host salva il mondo",
+        unstuck = "Liberare una barca bloccata", unstuck_confirm = "Sollevare la barca? Clicca di nuovo", unstuck_ok = "Barca liberata", unstuck_nodrive = "Solo al timone di una barca", unstuck_fail = "Impossibile spostare la barca",
     },
     pl = {
         full = "Serwer jest pełny", join_lan_n = "Dołącz do %s (LAN, %s, %d/%d)", lan_full = "%s (LAN, %s) jest pełny (%d/%d)", host_version = "%s (%s): inna wersja, CoopSync %s",
@@ -572,6 +579,7 @@ local S = {
         update_to = "Zaktualizuj tryb wieloosobowy do %s", update_downloading = "Pobieranie aktualizacji %d %%",
         update_restart = "Uruchom ponownie i zainstaluj %s", update_failed = "Aktualizacja do %s nie powiodła się, spróbuj ponownie",
         slots_host = "Tryb wieloosobowy: zapisz świat w menu Esc", slots_guest = "Tryb wieloosobowy: host zapisuje świat",
+        unstuck = "Uwolnij zablokowaną łódź", unstuck_confirm = "Podnieść łódź? Kliknij ponownie", unstuck_ok = "Łódź uwolniona", unstuck_nodrive = "Tylko przy sterze łodzi", unstuck_fail = "Nie udało się przesunąć łodzi",
     },
     ru = {
         full = "Сервер заполнен", join_lan_n = "Присоединиться к %s (LAN, %s, %d/%d)", lan_full = "%s (LAN, %s): мест нет (%d/%d)", host_version = "%s (%s): другая версия, CoopSync %s",
@@ -643,6 +651,7 @@ local S = {
         update_to = "Обновить мультиплеер до %s", update_downloading = "Загрузка обновления %d %%",
         update_restart = "Перезапустить и установить %s", update_failed = "Не удалось обновить до %s, попробуй ещё раз",
         slots_host = "Мультиплеер: сохраняй мир через меню Esc", slots_guest = "Мультиплеер: мир сохраняет хост",
+        unstuck = "Освободить застрявшую лодку", unstuck_confirm = "Приподнять лодку? Нажмите ещё раз", unstuck_ok = "Лодка освобождена", unstuck_nodrive = "Только у штурвала лодки", unstuck_fail = "Не удалось сдвинуть лодку",
     },
     uk = {
         full = "Сервер заповнений", join_lan_n = "Приєднатися до %s (LAN, %s, %d/%d)", lan_full = "%s (LAN, %s): місць немає (%d/%d)", host_version = "%s (%s): інша версія, CoopSync %s",
@@ -714,6 +723,7 @@ local S = {
         update_to = "Оновити мультиплеєр до %s", update_downloading = "Завантаження оновлення %d %%",
         update_restart = "Перезапустити й встановити %s", update_failed = "Не вдалося оновити до %s, спробуй ще раз",
         slots_host = "Мультиплеєр: зберігай світ через меню Esc", slots_guest = "Мультиплеєр: світ зберігає хост",
+        unstuck = "Звільнити застряглий човен", unstuck_confirm = "Підняти човен? Натисніть ще раз", unstuck_ok = "Човен звільнено", unstuck_nodrive = "Лише біля керма човна", unstuck_fail = "Не вдалося зрушити човен",
     },
     fi = {
         full = "Palvelin on täynnä", join_lan_n = "Liity: %s (LAN, %s, %d/%d)", lan_full = "%s (LAN, %s) on täynnä (%d/%d)", host_version = "%s (%s): eri versio, CoopSync %s",
@@ -785,6 +795,7 @@ local S = {
         update_to = "Päivitä moninpeli versioon %s", update_downloading = "Ladataan päivitystä %d %%",
         update_restart = "Käynnistä uudelleen ja asenna %s", update_failed = "Päivitys versioon %s epäonnistui, yritä uudelleen",
         slots_host = "Moninpeli: tallenna maailma Esc-valikosta", slots_guest = "Moninpeli: isäntä tallentaa maailman",
+        unstuck = "Irrota jumiin jäänyt vene", unstuck_confirm = "Nosta vene irti? Napsauta uudelleen", unstuck_ok = "Vene nostettu irti", unstuck_nodrive = "Vain veneen ruorissa", unstuck_fail = "Venettä ei voitu siirtää",
     },
     ja = {
         full = "サーバーは満員です", join_lan_n = "%s に参加 (LAN、%s、%d/%d)", lan_full = "%s (LAN、%s) は満員です (%d/%d)", host_version = "%s (%s): 別のバージョン、CoopSync %s",
@@ -856,6 +867,7 @@ local S = {
         update_to = "マルチプレイを %s に更新", update_downloading = "アップデートをダウンロード中 %d %%",
         update_restart = "再起動して %s をインストール", update_failed = "%s への更新に失敗しました。もう一度お試しください",
         slots_host = "マルチプレイ: Esc メニューからワールドを保存", slots_guest = "マルチプレイ: ワールドはホストが保存します",
+        unstuck = "動けなくなった船を解放", unstuck_confirm = "船を持ち上げますか？もう一度クリック", unstuck_ok = "船を解放しました", unstuck_nodrive = "船の舵にいるときのみ", unstuck_fail = "船を動かせませんでした",
     },
     zh = {
         full = "服务器已满", join_lan_n = "加入 %s (局域网，%s，%d/%d)", lan_full = "%s (局域网，%s) 已满 (%d/%d)", host_version = "%s (%s): 版本不同，CoopSync %s",
@@ -927,6 +939,7 @@ local S = {
         update_to = "将多人游戏更新到 %s", update_downloading = "正在下载更新 %d %%",
         update_restart = "重启并安装 %s", update_failed = "更新到 %s 失败，请重试",
         slots_host = "多人游戏: 在 Esc 菜单中保存世界", slots_guest = "多人游戏: 由主机保存世界",
+        unstuck = "解救卡住的船", unstuck_confirm = "抬起船只？再次点击", unstuck_ok = "船已解救", unstuck_nodrive = "仅限在船舵处", unstuck_fail = "无法移动船只",
     },
 }
 
