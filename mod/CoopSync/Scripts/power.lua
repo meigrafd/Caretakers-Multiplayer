@@ -42,28 +42,31 @@ end
 
 -- A boat that is not loaded here (another player sailed it away) made every
 -- try of a wish for a cable on it look up all twenty numbers, for every
--- socket, several times: about 190 ms each, three such cables stuttered the
--- game of the player left in the dock (user 2026-12-08). The other numbers
--- are searched once per STABLE.PATH_EVERY s per path, and only one path per
--- STABLE.ANY_EVERY s; in between only the last good number is tried.
-local STABLE = { n = 1, PATH_EVERY = 30, ANY_EVERY = 5, scanAt = {}, lastScan = -100 }
+-- socket, several times: a missing path costs about 8 ms (timed live), 190 ms
+-- a cable, and four such cables, tried on every index pass, stuttered the
+-- game of the player left in the dock worse and worse (user 2026-12-08). Now
+-- a path not found is not looked up again for STABLE.MISS_EVERY s, and each
+-- look tries the last good number and STABLE.STEP more in turn.
+local STABLE = { n = 1, MISS_EVERY = 10, STEP = 2, MAX = 20, missAt = {}, cursor = {} }
 local function findStable(path)
     if not path:find("_LevelInstance_#.", 1, true) then return StaticFindObject(path) end
+    local t = now()
+    if t - (STABLE.missAt[path] or -1e9) < STABLE.MISS_EVERY then return nil end
     local function try(n)
         local a = StaticFindObject((path:gsub("_LevelInstance_#%.", "_LevelInstance_" .. n .. ".", 1)))
         if a and a:IsValid() then return a end
     end
     local a = try(STABLE.n)
-    if a then STABLE.scanAt[path] = nil return a end
-    local t = now()
-    if t - (STABLE.scanAt[path] or -1e9) < STABLE.PATH_EVERY or t - STABLE.lastScan < STABLE.ANY_EVERY then return nil end
-    STABLE.scanAt[path], STABLE.lastScan = t, t
-    for n = 1, 20 do
-        if n ~= STABLE.n then
-            a = try(n)
-            if a then STABLE.n = n STABLE.scanAt[path] = nil return a end
+    if a then STABLE.missAt[path] = nil return a end
+    local c = STABLE.cursor[path] or 0
+    for _ = 1, STABLE.STEP do
+        c = c % STABLE.MAX + 1
+        if c ~= STABLE.n then
+            a = try(c)
+            if a then STABLE.n, STABLE.missAt[path], STABLE.cursor[path] = c, nil, nil return a end
         end
     end
+    STABLE.cursor[path], STABLE.missAt[path] = c, t
 end
 
 -- Player bodies have the same save id in every game, so a cable end in a body
