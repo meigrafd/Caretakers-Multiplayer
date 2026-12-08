@@ -1,5 +1,32 @@
 # Changelog
 
+## 0.3.25 (unreleased) — fixes from a second review
+
+Fixes from a second review of the 8-player code (one commit each, "Fix review <id>"). Same network protocol version as 0.3.21 to 0.3.24 (0.5.1-mp8) and no new line kinds: 0.3.24 and 0.3.25 can play together, but the same build for everyone is still best.
+
+coopnet:
+- H2 The save guard copies a singleplayer file only once it holds still; if the game keeps writing it at session start, the session is refused instead of a half-written copy being put back later
+- L2 A save or slot removed while the list is read no longer stops coopnet
+- L3 A failed clipboard read no longer stops coopnet
+- L5 Hosting or joining another session drops a half-received world from the old one
+
+World and items:
+- H3 A new loose item that gets the address of a removed one is no longer sent under the removed item's id
+- H4 The copy of another player's drop waits up to 2 s for its save id before it is bound (no more doubled drops)
+- M4 The boat no longer counts as moored in a new world because the old one was
+- M10 The join and leave notes come back after a world change when one failed to show
+
+Power, machines and sync:
+- M5 A cable direction waiting for its cable is dropped at a world change
+- M6 A creature whose data could not be read is sent on the next scan instead of never
+- M7 A weather volume whose line fails stays listed, so guests keep their copy
+- M8 A parked machine line from a player who has left is dropped
+- L7 The cable refund without a readable length no longer counts the whole stock when the body is missing
+- L8 The cable hold state is forgotten at a world change
+- L10 A quest step that failed in the game is not marked as done
+- L11 An inventory file that could not be written is tried again at once
+- L12 An egg sack hook that failed to register is tried again (up to 3 times)
+
 ## 0.3.24 (unreleased) — upstream 0.2.42 to 0.2.47
 
 Takes in upstream 0.2.42 to 0.2.47 for up to 8 players. Same network protocol version as 0.3.21 to 0.3.23 (0.5.1-mp8), with new line kinds for the mod sync (`modman`, `modhash`, `modget`, `modok`, `modno`, `modrestart`, and coopnet's own `modpack`) and a place on the `gone` line of dismantled junk: every player needs 0.3.24, and the mod and coopnet must come from the same build.
