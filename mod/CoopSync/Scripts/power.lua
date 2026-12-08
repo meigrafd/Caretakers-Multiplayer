@@ -94,6 +94,12 @@ NP.bodyIdx, NP.bodyAt = {}, -100
 -- poll tick, a charge or machine-state slice, a census slice, a snapshot
 -- step): the join snapshot takes a tick without one (P6).
 NP.tickNo, NP.heavy = 0, -1
+-- Cable key -> true: a cable from the save that this game pulled an end out of
+-- or moved while the other end stayed in. The others then swap theirs for a
+-- copy, so this game holds the only real one and hands it over like one it
+-- laid (NP.laidHere). Cleared when a player joins: it loads the save with the
+-- real cable. present: slot -> true for the players whose puppet has come.
+NP.keptReal, NP.present = {}, {}
 -- At most one heavy scan per tick across the modules (slots.lua): the census
 -- slices, the cable poll's walk and a cable shape round that must walk ask
 -- for it. In NP: the local limit.
@@ -1065,7 +1071,10 @@ function CS.readCable(c, path, p, last)
     if not first and prev ~= st and (applyingCable[key] or 0) <= now() and (plugsChanged or not isCopy) then
         if plugsChanged then
             if NP.dbg.on then NP.dlog("kabel %s (%s): %s -> %s", key, className(c), tostring(prev), st) end
-            if not isCopy then claimBoatForMooring(c, key) end
+            if not isCopy then
+                claimBoatForMooring(c, key)
+                pcall(NP.keepReal, c, key, rawId, prev, a, b)
+            end
         end
         sendCable(key, c, a, b)
     elseif not first and not isCopy and heldSent[key] and heldSent[key] ~= "2" and (a == "-") ~= (b == "-")
@@ -1841,16 +1850,35 @@ end
 
 -- A cable we laid ourselves this session: its key is our own id with our
 -- maker's mark (props.wire), and it is not our copy of somebody else's.
+-- Also one from the save we kept real (NP.keepReal): the others have copies.
 function NP.laidHere(key, localId)
     if not localId or localId == "0" or copies[localId] or props.isCopy(localId) then return false end
+    if NP.keptReal[key] then return true end
     local w = props.wire(localId)
     return w ~= localId and key == "i" .. w
+end
+
+-- Our plug change of a real cable is being sent: a plugged end pulled out or
+-- moved while the other end stays in makes every other game swap its cable for
+-- a copy (applyCable), so ours is the only real one (audit #4: by slot alone
+-- nobody handed it over with 3+ players). Not for plugging a loose end in (the
+-- others still have theirs real), nor for both ends out, nor a mooring line.
+function NP.keepReal(c, key, rawId, prev, a, b)
+    if not (prev and rawId) or props.isCopy(rawId) then return end
+    local okM, moor = pcall(function() return c.bMooringCable end)
+    if not okM or moor then return end
+    local pa, pb = prev:match("^(.*)|(.*)|[^|]*$")
+    if not pa then return end
+    local function moved(was, is, otherWas, otherIs)
+        return was ~= "-" and is ~= was and otherWas ~= "-" and otherIs == otherWas
+    end
+    if moved(pa, a, pb, b) or moved(pb, b, pa, a) then NP.keptReal[key] = true end
 end
 
 -- Another player removed a cable that is real here. It is real in every game
 -- that has not swapped it for a copy, and each of them giving the cable to the
 -- remover handed out one cable per game. So exactly one game does: the one
--- that laid it; for any other cable (from the save) the lowest slot apart
+-- that laid it or kept it real (NP.keepReal); for any other cable (from the save) the lowest slot apart
 -- from the remover's, which every game works out alike. The others only
 -- remove theirs.
 function NP.refunds(laid, from)
@@ -2635,7 +2663,7 @@ function M.init(netModule, logFn, localPCFn, nowFn, propsModule, consoleFn, host
         M.peers.onLeave(function(slot) NP.left(slot) end)
         -- A player has come into this world (its puppet stands): it has none
         -- of the shapes sent so far, so they are due again.
-        M.peers.onPuppet(function() NP.newcomer() end)
+        M.peers.onPuppet(function(slot) NP.newcomer(slot) end)
     end
 end
 
@@ -3137,9 +3165,15 @@ function NP.left(slot)
     FLOW.parts[slot], FLOW.top[slot] = nil, nil
     NP.chargeTo[slot] = nil
     NP.sockAt = -100
+    NP.present[slot] = nil
 end
 
-function NP.newcomer()
+-- slot: whose puppet was made. A player new here loaded the save with every
+-- cable real, so no cable is ours alone any more; a puppet made again for a
+-- player already here changes nothing.
+function NP.newcomer(slot)
+    if not (slot and NP.present[slot]) then NP.keptReal = {} end
+    if slot then NP.present[slot] = true end
     shapeSent = {}
     NP.sockAt = -100
     -- The newcomer has none of the flow: the set goes again at once.
@@ -3388,6 +3422,7 @@ function M.reset()
     FLOW.sentStr, FLOW.sentAt, FLOW.parts, FLOW.top = nil, -100, {}, {}
     NP.REG.reset()
     NP.chargeTo = {}
+    NP.keptReal, NP.present = {}, {}
 end
 
 return M
