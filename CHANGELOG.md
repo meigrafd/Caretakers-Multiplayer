@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.26 (unreleased) — test switch for players far apart
+
+Same network protocol as 0.3.21 to 0.3.25 (0.5.1-mp8), no new line kinds.
+
+- For testing: with an empty file named `streaming.txt` in `Mods\CoopSync\io` on the host (read at game start), the host's game also loads the world around every guest, so guests can play far from the host (for example one at a station while the others sail 10 km away) without their changes to containers, power and loose items being refused or parked. It costs the host memory and CPU for every place loaded; guests need nothing. The log says "streaming source kept" for each guest's puppet. Only the host's setting counts, and only with player characters as puppets (not with `gammal_docka.txt`)
+
 ## 0.3.25 (unreleased) — fixes from a second review
 
 Fixes from a second review of the 8-player code (one commit each, "Fix review <id>"). Same network protocol version as 0.3.21 to 0.3.24 (0.5.1-mp8) and no new line kinds: 0.3.24 and 0.3.25 can play together, but the same build for everyone is still best.

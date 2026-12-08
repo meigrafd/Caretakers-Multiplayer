@@ -50,6 +50,16 @@ local PP = {
         "/Script/Voyage.VoyagePersistentActorComponent", "/Script/Engine.WorldPartitionStreamingSourceComponent",
         "/Script/AIModule.AIPerceptionStimuliSourceComponent", "/Script/Engine.PostProcessComponent",
     },
+    STREAM = "/Script/Engine.WorldPartitionStreamingSourceComponent",
+    -- Test switch: with io/streaming.txt in the mod folder (read once, at
+    -- start) the host keeps the streaming source on the guests' puppets, so its
+    -- game loads the world around every guest too, also far from the host. A
+    -- guest still takes it off: only the host's world holds the save.
+    keepStream = (function()
+        local f = io.open("ue4ss/Mods/CoopSync/io/streaming.txt", "r")
+        if f then f:close() return true end
+        return false
+    end)(),
     RETRY = 5,              -- s between two spawns for one player
     -- Characters spawned per tick for all players together (and left in
     -- this tick): a join into a full session made up to seven in one tick.
@@ -743,6 +753,17 @@ local function adoptPuppet(p)
     return false
 end
 
+-- The components taken off a spawned character: all of PP.strip, but the
+-- streaming source stays on the host with the test switch (PP.keepStream).
+function M.stripList()
+    if not (PP.keepStream and require("net").isHost()) then return PP.strip end
+    local list = {}
+    for _, path in ipairs(PP.strip) do
+        if path ~= PP.STREAM then list[#list + 1] = path end
+    end
+    return list
+end
+
 -- The character's capsule answers only Pawn, as the mesh puppet's own capsule
 -- did: the players block each other, the boat, crates and the E trace pass.
 -- Its movement component does not tick (the puppet is placed, the component
@@ -754,7 +775,9 @@ function PP.spawn(p)
     local l = me:K2_GetActorLocation()
     local a = me:GetWorld():SpawnActor(cls, { X = l.X, Y = l.Y, Z = l.Z + 400 }, { Pitch = 0, Yaw = 0, Roll = 0 })
     if not valid(a) then log("docka %d: spelarkaraktären gick inte att skapa", p.id) return false end
-    for _, path in ipairs(PP.strip) do
+    local strip = M.stripList()
+    if #strip < #PP.strip then log("docka %d: strömningskällan behålls (io/streaming.txt)", p.id) end
+    for _, path in ipairs(strip) do
         pcall(function()
             local c = a:GetComponentByClass(StaticFindObject(path))
             if c and c:IsValid() then c:K2_DestroyComponent(c) end
