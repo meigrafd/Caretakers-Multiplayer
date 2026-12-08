@@ -98,17 +98,22 @@ def process_alive(pid):
     return code.value == 259  # STILL_ACTIVE
 
 
+def game_pid():
+    """The running game's process id (tasklist), or None."""
+    import subprocess
+    out = subprocess.run(["tasklist", "/FI", f"IMAGENAME eq {GAME_EXE}", "/NH", "/FO", "CSV"], capture_output=True,
+                         encoding="mbcs", errors="replace", text=True, creationflags=0x08000000).stdout
+    fields = [line.split('","') for line in out.splitlines() if GAME_EXE.lower() in line.lower()]
+    return int(fields[0][1]) if fields else None
+
+
 def open_game(pid=None):
     """Handle to the game, kept open so its exit code can be read after it ends."""
     import ctypes
-    import subprocess
     if pid is None:
-        out = subprocess.run(["tasklist", "/FI", f"IMAGENAME eq {GAME_EXE}", "/NH", "/FO", "CSV"], capture_output=True,
-                             encoding="mbcs", errors="replace", text=True, creationflags=0x08000000).stdout
-        fields = [line.split('","') for line in out.splitlines() if GAME_EXE.lower() in line.lower()]
-        if not fields:
+        pid = game_pid()
+        if pid is None:
             return None
-        pid = int(fields[0][1])
     k = ctypes.windll.kernel32
     k.OpenProcess.restype = ctypes.c_void_p
     # PROCESS_QUERY_LIMITED_INFORMATION, with SYNCHRONIZE for game_ended;
@@ -300,7 +305,7 @@ class Bridge:
         # the mouse button is read here and the mod pairs it with hover.
         self.mouse_down = left_mouse_down
         self.mouse_was = False
-        self.typing = keys.Typing()
+        self.typing = keys.Typing(pid_fn=game_pid)
         self.social = social.Social()
         self.social.full_fn = self.session.is_full_for
         self.updater = None
@@ -627,7 +632,7 @@ class Bridge:
                 self.updater.command(line.decode("utf-8", "replace").split("|")[2:])
             return
         if line.startswith(b"typing|"):
-            self.typing.set(line.endswith(b"|1"))
+            self.typing.set(line.endswith(b"|1"), time.monotonic())
             return
         if line.startswith(b"report|"):
             self.reporter.command(line.decode("utf-8", "replace").split("|")[2:])
@@ -936,7 +941,7 @@ class Bridge:
         if down != self.mouse_was:
             self.mouse_was = down
             lua_lines.append(b"mouse|0|1" if down else b"mouse|0|0")
-        lua_lines.extend(f"key|0|{cp}".encode() for cp in self.typing.poll())
+        lua_lines.extend(f"key|0|{cp}".encode() for cp in self.typing.poll(time.monotonic()))
         if hasattr(self.link, "take_events"):
             lua_lines.extend(self.link.take_events())
         if hasattr(self.link, "take_lost"):
@@ -1042,6 +1047,8 @@ def main():
         print(f"coopnet: LAN saknas: {e}", flush=True)
     bridge = Bridge(args.dir, link, args.savedir, lan=lan_link)
     bridge.guard_ending = leftover_held
+    if args.gamepid:
+        bridge.typing.pid_fn = lambda: args.gamepid
     bridge.file_rate = max(0, args.filerate) * 1024
     bridge.to_lua(link.hello_lines())
     try:

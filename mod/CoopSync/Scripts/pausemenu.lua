@@ -61,8 +61,11 @@ local focusLog = false
 local boxLost, boxLen = 0, 0  -- focus losses and text length on the open report page
 -- Keys read by coopnet while the report page is open (report efbd 2026-12-05: the box
 -- had the focus at each click but lost it every tick and took no keys). Used only
--- while the game itself puts nothing in the box.
-local typingSent, keyQueue, gameTyped = false, {}, false
+-- while the game itself puts nothing in the box. coopnet reads keys only for 3 s after
+-- the last typing|1 (a lease), so it is sent again every TYPING_RENEW seconds; any way
+-- out of the world ends the lease without a typing|0 (audit #11).
+local typingSent, keyQueue, gameTyped, typingAt = false, {}, false, -100
+local TYPING_RENEW = 1
 local KEY_WAIT = 0.15
 local MAX_LEN = 200
 local SLOTS = 10
@@ -446,10 +449,14 @@ function M.key(msg)
 end
 
 local function setTyping(on)
-    if on == typingSent then return end
+    if on == typingSent and not (on and os.clock() - typingAt >= TYPING_RENEW) then return end
     typingSent = on
+    if on then typingAt = os.clock() end
     pcall(net.send, "typing", on and "1" or "0")
 end
+
+-- For the offline tests (luatests/test_typing_lease.py): the report page needs widgets.
+M.setTyping = function(on) return setTyping(on) end
 
 -- The queued keys go into the box once they have waited KEY_WAIT without the game
 -- typing them itself.
