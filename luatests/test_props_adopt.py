@@ -111,11 +111,12 @@ def test_a_destroyed_copy_does_not_link_the_next_item_at_its_address(game):
 
 
 def test_an_unloaded_item_does_not_link_the_next_item_at_its_address(game):
-    # Streaming out frees the address too, and is no removal.
+    # Streaming out (EEndPlayReason RemovedFromWorld, 3) frees the address too,
+    # and is no removal.
     game.run(SETUP)
     game.run(ENDPLAY)
     game.run("comp, pc = loot(0) id = props.adoptLoose(comp) props.registerOwn(id, pc)")
-    game.run('ends(pc, 2) b = another(-9223372032222222222) new = props.stableId(b)')
+    game.run('ends(pc, 3) b = another(-9223372032222222222) new = props.stableId(b)')
     assert game.eval("props.wire(new)") == "-9223372032222222222"
 
 
@@ -125,3 +126,16 @@ def test_a_destroyed_item_while_muted_does_not_link_the_next_item(game):
     game.run('comp, pc = loot(-9223372031000000001) props.alias("g555", "-9223372031000000001", pc)')
     game.run('props.muteGone(30) ends(pc, 0) b = another(-9223372032222222222) new = props.stableId(b)')
     assert game.eval("props.wire(new)") == "-9223372032222222222"
+
+
+def test_a_level_transition_reads_no_component(game):
+    # A level transition or quit ends play for every actor of the world at
+    # once; the reset after it clears the tables, so no lookup is made.
+    game.run(SETUP)
+    game.run(ENDPLAY)
+    game.run("""looked = 0
+        actor = { GetComponentByClass = function() looked = looked + 1 end }
+        for _, reason in ipairs({ 1, 4 }) do
+            endPlay({ get = function() return actor end }, { get = function() return reason end })
+        end""")
+    assert game.eval("looked") == 0

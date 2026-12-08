@@ -692,8 +692,12 @@ end
 local function onEndPlay(ctx, reason)
     local okR, r = pcall(function() return reason:get() end)
     local actor = ctx:get()
-    -- In a pcall: this runs for every actor that ends play, unloads too, and
-    -- an error here must not fill the log.
+    -- Only for a destroy or a streaming unload (EEndPlayReason 0 and 3): a
+    -- level transition or quit ends play for every actor of the world at once,
+    -- and the reset that follows clears these tables anyway.
+    if not okR or (r ~= END_DESTROYED and r ~= 3) then return end
+    -- In a pcall: this runs for every actor that ends play this way, and an
+    -- error here must not fill the log.
     local okP, pc = pcall(function()
         local c = actor:GetComponentByClass(StaticFindObject(PERSIST_CLASS))
         return c and c:IsValid() and c or nil
@@ -705,7 +709,7 @@ local function onEndPlay(ctx, reason)
         local okA, addr = pcall(function() return pc:GetAddress() end)
         if okA and addr then known[addr], indexed[addr] = nil, nil end
     end
-    if not okR or r ~= END_DESTROYED then return end
+    if r ~= END_DESTROYED then return end
     if os.time() < muteUntil then return end
     if onPlayerBody(actor) then return end
     if not (okP and pc) then return end
