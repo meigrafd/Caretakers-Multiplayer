@@ -1,0 +1,69 @@
+"""swarms.lua: a burst egg sack (swed, audit #69). The host hooks DestroyEgg
+and sends the sack; the hook stays for the rest of the game run, and a player
+who hosted and then joined someone else sent swed on every burst in its game.
+The guests took swed from anyone. Now only the host's game sends, and a
+guest takes swed only from the host."""
+from test_swarm_guest import GUEST
+
+BURST = '''
+BURST_FN = "/Game/Blueprints/AI/Characters/BP_EggSack01.BP_EggSack01_C:DestroyEgg"
+burstHook = nil
+RegisterHook = function(path, fn) if path == BURST_FN then burstHook = fn end end
+destroyed = 0
+SACK = { EggSackInfo = { bDestroyed = false } }
+function SACK:IsValid() return true end
+function SACK:GetFName() return { ToString = function() return "BP_EggSack01_C_3" end } end
+function SACK:GetFullName() return "BP_EggSack01_C /Game/W.W:PersistentLevel.BP_EggSack01_C_3" end
+function SACK:DestroyEgg() destroyed = destroyed + 1 self.EggSackInfo.bDestroyed = true end
+local find = StaticFindObject
+StaticFindObject = function(path)
+    if path == BURST_FN then return { IsValid = function() return true end } end
+    if path == "/Game/W.W:PersistentLevel.BP_EggSack01_C_3" then return SACK end
+    return find(path)
+end
+-- The game bursts the sack: the hook fires.
+function burst() burstHook({ get = function() return SACK end }, { get = function() return true end }) end
+function swedLines() local n = 0 for _, l in ipairs(sent) do if l:sub(1, 5) == "swed|" then n = n + 1 end end return n end
+function swed(from) swarms.handle({ "swed", "1", "/Game/W.W:PersistentLevel.BP_EggSack01_C_3", "1", from = from }) end
+'''
+
+
+def _host(game):
+    game.run(GUEST.replace("function() return clock end, false)", "function() return clock end, true)"))
+    game.run(BURST)
+    game.run('scan()')                    # the host hooks DestroyEgg
+    assert game.eval('burstHook ~= nil') is True
+
+
+def test_the_host_sends_a_burst_sack(game):
+    _host(game)
+    game.run('burst()')
+    assert game.eval('swedLines()') == 1
+
+
+def test_the_hook_sends_nothing_once_this_game_is_a_guest(game):
+    _host(game)
+    # The session ends; this game joins another host in the same run.
+    game.run('swarms.reset() swarms.init({ HOST = 1, send = function(kind, ...) sent[#sent + 1] = table.concat({ kind, ... }, "|") end,'
+             ' sendHost = function() end, sendTo = function() end }, function() end,'
+             ' function() return { Pawn = { K2_GetActorLocation = function() return { X = 0, Y = 0, Z = 0 } end } } end,'
+             ' function() return clock end, false)')
+    game.run('burst()')
+    assert game.eval('swedLines()') == 0
+
+
+def test_a_guest_takes_swed_only_from_the_host(game):
+    game.run(GUEST)
+    game.run(BURST)
+    game.run('swed(3)')
+    assert game.eval('destroyed') == 0
+    game.run('swed(1)')
+    assert game.eval('destroyed') == 1
+    game.run('swed(1)')                   # already burst here
+    assert game.eval('destroyed') == 1
+
+
+def test_the_host_takes_no_swed(game):
+    _host(game)
+    game.run('swed(2)')
+    assert game.eval('destroyed') == 0

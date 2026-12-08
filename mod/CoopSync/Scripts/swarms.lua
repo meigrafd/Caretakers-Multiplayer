@@ -543,6 +543,8 @@ end
 -- A sack burst in the host's game stood whole at the guest (Not The Last Caretaker
 -- syncs the sack's state; we only forwarded hits). The host hooks DestroyEgg and sends
 -- the sack; the guest bursts its own, whose hatchlings the guest removes as before.
+-- The hook stays for the rest of the game run: in a later session as a guest it
+-- fires too and sends nothing (audit #69).
 local burstHooked, burstTry = false, -100
 local function hookBurst()
     if burstHooked or now() - burstTry < 5 then return end
@@ -556,6 +558,7 @@ local function hookBurst()
             local egg = ctx:get()
             -- Fully destroyed, the actor is gone (renamed) by now: "borta" in props.lua takes it away.
             if not (egg and egg:IsValid()) or not egg:GetFName():ToString():find("EggSack", 1, true) then return end
+            if not isHost then return end
             local okF, f = pcall(function() return full:get() end)
             net.send("swed", pathOf(egg), (okF and f) and "1" or "0")
             dlog("svärm: äggsäck %s sprack, till gästen", pathOf(egg):match("[^.]+$"))
@@ -742,8 +745,8 @@ function M.tick()
     if isHost then hookBurst() hostScan(h) else guestScan(h) end
 end
 
--- A guest also gets what other guests send: swn, swd, swp and swa are the
--- host's word and count only from the host. The host takes swg, swk and swe
+-- A guest also gets what other guests send: swn, swd, swp, swa and swed are
+-- the host's word and count only from the host. The host takes swg, swk and swe
 -- from the guest in msg.from.
 function M.handle(msg)
     local kind = msg[1]
@@ -858,7 +861,7 @@ function M.handle(msg)
         end
         return true
     elseif kind == "swed" then
-        if isHost then return true end
+        if isHost or msg.from ~= net.HOST then return true end
         local egg = StaticFindObject(msg[3])
         if not (egg and egg:IsValid()) then dlog("svärm: sprucken äggsäck %s finns inte här", tostring(msg[3])) return true end
         local okD, done = pcall(function() return egg.EggSackInfo.bDestroyed end)
