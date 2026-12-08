@@ -1837,18 +1837,34 @@ local function describe(t)
     return table.concat(parts, " ")
 end
 
--- Our own cable, removed by the other player through their copy: it is
--- unplugged with our own pawn, which reels it into our inventory with its
--- full length (destroying the actor or StartCableReelIn refunded nothing).
--- The refund is then taken out of the inventory that grew and sent to the
--- player who removed it (to: that player's slot, the sender of the message
--- that said so).
+-- Our own cable, removed by the other player through their copy: the player
+-- who removed it (to: that player's slot, the sender of the message that said
+-- so) gets the cable's own ItemsConsumed, and the cable here is destroyed
+-- (its removal goes out as gone where the caller lets it). Not a mooring
+-- line: it belongs to the boat (below).
+-- Before (audit #34) the cable was always unplugged with our own pawn, which
+-- reels it into our inventory with its full length (destroying the actor or
+-- StartCableReelIn refunded nothing), and whatever the inventory grew by in
+-- 3 s went to the remover: two removers within 3 s got both refunds in one
+-- give, and a cable this player reeled in meanwhile went too. That stays
+-- for a cable without a readable amount or nobody known to give it to.
 local function giveAway(cable, key, to)
     to = to or NP.soleOther()
     givenAway[key] = now() + 5
     local utils = StaticFindObject("/Script/Voyage.Default__VoyageInventoryUtils")
     local okI, item = pcall(function() return utils:FindItemForActor(cable) end)
     local itemPath = okI and item and item:IsValid() and pathOf(item)
+    local okM, moor = pcall(function() return cable.bMooringCable end)
+    local okC, consumed = pcall(function() return cable.ItemsConsumed end)
+    consumed = okC and tonumber(consumed) or nil
+    if not (okM and moor) and itemPath and consumed and consumed >= 1
+            and to and M.peers and M.peers.find and M.peers.find(to) then
+        local n = math.floor(consumed)
+        if cable:IsValid() then cable:K2_DestroyActor() end
+        net.sendTo(to, "give", itemPath, n)
+        NP.dlog("kabel %s: borttagen av spelare %d, %d st %s skickas", key, to, n, itemPath)
+        return
+    end
     local before = itemPath and counts(item) or {}
     local pawn = localPC().Pawn
     local a, b = plugsOf(cable)
@@ -1863,7 +1879,6 @@ local function giveAway(cable, key, to)
     -- A mooring line belongs to the boat, not the inventory: unplugged it
     -- stood stiff at full length (2026-11-18). Removed, the boat's socket
     -- brings back its built-in line, folded up, as when the owner removes it.
-    local okM, moor = pcall(function() return cable.bMooringCable end)
     if okM and moor then
         noteEmptied(a, b)
         if cable:IsValid() then cable:K2_DestroyActor() end
@@ -1879,7 +1894,9 @@ local function giveAway(cable, key, to)
     ExecuteInGameThreadWithDelay(3000, function()
         local it = StaticFindObject(itemPath)
         local after = counts(it)
-        if NP.dbg.on then NP.dlog("kabel %s: före %s | efter %s", key, describe(before), describe(after)) end
+        -- With ItemsConsumed: whether it matches what came into the inventory
+        -- (the amount sent when it can be read, see above).
+        if NP.dbg.on then NP.dlog("kabel %s: före %s | efter %s (ItemsConsumed %s)", key, describe(before), describe(after), tostring(consumed)) end
         -- Nobody to give it to (that player has left, or it is not known who
         -- of several it was): the cable stays in this inventory.
         if not (to and M.peers and M.peers.find(to)) then
