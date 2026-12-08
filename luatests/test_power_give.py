@@ -110,3 +110,16 @@ def test_the_fallback_refunds_the_rest_of_the_length_to_the_remover_only(game):
     game.run('fakeProps.goneHook(c1, "101", 2)')
     game.run('inv.n = inv.n + 4 for _, fn in ipairs(delayed) do fn() end')
     assert game.eval('gives()') == "2|give|/Game/Items/Cable.Cable|4;2|give|/Game/Items/Cable.Cable|11"
+
+
+def test_the_fallback_without_a_pawn_before_sends_the_length_and_takes_nothing(game):
+    # Measuring needs the same inventories before and after: with no pawn at
+    # "before", its whole stock looked like growth 3 s later and was taken
+    # from this player and sent. Now the cable's length goes instead.
+    _setup(game)
+    game.run('c1.ItemsConsumed = 0')
+    game.run('c1.Cable = c1.Cable or {} c1.Cable.CableLength = 1500')
+    game.run('realPawn = pawn pawn = nil fakeProps.goneHook(c1, "101", 2) pawn = realPawn')
+    game.run('inv.n = inv.n + 4 for _, fn in ipairs(delayed) do fn() end')
+    assert _n(game, 'removed') == 0
+    assert game.eval('gives()') == "2|give|/Game/Items/Cable.Cable|15"

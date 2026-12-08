@@ -1859,7 +1859,9 @@ end
 
 local function inventories()
     local list, seen = {}, {}
-    for _, owner in ipairs({ localPC().Pawn, localPC() }) do
+    -- The controller first: a nil pawn ends ipairs, and the controller's
+    -- inventories were left out with it.
+    for _, owner in ipairs({ localPC(), localPC().Pawn }) do
         local ok, comps = pcall(function() return owner:K2_GetComponentsByClass(StaticFindObject(INV_CLASS)) end)
         for _, c in ipairs((ok and comps) or {}) do
             local okG, obj = pcall(function() return c:get() end)
@@ -1918,6 +1920,10 @@ local function giveAway(cable, key, to)
         return
     end
     local before = itemPath and counts(item) or {}
+    -- Without a pawn now its inventories are not in before, and 3 s later
+    -- their whole stock looked like growth: not measured, the length is sent.
+    local pawnBefore = localPC().Pawn
+    local measured = pawnBefore and pawnBefore:IsValid()
     -- What the cable is worth: the length it still carries. The game's own
     -- unplug put 0-33 m of a 90 m cable back and StartCableReelIn returned
     -- false every time, so the remover got a stub and the rest of the cable was
@@ -1963,7 +1969,7 @@ local function giveAway(cable, key, to)
             return
         end
         local sent = 0
-        for addr, e in pairs(after) do
+        for addr, e in pairs(measured and after or {}) do
             local grew = e.n - ((before[addr] and before[addr].n) or 0)
             if grew > 0 then
                 local ok, removed = pcall(function() return e.inv:RemoveItem(it, grew, -1, true) end)
