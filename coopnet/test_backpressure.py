@@ -578,11 +578,63 @@ def test_leaving_sends_what_was_held():
     assert _lines(link.sent) == [b"*0hostbye|1|x", b"!bye"]
 
 
-def test_link_lost_reaches_the_game():
-    host, guests, lua, pump = _table(2)
+def test_session_failed_drops_the_guest_on_the_host():
+    # Steam's SessionFailed: what it had taken and not delivered is gone both
+    # ways, so the guest goes as for a backlog (HOLD_DROP_AFTER) and joins
+    # again with a fresh world.
+    host, guests, lua, pump = _table(7)
     host.link_lost("G1")
     host.link_lost("nobody")
+    assert host.out == [b"steam|0|linklost|3|session", b"steam|0|peerleft|3|session"]
+    assert "G1" not in host.peers and len(host.peers) == 6
+    assert sorted(p.slot for p in host.peers.values()) == [2, 4, 5, 6, 7, 8]
+
+
+def test_session_failed_dropped_guest_hears_who():
+    host, guests, lua, pump = _table(2)
+    host.link_lost("G1")
+    host.out.clear()
+    guests[1].from_lua(b"door|1|open")
+    pump()
+    assert b"steam|0|dropped" in lua[id(guests[1])]
+    assert b"steam|0|dropped" not in lua[id(guests[0])]
+
+
+def test_session_failed_leaves_a_kicked_guest_to_the_kick():
+    host, guests, lua, pump = _table(2)
+    assert host.kick(3, now=time.monotonic())
+    host.out.clear()
+    host.link_lost("G1")
     assert host.out == [b"steam|0|linklost|3|session"]
+    assert "G1" in host.peers
+
+
+def test_session_failed_on_a_guest_in_the_session_leaves_it(capsys):
+    g, link = _guest()
+    g.slot = 2
+    link.queued = 1 << 20
+    g.from_lua(b"door|1|x")
+    g.from_lua(b"door|2|y")
+    g.flush()
+    assert g.held.get("H")
+    link.sent.clear()
+    g.link_lost("H")
+    assert _lines(link.sent) == [b"!bye"]         # straight out, the old lines dropped
+    assert not g.held.get("H") and not [k for k in g.outbox if k[0] == "H"]
+    assert g.slot is None and g.role == "guest"
+    assert g.out == [b"steam|0|linklost|1|session", b"steam|0|dropped"]
+    g.link_lost("H")                              # a second report: no second dropped
+    assert g.out.count(b"steam|0|dropped") == 1
+    assert "Steam-sessionen till värden bröts" in capsys.readouterr().out
+
+
+def test_session_failed_on_a_joining_guest_only_tells_the_game():
+    g, link = _guest()
+    g.link_lost("H")
+    g.link_lost("stranger")
+    assert g.out == [b"steam|0|linklost|1|session"]
+    assert g.role == "guest" and g.host_addr == "H"
+    assert b"!bye" not in _lines(link.sent)
 
 
 # --- save transfer: gates, budget, bookkeeping ------------------------------
@@ -822,17 +874,13 @@ def test_session_that_broke_sends_its_chunks_again(tmp_path):
     link.state = 3
     b.pump_files(1.02, lua)
     assert o.requeued == 1 and o.resent > 0
-    # Steam's SessionFailed does the same, once, when the link can send again,
-    # even if the state also shows the break.
+    # Steam's SessionFailed: the player is dropped (it joins again with a
+    # fresh world), so its transfer ends instead of being sent again.
     b.link_lost(100)
     assert b"steam|0|linklost|2|session" in b.session.out
-    link.state = 5
+    assert b"steam|0|peerleft|2|session" in b.session.out
     b.pump_files(1.03, lua)
-    link.state = 0
-    b.pump_files(1.04, lua)
-    link.state = 3
-    b.pump_files(1.05, lua)
-    assert o.requeued == 2
+    assert not b.outgoing and b"fileerror|0|player left|2" in lua
 
 
 def test_connecting_states_do_not_resend(tmp_path):

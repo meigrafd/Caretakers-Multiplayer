@@ -687,10 +687,33 @@ class Session:
 
     def link_lost(self, addr):
         """The link says its session with addr failed (Steam's
-        SessionFailed): the game hears it as linklost."""
+        SessionFailed): the game hears it as linklost. What Steam had taken
+        and not delivered is gone both ways, so the worlds may have split:
+        as for a backlog (HOLD_DROP_AFTER) the guest goes and joins again
+        with a fresh world. The host drops it (unless a kick is already
+        under way); a guest that was in says !bye, past the lines it held,
+        and the game hears dropped."""
         slot = self.slot_of(addr)
-        if slot is not None:
-            self._event(f"steam|0|linklost|{slot}|session")
+        if slot is None:
+            return
+        self._event(f"steam|0|linklost|{slot}|session")
+        if self.role == "host":
+            peer = self.peers.get(addr)
+            if peer is not None and peer.kicked is None:
+                self._drop(peer, "session")
+        elif self.role == "guest" and self.slot is not None:
+            for key in [k for k in self.outbox if k[0] == addr]:
+                del self.outbox[key]
+                self.out_size.pop(key, None)
+                self.out_now.discard(key)
+            self.held.pop(addr, None)
+            self.held_unheld.pop(addr, None)
+            self.congested.discard(addr)
+            self.lost_told.discard(addr)
+            self.link.send_to(addr, b"!bye", True)
+            self.slot = None
+            print("coopnet: Steam-sessionen till värden bröts, lämnar sessionen", flush=True)
+            self._event("steam|0|dropped")
 
     @staticmethod
     def _unzip(frame):

@@ -15,6 +15,7 @@ LINES = {
     "coopnet: LAN saknas: {}": "coopnet: no LAN: {}",
     "coopnet: Steam saknas: {}": "coopnet: no Steam: {}",
     "coopnet: Steam-sessionen med {} bröts": "coopnet: the Steam session with {} broke",
+    "coopnet: Steam-sessionen till värden bröts, lämnar sessionen": "coopnet: the Steam session to the host broke, leaving the session",
     "coopnet: felrapport {} misslyckades: {}": "coopnet: bug report {} failed: {}",
     "coopnet: felrapport {} skickad ({} byte)": "coopnet: bug report {} sent ({} bytes)",
     "coopnet: fildel till spelare {} vägrades (resultat {}), väntar": "coopnet: file chunk to player {} refused (result {}), waiting",

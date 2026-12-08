@@ -594,3 +594,39 @@ def test_guest_heeds_only_the_hosts_cut_while_it_waits_for_the_world(game):
     game.write_in("savefile|0|C:/x/_klient.sav\n1>savecut|4\n")
     game.run("pump()")
     assert _events(game).count("cut") == 1                 # the world is in: no cut any more
+
+
+def _guest_in_world(game):
+    lobby, net = _lobby(game)
+    game.run("later(0)")
+    lobby.join("76561190000000001")
+    game.write_in("steam|0|slot|2|8\n1>welcome|1|%s||Vard|2|8\n" % lobby.VERSION)
+    game.run("pump()")
+    game.write_in("worldname|0|W\nsavefile|0|C:/x/_klient.sav\n")
+    game.run("pump()")
+    game.run('LEVEL = "VoyageWorld2"')
+    game.run("pump() later(11) pump()")
+    return lobby, net
+
+
+def test_session_failed_on_the_guest_reaches_on_dropped(game):
+    # coopnet (session.link_lost): the host's Steam session failed, so the
+    # guest says !bye and hears dropped; the game goes the way of a lost host.
+    lobby, net = _guest_in_world(game)
+    assert lobby.role() == "guest" and not lobby.isJoining()
+    game.run('LINKLOST = 0 require("lobby").onLinkLost = function() LINKLOST = LINKLOST + 1 end')
+    game.write_in("steam|0|linklost|1|session\nsteam|0|dropped\n")
+    game.run("pump()")
+    assert game.eval("LINKLOST") == 1
+    assert _events(game).count("dropped") == 1
+
+
+def test_session_failed_on_the_host_frees_the_slot(game):
+    lobby, net = _host_in_world(game)
+    game.write_in("steam|0|peer|3|a\n3>hello|1|%s||Anna\n" % lobby.VERSION)
+    game.run("pump() later(2) pump()")
+    assert lobby.nameOf(3) == "Anna"
+    game.write_in("steam|0|linklost|3|session\nsteam|0|peerleft|3|session\n")
+    game.run("pump()")
+    assert "left:3" in _events(game)
+    assert lobby.playerCount() == 1
