@@ -124,6 +124,9 @@ local indexed = {}          -- component address -> raw save id once in byId
 --   announced own bare ids sent as an "a" drop when grabbed (drops.announce)
 --   quiet     address -> true: a piece removed by place for another player's
 --             gone, whose own end of play is not sent back
+--   restAt    local id -> { X, Y, Z, P, Yaw, R }: where a shared piece last came
+--             to rest on land, for when the game loads it again elsewhere
+--             (IX.backToRest)
 --   touched   address -> true: a piece this player held; only its removal
 --             goes out by item and place (the game removes others itself)
 local IX = { SLICE_MS = 1.5, MOVE_CM = 5000, BACKOFF_MAX = 10, WANT_SECONDS = 30, PARK_SECONDS = 10, started = 0 }
@@ -134,7 +137,7 @@ function IX.reset()
     IX.unsure, IX.asked, IX.replaying, IX.lastNow, IX.nowAt = false, nil, false, -100, -100
     IX.joinNames = {}
     IX.ownGone, IX.dropNext = {}, {}
-    IX.announced, IX.quiet, IX.touched = {}, {}, {}
+    IX.announced, IX.quiet, IX.touched, IX.restAt = {}, {}, {}, {}
 end
 IX.reset()
 
@@ -255,8 +258,13 @@ local function indexOne(pc)
         local okId, pid = pcall(idOf, pc)
         if okId and pid then
             -- Renamed by the game since we last saw it: linked on (stableId).
+            local fresh = indexed[addr] == nil
             if indexed[addr] then pcall(stableId, pc) end
             byId[pid] = pc indexed[addr] = raw
+            if fresh and IX.restAt[pid] and IX.backToRest then
+                local okB, errB = pcall(IX.backToRest, pid, pc)
+                if not okB then log("vila-fel: %s", tostring(errB)) end
+            end
         end
     end
 end
@@ -368,6 +376,9 @@ function M.nameForJoiners(localId, wireId)
 end
 -- Our copy of something the peer made.
 function M.isCopy(id) return toPeer[id] ~= nil end
+-- The rest of a component's piece kept now, and the rest check (tests).
+function M.noteRestOf(pc) IX.noteRest(pc) end
+function M.restTick() IX.restTickAt = -100 IX.restTick() end
 -- Marks an actor as held by this player (the grab code; tests).
 function M.touch(actor) IX.touched[actor:GetAddress()] = true end
 -- The address of the actor the own player holds now, or nil (drops.nearLoose
@@ -720,6 +731,67 @@ function IX.farAway(actor)
     return far
 end
 
+-- A shared piece came to rest on land here (the owner's rest, or this game's
+-- own piece once still): its place is kept. Robot_38 lay in a cave in both
+-- games; the host went up, the game unloaded the piece and loaded it again
+-- elsewhere, and it was gone at the host until the guest lifted it again
+-- (user 2026-12-08).
+IX.RESET_CM = 300
+function IX.noteRest(comp)
+    local owner = comp:GetOwner()
+    local pc = owner:GetComponentByClass(IX.cls(PERSIST_CLASS))
+    local id = pc and pc:IsValid() and idOf(pc)
+    if not id then return end
+    local l, r = owner:K2_GetActorLocation(), owner:K2_GetActorRotation()
+    if M.onBoat(l) then IX.restAt[id] = nil return end
+    IX.restAt[id] = { X = l.X, Y = l.Y, Z = l.Z, P = r.Pitch, Yaw = r.Yaw, R = r.Roll }
+end
+
+-- Pieces with a kept rest whose component is gone while the player is near
+-- the place: asked for, so the next index pass finds them when the game
+-- loads them again (indexOne -> IX.backToRest). Every RESTTICK s.
+IX.RESTTICK, IX.REST_NEAR, IX.REST_MAX, IX.restTickAt = 3, 5000, 300, -100
+function IX.restTick()
+    if now() - IX.restTickAt < IX.RESTTICK then return end
+    IX.restTickAt = now()
+    local p
+    pcall(function() p = localPC().Pawn:K2_GetActorLocation() end)
+    if not p then return end
+    local n = 0
+    for id, rest in pairs(IX.restAt) do
+        n = n + 1
+        local c = byId[id]
+        local okV, alive = pcall(function() return c ~= nil and c:IsValid() end)
+        if not (okV and alive) then
+            local d = math.sqrt((p.X - rest.X) ^ 2 + (p.Y - rest.Y) ^ 2 + (p.Z - rest.Z) ^ 2)
+            if d < IX.REST_NEAR then findById(id) end
+        end
+    end
+    -- A long session: the oldest kept places go (any will do, they are few).
+    if n > IX.REST_MAX then
+        for id in pairs(IX.restAt) do
+            IX.restAt[id] = nil
+            n = n - 1
+            if n <= IX.REST_MAX then break end
+        end
+    end
+end
+
+-- The game loaded a piece with a kept rest again (indexOne, a new address):
+-- put back where it rested when it turned up elsewhere. Not while another
+-- player streams it or this player holds it.
+function IX.backToRest(id, pc)
+    local rest = IX.restAt[id]
+    if not rest or remote[wire(id)] then return end
+    local owner = pc:GetOwner()
+    if M.grabbedOwnerAddr() == owner:GetAddress() then return end
+    local l = owner:K2_GetActorLocation()
+    local d = math.sqrt((l.X - rest.X) ^ 2 + (l.Y - rest.Y) ^ 2 + (l.Z - rest.Z) ^ 2)
+    if d < IX.RESET_CM then return end
+    owner:K2_SetActorLocationAndRotation({ X = rest.X, Y = rest.Y, Z = rest.Z }, Rot(rest.P, rest.Yaw, rest.R), false, {}, true)
+    log("föremål %s laddades om %.0f cm från sin vila, flyttas tillbaka till %.0f %.0f %.0f", id, d, rest.X, rest.Y, rest.Z)
+end
+
 -- "class|x|y|z|item" for a loose piece of loot (a dynamic mesh actor showing
 -- an item), the place a gone carries when the others may not know its id.
 function IX.loosePlace(actor)
@@ -766,6 +838,8 @@ local function onEndPlay(ctx, reason)
     -- removes untouched loose loot by itself (IX.touched).
     local touched = okQ and IX.touched[qa]
     if touched then IX.touched[qa] = nil end
+    -- Removed for good (picked up, recycled): no place to go back to.
+    if id then IX.restAt[id] = nil end
     -- Loose loot without a save id: the others have their own piece of it,
     -- found by item and place (wire id "0", drops.nearLoose).
     if not id then
@@ -1531,6 +1605,7 @@ local function watchTick(id, w)
     -- here as well, the other 32 went into the hull a second way and the boat
     -- rolled over. Its last pose is sent and the game's weld, if it comes, after.
     if w.own then
+        pcall(IX.noteRest, comp)
         sendProp(id, comp, nil, true)
         net.send("rest", id)
         awaiting[id] = { comp = comp, path = w.path, untilT = now() + AWAIT_WELD_SECONDS }
@@ -1669,6 +1744,7 @@ function M.settle(id)
     pcall(function() rem.comp:SetCollisionEnabled(3) end)
     unwatch(rem.comp)
     pcall(function() rem.comp:SetSimulatePhysics(true) end)
+    pcall(IX.noteRest, rem.comp)
     if dbg.on then dbg.log("föremål %s vilar hos ägaren, ligger här med fysik: %s", id, where(rem.comp)) end
     revealOutput(rem.comp:GetOwner(), "vilar hos den andra")
 end
@@ -2069,6 +2145,14 @@ function M.tick()
     local okBx, errBx = pcall(pollBoxes)
     if not okBx then log("låd-fel: %s", tostring(errBx)) end
     local comp, id = grabbed()
+    -- The game renames a piece when it gives it a save id, often while it is
+    -- held: looked up by the old path at release it counted as gone and the
+    -- first throw went out to nobody (user 2026-12-08, "only from the second
+    -- throw on"). The path is taken again while it is in the hand.
+    if held and comp and comp:GetAddress() == held:GetAddress() then
+        heldPath = pathOf(comp) or heldPath
+    end
+    pcall(IX.restTick)
     -- Still in the hand is still there; only a let-go one is looked up.
     if held and not (comp and comp:GetAddress() == held:GetAddress()) and not stillHere(held, heldPath) then
         dbg.log("släppt id %s: finns inte längre (skrotad eller borttagen)", tostring(heldId))

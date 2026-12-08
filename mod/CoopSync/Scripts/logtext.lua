@@ -792,6 +792,8 @@ return {
     ["lyft %s (id %s) meddelat de andra"] = "lifted %s (id %s), told the others",
     ["släpp-fel (eget föremål): %s"] = "drop error (own item): %s",
     ["lyft-fel: %s"] = "lift error: %s",
+    ["föremål %s laddades om %.0f cm från sin vila, flyttas tillbaka till %.0f %.0f %.0f"] = "item %s loaded again %.0f cm from where it rested, moved back to %.0f %.0f %.0f",
+    ["vila-fel: %s"] = "rest error: %s",
     ["borta %s: inget eget %s på platsen"] = "gone %s: no own %s at the place",
     ["tar bort eget %s på platsen (%.0f cm, id %s här, %s där)"] = "removing own %s at the place (%.0f cm, id %s here, %s there)",
     ["progression: %d ur valvet (skills jag inte har): %s"] = "progression: %d out of the vault (skills I do not hold): %s",
