@@ -771,13 +771,16 @@ end
 -- zone.lua: this game leads its zone (runs the swarms for the players in it,
 -- as the host) or follows leaderSlot's game. A follower's copies of the old
 -- leader's creatures go; a game that comes to lead lets its spawners run, and
--- its own creatures and the copies it kept are its own from now on. Then
+-- its own creatures are its own from now on. Then
 -- everything starts over as in a new world.
 function M.setRole(leader, leaderSlot)
     if leader == isHost and leaderSlot == M.leaderSlot then return end
     M.leaderSlot = leaderSlot
     if leader == isHost and leader then return end
-    if not isHost and not leader then
+    -- A follower's copies of the old leader's creatures go, also when it
+    -- comes to lead itself: kept, they were nobody's any more, stood still
+    -- in the handler and showed as glowing streaks (user 2026-12-08).
+    if not isHost then
         local h = handler()
         if h then for k in pairs(hostOf) do killLocal(h, k) end end
     end

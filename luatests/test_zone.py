@@ -154,3 +154,14 @@ def test_a_follower_takes_npc_lists_only_from_its_leader(game):
     game.run('package.loaded.zone = { leader = function() return 3 end, mate = function() return true end }')
     game.run('npc.handle({ "npcbite", "1", "id7", "50", "0", "0", "0", "2", from = 1 })')
     assert game.eval('#damage') == 0                        # from the host: not this zone's
+
+
+def test_coming_to_lead_kills_the_copies_of_the_old_leaders_swarm(game):
+    # User 2026-12-08: kept, the copies were nobody's, stood still and showed
+    # as glowing streaks.
+    from test_swarm_guest import GUEST
+    game.run(GUEST)
+    game.run('swn("907", 1000) scan()')
+    assert game.eval('copyAt(1000) ~= nil') is True
+    game.run('swarms.setRole(true, 2)')
+    assert game.eval('copyAt(1000)') is None
