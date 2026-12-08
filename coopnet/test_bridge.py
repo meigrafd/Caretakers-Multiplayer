@@ -729,3 +729,29 @@ def test_pending_end_waits_while_in_a_session(tmp_path, monkeypatch):
     b.step()
     assert calls == [1] and not b.guard_ending
     b.link.sock.close()
+
+
+def test_guard_off_with_a_failing_guard_check_ends_at_the_next_check(tmp_path, monkeypatch):
+    # Audit #47 (d): guard off runs guard_check before guard_off; a file held
+    # open there must not end coopnet, nor leave the vault for good.
+    import saves
+    b, root = _guard_bridge(tmp_path, 47166)
+    _lua(b, "save|1|guard|on")
+    b.step()
+    real, calls = b.saves.guard_check, []
+
+    def guard_check():
+        calls.append(1)
+        if len(calls) == 1:
+            raise PermissionError(32, "The process cannot access the file")
+        return real()
+    monkeypatch.setattr(b.saves, "guard_check", guard_check)
+    _lua(b, "save|2|guard|off")
+    b.step()
+    assert "save|0|guard|off" in _in(b) and b.guard_ending
+    assert (tmp_path / saves.STORE / saves.VAULT).exists()
+    b.last_guard = 0
+    b.step()
+    assert len(calls) == 2 and not b.guard_ending
+    assert not (tmp_path / saves.STORE / saves.VAULT).exists() and not (root / "Coop").exists()
+    b.link.sock.close()

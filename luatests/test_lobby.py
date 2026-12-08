@@ -7,7 +7,7 @@ from conftest import table
 
 STUBS = r'''
 LEVEL = "Empty"
-SAVES, PENDING = {}, false
+SAVES, PENDING, TRAVELS = {}, false, 0
 local sub = {
     IsValid = function() return true end,
     GetFullName = function() return "VoyageGameStateSubsystem /Game/Sub.Sub" end,
@@ -26,7 +26,7 @@ end
 local gi = {
     GetCurrentState = function() return { ToString = function() return "MainMenu" end } end,
     GotoInitialState = function() end, GotoState = function() end, RequestPrimaryLocalPlayerLogin = function() end,
-    TravelToWorldWithSaveGame = function() return true end,
+    TravelToWorldWithSaveGame = function() TRAVELS = TRAVELS + 1 return true end,
 }
 package.preload["UEHelpers"] = function()
     return {
@@ -902,3 +902,57 @@ def test_guest_takes_the_world_number_with_the_file(game):
     game.run('LEVEL = "VoyageWorld2"')
     game.run("pump() later(11) pump()")
     assert lobby.worldGen() == 5
+
+
+# Audit #47: the session's state transitions. (a) hostmove plus worldname is
+# held by the host-side tests of audit #21 above, (c) by
+# test_a_dead_receiver_holds_up_no_later_join, (d) and (e) on the coopnet
+# side (test_bridge.py, test_saves.py, test_transfer.py).
+
+def test_direct_join_from_a_guest_on_the_title_forgets_the_old_hosts_world(game):
+    # (b1) lobby.join straight from a session whose hostWorld and hostCopy
+    # are still set: nothing of the old host may carry over.
+    lobby, net = _guest_in_world(game)
+    game.write_in("1>worldname|2|W\n1>hsaved|3|Vard|W\n")
+    game.run("pump()")
+    assert lobby.guestKey() == "76561190000000001_W" and lobby.hostCopy() == "Vard-W"
+    game.run('LEVEL = "Empty"')
+    game.run("pump()")
+    assert lobby.join("76561190000000008")
+    assert lobby.role() == "guest" and lobby.isJoining()
+    assert lobby.guestKey() is None and lobby.hostCopy() is None
+    game.write_in("steam|0|slot|3|8\n1>welcome|1|%s||Bo|3|8\n1>worldname|2|X\n" % lobby.VERSION)
+    game.run("pump()")
+    assert lobby.guestKey() == "76561190000000008_X"
+
+
+def test_join_refused_while_the_guard_is_awaited_loads_the_own_world_once_as_host(game):
+    # (b2) pendingLoad of the own session: the refused join must not leave a
+    # second load behind, nor load the own world as a guest.
+    lobby, net = _lobby(game)
+    lobby.host("Huset", "online")
+    game.run("pump()")
+    assert not lobby.join("76561190000000008")
+    assert game.eval("TRAVELS") == 0
+    game.write_in("save|0|guard|on\n")
+    game.run("pump() pump()")
+    assert game.eval("TRAVELS") == 1 and lobby.role() == "host"
+    game.run('LEVEL = "VoyageWorld2"')
+    game.run("pump() later(11) pump()")
+    assert game.eval("TRAVELS") == 1 and lobby.role() == "host"
+
+
+def test_guest_saves_into_the_copy_the_hosts_hsaved_names(game):
+    # (f) hsaved from the host names the guest's copy, and the guest's next
+    # save goes to Coop/<hostCopy>; a guest's hsaved passed on is not the host's.
+    lobby, net = _guest_in_world(game)
+    game.write_in("3>hsaved|5|Cia|Fel\n")
+    game.run("pump()")
+    assert lobby.hostCopy() is None
+    game.write_in("1>hsaved|3|Vard|W 1\n")
+    game.run("pump()")
+    assert lobby.hostCopy() == "Vard-W 1"
+    n = len(table(game.eval("SAVES")))
+    game.run("later(61) pump()")
+    saves = table(game.eval("SAVES"))
+    assert saves[n:] == ["Coop/Vard-W 1"]

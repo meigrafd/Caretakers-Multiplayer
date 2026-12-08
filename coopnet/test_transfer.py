@@ -136,3 +136,24 @@ def test_bridge_leave_forgets_a_transfer_half_in(tmp_path):
     assert b.rx.pending
     b.control(["leave"])
     assert not b.rx.pending
+
+
+def test_bridge_tells_the_game_when_the_world_cannot_be_written(tmp_path, monkeypatch):
+    # Audit #47 (e): every chunk is acknowledged before feed, so the host
+    # counts the file as sent; the guest's game must hear of the write error.
+    b = _guest_bridge(tmp_path)
+    acks = []
+    monkeypatch.setattr(b.session, "send_control", lambda addr, line, reliable=True: acks.append((addr, line)))
+
+    def held(a, c):
+        raise PermissionError(13, "Access is denied", c)
+    monkeypatch.setattr(transfer.os, "replace", held)
+    src = _make(tmp_path, 50_000)
+    lines = list(transfer.chunks(str(src), "_klient.sav"))
+    for line in lines:
+        b.file_packet("H", line)
+    assert len(acks) == len(lines) and all(a == "H" and l.startswith(b"fileack|") for a, l in acks)
+    errors = [l for l in b.file_lua if l.startswith(b"fileerror|")]
+    assert errors == [b"fileerror|0|Access is denied"]
+    assert not any(l.startswith(b"savefile|") for l in b.file_lua)
+    assert not b.rx.pending and not os.listdir(tmp_path / "save")
