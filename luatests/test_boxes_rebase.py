@@ -360,7 +360,9 @@ def test_own_unacked_take_survives_a_lost_answer():
         assert w[s].box(X) == 0
 
 
-def test_boxnone_keeps_the_change_for_later():
+def test_boxnone_undoes_the_change():
+    """The host does not have the box for a take: the guest's game takes it
+    back into the box at once, and nothing waits to be sent later."""
     w = _start(2, {X: 2})
     w[1].run('realFind = props.findById props.findById = function() return nil end')
     w[2].take(X)
@@ -369,11 +371,12 @@ def test_boxnone_keeps_the_change_for_later():
     assert w.pending(1, 2) == ["boxnone"]
     w.deliver(1, 2)
     assert w[2].lua.eval('#(boxes.outOf(BOX_ID) or {})') == 0
+    assert w[2].box(X) == 2 and w[2].pack(X) == 0
     w[1].run('props.findById = realFind')
     w[2].run('clock = clock + 120')
     w.settle()
     assert w.total(X) == 2
-    assert w[1].box(X) == 1 and w[2].box(X) == 1 and w[2].pack(X) == 1
+    assert w[1].box(X) == 2 and w[2].box(X) == 2 and w[2].pack(X) == 0
 
 
 def test_a_new_guest_in_a_left_slot_starts_clean():
@@ -449,9 +452,9 @@ def _sent_to(player, slot):
     return [k for dest, k, _ in player.drain() if dest == slot]
 
 
-def test_boxnone_holds_back_only_the_change_it_names():
+def test_boxnone_undoes_only_the_change_it_names():
     """The host does not have the box for the first take, then loads it in
-    time for the second: only the first is sent again, the second not twice."""
+    time for the second: only the first is undone, the second stays applied."""
     w = _start(2, {X: 3})
     w[1].run('realFind = props.findById props.findById = function() return nil end')
     w[2].take(X)
@@ -465,7 +468,19 @@ def test_boxnone_holds_back_only_the_change_it_names():
     w.deliver(1, 2)
     w.settle()
     assert w.total(X) == 3
-    assert w[1].box(X) == 1 and w[2].box(X) == 1 and w[2].pack(X) == 2
+    assert w[1].box(X) == 2 and w[2].box(X) == 2 and w[2].pack(X) == 1
+
+
+def test_boxnone_from_an_old_host_undoes_every_change():
+    """No seq in boxnone (an old host): none of the sent changes was applied."""
+    w = _start(2, {X: 3})
+    for _ in range(2):
+        w[2].take(X)
+        w[2].tick()
+    assert w[2].box(X) == 1 and w[2].pack(X) == 2
+    w[2].handle(1, "boxnone", [BOX_ID])
+    assert w[2].box(X) == 3 and w[2].pack(X) == 0
+    assert w[2].lua.eval('#(boxes.outOf(BOX_ID) or {})') == 0
 
 
 def test_boxnone_to_a_question_holds_nothing_back():
@@ -525,3 +540,116 @@ def test_an_old_guests_loot_is_told_by_the_hosts_flag():
     assert _sent_to(w[1], 2) == []
     w[1].handle(2, "boxd", [BOX_ID, Y + "=1", "2"])     # flag set now: a put
     assert _sent_to(w[1], 2) == ["boxr"]
+
+
+# A container the host does not have loaded (audit #1): the guest's game
+# would let it be changed, but nothing could ever bring the change to the
+# host's save or to other guests. It is undone at once, backpack first.
+
+def _absent(n, box, packs=None, spawned=True):
+    """Host slot 1 without the box: not found by id and not in its scan."""
+    w = World(n, box, packs)
+    w[1].run('realFind, realObjects = props.findById, FindObjects '
+             'props.findById = function() return nil end FindObjects = function() return {} end')
+    if not spawned:
+        for s in w.players:
+            w[s].run('owner.InitialLootSpawned = false')
+    w.settle(2)
+    return w
+
+
+def _load_on_host(w):
+    w[1].run('props.findById, FindObjects = realFind, realObjects')
+    for s in w.players:
+        w[s].run('clock = clock + 120')
+
+
+@pytest.mark.parametrize("move", ["take", "put"])
+def test_a_change_to_a_box_the_host_has_not_loaded_is_undone(move):
+    w = _absent(2, {X: 2}, {2: {Y: 1}})
+    assert w.pending(1, 2) == []
+    if move == "take":
+        w[2].take(X)
+    else:
+        w[2].put(Y)
+    w[2].tick()
+    assert (w[2].box(X), w[2].box(Y)) == (2, 0)
+    assert (w[2].pack(X), w[2].pack(Y)) == (0, 1)
+    assert w.pending(2, 1) == []
+    assert w[2].lua.eval('#(boxes.outOf(BOX_ID) or {})') == 0
+    w.settle()
+    assert (w[2].box(X), w[2].box(Y), w[2].pack(X), w[2].pack(Y)) == (2, 0, 0, 1)
+
+
+def test_only_boxq_goes_to_the_host_for_a_box_it_has_not_loaded():
+    w = _absent(2, {X: 2})
+    w.settle(1)
+    w[2].run('clock = clock + 120')
+    w[2].take(X)
+    w[2].tick()
+    assert w.pending(2, 1) == ["boxq"]
+
+
+def test_three_players_at_a_box_the_host_has_not_loaded():
+    w = _absent(3, {X: 2}, {2: {Y: 1}, 3: {Y: 1}})
+    w[2].take(X)
+    w[3].put(Y)
+    w[2].tick()
+    w[3].tick()
+    w.settle()
+    for s in (2, 3):
+        assert (w[s].box(X), w[s].box(Y)) == (2, 0)
+        assert (w[s].pack(X), w[s].pack(Y)) == (0, 1)
+
+
+def test_nothing_is_held_for_a_world_change():
+    """boxes.reset() (world change) has no held change left to lose."""
+    w = _absent(2, {X: 2})
+    w[2].take(X)
+    w[2].tick()
+    w[2].run('boxes.reset()')
+    assert w[2].box(X) == 2 and w[2].pack(X) == 0
+
+
+def test_the_box_is_undone_only_by_what_the_backpack_gave_back():
+    """The taken item is no longer in the backpack (moved elsewhere): the box
+    does not get it back from nothing, and the rest is undone as it comes."""
+    w = _absent(2, {X: 2})
+    w[2].take(X, 2)
+    w[2].run('backpackInv.c[X] = 1 elsewhere = 1')
+    w[2].tick()
+    assert w[2].box(X) == 1 and w[2].pack(X) == 0
+    w[2].run('backpackInv.c[X] = 1 elsewhere = 0')    # the player puts it back in the backpack
+    w[2].tick()
+    assert w[2].box(X) == 2 and w[2].pack(X) == 0
+
+
+@pytest.mark.parametrize("flag", ["spawned", "unreadable"])
+def test_loot_spawned_in_a_box_the_host_has_not_loaded_is_not_given_out(flag):
+    """Opening a fresh crate spawns its loot in this game only: it is taken out
+    of the box again and not put in the backpack (an unreadable flag counts
+    as loot). The box stays empty until the host has it."""
+    w = _absent(2, {}, spawned=False)
+    new = "true" if flag == "spawned" else '"?"'
+    w[2].run(f'box.c[Y] = 2 owner.InitialLootSpawned = {new}')
+    w[2].tick()
+    assert w[2].box(Y) == 0 and w[2].pack(Y) == 0
+    w[2].run('box.c[X] = 1 backpackInv.c[X] = 0')     # put in later, flag now set: not loot
+    w[2].run('owner.InitialLootSpawned = true')
+    w[2].tick()
+    if flag == "spawned":
+        assert w[2].box(X) == 0 and w[2].pack(X) == 1
+
+
+def test_a_box_the_host_loads_later_is_shared_again():
+    w = _absent(2, {X: 2})
+    w[2].take(X)
+    w[2].tick()
+    assert w[2].box(X) == 2
+    _load_on_host(w)
+    w.settle()
+    w[2].take(X)
+    w[2].tick()
+    w.settle()
+    assert w[1].box(X) == 1 and w[2].box(X) == 1 and w[2].pack(X) == 1
+    assert w.total(X) == 2

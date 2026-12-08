@@ -26,9 +26,16 @@
 -- undoes it in that player's backpack. Lines without the new fields are the
 -- old ones: a boxd without seq is applied and not acked, a boxs without ack
 -- is the host's word as before. boxnone names the boxd it answers (its seq;
--- 0 for a boxq), and only that change is held back; a boxd says whether it
+-- 0 for a boxq), and only that change is undone; a boxd says whether it
 -- carries loot the guest's game just spawned, which no backpack gave and
 -- which therefore never comes back as boxr.
+--
+-- A container the host does not have loaded has no owner: a guest's change
+-- to it could reach neither the host's save nor the other guests, and its
+-- container half lived only in this game's Lua state (lost on a world change
+-- or at the end of the session). So the guest's game undoes such a change at
+-- once, backpack first (refuse); guests cannot use containers outside the
+-- host's loaded area, and one opened there stays empty until the host has it.
 local M = {}
 -- At most one heavy scan per tick (slots.lua): the inventory walk is one.
 local slots = require("slots")
@@ -324,11 +331,47 @@ end
 -- come from the backpack and must not be refunded there (loot flag).
 local function sendChange(id, k, d, sp)
     local loot = k.spawned == false and sp == true
+    -- For undoing it on boxnone (refuse): a flag that could not be read counts as loot.
+    local undoLoot = sp ~= false and k.spawned ~= true
     k.spawned = sp
     k.seq = (k.seq or 0) + 1
     k.out = k.out or {}
-    k.out[#k.out + 1] = { seq = k.seq, d = d }
+    k.out[#k.out + 1] = { seq = k.seq, d = d, loot = undoLoot }
     net.sendHost("boxd", props.wire(id), encode(d), k.seq, loot and 1 or 0)
+end
+
+-- Guest: undoes a change d made here to a container the host does not have
+-- loaded (no one could bring it to the host's save or to the other guests).
+-- The backpack first, measured: the box goes back only by what the backpack
+-- really gave back or took, so nothing comes out of nothing. Loot the game
+-- just spawned (loot) came from no backpack: what it added only leaves the
+-- box. Returns what could not be undone (signed as in d) and whether any.
+local function refuse(k, inv, owner, d, loot)
+    local bp, give, boxUndo = backpack(), {}, {}
+    for p, n in pairs(d) do
+        if loot and n > 0 then boxUndo[p] = -n else give[p] = n end
+    end
+    if bp and next(give) then
+        local okB, before = pcall(counts, bp)
+        apply(bp, give)
+        local okA, after = pcall(counts, bp)
+        if okB and okA then
+            for p in pairs(give) do
+                local moved = (after[p] or 0) - (before[p] or 0)
+                if moved ~= 0 then boxUndo[p] = -moved end
+            end
+        end
+    end
+    local before = counts(inv)
+    apply(inv, boxUndo)
+    local after = counts(inv)
+    local rest, any = {}, false
+    for p, n in pairs(d) do
+        local r = n + (after[p] or 0) - (before[p] or 0)
+        if r ~= 0 then rest[p] = r any = true end
+    end
+    k.spawned = lootSpawned(owner)
+    return rest, any
 end
 
 local function watch(id, inv, owner)
@@ -353,9 +396,29 @@ local function watch(id, inv, owner)
         return
     end
     if k.noHost then
-        -- The host does not have it loaded: asked again now and then. Changes
-        -- made here meanwhile stay unsent against the old baseline, and go
-        -- to the host as one boxd when its contents arrive (see boxs).
+        -- The host does not have it loaded: asked again now and then. A
+        -- change made here meanwhile is undone at once (refuse): it could
+        -- reach neither the host's save nor the other guests, and the
+        -- container's half of it lived only in this game. The baseline stays;
+        -- what could not be undone yet is tried again each poll (fp unset),
+        -- and if the host's contents come first it goes there as a boxd.
+        if k.fp == nil or fingerprint(inv) ~= k.fp then
+            local c = counts(inv)
+            local d, any = diff(k.counts, c)
+            if any then
+                local sp = lootSpawned(owner)
+                local rest, short = refuse(k, inv, owner, d, sp ~= false and k.spawned ~= true)
+                local was = k.short
+                k.short = short and encode(rest) or nil
+                if k.short ~= was or not short then
+                    log("lådor: %s finns inte hos värden, min ändring ångrad: %s%s", id, encode(d),
+                        short and string.format(" (kvar: %s)", k.short) or "")
+                end
+            else
+                k.short = nil
+            end
+            k.fp = (not k.short) and fingerprint(inv) or nil
+        end
         if now() - k.asked > ASK_ABSENT then k.asked = now() net.sendHost("boxq", props.wire(id)) end
         return
     end
@@ -522,25 +585,32 @@ function M.handle(msg)
     end
     if kind == "boxnone" then
         if k then
-            -- The change it names was not applied: the baseline goes back to
-            -- before it, and it is sent again (with anything made meanwhile)
-            -- when the host's contents come (see boxs). Only that one: a
-            -- later boxd may have found the container loaded and been
-            -- applied, and undone here too it went to the host twice. 0
-            -- answers a boxq, which undoes nothing (each boxd gets its own
-            -- answer); no seq is an old host, for which none was applied.
+            -- The change it names was not applied: it is undone here at once
+            -- (refuse), and the baseline goes back to before it. What could
+            -- not be undone yet stays a difference to the baseline, which the
+            -- next poll tries again (fp unset). Only that one: a later boxd
+            -- may have found the container loaded and been applied, and
+            -- undone here too it would be lost. 0 answers a boxq, which
+            -- undoes nothing (each boxd gets its own answer); no seq is an
+            -- old host, for which none was applied.
             local which = tonumber(msg[4])
             if k.out and #k.out > 0 and which ~= 0 then
-                local base, keep = {}, {}
+                local base, keep, undone = {}, {}, {}
                 for p, n in pairs(k.counts) do base[p] = n end
                 for _, e in ipairs(k.out) do
                     if which == nil or e.seq == which then
                         for p, n in pairs(e.d) do base[p] = (base[p] or 0) - n end
+                        undone[#undone + 1] = e
                     else
                         keep[#keep + 1] = e
                     end
                 end
-                if #keep < #k.out then k.counts, k.fp = base, nil end
+                for _, e in ipairs(undone) do
+                    local rest, short = refuse(k, inv, owner, e.d, e.loot)
+                    log("lådor: %s finns inte hos värden, min ändring ångrad: %s%s", localId, encode(e.d),
+                        short and string.format(" (kvar: %s)", encode(rest)) or "")
+                end
+                if #undone > 0 then k.counts, k.fp = base, nil end
                 k.out = (#keep > 0) and keep or nil
             end
             if not k.noHost then dlog("lådor: %s finns inte hos värden just nu, frågar igen senare", localId) end

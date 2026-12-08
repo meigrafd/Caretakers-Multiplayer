@@ -16,6 +16,7 @@ return {
     [" (gick inte)"] = " (failed)",
     [" (ingen ryggsäck)"] = " (no backpack)",
     [" (jag)"] = " (me)",
+    [" (kvar: %s)"] = " (left: %s)",
     [" (meny)"] = " (menu)",
     [" (väntade %.1f s)"] = " (waited %.1f s)",
     [" byte"] = " bytes",
