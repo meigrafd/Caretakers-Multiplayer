@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.27 (unreleased) — more anonymous bug reports
+
+- Bug reports no longer carry the Windows account name or the computer name anywhere. Before, only profile paths (`C:\Users\<name>`) were cleaned; the account name could still stand in other lines, and many use their real name for it. Now both are replaced wherever they appear (as `<user>` and `<pc>`), also in profile paths without a drive letter and in the game's crash files.
+
 ## 0.3.26 — players far apart: zones, guests start where they left, shared loose loot, backup station respawn, free a stuck boat
 
 The first release since 0.3.1: it also brings everything listed below under 0.3.2 to 0.3.25, which were never released on their own (upstream 0.2.32 to 0.2.47 for 8 players, and the fixes from two full reviews).
