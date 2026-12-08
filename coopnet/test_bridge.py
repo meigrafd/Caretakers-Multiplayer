@@ -493,3 +493,25 @@ def test_whoami_repeats_my_id(tmp_path):
     assert "steam|0|me|udp:47101|" in _in(a)
     a.link.sock.close()
     b.link.sock.close()
+
+
+def _lua_raw(bridge, data):
+    with open(bridge.out_path, "ab") as f:
+        f.write(data + b"\n")
+
+
+def test_name_with_a_bad_byte_does_not_stop_the_bridge(tmp_path):
+    # A name read raw from a file edited in an ANSI editor (or sent by a
+    # changed client) is not UTF-8: the line comes from another machine.
+    a, b = _session(tmp_path)
+    _lua_raw(a, b"report|12|names|Host,Gast\xff")
+    _lua_raw(a, b"save|13|delete|Huset\xff")
+    _lua_raw(a, b"steam|14|lanhost|hemma\xff|Gast\xff|0.5|8")
+    a.step()
+    assert "Gast\ufffd" in a.reporter.names and "Host" in a.reporter.names
+    assert "save|0|error|" in _in(a) and "steam|0|error|" in _in(a)
+    # The session goes on.
+    _lua(b, "door|5|x")
+    assert _run(a, b, lambda: "2>door|5|x" in _in(a))
+    a.link.sock.close()
+    b.link.sock.close()

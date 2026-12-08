@@ -555,21 +555,24 @@ class Bridge:
             lua_lines.append(f"save|0|guarded|{len(touched)}".encode())
 
     def from_lua(self, line):
+        # out.log carries bytes, not text: names and world names come from
+        # other machines (or a file edited in an ANSI editor) and need not be
+        # UTF-8. A bad byte becomes U+FFFD; a strict decode ended coopnet.
         if line.startswith(b"update|"):
             if self.updater:
-                self.updater.command(line.decode("utf-8").split("|")[2:])
+                self.updater.command(line.decode("utf-8", "replace").split("|")[2:])
             return
         if line.startswith(b"typing|"):
             self.typing.set(line.endswith(b"|1"))
             return
         if line.startswith(b"report|"):
-            self.reporter.command(line.decode("utf-8").split("|")[2:])
+            self.reporter.command(line.decode("utf-8", "replace").split("|")[2:])
             return
         if line.startswith(b"save|"):
-            self.to_lua([r.encode("utf-8") for r in self.save_command(line.decode("utf-8").split("|")[2:])])
+            self.to_lua([r.encode("utf-8") for r in self.save_command(line.decode("utf-8", "replace").split("|")[2:])])
             return
         if line.startswith(b"steam|"):
-            reply = self.control(line.decode("utf-8").split("|")[2:])
+            reply = self.control(line.decode("utf-8", "replace").split("|")[2:])
             if reply:
                 self.to_lua([r.encode("utf-8") for r in reply])
             return

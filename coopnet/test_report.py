@@ -453,3 +453,20 @@ def test_prune_keeps_two_newest_crashes(tmp_path):
     assert report.prune(p) == 4
     assert sorted(n for n in os.listdir(p.ue4ss_dir) if n.endswith(".dmp")) == ["crash_2.dmp", "crash_3.dmp"]
     assert sorted(os.listdir(p.crashes)) == ["UECC-2", "UECC-3"]
+
+
+def test_name_with_a_bad_byte_stays_scrubbed(tmp_path):
+    import io
+    import zipfile
+    post = FakePost()
+    s, p = _sender(tmp_path, post)
+    with open(p.coopsync_log, "ab") as f:
+        f.write(b"gast Gast\xff anslot\n")
+    # As coopnet decodes report|<seq>|names|... from the mod.
+    s.command(b"report|12|names|Host,Gast\xff".decode("utf-8", "replace").split("|")[2:])
+    report.snapshot(p, p.last_dir, time.time() - 60, exit_code=1, names=sorted(s.names))
+    s2 = report.Sender("https://discord.test/hook", p, time.time(), post=post, spawn=lambda f: f())
+    s2.command(["send", "id-4", "last", "Host,", "role=menu", "it crashed"])
+    body = post.calls[0][1]
+    z = zipfile.ZipFile(io.BytesIO(body[body.index(b"PK\x03\x04"):body.rindex(b"\r\n--")]))
+    assert b"Gast" not in z.read("coopsync_main.log")
