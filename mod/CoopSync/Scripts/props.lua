@@ -1130,10 +1130,21 @@ end
 
 M.ownsBoat = ownsBoatPhysics
 
+-- Off a boat: the game of the zone there (zone.authorityAt; the host
+-- without zones).
+local function ownsGround(l)
+    local z = package.loaded.zone
+    if z and z.ownsAt then
+        local ok, mine = pcall(z.ownsAt, l)
+        if ok then return mine end
+    end
+    return M.isHost
+end
+M.ownsGround = ownsGround
 function M.ownsPhysicsAt(l)
     local b = boatAt(l)
     if b then return ownsBoatPhysics(b) end
-    return M.isHost
+    return ownsGround(l)
 end
 
 -- A boat this game cannot find is not its to simulate: falling back to the

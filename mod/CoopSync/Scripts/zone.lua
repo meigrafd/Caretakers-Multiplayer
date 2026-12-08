@@ -222,9 +222,51 @@ function M.handle(msg)
     return true
 end
 
+-- Which game decides about a place in the world: the leader of the zone of
+-- the player nearest to it. The host's game also loads the world around a far
+-- zone's leader (peers.lua, so the boat there is saved where it lies), and
+-- there it acted as the host of everything: it moved the guest's boat, sent
+-- the loose things and machine outputs it loaded there as new drops, and the
+-- crates welded on the guest's boat fell into the water (user 2026-12-08).
+-- Without zones (no line from the host yet) this is the host, as before.
+-- The places are read at most every AUTH_EVERY s.
+M.AUTH_EVERY = 0.5
+local auth = { at = -100, pos = {} }
+local function places()
+    local t = os.clock()
+    if t - auth.at < M.AUTH_EVERY then return auth.pos end
+    auth.at = t
+    local pos = {}
+    pcall(function()
+        local me = localPC().Pawn
+        local slot = mySlot()
+        if slot and me and me:IsValid() then pos[slot] = me:K2_GetActorLocation() end
+    end)
+    pcall(function()
+        peers.each(function(slot, actor)
+            pcall(function() pos[tonumber(slot)] = actor:K2_GetActorLocation() end)
+        end)
+    end)
+    auth.pos = pos
+    return pos
+end
+function M.authorityAt(l)
+    if not (l and next(S.map)) then return hostSlot() end
+    local best, bestD
+    for slot, p in pairs(places()) do
+        local d = (p.X - l.X) ^ 2 + (p.Y - l.Y) ^ 2
+        if not bestD or d < bestD then best, bestD = slot, d end
+    end
+    if not best then return hostSlot() end
+    return M.leaderOf(best)
+end
+-- Does this game decide about the place l?
+function M.ownsAt(l) return mySlot() ~= nil and M.authorityAt(l) == mySlot() end
+
 -- The session is over: every guest follows the host again.
 function M.reset()
     S.map, S.last, S.sent, S.line, S.applied, S.mates = {}, -100, -100, nil, nil, {}
+    auth.at, auth.pos = -100, {}
 end
 
 return M

@@ -109,3 +109,20 @@ def test_an_unclaimed_machine_runs_in_the_zone_leaders_game(game):
     game.run('package.loaded.zone = { leader = function() return 2 end }')
     assert game.eval('MACH.runsJob({ actor = "/Game/P.Fab" })') is (_owner(game) != 3)
     game.run('package.loaded.zone = nil')
+
+
+def test_an_unclaimed_machine_runs_in_the_game_of_the_zone_it_stands_in(game):
+    # User 2026-12-08: the host's game, which loads a far zone too, ran the
+    # far guest's machines.
+    _machines(game, 1)
+    game.run('''
+        FAB = { IsValid = function() return true end, K2_GetActorLocation = function() return { X = 9, Y = 9, Z = 0 } end }
+        local sfo = StaticFindObject
+        StaticFindObject = function(p) if p == "/Game/P.Fab" then return FAB end return sfo(p) end
+        package.loaded.zone = { leader = function() return 1 end, authorityAt = function() return AUTH end }
+        AUTH = 2
+    ''')
+    assert game.eval('MACH.runsJob({ actor = "/Game/P.Fab" })') is False
+    game.run('AUTH = 1')
+    assert game.eval('MACH.runsJob({ actor = "/Game/P.Fab" })') is True
+    game.run('package.loaded.zone = nil')

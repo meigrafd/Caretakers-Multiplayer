@@ -257,3 +257,24 @@ def test_a_world_change_forgets_the_old_worlds_mooring(game):
     assert game.eval('boat.moored') is False
     assert game.eval('boat.mooringLines') == ""
     assert game.eval('#boat.mooringCables') == 0
+
+
+def test_before_anyone_drove_a_boat_in_a_far_zone_is_its_leaders(game):
+    # User 2026-12-08: the host's game, which loads a far zone's world too,
+    # moved the far guest's boat from afar and the guest lagged on it.
+    _start(game, me=1, host=True)
+    game.run(f'''
+        ACTOR = {{ IsValid = function() return true end, K2_GetActorLocation = function() return {{ X = 5, Y = 5, Z = 0 }} end }}
+        upval(boat.claim, "boats")["{KEY}"] = ACTOR
+        upval(boat.unstuck, "own").DEFAULT_EVERY = 0
+        AUTH = 2
+        package.loaded.zone = {{ authorityAt = function() return AUTH end }}
+    ''')
+    assert _owner(game) == (2, 0)
+    assert game.eval(f'boat.peerControls("{KEY}")') is True
+    game.run('AUTH = 1')
+    assert game.eval(f'boat.peerControls("{KEY}")') is False
+    # Driven or taken, the round decides as before.
+    game.run(f'AUTH = 2 claim(3, "{KEY}", 1)')
+    assert _owner(game) == (3, 1)
+    game.run('package.loaded.zone = nil')

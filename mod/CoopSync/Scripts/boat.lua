@@ -49,9 +49,29 @@ local own = { forced = {}, quiet = {}, corrected = {}, tickAt = nil, hooked = fa
 local function me()
     return (net and net.me) or (isHost and 1) or 9
 end
+-- Before anyone has driven or taken it: the game of the zone the boat lies
+-- in (zone.authorityAt), else the host. In a far zone the host's game, which
+-- now loads the world there too, moved the guest's boat from afar and the
+-- guest lagged on it (user 2026-12-08). Asked every frame: kept DEFAULT_EVERY s.
+own.DEFAULT_EVERY = 1
+own.defaults = {}       -- key -> { id, t }
+function own.defaultOwner(key)
+    local d = own.defaults[key]
+    local t = os.clock()
+    if d and t - d.t < own.DEFAULT_EVERY then return d.id end
+    local id = 1   -- net.HOST
+    local z = package.loaded.zone
+    local b = boats[key]
+    if z and z.authorityAt and b then
+        local ok, s = pcall(function() return b:IsValid() and z.authorityAt(b:K2_GetActorLocation()) or nil end)
+        if ok and s then id = s end
+    end
+    own.defaults[key] = { id = id, t = t }
+    return id
+end
 local function ownerId(key)
     local o = owner[key]
-    return o and o.id or 1   -- net.HOST
+    return o and o.id or own.defaultOwner(key)
 end
 local function epochOf(key)
     local o = owner[key]
@@ -2726,6 +2746,7 @@ end
 -- world were kept after a reload, and the host's boat tick took 140 ms
 -- from then on (2026-11-21).
 function M.reset()
+    own.defaults = {}
     lastPlaced, tickMyKey = {}, nil
     fr.poseCache = {}
     fr.under.addr, fr.under.boat = nil, false

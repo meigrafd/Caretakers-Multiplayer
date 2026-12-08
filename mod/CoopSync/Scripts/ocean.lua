@@ -141,6 +141,39 @@ end
 -- lay there (2026-11-24). New loot is sent once it has stayed unlinked a while.
 local HOST_GRACE = 4
 
+-- Loot in another zone is that zone's leader's to send: the host's game
+-- also loads the world around a far leader, and sent what it found there as
+-- new (user 2026-12-08).
+local function ownsHere(actor)
+    local z = package.loaded.zone
+    if not (z and z.ownsAt) then return true end
+    local ok, mine = pcall(function() return z.ownsAt(actor:K2_GetActorLocation()) end)
+    return not ok or mine
+end
+
+-- A leader stops the areas that lie in another zone and lets them go again
+-- once they are its own.
+local function zoneAreas()
+    local ok, found = pcall(FindObjects, 0, "VoyageOceanTrashArea", "", 0, 0x10, false)
+    for _, a in ipairs((ok and found) or {}) do
+        pcall(function()
+            if not a:IsValid() then return end
+            local name = a:GetFName():ToString()
+            if not ownsHere(a) then
+                if a.MaxToSpawnActive ~= 0 then
+                    stoppedAreas[name] = stoppedAreas[name] or a.MaxToSpawnActive
+                    a.MaxToSpawnActive = 0
+                    dlog("hav: skräpområde %s ligger i en annan zon, stoppas", name)
+                end
+            elseif type(stoppedAreas[name]) == "number" and a.MaxToSpawnActive == 0 then
+                a.MaxToSpawnActive = stoppedAreas[name]
+                stoppedAreas[name] = nil
+                dlog("hav: startar eget skräpområde %s igen (max %d)", name, a.MaxToSpawnActive)
+            end
+        end)
+    end
+end
+
 local function hostScan(baseline)
     local sent = 0
     for _, x in ipairs(loot()) do
@@ -150,7 +183,7 @@ local function hostScan(baseline)
         if not known[x.id] and (baseline or isLinked(x.id) or props.sentDrops[x.id] or now() - suspects[x.id] >= HOST_GRACE) then
             known[x.id] = true
             suspects[x.id] = nil
-            if not baseline and not isLinked(x.id) and not props.sentDrops[x.id] and not nearOwnPawn(x.actor) then
+            if not baseline and not isLinked(x.id) and not props.sentDrops[x.id] and not nearOwnPawn(x.actor) and ownsHere(x.actor) then
                 local l, r = x.actor:K2_GetActorLocation(), x.actor:K2_GetActorRotation()
                 props.markOwn(x.id)
                 if x.sack then sentSacks[props.wire(x.id)] = x.actor:GetFullName():match("%S+%s+(%S+)") end
@@ -317,10 +350,8 @@ function M.tick()
     end
     if now() - lastScan < SCAN_SECONDS then return end
     lastScan = now()
-    if not isHost then
-        local okA, errA = pcall(stopAreas)
-        if not okA then require("faults").fold("hav-områden", "hav-fel", errA) end
-    end
+    local okA, errA = pcall(isHost and zoneAreas or stopAreas)
+    if not okA then require("faults").fold("hav-områden", "hav-fel", errA) end
     local baseline = now() - worldSince < LOAD_GRACE
     if isHost then hostScan(baseline) else guestScan(baseline) end
 end

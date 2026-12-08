@@ -100,9 +100,22 @@ end
 -- blueprints by itself (no QueueItem, no claim) had its output thrown away
 -- there, waiting for the host's game, which had not even loaded the boat
 -- (report 20261208-193925: 33 parts gone).
+-- Nobody has claimed it: the game of the zone the machine stands in
+-- (zone.authorityAt), so the host's game, which also loads a far zone's
+-- world, does not run the jobs of a far guest's machines.
 local function runsJobAt(actorPath)
+    local o = jobOwner[actorPath]
+    if o then return o == mine() end
     local z = package.loaded.zone
-    return (jobOwner[actorPath] or (z and z.leader()) or net.HOST) == mine()
+    if z and z.authorityAt then
+        local ok, slot = pcall(function()
+            local a = StaticFindObject(actorPath)
+            if not (a and a:IsValid()) then return nil end
+            return z.authorityAt(a:K2_GetActorLocation())
+        end)
+        if ok and slot then return slot == mine() end
+    end
+    return ((z and z.leader and z.leader()) or net.HOST) == mine()
 end
 
 -- Host: tells every guest who has the machine now (see the top). id: the

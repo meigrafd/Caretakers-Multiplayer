@@ -124,3 +124,20 @@ def test_the_host_takes_no_sack_places(game):
     _start(game, True)
     game.run('root = sack("w7") sackp("w7:10.0:20.0:30.0")')
     assert game.eval('root.at') is None
+
+
+def test_the_host_leaves_new_loot_in_another_zone_to_its_leader(game):
+    # User 2026-12-08: the host's game, which loads a far zone's world too,
+    # sent the loot it found there as new.
+    _start(game, True)
+    game.run('package.loaded.zone = { ownsAt = function() return false end }')
+    game.run('loot(1) ocean.tick() run(61)')
+    game.run('loot(2) run(10)')
+    assert game.eval('#sent') == 0
+    game.run('area = { MaxToSpawnActive = 5 } function area:IsValid() return true end '
+             'function area:GetFName() return { ToString = function() return "Area1" end } end '
+             'function area:K2_GetActorLocation() return { X = 0, Y = 0, Z = 0 } end areas[1] = area run(10)')
+    assert game.eval('area.MaxToSpawnActive') == 0          # another zone's area: stopped
+    game.run('package.loaded.zone = { ownsAt = function() return true end } run(10)')
+    assert game.eval('area.MaxToSpawnActive') == 5          # its own again
+    game.run('package.loaded.zone = nil')

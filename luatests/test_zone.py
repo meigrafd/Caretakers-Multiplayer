@@ -165,3 +165,21 @@ def test_coming_to_lead_kills_the_copies_of_the_old_leaders_swarm(game):
     assert game.eval('copyAt(1000) ~= nil') is True
     game.run('swarms.setRole(true, 2)')
     assert game.eval('copyAt(1000)') is None
+
+
+def test_a_place_belongs_to_the_zone_of_the_player_nearest_to_it(game):
+    # User 2026-12-08: the host's game, which loads a far zone's world too,
+    # moved the guest's boat and sent the loot it found there as new.
+    game.run(GAME)
+    assert game.eval('zone.authorityAt({ X = 100000, Y = 0, Z = 0 })') == 1   # no zones yet: the host
+    game.run('PLACES[2] = { X = 100000, Y = 0, Z = 0 } PLACES[3] = { X = 105000, Y = 0, Z = 0 } go()')
+    game.run('zone.AUTH_EVERY = 0')
+    assert game.eval('zone.authorityAt({ X = 104000, Y = 0, Z = 0 })') == 2
+    assert game.eval('zone.authorityAt({ X = 1000, Y = 0, Z = 0 })') == 1
+    assert game.eval('zone.ownsAt({ X = 104000, Y = 0, Z = 0 })') is False
+    assert game.eval('zone.ownsAt({ X = 1000, Y = 0, Z = 0 })') is True
+    # The guest leading the far zone owns its place.
+    game.run('ROLE = "guest" ME = 2 fakeNet.me = 2 zone.reset() zone.AUTH_EVERY = 0')
+    game.run('zone.handle({ "zone", "1", "2:2,3:2", from = 1 })')
+    assert game.eval('zone.ownsAt({ X = 104000, Y = 0, Z = 0 })') is True
+    assert game.eval('zone.ownsAt({ X = 1000, Y = 0, Z = 0 })') is False
