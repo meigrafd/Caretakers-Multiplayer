@@ -186,15 +186,26 @@ end
 '''
 
 
-def test_an_own_piece_without_an_id_sends_its_item_and_place(game):
+def test_a_held_piece_without_an_id_sends_its_item_and_place(game):
+    game.run(PROPS)
+    game.run('a, pc = iron(0, 120) props.touch(a) ends(pc, 0)')
+    assert table(game.eval('gones()')) == ["gone|0|BP_DynamicMeshActor_C|120|0|0|/Game/Items/DA_Iron.DA_Iron"]
+
+
+def test_the_game_removing_untouched_loot_sends_no_place(game):
+    # The guest's game removed id-less loot by itself, many pieces a second,
+    # and the host removed its real pieces at those places (2026-12-08).
     game.run(PROPS)
     game.run('a, pc = iron(0, 120) ends(pc, 0)')
-    assert table(game.eval('gones()')) == ["gone|0|BP_DynamicMeshActor_C|120|0|0|/Game/Items/DA_Iron.DA_Iron"]
+    assert table(game.eval('gones()')) == []
+    game.run('b, pcb = iron(-9223372031000000003, 50) ends(pcb, 0)')
+    out = table(game.eval('gones()'))
+    assert out == ["gone|-9223372031000000003"]              # its id only, no place
 
 
 def test_a_bare_id_goes_with_item_and_place_a_made_one_without(game):
     game.run(PROPS)
-    game.run('a, pc = iron(-9223372031000000001, 50) ends(pc, 0)')
+    game.run('a, pc = iron(-9223372031000000001, 50) props.touch(a) ends(pc, 0)')
     assert table(game.eval('gones()')) == ["gone|-9223372031000000001|BP_DynamicMeshActor_C|50|0|0|/Game/Items/DA_Iron.DA_Iron"]
     game.run('sentLines = {} b, pcb = iron(-9223372031000000002, 60) props.markOwn("-9223372031000000002") ends(pcb, 0)')
     out = table(game.eval('gones()'))

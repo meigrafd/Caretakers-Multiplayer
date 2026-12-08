@@ -124,6 +124,8 @@ local indexed = {}          -- component address -> raw save id once in byId
 --   announced own bare ids sent as an "a" drop when grabbed (drops.announce)
 --   quiet     address -> true: a piece removed by place for another player's
 --             gone, whose own end of play is not sent back
+--   touched   address -> true: a piece this player held; only its removal
+--             goes out by item and place (the game removes others itself)
 local IX = { SLICE_MS = 1.5, MOVE_CM = 5000, BACKOFF_MAX = 10, WANT_SECONDS = 30, PARK_SECONDS = 10, started = 0 }
 function IX.reset()
     IX.wanted, IX.pending, IX.arr, IX.cursor, IX.pass = {}, {}, nil, 1, nil
@@ -132,7 +134,7 @@ function IX.reset()
     IX.unsure, IX.asked, IX.replaying, IX.lastNow, IX.nowAt = false, nil, false, -100, -100
     IX.joinNames = {}
     IX.ownGone, IX.dropNext = {}, {}
-    IX.announced, IX.quiet = {}, {}
+    IX.announced, IX.quiet, IX.touched = {}, {}, {}
 end
 IX.reset()
 
@@ -366,6 +368,8 @@ function M.nameForJoiners(localId, wireId)
 end
 -- Our copy of something the peer made.
 function M.isCopy(id) return toPeer[id] ~= nil end
+-- Marks an actor as held by this player (the grab code; tests).
+function M.touch(actor) IX.touched[actor:GetAddress()] = true end
 -- The address of the actor the own player holds now, or nil (drops.nearLoose
 -- never takes that one for another player's piece).
 function M.grabbedOwnerAddr()
@@ -758,9 +762,14 @@ local function onEndPlay(ctx, reason)
     local okQ, qa = pcall(function() return actor:GetAddress() end)
     if okQ and IX.quiet[qa] then IX.quiet[qa] = nil return end
     local id = idOf(pc)
+    -- Only a piece this player held goes out by item and place: the game
+    -- removes untouched loose loot by itself (IX.touched).
+    local touched = okQ and IX.touched[qa]
+    if touched then IX.touched[qa] = nil end
     -- Loose loot without a save id: the others have their own piece of it,
     -- found by item and place (wire id "0", drops.nearLoose).
     if not id then
+        if not touched then return end
         local okL, loose = pcall(IX.loosePlace, actor)
         if okL and loose and not IX.farAway(actor) then
             goneQueue[#goneQueue + 1] = { id = "0", wireId = "0", name = actor:GetFullName(), place = loose }
@@ -796,9 +805,9 @@ local function onEndPlay(ctx, reason)
     if M.BY_PLACE[klass] then
         local l = actor:K2_GetActorLocation()
         g.place = string.format("%s|%.0f|%.0f|%.0f", klass, l.X, l.Y, l.Z)
-    elseif wireId == id then
-        -- A bare id the others may not know (unshared loose loot): item and
-        -- place go with it.
+    elseif wireId == id and touched then
+        -- A bare id the others may not know (unshared loose loot), held by
+        -- this player: item and place go with it.
         local okL, loose = pcall(IX.loosePlace, actor)
         if okL and loose then g.place = loose end
     end
@@ -2116,6 +2125,11 @@ function M.tick()
                 onBack[wire(id)] = nil
                 dbg.log("låda %s tagen från ryggen till handen", tostring(id))
             end
+            -- Held by this player: its removal may go out by item and place
+            -- (onEndPlay). The game removes loose loot by itself too, many
+            -- pieces a second (guest report 2026-12-08); sent by place, those
+            -- removed the host's real pieces.
+            pcall(function() IX.touched[comp:GetOwner():GetAddress()] = true end)
             if not id then
                 local okA, aid = pcall(adoptLoose, comp)
                 if okA then id = aid else log("föremål utan spar-id: %s", tostring(aid)) end
