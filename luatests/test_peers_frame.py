@@ -2,7 +2,15 @@
 frame path is silent, one puppet's error does not stop the others, far and
 unseen puppets are placed at a lower rate, a puppet on a deck is placed with
 the relative setter and attached once, and far comes from the sender's own
-world place (no game call per puppet)."""
+world place (no game call per puppet).
+
+The puppet mode is fixed at load (peers.lua PP.on: a player character unless
+io/gammal_docka.txt exists), so each placement test runs in both modes, and
+the fake puppet is a character too (Mesh, CharacterMovement, IsAlive) so the
+character path runs without errors here (audit #48)."""
+import pytest
+
+from conftest import table
 
 SETUP = '''
 clock = 100
@@ -15,6 +23,13 @@ RotP = function(r) return r.pitch or r.Pitch end
 function RotInto(t, p, y, r) t.pitch, t.Pitch, t.Yaw, t.Roll = p, p, y, r return t end
 Rot = function(p, y, r) return { pitch = p, Pitch = p, Yaw = y, Roll = r } end
 package.preload.UEHelpers = function() return {} end
+-- The anim blueprint hook (anim.lua): kept, so a test can run it on an anim instance.
+hooks = {}
+function RegisterHook(path, pre, post) hooks[#hooks + 1] = { path = path, pre = pre, post = post } end
+function runHooks(ai)
+    local ctx = { get = function() return ai end }
+    for _, h in ipairs(hooks) do h.pre(ctx) h.post(ctx) end
+end
 decks = {}
 moves = 0
 fakeBoat = { noLeak = true }
@@ -24,9 +39,17 @@ function fakeBoat.moveActor(a, loc, rot)
     moves = moves + 1
     a.moves = a.moves + 1
     a.at = { X = loc.X, Y = loc.Y, Z = loc.Z }
+    a.yaw = rot.Yaw
 end
 function fakeBoat.relaxOffset(off) return off end
+-- A deck not attached to yet is placed from the boat's pose; none here.
+function fakeBoat.poseNow() return nil end
 package.loaded.boat = fakeBoat
+anim = require("anim")
+anim.init(nil, function(fmt, ...) logs[#logs + 1] = string.format(fmt, ...) end, function() return clock end)
+anim.stateOf = function(id) local q = peers.find(id) return q and q.anim end
+faults = require("faults")
+faults.init(function(fmt, ...) logs[#logs + 1] = string.format(fmt, ...) end)
 peers = require("peers")
 own = { X = 0, Y = 0, Z = 0 }
 local pawn = { IsValid = function() return true end, K2_GetActorLocation = function() return own end }
@@ -49,6 +72,29 @@ function makePuppet(id)
     a.RootComponent = root
     a.SkeletalMeshComponent = { PlayAnimation = function() end, SetPlayRate = function() end,
         GetAnimInstance = function() return nil end }
+    -- As a player character (peers.lua PP, anim.applyPawn): its anim
+    -- instance (its own address per puppet), movement component and axes.
+    a.yaw, a.alive, a.montages, a.velWrites = 0, true, {}, 0
+    local ai = { addr = 7000 + id }
+    function ai:IsValid() return true end
+    function ai:GetAddress() return self.addr end
+    function ai:Montage_Play(m) a.montages[#a.montages + 1] = m end
+    function ai:PlaySlotAnimationAsDynamicMontage() end
+    function ai:StopSlotAnimation() end
+    a.ai = ai
+    a.Mesh = { GetAnimInstance = function() return ai end, IsSimulatingPhysics = function() return false end,
+        K2_GetComponentLocation = function() return { X = 0, Y = 0, Z = 0 } end,
+        GetAddress = function() return 8000 + id end }
+    a.CharacterMovement = setmetatable({}, { __newindex = function(t, k, v)
+        if k == "Velocity" then a.velWrites = a.velWrites + 1 end
+        rawset(t, k, v)
+    end })
+    function a:IsAlive() return self.alive end
+    function a:GetActorForwardVector() local r = math.rad(self.yaw) return { X = math.cos(r), Y = math.sin(r), Z = 0 } end
+    function a:GetActorRightVector() local r = math.rad(self.yaw) return { X = -math.sin(r), Y = math.cos(r), Z = 0 } end
+    function a:K2_DestroyActor() self.destroyed = true end
+    function a:K2_GetComponentsByClass() return {} end
+    function a:GetFullName() return "BP_FirstPersonCharacter_New_C /Game/Puppet" .. id end
     function a:IsValid()
         if self.broken then error("kaputt") end
         return true
@@ -76,9 +122,28 @@ end
 '''
 
 
-def _setup(game):
+MODES = ["pawn", "mesh"]
+
+
+def _setup(game, mode="pawn"):
+    # PP.on is read once, when peers.lua loads: the file decides the mode.
+    if mode == "mesh":
+        (game.io.parent / "gammal_docka.txt").write_text("")
     game.run(SETUP)
+    assert game.eval("peers.pawnMode") == (mode == "pawn")
     return game.lua.globals()
+
+
+# What the frame and tick paths catch and only log: a test of a path that
+# should run cleanly fails on any of these (anim errors are folded, frame and
+# tick errors logged as "docka N: ...").
+ERRORS = ("anim-fel", "bildrute-fel", "attempt to", ".lua:")
+
+
+def _errors(game):
+    logs = table(game.eval("logs"))
+    return [l for l in logs if any(e in l for e in ERRORS)] + \
+        [r for r in [game.eval("faults.repeats()")] if r and "anim-fel" in r]
 
 
 def _walk(game, ids, t0, t1, frames=True, ticks=True, step=0.004, speed=300, deck=None):
@@ -105,8 +170,9 @@ def _walk(game, ids, t0, t1, frames=True, ticks=True, step=0.004, speed=300, dec
         t += step
 
 
-def test_tick_does_not_place_while_frames_run(game):
-    _setup(game)
+@pytest.mark.parametrize("mode", MODES)
+def test_tick_does_not_place_while_frames_run(game, mode):
+    _setup(game, mode)
     game.run('a = makePuppet(2)')
     _walk(game, [2], 100, 101)
     frame_moves = game.eval('a.moves')
@@ -120,20 +186,24 @@ def test_tick_does_not_place_while_frames_run(game):
     both = game.eval('a.moves - before')
     # Within one frame's worth: the ticks placed nothing of their own.
     assert abs(both - only_frames) <= 2
+    assert _errors(game) == []
 
 
-def test_tick_places_again_when_frames_stop(game):
-    _setup(game)
+@pytest.mark.parametrize("mode", MODES)
+def test_tick_places_again_when_frames_stop(game, mode):
+    _setup(game, mode)
     game.run('a = makePuppet(2)')
     _walk(game, [2], 100, 101)
     game.run('before = a.moves')
     _walk(game, [2], 101, 102, frames=False, ticks=True)
     # About 20 ticks in a second, the first 0.1 s still waits on the frames.
     assert game.eval('a.moves - before') >= 15
+    assert _errors(game) == []
 
 
-def test_one_puppet_error_does_not_stop_the_others(game):
-    _setup(game)
+@pytest.mark.parametrize("mode", MODES)
+def test_one_puppet_error_does_not_stop_the_others(game, mode):
+    _setup(game, mode)
     game.run('a = makePuppet(2) b = makePuppet(3)')
     _walk(game, [2, 3], 100, 100.5)
     game.run('a.broken = true before = b.moves')
@@ -141,8 +211,9 @@ def test_one_puppet_error_does_not_stop_the_others(game):
     assert game.eval('b.moves - before') > 30
 
 
-def test_far_unseen_puppet_is_placed_less_often(game):
-    _setup(game)
+@pytest.mark.parametrize("mode", MODES)
+def test_far_unseen_puppet_is_placed_less_often(game, mode):
+    _setup(game, mode)
     game.run('a = makePuppet(2)')
     # 100 m away (FAR_CM is 60 m), and not drawn.
     game.run('own.X = -10000 a.rendered = false')
@@ -155,21 +226,29 @@ def test_far_unseen_puppet_is_placed_less_often(game):
     game.run('a.rendered = true before = a.moves')
     _walk(game, [2], 102, 103)
     assert game.eval('a.moves - before') > 40
-    # Far is worked out from the pos lines, not by reading the puppet.
-    assert game.eval('a.locReads') == 0
+    # Far is worked out from the pos lines, not by reading the puppet. A
+    # character puppet is read once per PP.CHECK (1 s) by the broken check.
+    if mode == "mesh":
+        assert game.eval('a.locReads') == 0
+    else:
+        assert 1 <= game.eval('a.locReads') <= 3
+    assert _errors(game) == []
 
 
-def test_lod_switch_off_places_every_frame(game):
-    _setup(game)
+@pytest.mark.parametrize("mode", MODES)
+def test_lod_switch_off_places_every_frame(game, mode):
+    _setup(game, mode)
     game.run('a = makePuppet(2) peers.lod = false own.X = -10000 a.rendered = false')
     _walk(game, [2], 100, 102)
     game.run('before = a.moves')
     _walk(game, [2], 102, 103)
     assert game.eval('a.moves - before') > 40
+    assert _errors(game) == []
 
 
-def test_deck_puppet_uses_the_relative_setter_and_attaches_once(game):
-    _setup(game)
+@pytest.mark.parametrize("mode", MODES)
+def test_deck_puppet_uses_the_relative_setter_and_attaches_once(game, mode):
+    _setup(game, mode)
     game.run('decks.id1 = makeDeck(500) a = makePuppet(2)')
     _walk(game, [2], 100, 102, deck="id1")
     assert game.eval('a.attaches') == 1
@@ -184,10 +263,12 @@ def test_deck_puppet_uses_the_relative_setter_and_attaches_once(game):
     # Off the deck: detached once, placed in the world again.
     _walk(game, [2], 102.2, 103)
     assert game.eval('a.detaches') == 1 and game.eval('a.moves') > 20
+    assert _errors(game) == []
 
 
-def test_deck_without_no_leak_places_in_the_world(game):
-    _setup(game)
+@pytest.mark.parametrize("mode", MODES)
+def test_deck_without_no_leak_places_in_the_world(game, mode):
+    _setup(game, mode)
     game.run('''
         fakeBoat.noLeak = false
         decks.id1 = makeDeck(500)
@@ -200,6 +281,7 @@ def test_deck_without_no_leak_places_in_the_world(game):
     ''')
     _walk(game, [2], 100, 101, deck="id1")
     assert game.eval('a.rel') == 0 and game.eval('a.moves') > 20
+    assert _errors(game) == []
 
 
 def _anim_lines(game):
@@ -207,12 +289,11 @@ def _anim_lines(game):
 
 
 def test_a_lasting_anim_error_is_logged_once_per_window(game):
-    # Audit #32: the anim path fails here every frame (the puppet has no
-    # Mesh). It was a log line each frame; now one per puppet per 5 s of the
-    # faults clock (os.clock, the game's clock here), the rest counted.
+    # Audit #32: the anim path fails here every frame (the puppet's Mesh
+    # taken away). It was a log line each frame; now one per puppet per 5 s
+    # of the faults clock (os.clock, the game's clock here), the rest counted.
     _setup(game)
-    game.run('faults = require("faults") faults.init(function(fmt, ...) logs[#logs + 1] = string.format(fmt, ...) end)')
-    game.run('a = makePuppet(2)')
+    game.run('a = makePuppet(2) a.Mesh = nil')
     game.clock = 100.0
     _walk(game, [2], 100, 100.5, ticks=False)
     assert _anim_lines(game) == 1
@@ -224,8 +305,7 @@ def test_a_lasting_anim_error_is_logged_once_per_window(game):
 
 def test_two_failing_puppets_give_one_line_each_and_both_go_on(game):
     _setup(game)
-    game.run('faults = require("faults") faults.init(function(fmt, ...) logs[#logs + 1] = string.format(fmt, ...) end)')
-    game.run('a = makePuppet(2) b = makePuppet(3)')
+    game.run('a = makePuppet(2) b = makePuppet(3) a.Mesh = nil b.Mesh = nil')
     game.clock = 100.0
     _walk(game, [2, 3], 100, 100.5, ticks=False)
     assert _anim_lines(game) == 2
