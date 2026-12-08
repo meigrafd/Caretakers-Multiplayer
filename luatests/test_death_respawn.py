@@ -185,3 +185,44 @@ def test_without_the_main_boat_the_boat_last_stood_on(game):
     game.run('death.choose("boat") death.tick()')
     assert game.eval('me.tp.X') == 500
     game.run('package.loaded.boat = nil')
+
+
+STATIONS = '''
+STAT["/Script/Engine.Default__KismetMathLibrary"] = { TransformLocation = function(_, t, l)
+    return { X = t.X + l.X, Y = t.Y + l.Y, Z = t.Z + l.Z } end }
+local function station(x)
+    local s = { X = x, Y = 0, Z = 0 }
+    function s:IsValid() return true end
+    function s:GetFullName() return "BP_Module_Checkpoint_C /Game/W.W:PersistentLevel.Cp" .. x end
+    function s:K2_GetActorLocation() return { X = self.X, Y = self.Y, Z = self.Z } end
+    function s:K2_GetActorRotation() return { Pitch = 0, Yaw = 90, Roll = 0 } end
+    function s:GetTransform() return { X = self.X, Y = self.Y, Z = self.Z } end
+    return s
+end
+STATIONS = {}
+local fa = FindAllOf
+FindAllOf = function(cls) if cls == "BP_Module_Checkpoint_C" then return STATIONS end return fa(cls) end
+function addStation(x) STATIONS[#STATIONS + 1] = station(x) end
+'''
+
+
+def test_the_nearest_backup_station_within_300_m_comes_first(game):
+    # User 2026-12-08: a guest who stayed behind while the boat sailed off.
+    game.run(SETUP)
+    game.run(STATIONS)
+    game.run('addStation(20000) addStation(5000) friend(2, 0)')
+    _die(game)
+    got = table(game.eval('labels()'))
+    assert len(got) == 3 and "station" in got[0].lower()
+    game.run('death.choose("station") death.tick()')
+    assert tuple(game.eval(f'me.tp.{k}') for k in "XYZ") == (5000, 250, 110)
+
+
+def test_no_backup_station_within_300_m_means_no_button_and_the_boat(game):
+    game.run(SETUP)
+    game.run(STATIONS)
+    game.run('addStation(40000) friend(2, 0)')
+    _die(game)
+    assert len(table(game.eval('labels()'))) == 2
+    game.run('death.choose("station") death.tick()')
+    assert tuple(game.eval(f'me.tp.{k}') for k in "XYZ") == (10, 20, 30)   # no boat either: the start

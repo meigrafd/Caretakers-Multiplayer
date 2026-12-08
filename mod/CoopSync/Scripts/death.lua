@@ -127,6 +127,36 @@ local function boat()
     if ok then return k end
 end
 
+-- The backup station (the game's save point) nearest to where the player
+-- died, within STATION_RANGE cm (300 m, user 2026-12-08), and the place in front of it: STATION_FRONT in
+-- the station's own frame, where a player stands to use it (measured at
+-- the Lazarus complex, 2026-12-08). A guest who stayed behind while another
+-- sailed the boat away had only the boat, the start or a far friend to go
+-- back to (user 2026-12-08).
+M.STATION_CLASS = "BP_Module_Checkpoint_C"
+M.STATION_FRONT = { X = 0, Y = 250, Z = 110 }
+M.STATION_RANGE = 30000
+function M.station()
+    local p = pawn()
+    if not p then return nil end
+    local at = p:K2_GetActorLocation()
+    local ok, all = pcall(FindAllOf, M.STATION_CLASS)
+    local best, bestD = nil, M.STATION_RANGE ^ 2
+    for _, s in ipairs((ok and all) or {}) do
+        local okL, v = pcall(function()
+            if not s:IsValid() or s:GetFullName():find("Default__", 1, true) then return nil end
+            return s:K2_GetActorLocation()
+        end)
+        if okL and v then
+            local d = (v.X - at.X) ^ 2 + (v.Y - at.Y) ^ 2 + (v.Z - at.Z) ^ 2
+            if d <= bestD then best, bestD = s, d end
+        end
+    end
+    if not best then return nil end
+    local l = StaticFindObject("/Script/Engine.Default__KismetMathLibrary"):TransformLocation(best:GetTransform(), M.STATION_FRONT)
+    return { X = l.X, Y = l.Y, Z = l.Z, yaw = best:K2_GetActorRotation().Yaw - 90 }
+end
+
 -- The other players standing in the world, in slot order: { id, actor, name }.
 -- Without the player list (M.peers, set by main) the one puppet main's getter
 -- gives, as before there were several.
@@ -287,6 +317,16 @@ local function respawn(where)
             where = "boat"
         end
     end
+    local yaw
+    if where == "station" then
+        local okS, s = pcall(M.station)
+        if okS and s then
+            dest, yaw = s, s.yaw
+        else
+            log("död: ingen backupstation inom 300 m, båten i stället")
+            where = "boat"
+        end
+    end
     if where == "boat" then
         local b = boat()
         if b then
@@ -300,7 +340,9 @@ local function respawn(where)
     if hud then step("hud", function() hud:RequestOverlayRemoval() end) end
     revive(p)
     if dest then
-        step("flytt", function() p:K2_TeleportTo(dest, Rot(0, p:K2_GetActorRotation().Yaw, 0)) end)
+        step("flytt", function()
+            p:K2_TeleportTo({ X = dest.X, Y = dest.Y, Z = dest.Z }, Rot(0, yaw or p:K2_GetActorRotation().Yaw, 0))
+        end)
     end
     dead, buttons, hoverWas, hudAddr = false, {}, nil, nil
     log("död: återuppstod (%s) vid %s", where,
@@ -323,7 +365,10 @@ local function addButtons(hud)
     hud.LoadGame:SetVisibility(COLLAPSED)
     pcall(function() hud.ContinueFromLast:SetVisibility(COLLAPSED) end)
     local cls, wbl, pc = StaticFindObject(BTN_CLASS), StaticFindObject(WBL), localPC()
-    local list = { { boat() and T("respawn_boat") or T("respawn_start"), "boat" } }
+    local list = {}
+    local okS, st = pcall(M.station)
+    if okS and st then list[#list + 1] = { T("respawn_station"), "station" } end
+    list[#list + 1] = { boat() and T("respawn_boat") or T("respawn_start"), "boat" }
     local fr = friends()
     builtFor = friendsKey(fr)
     -- One button per other player, in slot order. With one other player it is
