@@ -791,6 +791,7 @@ return {
     ["svärm: sprucken äggsäck %s finns inte här"] = "swarm: burst egg sack %s is not here",
     ["svärm: äggsäck %s sprack hos värden: %s"] = "swarm: egg sack %s burst at the host: %s",
     ["båt %s: laddad förtöjd med ankaret nere, ankaret ligger kvar"] = "boat %s: loaded moored with the anchor down, the anchor stays down",
+    ["båt %s: övertagen förtöjd med ankaret nere, ankaret ligger kvar"] = "boat %s: taken over moored with the anchor down, the anchor stays down",
     ["inventarie: inget sparat för %s, tar %s (samma värd och värld)"] = "inventory: nothing saved for %s, taking %s (same host and world)",
     ["inventarie: förra värdens egna saker från %s"] = "inventory: the former host's own things from %s",
     ["inventarie: inget sparat för %s, tar %s (kopia av en värld vi var gäst i)"] = "inventory: nothing saved for %s, taking %s (copy of a world we were a guest in)",

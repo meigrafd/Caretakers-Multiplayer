@@ -1255,7 +1255,14 @@ end
 -- anchor as soon as the world loaded (issue #4 point 9, bench log 2026-12-05 "ankarna
 -- upp (förtöjd, båten)" at load). Seen within LH.DECIDE s of the boat's first rule
 -- pass, the saved anchors stay as they are until the lines are let go.
-local LH = { DECIDE = 60, first = {}, hold = {} }   -- first: key -> first rule pass; hold: key -> saved anchor kept
+-- The rule runs only in the game that moves the boat: for a game that took it
+-- over, that first pass is the take-over, not the load (audit #53). A take
+-- decides from the mooring state at the take instead (LH.taken): moored, an
+-- anchor down then is the saved one and stays; not moored, it is lifted once
+-- lines are in, as in the game that loaded the world.
+-- first: key -> first rule pass; hold: key -> saved anchor kept;
+-- taken: key -> moored (true/false) when this game took the boat, until the next pass.
+local LH = { DECIDE = 60, first = {}, hold = {}, taken = {} }
 function LH.anyDown(key, actor)
     local ok, down = pcall(function() return actor.AnchorsDropped end)
     if ok and down then return true end
@@ -1269,6 +1276,16 @@ local function anchorRules(key, actor)
     local okS, errS = pcall(stowRaisedAnchors, key, actor, hold[key] ~= nil)
     if not okS then log("båt %s: ankarstuvning: %s", key, tostring(errS)) end
     LH.first[key] = LH.first[key] or now()
+    local taken = LH.taken[key]
+    if taken ~= nil then
+        LH.taken[key] = nil
+        LH.hold[key] = false
+        if taken and #M.mooringCables > 0 then
+            local okD, down = pcall(LH.anyDown, key, actor)
+            LH.hold[key] = okD and down or false
+            if LH.hold[key] then log("båt %s: övertagen förtöjd med ankaret nere, ankaret ligger kvar", key) end
+        end
+    end
     if #M.mooringCables > 0 then
         if LH.hold[key] == nil and now() - LH.first[key] < LH.DECIDE then
             local okD, down = pcall(LH.anyDown, key, actor)
@@ -2128,6 +2145,8 @@ end
 local function take(key)
     owner[key] = { id = me(), epoch = epochOf(key) + 1 }
     own.quiet[key], own.forced[key], own.gates[key] = nil, nil, nil
+    -- A take-over is no load (anchorRules): `== true` so nil never turns it back into one.
+    LH.hold[key], LH.taken[key] = nil, M.moored == true
     -- Lever values the previous owner sent are not for a boat this game steers.
     wantControls = {}
 end
@@ -2338,6 +2357,9 @@ end
 -- first tick that has the actor.
 function own.pin(key, actor, why)
     own.forced[key] = true
+    -- Taken while the boat was not here (pending): the mooring state counts
+    -- from when it turned up, with the boat at hand.
+    LH.taken[key] = M.moored == true
     local thr = control(actor, "GetThrottleActual")
     if M.moored then
         if not hold[key] then startHold(key, actor, true) end
@@ -2639,7 +2661,7 @@ function M.reset()
     own.forced, own.quiet, own.corrected, own.tickAt = {}, {}, {}, nil
     own.gates, own.modCache = {}, {}
     anchorParts, soft, throttleOn, anchorLiftAt, lastSet, trapLast, restartAnchors = {}, {}, {}, {}, {}, {}, {}
-    LH.first, LH.hold = {}, {}
+    LH.first, LH.hold, LH.taken = {}, {}, {}
     liftTimes, anchorRestUntil, anchorHeld, moduleHeld = {}, {}, {}, {}
     wantControls, lastControls, lastControlSend, orderedPawn, lastRel = {}, {}, 0, nil, nil
     guardUntil, guardHealth, healthSent = 0, {}, {}

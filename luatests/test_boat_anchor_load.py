@@ -1,0 +1,119 @@
+"""boat.lua, the saved anchor (audit #53): a world saved moored with an anchor
+down keeps it down until the lines are let go (LH). The rule runs only in
+the game that moves the boat, and its "first pass" was that game's first
+pass: for a game that took the boat over, the take-over counted as the
+load, and a guest that took an anchored, unmoored boat by a line kept the
+anchors down where the host lifted them. A take-over now decides from the
+mooring state at the take: moored, the anchor it finds down stays down;
+not moored, the anchors go up once lines are in.
+
+The real module; anchorRules and take are reached through debug.getupvalue,
+and the anchor-lifting calls are replaced by recorders."""
+from conftest import table
+
+SETUP = '''
+package.preload.UEHelpers = function() return {} end
+function LoopInGameThreadWithDelay() end
+clock = 100
+logs = {}
+net = { HOST = 1, me = 3 }
+function net.send() end
+function net.sendTo() end
+boat = require("boat")
+boat.init(net, function(fmt, ...) logs[#logs + 1] = string.format(fmt, ...) end, function() return {} end,
+    function() return clock end, false)
+-- Every function reachable from the module's own, by upvalue name.
+function find(name)
+    local seen = {}
+    local function walk(fn)
+        if seen[fn] then return end
+        seen[fn] = true
+        local i = 1
+        while true do
+            local n, v = debug.getupvalue(fn, i)
+            if not n then return end
+            if n == name then return v, fn, i end
+            if type(v) == "function" then
+                local a, b, c = walk(v)
+                if a then return a, b, c end
+            end
+            i = i + 1
+        end
+    end
+    for _, fn in pairs(boat) do
+        if type(fn) == "function" then
+            local a, b, c = walk(fn)
+            if a then return a, b, c end
+        end
+    end
+end
+anchorRules = find("anchorRules")
+take = find("take")
+lifts = 0
+local _, fn, i = find("keepAnchorsUp")
+debug.setupvalue(fn, i, function(key, actor, why) lifts = lifts + 1 end)
+local _, fs, j = find("stowRaisedAnchors")
+debug.setupvalue(fs, j, function() end)
+actor = { AnchorsDropped = true }
+function actor:IsValid() return true end
+function actor:GetThrottleActual() return 0 end
+function lines(n) boat.mooringCables = {} for k = 1, n do boat.mooringCables[k] = "c" .. k end end
+function pass(s) clock = clock + (s or 0.05) anchorRules("id5", actor) end
+'''
+
+
+def _logs(game):
+    return table(game.eval('logs'))
+
+
+def test_a_world_loaded_moored_with_the_anchor_down_keeps_it(game):
+    game.run(SETUP)
+    game.run('lines(2) pass() pass(1) pass(70)')
+    assert game.eval('lifts') == 0
+    assert any("laddad förtöjd med ankaret nere" in l for l in _logs(game))
+
+
+def test_a_take_over_of_an_unmoored_boat_is_no_load(game):
+    # The reported case: the guest takes the anchored boat by a line (not
+    # moored yet), the line is plugged in a moment later.
+    game.run(SETUP)
+    game.run('boat.moored = false take("id5") lines(0) pass()')
+    game.run('lines(1) boat.moored = true pass(3)')
+    assert game.eval('lifts') == 1
+    assert not any("ankaret ligger kvar" in l for l in _logs(game))
+
+
+def test_a_boat_handed_over_moored_keeps_the_anchor_it_has_down(game):
+    game.run(SETUP)
+    game.run('lines(2) boat.moored = true take("id5") pass() pass(80)')
+    assert game.eval('lifts') == 0
+    assert any("övertagen förtöjd med ankaret nere" in l for l in _logs(game))
+    # Let go: the anchors follow the usual rule from then on.
+    game.run('lines(0) boat.moored = false pass() lines(1) boat.moored = true pass()')
+    assert game.eval('lifts') == 1
+
+
+def test_a_boat_handed_over_moored_with_the_anchor_up_lifts_a_later_one(game):
+    game.run(SETUP)
+    game.run('actor.AnchorsDropped = false lines(2) boat.moored = true take("id5") pass()')
+    game.run('actor.AnchorsDropped = true pass(2)')
+    assert game.eval('lifts') == 2
+
+
+def test_a_take_over_decides_again_after_this_games_own_load(game):
+    # This game loaded the boat moored (kept), lost it, and takes it back
+    # unmoored: the earlier decision does not carry over.
+    game.run(SETUP)
+    game.run('lines(2) pass()')
+    assert game.eval('lifts') == 0
+    game.run('lines(0) boat.moored = false pass(5) take("id5") pass()')
+    game.run('lines(1) boat.moored = true pass(5)')
+    assert game.eval('lifts') == 1
+
+
+def test_lines_let_go_and_plugged_again_lift_the_saved_anchor(game):
+    game.run(SETUP)
+    game.run('lines(2) pass()')
+    game.run('lines(0) pass(1)')
+    game.run('lines(1) pass(1)')
+    assert game.eval('lifts') == 1
