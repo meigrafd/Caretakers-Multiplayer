@@ -91,7 +91,9 @@ NET = {
 }
 MODE = { skills = true }
 package.loaded.hostset = { get = function(k) return MODE[k] end }
-LOBBY = { role = function() return "guest" end, guestKey = function() return "host_World1" end }
+GEN = 3
+LOBBY = { role = function() return "guest" end, guestKey = function() return "host_World1" end,
+    worldGen = function() return GEN end }
 LOGS = {}
 function logFn(fmt, ...) LOGS[#LOGS + 1] = string.format(fmt, ...) end
 """
@@ -137,7 +139,7 @@ def test_separate_guest_replaces_the_hosts_skills_with_its_own_and_keeps_them(ga
 def test_separate_takes_the_exp_but_not_the_skills_of_others(game):
     _prog(game)
     game.run('MODE.skills = false PS = newPS({}, {}, 2, 0)')
-    game.run('prog.handle({ "prog", "5", "4", "300", "90", "/Game/S/A.A", "/Game/E/X.X=2", from = 1 })')
+    game.run('prog.handle({ "prog", "5", "4", "300", "90", "/Game/S/A.A", "/Game/E/X.X=2", "3", from = 1 })')
     _poll(game)
     assert game.eval("PS.PlayerGameProgress.PlayerData.Level") == 4
     assert _held(game) == [] and game.eval("next(PS.enh) == nil")
@@ -147,7 +149,7 @@ def test_separate_takes_the_exp_but_not_the_skills_of_others(game):
 def test_shared_takes_everything_as_before(game):
     _prog(game)
     game.run('PS = newPS({}, {}, 2, 0)')
-    game.run('prog.handle({ "prog", "5", "4", "300", "90", "/Game/S/A.A", "/Game/E/X.X=2", from = 1 })')
+    game.run('prog.handle({ "prog", "5", "4", "300", "90", "/Game/S/A.A", "/Game/E/X.X=2", "3", from = 1 })')
     _poll(game)
     assert _held(game) == ["/Game/S/A.A"]
     assert game.eval('PS.enh["/Game/E/X.X"]') == 2
@@ -187,3 +189,61 @@ def test_separate_host_takes_out_what_others_unlocked_and_sends_nothing(game):
     game.run('VAULT.n["/Game/I/Scanned.Scanned"] = 1')
     _poll(game)
     assert not any(game.eval('SENT[%d][1]' % i) == "vault" for i in range(1, game.eval('#SENT') + 1))
+
+
+# Audit #37: a snapshot is bound to the world it was taken in. lobby counts the
+# host's worlds (worldGen, up by one each time the host leaves the map), the
+# guest takes the number over with the world file, and every "prog" carries it
+# as msg[8]: a line from another world is dropped by whoever gets it.
+
+def _line(gen, level="5"):
+    return 'prog.handle({ "prog", "9", "%s", "0", "90", "/Game/S/A.A", "/Game/E/X.X=2", %s, from = 2 })' % (
+        level, "nil" if gen is None else '"%s"' % gen)
+
+
+def test_guest_drops_a_snapshot_of_another_world(game):
+    _prog(game)
+    game.run('PS = newPS({}, {}, 2, 0)')
+    game.run(_line(2))
+    _poll(game)
+    assert game.eval("PS.PlayerGameProgress.PlayerData.Level") == 2
+    assert _held(game) == []
+    game.run(_line(None))                                     # no number: not this world's either
+    _poll(game)
+    assert game.eval("PS.PlayerGameProgress.PlayerData.Level") == 2
+    game.run(_line(3))
+    _poll(game)
+    assert game.eval("PS.PlayerGameProgress.PlayerData.Level") == 5
+    assert _held(game) == ["/Game/S/A.A"]
+
+
+def test_host_drops_a_snapshot_of_the_world_it_left(game):
+    _prog(game)
+    game.run('NET.isHost = function() return true end LOBBY.role = function() return "host" end')
+    game.run('PS = newPS({}, {}, 2, 0)')
+    game.run('GEN = 4')                                       # the host has left world 3
+    game.run(_line(3))
+    _poll(game)
+    assert game.eval("PS.PlayerGameProgress.PlayerData.Level") == 2
+    game.run(_line(4))
+    _poll(game)
+    assert game.eval("PS.PlayerGameProgress.PlayerData.Level") == 5
+
+
+def test_sent_snapshot_carries_the_world_number(game):
+    _prog(game)
+    game.run('PS = newPS({}, {}, 2, 0) GEN = 7')
+    _poll(game)
+    sent = [game.eval("SENT[%d]" % i) for i in range(1, game.eval("#SENT") + 1)]
+    progs = [s for s in sent if s[1] == "prog"]
+    assert progs and all(s[7] == "7" for s in progs)
+
+
+def test_lobby_without_a_world_number_counts_as_zero(game):
+    _prog(game)
+    game.run('LOBBY.worldGen = nil PS = newPS({}, {}, 2, 0)')
+    game.run(_line(0))
+    _poll(game)
+    assert game.eval("PS.PlayerGameProgress.PlayerData.Level") == 5
+    sent = [game.eval("SENT[%d]" % i) for i in range(1, game.eval("#SENT") + 1)]
+    assert [s[7] for s in sent if s[1] == "prog"][-1] == "0"

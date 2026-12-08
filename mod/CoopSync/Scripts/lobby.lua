@@ -142,6 +142,13 @@ local JOIN_TIMEOUT = 30
 -- game" with the game closed), so the game's own boot uses none of the 30 s.
 local joinAttempt, joinClock = 0, nil
 local hostWorld              -- the host's world name, sent before the world file
+-- The host's worlds counted: up by one each time the host leaves the map. It
+-- rides on the worldname sent with the world file (hostSend), and a guest
+-- takes it over with the file (nextGen until then). prog.lua binds every
+-- snapshot to it, so one from a world left behind is not merged into the
+-- next (audit #37).
+local worldGen, nextGen = 0, nil
+function M.worldGen() return worldGen end
 local pendingLoad                -- slot name to load once on the title screen
 local pendingNew                 -- world name to create once on the title screen
 
@@ -905,7 +912,7 @@ local function hostSend()
     local n = 0
     for id in pairs(job.targets) do
         if M.players[id] then
-            net.sendTo(id, "worldname", home)
+            net.sendTo(id, "worldname", home, worldGen)
             net.sendTo(id, "sendfile", path, CLIENT .. ".sav")
             sending[id] = job.name
             n = n + 1
@@ -966,7 +973,7 @@ leave = function()
         if M.onPlayerLeft then pcall(M.onPlayerLeft, id) end
     end
     role, world, home, hostWorld, joinPeer, M.peerName, M.hostMode, hostCopy = nil, nil, nil, nil, nil, nil, nil, nil
-    firstSave, saveWatch, M.saveResult = false, nil, nil
+    firstSave, saveWatch, M.saveResult, nextGen = false, nil, nil, nil
     wasInMp, onTitleSince, sentName = false, nil, nil
     followHost, staleWorld, joinClock, creatingUntil = false, false, nil, 0
     if M.onLeave then M.onLeave() end
@@ -1092,6 +1099,8 @@ function M.tick()
     end
     if level ~= lastLevel then
         log("nivå: %s -> %s", tostring(lastLevel), tostring(level))
+        -- Before main.lua's pumpNet: a snapshot of the world left is dropped.
+        if role == "host" and lastLevel == MAP then worldGen = worldGen + 1 end
         lastLevel = level
         -- Arrived: the "Loading <world>" line is not left in the menu for later.
         if level == MAP and statusSticky then M.status, statusSticky = "", false end
@@ -1382,7 +1391,11 @@ function M.handle(msg)
         end
         return true
     elseif kind == "worldname" then
-        if fromHost then hostWorld = msg[3] end
+        if fromHost then
+            hostWorld = msg[3]
+            -- Only the one sent with the file has a number (not a rename).
+            if tonumber(msg[4]) then nextGen = tonumber(msg[4]) end
+        end
         return true
     elseif kind == "savecut" then
         -- The host's save for us is being made (M.afterNet): what main.lua
@@ -1407,6 +1420,7 @@ function M.handle(msg)
         -- that turns up while playing.
         if role == "guest" and expectWorld then
             expectWorld, followHost = false, false
+            if nextGen then worldGen, nextGen = nextGen, nil end
             askGuard()
             status("loading_host")
             pendingLoad = "Coop/" .. CLIENT

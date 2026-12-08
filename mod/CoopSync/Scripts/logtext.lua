@@ -569,6 +569,7 @@ return {
     ["progression: exp +%d (GainExp %s) -> nivå %d exp %d, ska vara nivå %d exp %d"] = "progression: exp +%d (GainExp %s) -> level %d exp %d, should be level %d exp %d",
     ["progression: hittar inte enhancer %s"] = "progression: cannot find enhancer %s",
     ["progression: hittar inte skill %s"] = "progression: cannot find skill %s",
+    ["progression: läge från en annan värld (%s, här %s), kastas"] = "progression: state from another world (%s, here %s), dropped",
     ["progression: nivå %d, exp %d, takexp %d, skills %s av %d, enhancers %s av %d"] = "progression: level %d, exp %d, cap exp %d, skills %s of %d, enhancers %s of %d",
     ["progression: nytt i valvet, skickat: %s"] = "progression: new in the vault, sent: %s",
     ["progression: skill %s -> %s"] = "progression: skill %s -> %s",

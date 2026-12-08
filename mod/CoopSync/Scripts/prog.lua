@@ -147,8 +147,15 @@ local function snapshot(ps)
     }
 end
 
+-- The host's world this game is in (lobby.worldGen, 0 without one): a snapshot
+-- carries it, and one from another world is dropped (audit #37).
+local function worldGen()
+    local ok, g = pcall(function() return lobby and lobby.worldGen and lobby.worldGen() end)
+    return tostring((ok and tonumber(g)) or 0)
+end
+
 local function encode(s)
-    return s.level, s.exp, s.cap, table.concat(s.skills or {}, ","), table.concat(s.enh or {}, ",")
+    return s.level, s.exp, s.cap, table.concat(s.skills or {}, ","), table.concat(s.enh or {}, ","), worldGen()
 end
 
 local function setOf(str)
@@ -591,6 +598,12 @@ function M.handle(msg)
         return true
     end
     if msg[1] ~= "prog" then return false end
+    -- Taken in another world: a guest still in the one the host left, a line
+    -- from the host's backlog, or relayed into a waiting guest's buffer.
+    if tostring(tonumber(msg[8])) ~= worldGen() then
+        dlog("progression: läge från en annan värld (%s, här %s), kastas", tostring(msg[8]), worldGen())
+        return true
+    end
     local s = {
         level = tonumber(msg[3]), exp = tonumber(msg[4]), cap = tonumber(msg[5]),
         skills = setOf(msg[6]), enh = pointsOf(msg[7] or ""),

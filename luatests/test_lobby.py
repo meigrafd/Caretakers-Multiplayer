@@ -698,7 +698,7 @@ def _worldname_before_sendfile(game, dest, name):
     files = [i for i, l in enumerate(out) if l.startswith(dest + "|sendfile|")]
     assert len(files) == 2 and names
     last = max(i for i in names if i < files[-1])
-    assert out[last].split("|")[-1] == name
+    assert out[last].split("|")[3] == name
 
 
 def test_loading_another_world_sends_no_broadcast_worldname(game):
@@ -852,3 +852,53 @@ def test_session_on_the_title_waits_for_a_transfer(game):
     game.write_in("filesent|0|_klient.sav|2\n")
     game.run("pump() later(6) pump()")
     assert lobby.role() is None
+
+
+# Audit #37: progression snapshots are bound to the host's world. The host
+# counts its worlds (worldGen, up by one on leaving the map), the number rides
+# on the worldname that goes with the world file (hostSend; not on saveNow's
+# rename broadcast), and a guest takes it over with the file itself.
+
+def _worldname_gens(game, dest):
+    return [l.split("|")[4] for l in game.out_lines() if l.startswith(dest + "|worldname|")]
+
+
+def test_worldname_with_the_file_carries_the_world_number(game):
+    lobby, net = _host_with_guest(game)
+    first = _worldname_gens(game, "@2")
+    assert first == [str(lobby.worldGen())]
+    assert lobby.loadWorld("Andra")
+    game.run('LEVEL = "Empty"')
+    game.write_in("save|0|guard|on\n")
+    game.run("pump()")
+    assert lobby.worldGen() == int(first[0]) + 1
+    _back_in_world_and_rehello(game)
+    assert _worldname_gens(game, "@2")[-1] == str(int(first[0]) + 1)
+    assert lobby.worldGen() == int(first[0]) + 1             # only leaving the map counts
+
+
+def test_rename_broadcast_carries_no_world_number(game):
+    lobby, net = _host_with_guest(game)
+    assert lobby.saveNow("Neu")
+    plain = _plain(game, "worldname")
+    assert len(plain) == 1 and plain[0].split("|")[2:] == ["Neu"]
+
+
+def test_guest_takes_the_world_number_with_the_file(game):
+    lobby, net = _lobby(game)
+    lobby.join("76561190000000001")
+    game.write_in("steam|0|slot|2|8\n1>welcome|1|%s||Vard|2|8\n" % lobby.VERSION)
+    game.run("pump()")
+    start = lobby.worldGen()
+    game.write_in("1>worldname|2|W|5\n")
+    game.run("pump()")
+    assert lobby.worldGen() == start                          # not before the file
+    game.write_in("1>worldname|3|W2\n")                     # a rename keeps the number to come
+    game.run("pump()")
+    game.write_in("savefile|0|C:/x/_klient.sav\n")
+    game.run("pump()")
+    assert lobby.worldGen() == 5
+    game.write_in("1>worldname|4|W3|6\n")                   # announced, but no file follows
+    game.run('LEVEL = "VoyageWorld2"')
+    game.run("pump() later(11) pump()")
+    assert lobby.worldGen() == 5
