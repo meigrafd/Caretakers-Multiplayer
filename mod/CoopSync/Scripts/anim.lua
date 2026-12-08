@@ -160,6 +160,11 @@ function M.newState()
         -- and the per-frame tables kept with the state (P4).
         lastBlendSet = false, lastBlendX = 0, lastBlendY = 0, lastBlendAt = -100, ai = nil,
         pos = { x = 0, y = 0 }, moved = { fwd = 0, right = 0 },
+        -- Character puppets (M.applyPawn): the anim instance kept and when it
+        -- was asked for, the gait its override was built from, when the
+        -- velocity was last written, whether as still, and the table for it.
+        pawnAiObj = nil, pawnAiAt = -100, pawnWant = nil, velAt = -100, velStill = nil,
+        velW = { X = 0, Y = 0, Z = 0 },
     }
 end
 
@@ -413,14 +418,23 @@ end
 local ABP_UPDATE = "/Game/Characters/Mannequins/Animations/ABP_Manny_New.ABP_Manny_New_C:BlueprintUpdateAnimation"
 local overrides = {}        -- anim instance address -> { field = value }
 local hooked
+-- Kept for each puppet between frames (audit #50: with seven puppets every
+-- frame asked each for its anim instance and axes and wrote its velocity,
+-- standing still too): the anim instance for up to AI_KEEP s while valid;
+-- the velocity at most every VEL_EVERY s, and while still (under VEL_STILL
+-- cm/s: the smoothed speed never reaches 0) only once. A millisecond of slack:
+-- two frames at 60 a second must make the 1/30 s.
+local AI_KEEP, VEL_EVERY, VEL_STILL = 1, 1 / 30, 1
+-- Called before and after every character's blueprint update: no closure per call.
+local function writeFields(ctx)
+    local x = ctx:get()
+    local o = overrides[x:GetAddress()]
+    if not o then return end
+    for k, v in pairs(o) do x[k] = v end
+end
 local function writeOverride(ctx)
     if not next(overrides) then return end
-    pcall(function()
-        local x = ctx:get()
-        local o = overrides[x:GetAddress()]
-        if not o then return end
-        for k, v in pairs(o) do x[k] = v end
-    end)
+    pcall(writeFields, ctx)
 end
 
 local function hookPawn()
@@ -434,14 +448,23 @@ local SEAT_SLOT = "DefaultSlot"
 
 -- Every frame, for one puppet character. st is that player's state
 -- (M.newState), vel its shown movement in its own frame (cm/s), delay how far
--- behind the other player it is shown, seated and show as for M.apply.
-function M.applyPawn(st, puppet, vel, delay, seated, show)
-    local ai = puppet.Mesh:GetAnimInstance()
-    if not (ai and ai:IsValid()) then return end
+-- behind the other player it is shown, seated and show as for M.apply; skc
+-- the character's body mesh (peers.lua p.skc, its Mesh).
+function M.applyPawn(st, puppet, vel, delay, seated, show, skc)
+    local t = realTime()
+    local ai = st.pawnAiObj
+    if not (ai and t - st.pawnAiAt < AI_KEEP and t >= st.pawnAiAt and ai:IsValid()) then
+        ai = (skc or puppet.Mesh):GetAnimInstance()
+        if not (ai and ai:IsValid()) then st.pawnAiObj = nil return end
+        local addr = ai:GetAddress()
+        if st.pawnAi ~= addr then
+            if st.pawnAi then overrides[st.pawnAi] = nil end
+            st.pawnWant = nil
+        end
+        st.pawnAiObj, st.pawnAiAt, st.pawnAi = ai, t, addr
+    end
     hookPawn()
-    local addr = ai:GetAddress()
-    if st.pawnAi and st.pawnAi ~= addr then overrides[st.pawnAi] = nil end
-    st.pawnAi = addr
+    local addr = st.pawnAi
     if st.action and actionDue(st, delay or 0, show) then
         local m = montage(st.action)
         if m then
@@ -450,21 +473,37 @@ function M.applyPawn(st, puppet, vel, delay, seated, show)
         end
         st.action, st.actionSt = nil, nil
     end
-    local v = vel or { fwd = 0, right = 0, up = 0 }
-    local f, r = puppet:GetActorForwardVector(), puppet:GetActorRightVector()
-    local world = { X = f.X * v.fwd + r.X * v.right, Y = f.Y * v.fwd + r.Y * v.right, Z = v.up }
-    local cm = puppet.CharacterMovement
-    cm.Velocity = world
-    cm.Acceleration = world
-    puppet.RootComponent.ComponentVelocity = world
+    -- In the world frame from the puppet's own axes: p.velWorld cannot stand
+    -- in, on a boat it is in the deck's frame.
+    local still = not vel or vel.fwd * vel.fwd + vel.right * vel.right + vel.up * vel.up < VEL_STILL * VEL_STILL
+    if not (still and st.velStill) and (t - st.velAt >= VEL_EVERY - 0.001 or t < st.velAt) then
+        st.velAt, st.velStill = t, still
+        local w = st.velW
+        if still then
+            w.X, w.Y, w.Z = 0, 0, 0
+        else
+            local f, r = puppet:GetActorForwardVector(), puppet:GetActorRightVector()
+            w.X, w.Y, w.Z = f.X * vel.fwd + r.X * vel.right, f.Y * vel.fwd + r.Y * vel.right, vel.up
+        end
+        local cm = puppet.CharacterMovement
+        cm.Velocity = w
+        cm.Acceleration = w
+        puppet.RootComponent.ComponentVelocity = w
+    end
+    -- The override is built again only for a new gait (each pos line brings
+    -- its own table), or when it is gone.
     local want = st.want
-    if not want then overrides[addr] = nil return end
-    local o = overrides[addr] or {}
-    overrides[addr] = o
-    o.Sprinting, o.IsCrouching, o.IsFalling = hasFlag(want, "S"), hasFlag(want, "C"), hasFlag(want, "F")
-    o.IsSwimming, o.IsDiving = hasFlag(want, "W"), hasFlag(want, "D")
-    o.IsClimbingLadder, o.IsUsingLadder, o.ClimbLadderSpeed = hasFlag(want, "L"), hasFlag(want, "L"), want.ladder
-    o.IsAlive, o.CraftWeight = not hasFlag(want, "X"), hasFlag(want, "B") and 1 or 0
+    if not want then
+        overrides[addr], st.pawnWant = nil, nil
+    elseif want ~= st.pawnWant or not overrides[addr] then
+        st.pawnWant = want
+        local o = overrides[addr] or {}
+        overrides[addr] = o
+        o.Sprinting, o.IsCrouching, o.IsFalling = hasFlag(want, "S"), hasFlag(want, "C"), hasFlag(want, "F")
+        o.IsSwimming, o.IsDiving = hasFlag(want, "W"), hasFlag(want, "D")
+        o.IsClimbingLadder, o.IsUsingLadder, o.ClimbLadderSpeed = hasFlag(want, "L"), hasFlag(want, "L"), want.ladder
+        o.IsAlive, o.CraftWeight = not hasFlag(want, "X"), hasFlag(want, "B") and 1 or 0
+    end
     if seated ~= (st.seatedPlaying or false) then
         st.seatedPlaying = seated
         if seated then
@@ -482,6 +521,7 @@ function M.resetPawn(st)
     if not st then return end
     if st.pawnAi then overrides[st.pawnAi] = nil end
     st.pawnAi, st.seatedPlaying, st.action, st.actionSt = nil, false, nil, nil
+    st.pawnAiObj, st.pawnAiAt, st.pawnWant, st.velAt, st.velStill = nil, -100, nil, -100, nil
 end
 
 return M

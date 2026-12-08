@@ -138,10 +138,8 @@ local cls_world = {}
 function cls_world:SpawnActor(cls, loc, rot)
     SPAWNS = SPAWNS + 1
     if FAIL_SPAWN then return nil end
-    local made = makePuppet(2)
+    local made = makeChar(2)
     made.ai.addr = 7000 + 100 * SPAWNS
-    local p = peers.find(2)
-    p.puppet, p.root, p.skc = nil, nil, nil
     last = made
     return made
 end

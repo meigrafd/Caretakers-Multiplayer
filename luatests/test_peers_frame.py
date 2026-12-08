@@ -63,7 +63,8 @@ function makeDeck(addr)
     return d
 end
 
-function makePuppet(id)
+-- A puppet actor (both kinds in one); makePuppet gives it to player id.
+function makeChar(id)
     local a = { moves = 0, rel = 0, attaches = 0, detaches = 0, locReads = 0, rendered = true, broken = false }
     local root = { parent = nil }
     function root:IsValid() return true end
@@ -74,7 +75,7 @@ function makePuppet(id)
         GetAnimInstance = function() return nil end }
     -- As a player character (peers.lua PP, anim.applyPawn): its anim
     -- instance (its own address per puppet), movement component and axes.
-    a.yaw, a.alive, a.montages, a.velWrites = 0, true, {}, 0
+    a.yaw, a.alive, a.montages, a.velWrites, a.aiCalls, a.vecCalls = 0, true, {}, 0, 0, 0
     local ai = { addr = 7000 + id }
     function ai:IsValid() return true end
     function ai:GetAddress() return self.addr end
@@ -82,16 +83,26 @@ function makePuppet(id)
     function ai:PlaySlotAnimationAsDynamicMontage() end
     function ai:StopSlotAnimation() end
     a.ai = ai
-    a.Mesh = { GetAnimInstance = function() return ai end, IsSimulatingPhysics = function() return false end,
+    a.Mesh = { GetAnimInstance = function() a.aiCalls = a.aiCalls + 1 return ai end, IsSimulatingPhysics = function() return false end,
         K2_GetComponentLocation = function() return { X = 0, Y = 0, Z = 0 } end,
         GetAddress = function() return 8000 + id end }
-    a.CharacterMovement = setmetatable({}, { __newindex = function(t, k, v)
+    -- Every Velocity write counted: the values live in a table of their own.
+    local cmv = {}
+    a.CharacterMovement = setmetatable({}, { __index = cmv, __newindex = function(_, k, v)
         if k == "Velocity" then a.velWrites = a.velWrites + 1 end
-        rawset(t, k, v)
+        cmv[k] = v
     end })
     function a:IsAlive() return self.alive end
-    function a:GetActorForwardVector() local r = math.rad(self.yaw) return { X = math.cos(r), Y = math.sin(r), Z = 0 } end
-    function a:GetActorRightVector() local r = math.rad(self.yaw) return { X = -math.sin(r), Y = math.cos(r), Z = 0 } end
+    function a:GetActorForwardVector()
+        self.vecCalls = self.vecCalls + 1
+        local r = math.rad(self.yaw)
+        return { X = math.cos(r), Y = math.sin(r), Z = 0 }
+    end
+    function a:GetActorRightVector()
+        self.vecCalls = self.vecCalls + 1
+        local r = math.rad(self.yaw)
+        return { X = -math.sin(r), Y = math.cos(r), Z = 0 }
+    end
     function a:K2_DestroyActor() self.destroyed = true end
     function a:K2_GetComponentsByClass() return {} end
     function a:GetFullName() return "BP_FirstPersonCharacter_New_C /Game/Puppet" .. id end
@@ -106,8 +117,16 @@ function makePuppet(id)
         root.parent = { IsValid = function() return true end, GetOwner = function() return deck end }
     end
     function a:K2_DetachFromActor() self.detaches = self.detaches + 1 root.parent = nil end
+    return a
+end
+
+-- As peers.lua keeps it: the body mesh is the character's Mesh (PP.spawn)
+-- or the mesh actor's component (adoptPuppet).
+function makePuppet(id)
+    local a = makeChar(id)
     local p = peers.ensure(id)
-    p.puppet, p.root, p.skc = a, root, a.SkeletalMeshComponent
+    p.puppet, p.root = a, a.RootComponent
+    p.skc = peers.pawnMode and a.Mesh or a.SkeletalMeshComponent
     return a
 end
 
@@ -289,11 +308,12 @@ def _anim_lines(game):
 
 
 def test_a_lasting_anim_error_is_logged_once_per_window(game):
-    # Audit #32: the anim path fails here every frame (the puppet's Mesh
-    # taken away). It was a log line each frame; now one per puppet per 5 s
-    # of the faults clock (os.clock, the game's clock here), the rest counted.
+    # Audit #32: the anim path fails here every frame (its mesh's anim
+    # instance cannot be had). It was a log line each frame; now one per
+    # puppet per 5 s of the faults clock (os.clock, the game's clock here),
+    # the rest counted.
     _setup(game)
-    game.run('a = makePuppet(2) a.Mesh = nil')
+    game.run('a = makePuppet(2) a.Mesh.GetAnimInstance = function() error("kaputt") end')
     game.clock = 100.0
     _walk(game, [2], 100, 100.5, ticks=False)
     assert _anim_lines(game) == 1
@@ -305,7 +325,8 @@ def test_a_lasting_anim_error_is_logged_once_per_window(game):
 
 def test_two_failing_puppets_give_one_line_each_and_both_go_on(game):
     _setup(game)
-    game.run('a = makePuppet(2) b = makePuppet(3) a.Mesh = nil b.Mesh = nil')
+    game.run('a = makePuppet(2) b = makePuppet(3)')
+    game.run('a.Mesh.GetAnimInstance = function() error("kaputt") end b.Mesh.GetAnimInstance = a.Mesh.GetAnimInstance')
     game.clock = 100.0
     _walk(game, [2, 3], 100, 100.5, ticks=False)
     assert _anim_lines(game) == 2

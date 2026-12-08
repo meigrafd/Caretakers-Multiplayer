@@ -51,6 +51,9 @@ local PP = {
         "/Script/AIModule.AIPerceptionStimuliSourceComponent", "/Script/Engine.PostProcessComponent",
     },
     RETRY = 5,              -- s between two spawns for one player
+    -- Characters spawned per tick for all players together (and left in
+    -- this tick): a join into a full session made up to seven in one tick.
+    SPAWNS_PER_TICK = 1, spawnsLeft = 1,
     CHECK = 1,              -- s between two checks whether a character broke
 }
 anim.pawnMode = PP.on
@@ -493,7 +496,7 @@ end
 M.seated = function() return false end
 
 local function animatePuppet(p, dt)
-    if PP.on then return anim.applyPawn(p.anim, p.puppet, p.vel, p.delay, M.seated(p.id), p.renderT) end
+    if PP.on then return anim.applyPawn(p.anim, p.puppet, p.vel, p.delay, M.seated(p.id), p.renderT, p.skc) end
     local skc = p.skc or p.puppet.SkeletalMeshComponent
     if anim.apply(p.anim, skc, p.vel, p.delay, dt, M.seated(p.id), p.renderT) then return end
     local want = stateFor(p.speed)
@@ -873,7 +876,8 @@ function PP.update(p)
         anim.resetPawn(p.anim)
     end
     p.puppet = nil
-    if os.time() - p.spawnedAt < PP.RETRY then return false end
+    if os.time() - p.spawnedAt < PP.RETRY or PP.spawnsLeft < 1 then return false end
+    PP.spawnsLeft = PP.spawnsLeft - 1
     p.spawnedAt = os.time()
     local ok, res = pcall(PP.spawn, p)
     if not ok then log("docka %d: %s", p.id, tostring(res)) end
@@ -1150,6 +1154,7 @@ end
 -- player stands on, and placed if the frame hook is not running.
 function M.tick()
     if frozen() then return end
+    PP.spawnsLeft = PP.SPAWNS_PER_TICK
     local ownLoc
     pcall(function()
         local pawn = localPC().Pawn
