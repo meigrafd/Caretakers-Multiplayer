@@ -2517,8 +2517,9 @@ local function handleDir(msg)
     if not (c and c:IsValid()) then
         -- Tried again as a wish (audit #5): it stays one.
         if NP.wishing then NP.wishMiss("cdir", key, msg) return end
-        -- The host's snapshot arrives before the guest's world has its cables,
-        -- and before the world change that resets this module.
+        -- The host's snapshot arrives before the guest's world has its cables
+        -- (it only answers "ready", sent after this module's reset; a
+        -- direction still waiting at a world change goes with M.reset).
         -- The newest one waits: with several players a later direction for the
         -- same cable can come while it is still missing, and the first one
         -- kept was then applied over it. (The tick tries the waiting one again;
@@ -3842,6 +3843,7 @@ function M.reset()
     spawnLog, skippedMooring, blockedEnds, deferred, limited, missingSince = {}, {}, {}, {}, {}, {}
     lastShapeRound, shapeQueue, shapeSent, shapeWanted, shapeLast, shapeLogged, shapeBuilt, shapeSkip = -100, {}, {}, {}, {}, {}, {}, {}
     snapshotWanted, worldSince, readySent = {}, nil, false
+    dirWaiting = {}
     pass, chargeSlice = nil, nil
     -- The old world's cable paths, fingerprints and addresses mean nothing in
     -- the next one; a snapshot under way is for a world that is gone.

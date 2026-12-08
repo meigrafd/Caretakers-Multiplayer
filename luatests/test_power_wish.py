@@ -296,3 +296,27 @@ def test_retries_are_limited_per_tick(game):
         game.run('step()')
     done = game.eval('(function() local n = 0 for _, m in ipairs(mods) do if m.state == 1 then n = n + 1 end end return n end)()')
     assert done == 12
+
+
+def test_waiting_direction_goes_with_reset(game):
+    """A direction parked for a cable not here yet belongs to the world it came
+    in: after a world change it must not be set on a cable of the same key."""
+    g = _setup(game)
+    game.run('a = addModule("Tank_62", 62, 0) b = addModule("Tank_63", 63, 0)')
+    game.run('sa, sb = addSocket(a, "S1"), addSocket(b, "S1")')
+    game.run('''
+        c = addActor("Cable_902", 902, "BP_ModuleCable_Electric_C")
+        c.ConnectorMeshA, c.ConnectorMeshB = "A", "B"
+        c.socks = { A = sa, B = sb }
+        function c:GetSocket(conn) return self.socks[conn] end
+        c.DirectionA, c.DirectionB = 0, 0
+        c.SphereA = { K2_GetComponentLocation = function() return { X = 0, Y = 0, Z = 0 } end }
+        c.SphereB = c.SphereA
+    ''')
+    game.run('msg("cdir", "2", "i902", "i62#S1", "1", "2")')
+    game.run('power.reset()')
+    game.run('load(a) load(b) load(c)')
+    for _ in range(3):
+        game.run('clock = clock + 1.1 power.tick()')
+    assert g.c.DirectionA == 0 and g.c.DirectionB == 0
+    assert game.eval('#dirsSet') == 0
