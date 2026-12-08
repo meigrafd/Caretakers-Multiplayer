@@ -1,8 +1,10 @@
 """props.lua: drops and copies the mod froze while it waited for the other
-game were saved that way; after loading, a robot and a bag lay frozen and
-neither player could lift them (user 2026-12-08). A piece the game spawned
-while playing, frozen and unfastened at one place near a player for
-LAND_SECONDS, gets physics back; the level's own props are left alone."""
+game were saved that way; after loading, a robot lay frozen as an empty shell
+that neither player could grab (user 2026-12-08), physics switched on did not
+help, spawned anew it worked. The host now replaces a piece loaded from the
+save after being spawned while playing, frozen and unfastened at one place
+near a player for LAND_SECONDS (drops.replaceFrozen); the level's own props,
+pieces spawned in this run and the guest's game are left alone."""
 from conftest import table
 from test_loose_match import PROPS
 
@@ -34,30 +36,40 @@ function frozen(name, x, tags, cls)
     ACTORS[#ACTORS + 1] = a
     return a
 end
+replaced = {}
+package.loaded.drops = { replaceFrozen = function(a) replaced[#replaced + 1] = a:GetFullName() return true end }
+props.isHost = true
 function run(seconds)
     for _ = 1, seconds do clock = clock + 1 props.tick() props.tick() end
 end
 '''
 
 
-def test_a_spawned_piece_frozen_near_a_player_gets_physics_after_a_while(game):
+def test_a_restored_piece_frozen_near_a_player_is_replaced_after_a_while(game):
     game.run(FROZEN)
     game.run('bag = frozen("Bag", 300, { "PersistentRuntime", "PersistentRuntimeSpawned", "Restored" })')
     game.run('run(20)')
-    assert game.eval('bag.RootComponent.phys') is False         # the mod may still wait for the other game
+    assert table(game.eval('replaced')) == []                   # the mod may still wait for the other game
     game.run('run(30)')
-    assert game.eval('bag.RootComponent.phys') is True
-    assert any("frusna bitar på land: 1" in l for l in table(game.eval('logs')))
+    assert table(game.eval('replaced')) == ["BP Bag"]
+    assert game.eval('bag.RootComponent.phys') is False         # replaced, not switched on
+    assert any("frusna bitar på land: 1 ersatta" in l for l in table(game.eval('logs')))
+
+
+def test_the_guest_and_pieces_spawned_this_run_are_left(game):
+    game.run(FROZEN)
+    game.run('new = frozen("New", 300, { "PersistentRuntimeSpawned" }) run(60)')
+    assert table(game.eval('replaced')) == []
+    game.run('props.isHost = false bag = frozen("Bag", 300, { "PersistentRuntimeSpawned", "Restored" }) run(60)')
+    assert table(game.eval('replaced')) == []
 
 
 def test_level_props_far_pieces_and_moving_ones_stay(game):
     game.run(FROZEN)
     game.run('''lvl = frozen("Shelf", 300, { "NotPersistent" }, "BP_DynamicMeshActor_C")
-        far = frozen("Far", 900000, { "PersistentRuntimeSpawned" })
-        mov = frozen("Moving", 300, { "PersistentRuntimeSpawned" })
+        far = frozen("Far", 900000, { "PersistentRuntimeSpawned", "Restored" })
+        mov = frozen("Moving", 300, { "PersistentRuntimeSpawned", "Restored" })
         local x = 300
         function mov:K2_GetActorLocation() x = x + 50 return { X = x, Y = 0, Z = 0 } end''')
     game.run('run(60)')
-    assert game.eval('lvl.RootComponent.phys') is False
-    assert game.eval('far.RootComponent.phys') is False
-    assert game.eval('mov.RootComponent.phys') is False
+    assert table(game.eval('replaced')) == []

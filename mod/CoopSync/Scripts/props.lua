@@ -2058,22 +2058,26 @@ M.adoptLoose = adoptLoose
 -- them so. One found frozen at the same place twice, ST.SECONDS apart, gets
 -- physics back where this game moves the boat, else is fastened to the hull.
 --
+--
 -- On land the same happened to drops and copies, and the game saved them so:
--- after loading, a robot and a bag lay frozen and neither player could lift
--- them (the game's grab needs physics, user 2026-12-08). A piece the game
--- spawned while playing (tag PersistentRuntimeSpawned: drops and copies,
--- never the level's own props) found frozen and unfastened at the same place
--- for LAND_SECONDS near a player gets physics back. Longer than any wait of
--- the mod for the other game (drops.lua WAIT_FOR_REST 25 s).
-local ST = { SECONDS = 10, PER_TICK = 100, NEAR = 3000, LAND_SECONDS = 30, SPAWNED = "PersistentRuntimeSpawned",
-    seen = {}, pass = nil, last = -100 }
+-- after loading, a robot lay in front of the recycler that neither player
+-- could grab, take apart or walk into, only seen (user 2026-12-08). Physics
+-- switched on afterwards did not help (the robot stayed a shell; a bag given
+-- the actor's flag too flew about). Removed and spawned anew it could be
+-- used at once. So the host replaces such a piece: loaded from the save
+-- (tag Restored) after being spawned while playing (PersistentRuntimeSpawned:
+-- drops and copies, never the level's own props), frozen, unfastened, not on
+-- a boat, at one place near a player for LAND_SECONDS (longer than any wait
+-- of the mod for the other game, drops.lua WAIT_FOR_REST 25 s). Its removal
+-- goes out by its save id, the new piece as a drop (drops.replaceFrozen).
+local ST = { SECONDS = 10, PER_TICK = 100, NEAR = 3000, LAND_SECONDS = 30,
+    TAGS = { "PersistentRuntimeSpawned", "Restored" }, seen = {}, pass = nil, last = -100 }
 
-function ST.spawned(a)
+function ST.restored(a)
+    local has = {}
     local tags = a.Tags
-    for i = 1, #tags do
-        if tags[i]:ToString() == ST.SPAWNED then return true end
-    end
-    return false
+    for i = 1, #tags do has[tags[i]:ToString()] = true end
+    return has[ST.TAGS[1]] and has[ST.TAGS[2]] or false
 end
 
 function ST.check(a, pass)
@@ -2102,15 +2106,13 @@ function ST.check(a, pass)
         return
     end
     if not b then
-        if not ST.spawned(a) then return end
+        if not (M.isHost and ST.restored(a)) then return end
         if now() - (was.since or now()) < ST.LAND_SECONDS then
             pass.seen[key] = was
             return
         end
-        root:SetSimulatePhysics(true)
-        root:WakeAllRigidBodies()
-        pass.land = pass.land + 1
-        dbg.log("frusen bit på land får fysik: %s", a:GetFullName())
+        local drops = package.loaded.drops
+        if drops and drops.replaceFrozen and drops.replaceFrozen(a) then pass.land = pass.land + 1 end
         return
     end
     if ownsBoatPhysics(b) then
@@ -2162,7 +2164,7 @@ local function freeStuckOnBoat()
     if pass.freed + pass.fastened > 0 then
         log("frusna bitar i båten: %d fick fysik, %d fästa i skrovet", pass.freed, pass.fastened)
     end
-    if pass.land > 0 then log("frusna bitar på land: %d fick fysik", pass.land) end
+    if pass.land > 0 then log("frusna bitar på land: %d ersatta", pass.land) end
 end
 
 function M.tick()

@@ -761,6 +761,36 @@ function M.adopt(actor)
     return props.sentDrops[saveId(actor) or ""] == true
 end
 
+-- A piece loaded frozen from the save (props.lua ST): removed and spawned
+-- anew at its place with physics. The removal goes out by its save id
+-- (props' end-play hook) and the new piece as this game's drop (the spawn
+-- hook), as when the robot in front of the recycler was replaced by hand
+-- (2026-12-08). A stack or a piece with its own state (wear, charge) is
+-- left: spawned anew it would lose them. True when it was replaced.
+function M.replaceFrozen(actor)
+    local item = itemOf(actor)
+    if not item then return false end
+    local count = countOf(actor, item)
+    local okS, hex = pcall(stateOf, actor)
+    if count ~= 1 or not okS or (hex or "") ~= "" then
+        dlog("frusen bit %s lämnas: antal %d eller eget tillstånd", tostring(pathOf(actor)), count)
+        return false
+    end
+    local l = actor:K2_GetActorLocation()
+    log("frusen bit från sparningen ersätts: %s (id %s)", pathOf(item), tostring(saveId(actor)))
+    actor:K2_DestroyActor()
+    local okP, err = pcall(function()
+        local items = {}
+        items[item] = 1
+        const(UTILS):SpawnActorsForItems(localPC():GetWorld(), {
+            Translation = { X = l.X, Y = l.Y, Z = l.Z + 20 },
+            Rotation = { X = 0, Y = 0, Z = 0, W = 1 }, Scale3D = { X = 1, Y = 1, Z = 1 },
+        }, items, { bSimulatePhysics = true, bAwake = true }, 0)
+    end)
+    if not okP then log("frusen bit: ny %s kunde inte skapas: %s", pathOf(item), tostring(err)) end
+    return true
+end
+
 function M.init(netModule, logFn, localPCFn, nowFn, propsModule)
     net, log, localPC, now, props = netModule, logFn, localPCFn, nowFn, propsModule
 end

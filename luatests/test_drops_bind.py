@@ -189,3 +189,36 @@ def test_a_late_copy_without_its_save_id_yet_waits_for_it(game):
     game.run('clock = clock + 10 tick()')
     assert table(game.eval('drops_sent()')) == []
     assert _errors(game) == []
+
+
+# drops.replaceFrozen (props.lua's land sweep, 2026-12-08): a piece loaded
+# frozen from the save is removed and spawned anew at its place with physics.
+
+def test_a_frozen_piece_is_removed_and_spawned_anew(game):
+    game.run(SETUP)
+    game.run('''ghost = looseItem("Ghost", IRON, 700) ghost.physics = false
+        local g = ghost.GetComponentByClass
+        function ghost:GetComponentByClass(c)
+            if c == INV then return { IsValid = function() return true end, GetNumItems = function() return 1 end,
+                IsSlotOccupied = function() return false end } end
+            return g(self, c)
+        end
+        function ghost:K2_DestroyActor() self.destroyed = true end''')
+    assert game.eval('drops.replaceFrozen(ghost)') is True
+    assert game.eval('ghost.destroyed') is True
+    assert game.eval('#copies') == 1
+    assert game.eval('copies[1].at.X') == 700
+
+
+def test_a_stack_is_left(game):
+    game.run(SETUP)
+    game.run('''stack = looseItem("Stack", IRON, 700)
+        local g = stack.GetComponentByClass
+        function stack:GetComponentByClass(c)
+            if c == INV then return { IsValid = function() return true end, GetNumItems = function() return 5 end } end
+            return g(self, c)
+        end
+        function stack:K2_DestroyActor() self.destroyed = true end''')
+    assert game.eval('drops.replaceFrozen(stack)') is False
+    assert game.eval('stack.destroyed') is None
+    assert game.eval('#copies') == 0
