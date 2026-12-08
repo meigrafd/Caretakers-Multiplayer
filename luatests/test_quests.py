@@ -1,0 +1,96 @@
+"""quests.lua: a finished quest and its tasks between the games. With N
+players every game that completed the union of the tasks sent questdone, and
+each questdone called CompleteQuest again (audit #67): a questtask and
+questdone from slots 3 to 8 made 7 calls in one game. A quest completed here
+(on any word) is completed once."""
+
+SETUP = '''
+calls = { quest = {}, task = {} }
+sent = {}
+logs = {}
+-- Quest assets by name; each with its task list (optional flags).
+QUESTS = {}
+function addQuest(name, optional)
+    local q = { name = name, tasks = optional or { false, false } }
+    function q:IsValid() return true end
+    function q:GetFName() return { ToString = function() return self.name end } end
+    function q:GetFullName() return "VoyageQuest /Game/Q/" .. self.name .. "." .. self.name end
+    q.TasksArray = { ForEach = function(_, fn)
+        for i, opt in ipairs(q.tasks) do fn(i, { get = function() return { bOptional = opt } end }) end
+    end }
+    QUESTS[#QUESTS + 1] = q
+    return q
+end
+FindObjects = function(_, cls) if cls == "VoyageQuest" then return QUESTS end return {} end
+-- Tasks done in this game: quest name -> { [index] = true }.
+DONE = {}
+SUB = {}
+function SUB:IsValid() return true end
+function SUB:GetQuestObject(_, quest)
+    local qo = { quest = quest }
+    function qo:IsValid() return true end
+    function qo:IsTaskCompleted(i) return (DONE[quest.name] or {})[i] == true end
+    return qo
+end
+function SUB:CompleteQuest(_, quest) calls.quest[#calls.quest + 1] = quest.name return true end
+function SUB:CompleteTask(_, quest, i)
+    calls.task[#calls.task + 1] = quest.name .. "#" .. i
+    DONE[quest.name] = DONE[quest.name] or {}
+    DONE[quest.name][i] = true
+    return true
+end
+FindFirstOf = function(cls) if cls == "VoyageQuestSubsystem" then return SUB end end
+PC = {}
+NET = { send = function(...) sent[#sent + 1] = table.concat({ ... }, "|") end }
+quests = require("quests")
+quests.init(NET, function(fmt, ...) logs[#logs + 1] = string.format(fmt, ...) end, function() return PC end)
+function msg(kind, from, ...)
+    local m = { kind, "1", ... }
+    m.from = from
+    quests.handle(m)
+end
+function nQuest() return #calls.quest end
+function nSent(kind) local n = 0 for _, l in ipairs(sent) do if l:sub(1, #kind + 1) == kind .. "|" then n = n + 1 end end return n end
+'''
+
+
+def _setup(game):
+    game.run(SETUP)
+    game.run('addQuest("Q") DONE.Q = { [0] = true }')     # task 0 done here
+
+
+def test_questtask_and_questdone_from_six_players_complete_once(game):
+    _setup(game)
+    game.run('msg("questtask", 2, "Q", "1")')            # the last task: the union is complete
+    assert game.eval('nQuest()') == 1 and game.eval('nSent("questdone")') == 1
+    game.run('for slot = 3, 8 do msg("questdone", slot, "Q") end')
+    assert game.eval('nQuest()') == 1
+    assert game.eval('nSent("questdone")') == 1
+
+
+def test_two_players_questdone_before_the_task(game):
+    _setup(game)
+    game.run('msg("questdone", 2, "Q") msg("questtask", 2, "Q", "1")')
+    assert game.eval('nQuest()') == 1
+    assert game.eval('calls.task[1]') == "Q#1"
+
+
+def test_a_second_questdone_changes_nothing(game):
+    _setup(game)
+    game.run('msg("questdone", 2, "Q") msg("questdone", 2, "Q")')
+    assert game.eval('nQuest()') == 1
+
+
+def test_a_quest_not_here_is_completed_when_it_comes(game):
+    _setup(game)
+    game.run('msg("questdone", 2, "Later")')
+    assert game.eval('nQuest()') == 0
+    assert any("finns inte här" in l for l in game.eval('logs').values())
+    game.run('addQuest("Later") msg("questdone", 3, "Later")')
+    assert game.eval('nQuest()') == 1
+
+
+def test_after_reset_a_quest_is_completed_again(game):
+    _setup(game)
+    game.run('msg("questdone", 2, "Q") quests.reset() msg("questdone", 2, "Q")')
+    assert game.eval('nQuest()') == 2

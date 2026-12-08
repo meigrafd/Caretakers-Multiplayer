@@ -123,11 +123,17 @@ function M.handle(msg)
     if msg[1] ~= "questdone" then return false end
     local name = msg[3]
     if known and known[name] and known[name]:sub(1, 9) == "Completed" then return true end
-    applied[name] = true
+    -- Completed here already (on this or another player's word, or by the
+    -- union of the tasks): with N players up to N-1 questdone come for one
+    -- quest, and each called CompleteQuest again (audit #67). known is only
+    -- read every POLL_SECONDS.
+    if applied[name] then return true end
     local ok, res = pcall(function()
         local quest = questAsset(name)
         local sub = FindFirstOf("VoyageQuestSubsystem")
         if not (quest and sub and sub:IsValid()) then return "finns inte här" end
+        -- Not before: a quest not here yet is completed by a later questdone.
+        applied[name] = true
         return tostring(mirrored(function() return sub:CompleteQuest(localPC(), quest, false) end))
     end)
     log("uppdrag %s: klart hos den andra, klaras här: %s", name, ok and res or tostring(res))
