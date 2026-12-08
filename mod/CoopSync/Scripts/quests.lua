@@ -72,6 +72,10 @@ local function tasksOf(s)
 end
 
 -- Every task that is not optional done here or in the other game: the quest is done.
+-- A completion on another player's word: the exp it gives is not this
+-- player's gain (prog.lua counts the one who did it).
+local function mirrored(fn) return require("prog").mirrored(fn) end
+
 local function unionDone(name)
     local theirs = otherTasks[name]
     if not theirs or applied[name] then return end
@@ -89,7 +93,7 @@ local function unionDone(name)
     end)
     if need == 0 or missing > 0 then return end
     applied[name] = true
-    local res = sub:CompleteQuest(localPC(), quest, false)
+    local res = mirrored(function() return sub:CompleteQuest(localPC(), quest, false) end)
     log("uppdrag %s: alla uppgifter klara hos någon av oss, klaras här: %s", name, tostring(res))
     net.send("questdone", name)
 end
@@ -104,7 +108,7 @@ local function handleTask(name, idx)
         local sub = FindFirstOf("VoyageQuestSubsystem")
         if not (quest and sub and sub:IsValid()) then return "finns inte här" end
         appliedTask[key] = true
-        return tostring(sub:CompleteTask(localPC(), quest, idx))
+        return tostring(mirrored(function() return sub:CompleteTask(localPC(), quest, idx) end))
     end)
     log("uppdrag %s: uppgift %d klar hos den andra, klaras här: %s", name, idx, ok and res or tostring(res))
     local okU, errU = pcall(unionDone, name)
@@ -124,7 +128,7 @@ function M.handle(msg)
         local quest = questAsset(name)
         local sub = FindFirstOf("VoyageQuestSubsystem")
         if not (quest and sub and sub:IsValid()) then return "finns inte här" end
-        return tostring(sub:CompleteQuest(localPC(), quest, false))
+        return tostring(mirrored(function() return sub:CompleteQuest(localPC(), quest, false) end))
     end)
     log("uppdrag %s: klart hos den andra, klaras här: %s", name, ok and res or tostring(res))
     return true

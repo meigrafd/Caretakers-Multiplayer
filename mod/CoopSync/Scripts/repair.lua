@@ -233,11 +233,13 @@ local function apply(id, target, from)
     if before >= target - 0.1 then return end
     local path = pathOf(c)
     echo[path] = { v = target, t = now() }
-    local ok, err = pcall(function() c:Repair(target - before) end)
+    -- On another player's word: exp it gives is not this player's (prog.lua).
+    local prog = require("prog")
+    local ok, err = pcall(function() prog.mirrored(function() c:Repair(target - before) end) end)
     local after = c:GetDurability()
     -- Repair may take a share instead of units; then the rest goes in once more.
     if ok and after < target - 0.1 and after > before then
-        pcall(function() c:Repair((target - after) * (target - before) / (after - before)) end)
+        pcall(function() prog.mirrored(function() c:Repair((target - after) * (target - before) / (after - before)) end) end)
         after = c:GetDurability()
     end
     if near[path] then near[path] = after end

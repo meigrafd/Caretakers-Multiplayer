@@ -6,10 +6,16 @@
 -- With up to eight players: a snapshot goes to everyone (net.send) and is
 -- merged the same way whoever sent it. Snapshots of several players that
 -- arrive before the next tick are merged into one (the larger of each value),
--- none replaces another. A game that is ahead of a snapshot it receives says
--- nothing by itself (its own state did not change), so the host answers a
--- player whose snapshot is behind with its own, to that player only: a
--- player who has just joined sends its state once and gets what it lacks.
+-- none replaces another. Exp is the exception (audit #63): A, B and C
+-- gaining 50, 30 and 20 at once all ended at A's +50, the largest. So a
+-- guest's own gain since its last line goes with it (field 9) and the host
+-- alone adds it up; the host's state, the sum, then reaches everyone as the
+-- largest. Exp a game gives on another's word (a quest completed there,
+-- M.mirrored) is no gain, or the host counted it twice. A game that is
+-- ahead of a snapshot it receives says nothing by itself (its own state did
+-- not change), so the host answers a player whose snapshot is behind with
+-- its own, to that player only: a player who has just joined sends its
+-- state once and gets what it lacks.
 --
 -- Skills and enhancers shared or separate (host setting "skills", hostset.lua;
 -- user 2026-12-04: a skill one unlocked took the points of everyone, so no one
@@ -56,6 +62,13 @@ local pending
 -- Host: slot -> the last snapshot that player sent, until it has been
 -- compared with the host's own state (apply).
 local askers = {}
+-- Exp (audit #63). base: the total exp here when the own gain was last
+-- taken (nil until the world has settled: the save's exp comes in as a jump);
+-- seenAt: when this world's player state was first polled. Host: ledger, the
+-- total its own and the guests' gains add up to; aheadAt, since when its
+-- state is above that (exp given on another's word that no gain matched,
+-- taken as counted after MATCH seconds).
+local XP = { MATCH = 10 }
 local leaveHooked = false
 local diagDone = false
 
@@ -158,6 +171,70 @@ local function encode(s)
     return s.level, s.exp, s.cap, table.concat(s.skills or {}, ","), table.concat(s.enh or {}, ","), worldGen()
 end
 
+-- The exp gained here by this player since the last call: 0 until the world
+-- has settled, and always 0 for the host's line (it counts its own itself).
+local function ownGain(ps)
+    local level, exp = expOf(ps)
+    local c = totalExp(level, exp)
+    XP.seenAt = XP.seenAt or now()
+    if now() - XP.seenAt < M.RESTORE_DELAY or not XP.base then
+        XP.base, XP.ledger = c, c
+        return 0
+    end
+    local g = c - XP.base
+    XP.base = c
+    if g <= 0 then return 0 end
+    if net.isHost() then
+        XP.ledger = XP.ledger + g
+        return 0
+    end
+    return g
+end
+
+-- A snapshot out, with the own gain as field 9; to one player or to all.
+local function sendSnap(snap, gain, slot)
+    local f = { encode(snap) }
+    f[#f + 1] = gain or 0
+    if slot then net.sendTo(slot, "prog", table.unpack(f)) else net.send("prog", table.unpack(f)) end
+end
+
+-- A total exp as a level/exp pair, from a level at or below it.
+local function pairOf(total, level)
+    local lib = StaticFindObject(LIB)
+    local at = lib:GetTotalExpRequired(1, level)
+    for _ = 1, 100 do
+        local nxt = lib:GetTotalExpRequired(1, level + 1)
+        if nxt > total or nxt <= at then break end
+        level, at = level + 1, nxt
+    end
+    return level, total - at
+end
+
+-- Host: the level/exp pair to take, the largest of its own state, the
+-- ledger with the guests' gains added and what the others' lines said; and
+-- whether the gains raised it (then it is news for everyone).
+local function hostTarget(ps, p)
+    local level, exp = expOf(ps)
+    local c = totalExp(level, exp)
+    if not XP.base then return p.level, p.exp, false end
+    XP.ledger = XP.ledger + (p.gain or 0)
+    local t = math.max(c, XP.ledger, totalExp(p.level, p.exp))
+    if t <= c then return level, exp, false end
+    if t == totalExp(p.level, p.exp) then return p.level, p.exp, (p.gain or 0) > 0 end
+    local l2, e2 = pairOf(t, level)
+    return l2, e2, (p.gain or 0) > 0
+end
+
+-- Host: exp above the ledger that no guest's gain matched in MATCH seconds
+-- (given on another's word in this game only) is taken as counted.
+local function settleLedger(ps)
+    if not (XP.base and net.isHost()) then return end
+    local c = totalExp(expOf(ps))
+    if c <= XP.ledger then XP.aheadAt = nil return end
+    XP.aheadAt = XP.aheadAt or now()
+    if now() - XP.aheadAt >= XP.MATCH then XP.ledger, XP.aheadAt = c, nil end
+end
+
 local function setOf(str)
     local set = {}
     for item in (str or ""):gmatch("[^,]+") do set[item] = true end
@@ -168,6 +245,9 @@ local function applyExp(ps, level, exp, cap, withCap)
     local myLevel, myExp, myCap = expOf(ps)
     local gap = totalExp(level, exp) - totalExp(myLevel, myExp)
     if gap > 0 then
+        -- Exp from the others is not this player's gain, whatever GainExp made of it.
+        local before = totalExp(myLevel, myExp)
+        local function rebase() if XP.base then XP.base = XP.base + totalExp(expOf(ps)) - before end end
         local ok, res = pcall(function() return ps:GainExp({ Source = SOURCE_UNKNOWN, Amount = gap }) end)
         local l2, e2 = expOf(ps)
         -- A level reached is worth reading in every log; the exp alone is detail.
@@ -185,6 +265,7 @@ local function applyExp(ps, level, exp, cap, withCap)
             local say = okW and dlog or log
             say("progression: skrev nivå/exp direkt (%s) -> nivå %d exp %d", okW and "ok" or tostring(errW), l3, e3)
         end
+        rebase()
     end
     if not withCap then return end
     local _, _, cap2 = expOf(ps)
@@ -265,6 +346,7 @@ local function mergePending(s)
         return
     end
     if expAhead(s.level, s.exp, p.level, p.exp) then p.level, p.exp = s.level, s.exp end
+    p.gain = (p.gain or 0) + (s.gain or 0)
     if s.cap > p.cap then p.cap = s.cap end
     for path in pairs(s.skills) do p.skills[path] = true end
     for path, pts in pairs(s.enh) do
@@ -294,8 +376,13 @@ local function apply()
     -- A change made here since the last poll (a skill just unlocked) goes out
     -- first: below, the merged state is marked as sent, and the change with it.
     local pre = snapshot(ps)
-    if table.concat({ encode(pre) }, "|") ~= lastSent then net.send("prog", encode(pre)) end
+    if table.concat({ encode(pre) }, "|") ~= lastSent then sendSnap(pre, ownGain(ps)) end
     local shared = M.shared()
+    local summed = false
+    if net.isHost() then
+        local okT, l, e, s = pcall(hostTarget, ps, p)
+        if okT then p.level, p.exp, summed = l, e, s else log("progression exp-fel: %s", tostring(l)) end
+    end
     local ok, err = pcall(applyExp, ps, p.level, p.exp, p.cap, shared)
     if not ok then log("progression exp-fel: %s", tostring(err)) end
     if shared then
@@ -307,6 +394,13 @@ local function apply()
     -- Whatever changed here came from the others and is not news for them.
     local mine = snapshot(ps)
     lastSent = table.concat({ encode(mine) }, "|")
+    -- Host: the guests' gains added up are news for everyone, and the line to
+    -- all is the answer for a player behind too (not sent twice).
+    if summed then
+        sendSnap(mine, 0)
+        askers = {}
+        return
+    end
     -- Host: a player whose snapshot lacks something gets the host's state, and
     -- only that player (the others are in step, or get their own answer).
     -- Guests never answer: seven answers to one snapshot would be six too many.
@@ -314,7 +408,7 @@ local function apply()
         for slot, theirs in pairs(askers) do
             local okB, isBehind = pcall(behind, theirs, mine, shared)
             if okB and isBehind then
-                net.sendTo(slot, "prog", encode(mine))
+                sendSnap(mine, 0, slot)
                 dlog("progression: spelare %d ligger efter, värdens läge skickat dit", slot)
             end
         end
@@ -583,12 +677,28 @@ function M.tick()
     if not okP then log("progression valv-fel: %s", tostring(errP)) end
     local okO, errO = pcall(ownTick, pcV, ps)
     if not okO then log("progression: egna skills: %s", tostring(errO)) end
+    XP.seenAt = XP.seenAt or now()
     local snap = snapshot(ps)
     local enc = table.concat({ encode(snap) }, "|")
     if enc ~= lastSent then
         lastSent = enc
-        net.send("prog", encode(snap))
+        sendSnap(snap, ownGain(ps))
     end
+    local okL, errL = pcall(settleLedger, ps)
+    if not okL then log("progression exp-fel: %s", tostring(errL)) end
+end
+
+-- fn gives exp on another player's word (a quest or task completed here
+-- because it was there, a repair mirrored): that exp is not this player's
+-- gain, the one who did it counts it (quests.lua, repair.lua).
+function M.mirrored(fn)
+    local okP, _, ps = pcall(playerState)
+    local okB, before = pcall(function() return okP and totalExp(expOf(ps)) end)
+    local res = table.pack(pcall(fn))
+    local okA, after = pcall(function() return totalExp(expOf(ps)) end)
+    if okB and okA and before and XP.base then XP.base = XP.base + after - before end
+    if not res[1] then error(res[2], 0) end
+    return table.unpack(res, 2, res.n)
 end
 
 function M.handle(msg)
@@ -609,6 +719,9 @@ function M.handle(msg)
         skills = setOf(msg[6]), enh = pointsOf(msg[7] or ""),
     }
     if not (s.level and s.exp and s.cap) then return true end
+    -- Only the host adds a guest's gain; everyone else takes the largest.
+    local gain = tonumber(msg[9])
+    if net.isHost() and msg.from and gain and gain > 0 and gain == math.floor(gain) then s.gain = gain end
     -- Kept apart from "pending", which the merge below goes on changing.
     if net.isHost() and msg.from then
         askers[msg.from] = { level = s.level, exp = s.exp, cap = s.cap, skills = setOf(msg[6]), enh = pointsOf(msg[7] or "") }
@@ -621,6 +734,7 @@ end
 -- merged into the new one (the host loading an older save got it back).
 function M.reset()
     pending, askers, lastSent, lastPoll = nil, {}, nil, 0
+    XP.base, XP.seenAt, XP.ledger, XP.aheadAt = nil, nil, nil, nil
     vaultCheckedFor, vaultKnown, vaultPrint = nil, nil, nil
     restored, firstSeen, lastSaved, pruned = false, nil, nil, false
     assetCache = {}
