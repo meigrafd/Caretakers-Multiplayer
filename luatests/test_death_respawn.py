@@ -226,3 +226,15 @@ def test_no_backup_station_within_300_m_means_no_button_and_the_boat(game):
     assert len(table(game.eval('labels()'))) == 2
     game.run('death.choose("station") death.tick()')
     assert tuple(game.eval(f'me.tp.{k}') for k in "XYZ") == (10, 20, 30)   # no boat either: the start
+
+
+def test_the_station_distance_is_the_hosts_zone_setting(game):
+    # One value for zones, stations and an own boat (user 2026-12-08).
+    game.run(SETUP)
+    game.run(STATIONS)
+    game.run('package.loaded.hostset = { get = function(k) if k == "zone" then return 500 end end }')
+    game.run('addStation(40000) friend(2, 0)')
+    _die(game)
+    assert len(table(game.eval('labels()'))) == 3
+    game.run('death.choose("station") death.tick()')
+    assert game.eval('me.tp.X') == 40000

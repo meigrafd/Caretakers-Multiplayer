@@ -128,20 +128,25 @@ local function boat()
 end
 
 -- The backup station (the game's save point) nearest to where the player
--- died, within STATION_RANGE cm (300 m, user 2026-12-08), and the place in front of it: STATION_FRONT in
+-- died, within the zone distance of the host settings (M.range, the same one
+-- value for zones, stations and an own boat, user 2026-12-08), and the place in front of it: STATION_FRONT in
 -- the station's own frame, where a player stands to use it (measured at
 -- the Lazarus complex, 2026-12-08). A guest who stayed behind while another
 -- sailed the boat away had only the boat, the start or a far friend to go
 -- back to (user 2026-12-08).
 M.STATION_CLASS = "BP_Module_Checkpoint_C"
 M.STATION_FRONT = { X = 0, Y = 250, Z = 110 }
-M.STATION_RANGE = 30000
+-- The host's zone setting in cm; 300 m until the host's settings came.
+function M.range()
+    local ok, m = pcall(function() return require("hostset").get("zone") end)
+    return ((ok and tonumber(m)) or 300) * 100
+end
 function M.station()
     local p = pawn()
     if not p then return nil end
     local at = p:K2_GetActorLocation()
     local ok, all = pcall(FindAllOf, M.STATION_CLASS)
-    local best, bestD = nil, M.STATION_RANGE ^ 2
+    local best, bestD = nil, M.range() ^ 2
     for _, s in ipairs((ok and all) or {}) do
         local okL, v = pcall(function()
             if not s:IsValid() or s:GetFullName():find("Default__", 1, true) then return nil end
@@ -323,7 +328,7 @@ local function respawn(where)
         if okS and s then
             dest, yaw = s, s.yaw
         else
-            log("död: ingen backupstation inom 300 m, båten i stället")
+            log("död: ingen backupstation inom %d m, båten i stället", M.range() // 100)
             where = "boat"
         end
     end
