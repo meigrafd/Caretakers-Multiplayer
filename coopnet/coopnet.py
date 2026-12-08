@@ -111,7 +111,43 @@ def open_game(pid=None):
         pid = int(fields[0][1])
     k = ctypes.windll.kernel32
     k.OpenProcess.restype = ctypes.c_void_p
-    return k.OpenProcess(0x1000, False, pid) or None  # PROCESS_QUERY_LIMITED_INFORMATION
+    # PROCESS_QUERY_LIMITED_INFORMATION, with SYNCHRONIZE for game_ended;
+    # without it if that is refused (game_ended then reads the exit code).
+    return k.OpenProcess(0x1000 | 0x00100000, False, pid) or k.OpenProcess(0x1000, False, pid) or None
+
+
+def game_ended(handle):
+    """True when the process of the handle has ended, False while it runs,
+    None when the handle cannot tell (a call failed)."""
+    import ctypes
+    k = ctypes.windll.kernel32
+    h = ctypes.c_void_p(handle)
+    r = k.WaitForSingleObject(h, 0) & 0xFFFFFFFF
+    if r == 0:              # WAIT_OBJECT_0: signalled, it has ended
+        return True
+    if r == 0x102:          # WAIT_TIMEOUT
+        return False
+    # WAIT_FAILED (no SYNCHRONIZE): the exit code, if the call works. A
+    # process that returned 259 (STILL_ACTIVE) itself counts as running.
+    code = ctypes.c_ulong()
+    if not k.GetExitCodeProcess(h, ctypes.byref(code)):
+        return None
+    return code.value != 259
+
+
+def game_gone(args, game):
+    """Whether coopnet should end: the --gamepid process has ended, or with
+    --watchgame the game found at the start (its handle). tasklist, a
+    subprocess that held the loop up 75-130 ms, only when there is no handle
+    or it cannot tell."""
+    if args.gamepid and not process_alive(args.gamepid):
+        return True
+    if not args.watchgame:
+        return False
+    ended = game_ended(game) if game else None
+    if ended is None:
+        return not game_running()
+    return ended
 
 
 def game_exit_code(handle):
@@ -1000,8 +1036,7 @@ def main():
             last_alive = now
             with open(os.path.join(args.dir, "coopnet.alive"), "w") as f:
                 f.write(str(int(time.time())))
-            gone = (args.gamepid and not process_alive(args.gamepid)) or (args.watchgame and not game_running())
-            if gone:
+            if game_gone(args, game):
                 game_closed(bridge, game_exit_code(game) if game else None)
                 return
         if now - last_report > 10:
