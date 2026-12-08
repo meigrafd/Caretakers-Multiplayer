@@ -192,3 +192,68 @@ def test_a_failed_spawn_is_tried_again_only_after_the_retry_gap(game):
 def _logs(game):
     from conftest import table
     return table(game.eval('logs'))
+
+
+@pytest.mark.parametrize("how,why", [
+    ("first.Mesh.IsSimulatingPhysics = function() return true end", "ragdoll"),
+    ("first.Mesh.K2_GetComponentLocation = function() return { X = 500, Y = 0, Z = 0 } end", "kroppen långt bort"),
+])
+def test_a_ragdoll_or_a_body_far_from_its_actor_is_rebuilt_in_one_tick(game, how, why):
+    # PP.broken: not only death; the old character goes and the new one
+    # comes in the same tick (one spawn per tick for all players).
+    _start(game)
+    game.run(SPAWN)
+    _walk(game, [2], 100, 100.5, flags="S")
+    game.run('first = last')
+    game.run(how)
+    game.run('T = T + 5')
+    game.run('clock = 102 peers.tick()')
+    assert game.eval('first.destroyed') is True
+    assert game.eval('SPAWNS') == 2 and game.eval('peers.find(2).puppet == last and last ~= first')
+    assert any(f"{why}, byggs om" in l for l in _logs(game))
+    assert _errors(game) == []
+
+
+def test_a_sound_character_is_kept_and_checked_at_most_once_a_second(game):
+    _start(game)
+    game.run(SPAWN)
+    _walk(game, [2], 100, 100.5, flags="S")
+    game.run('first = last checks = 0')
+    game.run('first.Mesh.IsSimulatingPhysics = function() checks = checks + 1 return false end')
+    game.run('T = T + 10')
+    _walk(game, [2], 100.5, 102.6, flags="S")
+    assert game.eval('SPAWNS') == 1 and not game.eval('first.destroyed')
+    assert 2 <= game.eval('checks') <= 3
+    assert _errors(game) == []
+
+
+def test_the_seat_animation_plays_once_and_stops_when_the_player_stands(game):
+    _start(game)
+    game.run('''a = makePuppet(2) st = anim.newState() plays, stops = 0, 0
+        function a.ai:PlaySlotAnimationAsDynamicMontage() plays = plays + 1 end
+        function a.ai:StopSlotAnimation() stops = stops + 1 end''')
+    for _ in range(3):
+        game.run('anim.applyPawn(st, a, nil, 0, true, nil)')
+    assert game.eval('plays') == 1 and game.eval('stops') == 0
+    game.run('anim.applyPawn(st, a, nil, 0, false, nil) anim.applyPawn(st, a, nil, 0, false, nil)')
+    assert game.eval('plays') == 1 and game.eval('stops') == 1
+    # A rebuilt character (resetPawn) has no seat animation yet: it plays again.
+    game.run('anim.applyPawn(st, a, nil, 0, true, nil) anim.resetPawn(st) anim.applyPawn(st, a, nil, 0, true, nil)')
+    assert game.eval('plays') == 3
+    assert _errors(game) == []
+
+
+def test_reset_pawn_drops_the_override_and_asks_for_the_anim_instance_again(game):
+    _start(game)
+    game.run('a = makePuppet(2)')
+    _walk(game, [2], 100, 100.5, flags="S")
+    game.run('clearFields(a.ai) runHooks(a.ai)')
+    assert game.eval('written(a.ai)') == 10
+    calls = game.eval('a.aiCalls')
+    game.run('anim.resetPawn(peers.find(2).anim) clearFields(a.ai) runHooks(a.ai)')
+    assert game.eval('written(a.ai)') == 0
+    _walk(game, [2], 100.5, 100.6, flags="S")
+    assert game.eval('a.aiCalls') > calls
+    game.run('clearFields(a.ai) runHooks(a.ai)')
+    assert game.eval('written(a.ai)') == 10
+    assert _errors(game) == []
