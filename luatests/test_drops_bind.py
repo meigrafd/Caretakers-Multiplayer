@@ -1,0 +1,164 @@
+"""drops.lua (audit #57), beyond the queue: the copy of another player's drop
+is tied to that drop when it begins play inside the spawn call (spawning /
+bound) and linked to the dropper's id; a drop of this player's own at the
+same spot, of the same item, is not taken for the copy and goes out as an
+own drop; a copy that begins play later is found by item and place; and a
+copy whose drop has gone meanwhile is neither linked nor sent.
+
+Every test also fails on a caught "släpp-fel" line: a missing fake shows
+only there."""
+from conftest import table
+
+SETUP = '''
+clock = 100
+logs, sent, aliases = {}, {}, {}
+objects = {}
+StaticFindObject = function(path) return objects[path] end
+LoadAsset = function() end
+beginHook = nil
+RegisterBeginPlayPostHook = function(fn) beginHook = fn end
+RegisterHook = function() end
+FName = function(s) return s end
+Rot = function(p, y, r) return { Pitch = p, Yaw = y, Roll = r } end
+RotP = function(r) return r.Pitch end
+local function obj(t) t = t or {} function t:IsValid() return true end return t end
+function item(path)
+    local o = obj({ path = path })
+    function o:GetFullName() return "VoyageItem " .. self.path end
+    function o:GetFName() return { ToString = function() return self.path:match("([^.]+)$") end } end
+    return o
+end
+IRON = "/Game/Items/DA_Iron.DA_Iron"
+objects[IRON] = item(IRON)
+DYN = obj({ name = "dyn" })
+objects["/Script/Voyage.VoyageDynamicMeshActor"] = DYN
+PERSIST = obj({ name = "persist" })
+objects["/Script/Voyage.VoyagePersistentActorComponent"] = PERSIST
+INV = obj({ name = "inv" })
+objects["/Script/Voyage.VoyageBaseInventoryComponent"] = INV
+local cls = obj({ GetAddress = function() return 42 end,
+    GetFName = function() return { ToString = function() return "BP_DynamicMeshActor_C" end } end })
+nextId = 500
+-- A loose item actor as the game makes it (a dropped stack or a copy).
+function looseItem(name, path, x)
+    nextId = nextId + 1
+    local a = obj({ name = name, at = { X = x, Y = 0, Z = 0 }, id = tostring(nextId), physics = true })
+    a.CurrentVisualizeItem = objects[path]
+    function a:GetFullName() return "BP_DynamicMeshActor_C /Game/L.L:PersistentLevel." .. self.name end
+    function a:GetClass() return cls end
+    function a:IsA(c) return c == DYN end
+    function a:K2_GetActorLocation() return { X = self.at.X, Y = self.at.Y, Z = self.at.Z } end
+    function a:K2_GetActorRotation() return { Pitch = 0, Yaw = 0, Roll = 0 } end
+    function a:K2_SetActorLocationAndRotation(l) self.at = { X = l.X, Y = l.Y, Z = l.Z } self.placed = true end
+    function a:GetComponentByClass(c)
+        -- 0: no save id yet (it is set a moment after BeginPlay).
+        if c == PERSIST then return obj({ PersistentUniqueId = tonumber(a.id) or 0 }) end
+        if c == INV then return obj({ GetNumItems = function() return 1 end }) end
+    end
+    a.RootComponent = obj({ SetSimulatePhysics = function(_, on) a.physics = on end,
+        K2_GetComponentLocation = function() return a.at end })
+    objects["/Game/L.L:PersistentLevel." .. name] = a
+    return a
+end
+function begin(a) beginHook({ get = function() return a end }) end
+-- The game's spawn: the copy begins play inside the call (or later, LATE).
+copies, LATE = {}, false
+utils = obj()
+function utils:SpawnActorsForItems(world, transform, items)
+    for it in pairs(items) do
+        local a = looseItem("Copy" .. (#copies + 1), it.path, transform.Translation.X)
+        copies[#copies + 1] = a
+        if not LATE then begin(a) end
+    end
+end
+objects["/Script/Voyage.Default__VoyageInventoryUtils"] = utils
+pawn = obj({ K2_GetActorLocation = function() return { X = 0, Y = 0, Z = 0 } end })
+props = { claimedPaths = {}, sentDrops = {} }
+function props.alias(theirs, ours) aliases[#aliases + 1] = theirs .. "=" .. ours end
+function props.wire(id) return "1:" .. id end
+for _, k in ipairs({ "claimed", "noteBegin", "registerOwn", "markOwn", "suppressGone", "sendProp", "watch" }) do
+    props[k] = function() end
+end
+function props.onBoat() return false end
+function props.ownsPhysicsAt() return false end
+function props.deckBoat() return nil end
+function props.goneSince() return nil end
+net = { send = function(...) sent[#sent + 1] = table.concat({ ... }, "|") end }
+drops = require("drops")
+drops.init(net, function(fmt, ...) logs[#logs + 1] = string.format(fmt, ...) end,
+    function() return { Pawn = pawn, GetWorld = function() return {} end } end, function() return clock end, props)
+function tick() clock = clock + 0.05 drops.tick() end
+function drop(id, x, from)
+    drops.handle({ "drop", "1", id, IRON, tostring(x), "0", "0", "0", "0", "0", "1", "", "", "", "", "", "", "", "",
+        from = from or 3 })
+end
+function drops_sent()
+    local out = {}
+    for _, s in ipairs(sent) do if s:sub(1, 5) == "drop|" then out[#out + 1] = s:match("^drop|([^|]+)") end end
+    return out
+end
+tick()      -- armed, the world counts as loaded
+'''
+
+
+def _errors(game):
+    return [l for l in table(game.eval('logs')) if "fel" in l]
+
+
+def test_the_copy_is_tied_to_its_drop_and_linked_to_the_droppers_id(game):
+    game.run(SETUP)
+    game.run('drop("3:77", 100) tick() tick()')
+    assert game.eval('#copies') == 1
+    assert table(game.eval('aliases')) == ["3:77=501"]
+    assert game.eval('props.claimedPaths["/Game/L.L:PersistentLevel.Copy1"]') is True
+    assert game.eval('copies[1].placed') is True
+    assert table(game.eval('drops_sent()')) == []
+    assert _errors(game) == []
+
+
+def test_an_own_drop_of_the_same_item_at_the_spot_is_sent_not_taken_for_the_copy(game):
+    # The own drop began play first and waits for its save id; the copy is
+    # made in the same tick. Examined first, the own drop must not take the
+    # copy's place (it did, by item and place, before the copy was tied).
+    game.run(SETUP)
+    game.run('own = looseItem("Mine", IRON, 120) own.id = nil begin(own)')
+    game.run('drop("3:77", 100) tick() tick()')
+    assert table(game.eval('aliases')) == ["3:77=502"]
+    game.run('own.id = "900" tick()')
+    assert table(game.eval('drops_sent()')) == ["1:900"]
+    assert not game.eval('props.claimedPaths["/Game/L.L:PersistentLevel.Mine"]')
+    assert _errors(game) == []
+
+
+def test_a_copy_that_begins_play_later_is_found_by_item_and_place(game):
+    game.run(SETUP)
+    game.run('LATE = true drop("3:77", 100) tick()')
+    game.run('begin(copies[1]) tick() tick()')
+    assert table(game.eval('aliases')) == ["3:77=501"]
+    assert table(game.eval('drops_sent()')) == []
+    assert _errors(game) == []
+
+
+def test_two_drops_of_one_item_at_one_spot_each_get_their_own_copy(game):
+    game.run(SETUP)
+    game.run('drop("3:77", 100) drop("5:12", 110, 5) tick() tick()')
+    assert sorted(table(game.eval('aliases'))) == ["3:77=501", "5:12=502"] or \
+        sorted(table(game.eval('aliases'))) == ["3:77=502", "5:12=501"]
+    got = {a.split("=")[0]: a.split("=")[1] for a in table(game.eval('aliases'))}
+    # Each copy is linked to the drop it was spawned for (its place).
+    for peer, copy in got.items():
+        x = game.eval(f'objects["/Game/L.L:PersistentLevel.Copy{int(copy) - 500}"].at.X')
+        assert x == (100 if peer == "3:77" else 110)
+    assert _errors(game) == []
+
+
+def test_a_copy_whose_drop_timed_out_is_neither_linked_nor_sent(game):
+    game.run(SETUP)
+    game.run('LATE = true drop("3:77", 100) tick()')
+    game.run('clock = clock + 6 tick()')              # given up (PENDING_TIMEOUT)
+    assert any("kom aldrig fram" in l for l in table(game.eval('logs')))
+    game.run('begin(copies[1]) tick() tick()')
+    assert table(game.eval('aliases')) == []
+    # Now an unknown item at the spot: the dropper's id is gone, it goes out
+    # as this game's own (it is near this player).
+    assert table(game.eval('drops_sent()')) == ["1:501"]

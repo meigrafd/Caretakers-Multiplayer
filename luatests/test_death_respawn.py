@@ -1,0 +1,168 @@
+"""death.lua (audit #57): on the death screen the game's own buttons give way
+to "respawn on the boat" and one "respawn at your friend" per other player
+(the plain one with one other player); the buttons are made anew when a
+player comes or goes while the screen is open; a respawn at a friend lands
+beside that player, each slot on its own side only with more than one other
+player; a friend who left meanwhile means the boat, and without a boat the
+place the world loaded at.
+
+The pawn, survival component and death screen are fakes; the revive's own
+steps are not checked here (each is caught and logged on its own)."""
+import math
+
+import pytest
+
+from conftest import table
+
+SETUP = '''
+logs = {}
+local function obj(t) t = t or {} function t:IsValid() return true end return t end
+local function name(s) return { ToString = function() return s end } end
+SURV = obj()
+WBLO = obj()
+STAT = { ["/Script/Voyage.VoyageSurvivalComponent"] = SURV, ["/Script/UMG.Default__WidgetBlueprintLibrary"] = WBLO,
+    ["/Game/UI/Focusable/BP_FocusableButton.BP_FocusableButton_C"] = obj() }
+StaticFindObject = function(path) return STAT[path] end
+FName = function(s) return s end
+FText = function(s) return s end
+Rot = function(p, y, r) return { Pitch = p, Yaw = y, Roll = r } end
+RotP = function(r) return r.Pitch end
+package.loaded.menu = { copyLook = function() end }
+-- The player.
+dead = false
+survival = obj({ IsDead = function() return dead end, HasAttribute = function() return false end })
+local comp = function() return obj({ GetCollisionEnabled = function() return 1 end,
+    GetCollisionProfileName = function() return name("Pawn") end, GetCollisionResponseToChannel = function() return 2 end,
+    RelativeLocation = { X = 0, Y = 0, Z = 0 }, RelativeRotation = { Pitch = 0, Yaw = 0, Roll = 0 } }) end
+me = obj({ at = { X = 10, Y = 20, Z = 30 }, CapsuleComponent = comp(), Mesh = comp() })
+function me:GetAddress() return 1 end
+function me:K2_GetActorLocation() return self.at end
+function me:K2_GetActorRotation() return { Pitch = 0, Yaw = 0, Roll = 0 } end
+function me:K2_TeleportTo(dest) self.at, self.tp = dest, dest end
+function me:GetComponentByClass(c) if c == SURV then return survival end end
+pc = { Pawn = me }
+-- The boat: its locator is found among the locator components.
+boatActor = nil
+FindObjects = function(_, cls)
+    if cls == "VoyageLocatorComponent" and boatActor then
+        return { obj({ properties = { Name = name("Mainboat") }, GetOwner = function() return boatActor end }) }
+    end
+    return {}
+end
+-- The death screen with its own buttons; the new ones are made by WBL:Create.
+made = {}
+panel = { AddChild = function(_, b) return obj({}) end, GetAllChildren = function() return made end }
+hud = obj({ LoadGame = obj({ IsVisible = function() return true end, GetParent = function() return panel end,
+    SetVisibility = function() end, Slot = {} }), ContinueFromLast = { SetVisibility = function() end } })
+function hud:GetAddress() return 77 end
+function hud:GetFullName() return "BP_VoyageDeathHud_C /Engine/Transient.Hud" end
+function hud:RequestOverlayRemoval() self.removed = true end
+FindAllOf = function(cls) if cls == "BP_VoyageDeathHud_C" and dead then return { hud } end return {} end
+function WBLO:Create()
+    local b = obj({ addr = 1000 + #made })
+    function b:GetAddress() return self.addr end
+    function b:SetText(t) self.text = t end
+    function b:SetVisibility() end
+    function b:RemoveFromParent() self.gone = true end
+    function b:IsHovered() return self.hover == true end
+    made[#made + 1] = b
+    return b
+end
+-- The other players.
+others = {}
+function friend(slot, x, y, nm)
+    others[#others + 1] = { id = slot, name = nm or ("P" .. slot),
+        actor = obj({ K2_GetActorLocation = function() return { X = x, Y = y or 0, Z = 0 } end }) }
+end
+peersFake = {
+    each = function(fn) for _, o in ipairs(others) do fn(o.id, o.actor) end end,
+    name = function(id) for _, o in ipairs(others) do if o.id == id then return o.name end end end,
+    puppet = function(id) for _, o in ipairs(others) do if o.id == id then return o.actor end end end,
+    nearest = function() return others[1] and others[1].actor end,
+    count = function() return #others end,
+}
+net = require("net")
+net.me = 3
+death = require("death")
+death.peers = peersFake
+death.init(function(fmt, ...) logs[#logs + 1] = string.format(fmt, ...) end, function() return pc end, nil)
+death.reset()
+death.tick()                       -- alive: the body is captured, the start kept
+function labels()
+    local out = {}
+    for _, b in ipairs(made) do if not b.gone then out[#out + 1] = b.text end end
+    return out
+end
+'''
+
+
+def _die(game):
+    game.run('dead = true death.tick()')
+
+
+def test_one_button_per_other_player_and_the_boat(game):
+    game.run(SETUP)
+    game.run('friend(2, 0) friend(5, 0, 0, "Eve")')
+    _die(game)
+    got = table(game.eval('labels()'))
+    assert len(got) == 3
+    assert got[1].endswith("(P2)") and got[2].endswith("(Eve)")
+    assert not got[0].endswith(")")
+
+
+def test_with_one_other_player_the_plain_friend_button(game):
+    game.run(SETUP)
+    game.run('friend(2, 0)')
+    _die(game)
+    got = table(game.eval('labels()'))
+    assert len(got) == 2 and not got[1].endswith(")")
+
+
+def test_the_buttons_are_made_anew_when_a_player_comes(game):
+    game.run(SETUP)
+    game.run('friend(2, 0)')
+    _die(game)
+    game.run('friend(4, 0) death.tick()')
+    assert len(table(game.eval('labels()'))) == 3
+
+
+@pytest.mark.parametrize("me,count", [(3, 2), (5, 2), (3, 1)])
+def test_a_respawn_at_a_friend_lands_on_the_own_side(game, me, count):
+    game.run(SETUP)
+    game.run(f'net.me = {me} friend(2, 1000, 500)')
+    if count == 2:
+        game.run('friend(4, -800)')
+    _die(game)
+    game.run('death.choose("friend:2") death.tick()')
+    ang = (me - 1) * math.pi / 4 if count > 1 else 0
+    want = (1000 + 80 * math.cos(ang), 500 + 80 * math.sin(ang), 120)
+    got = tuple(game.eval(f'me.tp.{k}') for k in "XYZ")
+    assert got == pytest.approx(want)
+    assert game.eval('hud.removed') is True
+    assert any("återuppstod (friend:2)" in l for l in table(game.eval('logs')))
+
+
+def test_a_friend_who_left_means_the_boat(game):
+    game.run(SETUP)
+    game.run('friend(2, 1000) friend(4, 0)')
+    _die(game)
+    game.run('''boatActor = { IsValid = function() return true end, K2_GetActorLocation = function() return { X = 5000, Y = 6000, Z = 0 } end }
+        table.remove(others, 1) death.choose("friend:2") death.tick()''')
+    assert tuple(game.eval(f'me.tp.{k}') for k in "XYZ") == (5000, 6000, 400)
+    assert any("finns inte längre" in l for l in table(game.eval('logs')))
+
+
+def test_without_a_boat_the_place_the_world_loaded_at(game):
+    game.run(SETUP)
+    game.run('me.at = { X = 999, Y = 999, Z = 999 }')  # walked away since the load
+    _die(game)
+    game.run('death.choose("boat") death.tick()')
+    assert tuple(game.eval(f'me.tp.{k}') for k in "XYZ") == (10, 20, 30)
+
+
+def test_a_click_on_a_hovered_button_picks_it(game):
+    game.run(SETUP)
+    game.run('friend(2, 1000)')
+    _die(game)
+    game.run('made[2].hover = true death.tick() death.mouse({ "mouse", "x", "1" }) death.tick()')
+    assert game.eval('me.tp.X') == pytest.approx(1080)
