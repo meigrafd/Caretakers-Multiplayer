@@ -2222,9 +2222,16 @@ local function handleWeld(msg)
     end
     if onPlayerBody(powner) then dbg.log("svetsning %s på en spelare, ignoreras", id) return end
     local parent = powner and powner:IsValid() and componentNamed(powner, compName)
-    if not (root and root:IsValid() and parent) then
+    -- The crate not here is the normal case with players spread out (one
+    -- far away welds it): a debug line. Here without what it is welded to
+    -- is not (audit #66).
+    if not (root and root:IsValid()) then
         if not root then noteEarly(id, "weld", msg) end
-        log("svetsning %s på %s/%s: hittar inte %s", id, pid, compName, root and "föräldern" or "föremålet")
+        dbg.log("svetsning %s på %s/%s: hittar inte %s", id, pid, compName, "föremålet")
+        return
+    end
+    if not parent then
+        log("svetsning %s på %s/%s: hittar inte %s", id, pid, compName, "föräldern")
         return
     end
     -- A watch still running here would see the weld and send it once more.
@@ -2480,6 +2487,14 @@ housekeeping = function()
         for id, t in pairs(goneAt) do
             if now() - t > GONE_KEEP then goneAt[id], goneFrom[id] = nil, nil end
         end
+        -- What came for something never loaded here: no reader takes a note
+        -- older than EARLY_SECONDS, and missing goes with it (audit #66).
+        for id, e in pairs(early) do
+            if now() - e.t > EARLY_SECONDS then early[id] = nil end
+        end
+        for id in pairs(missing) do
+            if not early[id] then missing[id] = nil end
+        end
         for id, e in pairs(IX.ownGone) do
             if now() - e.at > IX.RACE_SECONDS then IX.ownGone[id] = nil end
         end
@@ -2624,7 +2639,11 @@ function M.handle(msg)
         if not pc and M.parkIfUnsure("lvl", msg[3], function() M.handle(msg) end) then return true end
         local owner = pc and pc:GetOwner()
         local m = owner and owner:IsValid() and owner:GetComponentByClass(StaticFindObject(MODULE_CLASS))
-        if not (m and m:IsValid()) then log("nivå för %s: ingen modul här", msg[3]) return true end
+        if not (m and m:IsValid()) then
+            -- Not loaded here is no error (audit #66); here without a module is.
+            if owner and owner:IsValid() then log("nivå för %s: ingen modul här", msg[3]) else dbg.log("nivå för %s: ingen modul här", msg[3]) end
+            return true
+        end
         local done = {}
         for ts, ws in (msg[4] or ""):gmatch("(%d+)=([%-%d%.]+)") do
             local t, want = tonumber(ts), tonumber(ws)
@@ -2710,7 +2729,9 @@ function M.handle(msg)
         local root = owner and owner:IsValid() and owner.RootComponent
         if not (root and root:IsValid()) then
             noteEarly(id, "pose", msg)
-            if not missing[id] then missing[id] = true log("föremål %s saknas här", id) end
+            -- A debug line: with players spread out most poses are for
+            -- something far away (audit #66).
+            if not missing[id] then missing[id] = true dbg.log("föremål %s saknas här", id) end
             return true
         end
         -- A welded crate is attached to what it sat on; lifting it unwelds.
@@ -2795,6 +2816,7 @@ function M.reset()
     aliased, pairedLocal, ownNew, toPeer, removedByPeer = {}, {}, {}, {}, {}
     known, renamed = {}, {}
     detached, boundsCache, watching, lastReweld, onBack, goneAt = {}, {}, {}, {}, {}, {}
+    goneFrom = {}
     HO.list = {}
     muteUntil, stampOffset, goneQueue = 0, {}, {}
     boxes, boxListAt, boxPollAt, boxSeen, boxQuiet = {}, -100, -100, {}, {}
