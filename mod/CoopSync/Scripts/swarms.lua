@@ -493,7 +493,9 @@ end
 -- 02_Tiny, 03, 04 ...) inherits them, so one hook covers all. Hooking 02 and
 -- 02_Child failed every session ("no UFunction", dump 2026-12-05, build 27024100).
 local EGG_CLASSES = { "BP_EggSack01" }
-local eggHooked, eggHits, eggTry = {}, {}, -100
+-- eggTries: class -> failed RegisterHook calls; given up after EGG_TRIES, so
+-- the error is not logged every 5 s.
+local eggHooked, eggHits, eggTry, eggTries, EGG_TRIES = {}, {}, -100, {}, 3
 
 -- A hit by another creature's controller lands on the sack in every game:
 -- sent by each guest, the host's sack took it once per guest. Only a
@@ -539,8 +541,13 @@ local function hookEggs()
                     eggHits[#eggHits + 1] = { path, dmg:get(), mine }
                 end)
             end)
-            eggHooked[n] = true
-            eggHooked[#eggHooked + 1] = n
+            -- Marked only when it took (or after the last try): a failed
+            -- hook is tried again 5 s later.
+            eggTries[n] = (eggTries[n] or 0) + (ok and 0 or 1)
+            if ok or eggTries[n] >= EGG_TRIES then
+                eggHooked[n] = true
+                eggHooked[#eggHooked + 1] = n
+            end
             if ok then dlog("svärm: äggkrok %s ok", n) else log("svärm: äggkrok %s %s", n, tostring(err)) end
         elseif not eggHooked[n] and StaticFindObject(string.format("/Game/Blueprints/AI/Characters/%s.%s_C", n, n)) then
             eggHooked[n] = true

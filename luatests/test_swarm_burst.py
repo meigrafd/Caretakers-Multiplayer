@@ -67,3 +67,45 @@ def test_the_host_takes_no_swed(game):
     _host(game)
     game.run('swed(2)')
     assert game.eval('destroyed') == 0
+
+
+EGG = '''
+EGG_FN = "/Game/Blueprints/AI/Characters/BP_EggSack01.BP_EggSack01_C:ReceiveAnyDamage"
+eggCalls, eggFails, eggHook = 0, 0, nil
+local reg = RegisterHook
+RegisterHook = function(path, fn)
+    if path == EGG_FN then
+        eggCalls = eggCalls + 1
+        if eggFails > 0 then eggFails = eggFails - 1 error("not yet") end
+        eggHook = fn
+        return
+    end
+    return reg(path, fn)
+end
+local find2 = StaticFindObject
+StaticFindObject = function(path)
+    if path == EGG_FN then return { IsValid = function() return true end } end
+    return find2(path)
+end
+'''
+
+
+def test_a_sack_hook_that_failed_is_tried_again(game):
+    # Review L12: marked hooked whatever RegisterHook said, never tried again.
+    game.run(GUEST)                       # the guest hooks the sacks
+    game.run(BURST)
+    game.run(EGG)
+    game.run('eggFails = 1 scan()')
+    assert game.eval('eggCalls') == 1 and game.eval('eggHook') is None
+    game.run('for i = 1, 12 do scan() end')        # 6 s: past the 5 s between tries
+    assert game.eval('eggCalls') == 2 and game.eval('eggHook ~= nil') is True
+    game.run('for i = 1, 40 do scan() end')
+    assert game.eval('eggCalls') == 2
+
+
+def test_a_sack_hook_that_keeps_failing_is_given_up_after_three_tries(game):
+    game.run(GUEST)                       # the guest hooks the sacks
+    game.run(BURST)
+    game.run(EGG)
+    game.run('eggFails = 100 for i = 1, 100 do scan() end')    # 50 s
+    assert game.eval('eggCalls') == 3
