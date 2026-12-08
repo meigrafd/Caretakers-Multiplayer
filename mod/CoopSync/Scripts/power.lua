@@ -71,6 +71,9 @@ local puppetSocketPath = function() return nil end
 -- main.lua before init). Kept in one table: the file is close to Lua's limit
 -- of 200 locals.
 local NP = { sockAt = -100, sockByPath = {}, sockN = 0, shapeKeys = {}, hooked = false }
+-- key -> path: a switch that changed inside its quiet window, looked at again
+-- when the window is over (NP.switchTick).
+NP.switchRecheck = {}
 
 -- The cable snapshot (P7): one walk over the world's cables per poll pass,
 -- kept as paths (never UObjects, see the crash note at the cable section),
@@ -260,8 +263,10 @@ local function processSwitch(path)
     local on = sw:IsOn()
     local key = switchKey(sw)
     -- IsOn lags the lever, so a quick on-off from the peer looked like local
-    -- changes and the two games bounced the switch between them.
-    if (quietSwitch[key] or 0) > now() then return end
+    -- changes and the two games bounced the switch between them. Not dropped
+    -- for good: a press of our own in the window was never sent (audit #62),
+    -- so the switch is looked at again when the window is over.
+    if (quietSwitch[key] or 0) > now() then NP.switchRecheck[key] = path return end
     -- A wish just applied (audit #5): this is the game setting its loaded
     -- state over it, which the wish's check undoes; not a change to send.
     local w = NP.wishOf("switch", key)
@@ -272,13 +277,45 @@ local function processSwitch(path)
     if g then
         for _, k in ipairs({ "sent " .. g, "got " .. g }) do
             local q = quietSwitch[k]
-            if q and q.untilT > now() and q.on == on then return end
+            if q and q.untilT > now() and q.on == on then
+                -- The other button of our own press: wished too, or the 3 s
+                -- check of a received line turned it back.
+                if k == "sent " .. g then quietSwitch["want " .. key] = on end
+                return
+            end
         end
         quietSwitch["sent " .. g] = { untilT = now() + 0.5, on = on }
+        for k in pairs(quietSwitch["members " .. g] or {}) do quietSwitch["want " .. k] = on end
     end
+    -- Our press is what is wished now: the 3 s check of an earlier received
+    -- line must not turn it back.
+    quietSwitch["want " .. key] = on
     NP.wishDrop("switch", key)
     net.send("switch", key, on and 1 or 0)
     NP.dlog("brytare %s -> %s", key, on and "på" or "av")
+end
+
+-- The switches the hook queued, and those that changed inside their quiet
+-- window: when it is over, one that is not what was wished was pressed here
+-- (an echo shows the wished state) and is sent now.
+function NP.switchTick()
+    local q = switchQueue
+    switchQueue = {}
+    for _, sw in ipairs(q) do
+        local okS, errS = pcall(processSwitch, sw)
+        if not okS then log("brytar-fel: %s", tostring(errS)) end
+    end
+    for key, path in pairs(NP.switchRecheck) do
+        if (quietSwitch[key] or 0) <= now() then
+            NP.switchRecheck[key] = nil
+            local want = quietSwitch["want " .. key]
+            local s = StaticFindObject(path)
+            if want ~= nil and s and s:IsValid() and s:IsOn() ~= want then
+                local okS, errS = pcall(processSwitch, path)
+                if not okS then log("brytar-fel: %s", tostring(errS)) end
+            end
+        end
+    end
 end
 
 local function tryHookSwitch()
@@ -361,7 +398,7 @@ local function handleSwitch(msg)
         if not (s and s:IsValid()) then return end
         local isOn = s:IsOn()
         local want = quietSwitch["want " .. key]
-        NP.dlog("brytare %s efter 1,5 s: %s", key, tostring(isOn))
+        NP.dlog("brytare %s efter 3 s: %s", key, tostring(isOn))
         if isOn and want == false then
             quietSwitch[key] = now() + 1.5
             -- TurnOFF, not ToggleSwitch: toggling a push button presses it again.
@@ -3561,12 +3598,7 @@ function M.tick()
     end
     local okR, errR = part("omförsök", runRetries)
     if not okR then log("kabel-omförsök fel: %s", tostring(errR)) end
-    local q = switchQueue
-    switchQueue = {}
-    for _, sw in ipairs(q) do
-        local okS, errS = pcall(processSwitch, sw)
-        if not okS then log("brytar-fel: %s", tostring(errS)) end
-    end
+    NP.switchTick()
     if now() - worldSince < 3 then
         snapPart()
         return
@@ -3726,6 +3758,7 @@ end
 -- baseline, or every cable of the new world looked changed and was sent.
 function M.reset()
     quietSwitch, switchQueue, copies, applyingCable, pendingCables = {}, {}, {}, {}, {}
+    NP.switchRecheck = {}
     cableStates, lastPoll, baselineAt, settling = nil, 0, nil, {}
     mooringCopies, mooringPlugged, emptiedAt, returned, lastMooringCheck = {}, {}, {}, {}, 0
     follow, givenAway, lastCharge, chargeSent, typesOf, agreed = {}, {}, -100, {}, {}, {}

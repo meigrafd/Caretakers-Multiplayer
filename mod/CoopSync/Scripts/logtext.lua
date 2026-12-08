@@ -43,7 +43,7 @@ return {
     ["borttagningssynk: %s"] = "removal sync: %s",
     ["brytar-fel: %s"] = "switch error: %s",
     ["brytare %s -> %s"] = "switch %s -> %s",
-    ["brytare %s efter 1,5 s: %s"] = "switch %s after 1.5 s: %s",
+    ["brytare %s efter 3 s: %s"] = "switch %s after 3 s: %s",
     ["brytare %s finns inte här"] = "switch %s does not exist here",
     ["brytare %s satt %s (direkt %s)"] = "switch %s set %s (direct %s)",
     ["brytare %s: ToggleSwitch %s, provar TurnON/OFF"] = "switch %s: ToggleSwitch %s, trying TurnON/OFF",
