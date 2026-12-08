@@ -172,3 +172,17 @@ def test_flush_writes_at_once_after_the_restore(game):
     game.run('tick() AT = { X = 6000, Y = 0, Z = 100 }')
     assert game.eval('spot.flush("pausemenu")') is True
     assert game.eval('readf("plats_k1.txt")') == "6000 0 100 90\n"
+
+
+def test_not_ready_until_put_back(game):
+    # main.lua sends the guest's place and lifts the loading view only then:
+    # the others saw the guest beside the host and then jump away.
+    _setup(game)
+    game.run('writef("plats_k1.txt", "boat id9 0 0 300 0\n")')
+    assert game.eval('spot.ready()') is False
+    game.run('tick()')
+    assert game.eval('spot.ready()') is False          # still waiting for the boat
+    game.run('BOATS.id9 = makeBoat(7000, 0, 0, 0) tick()')
+    assert game.eval('spot.ready()') is True
+    game.run('ROLE = "host"')
+    assert game.eval('spot.ready()') is True

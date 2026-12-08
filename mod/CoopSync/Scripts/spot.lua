@@ -235,6 +235,13 @@ function M.tick(now)
     if not ok then log("plats-fel vid sparning: %s", tostring(err)) end
 end
 
+-- The guest is where it should be (put back, or nothing to do): its place
+-- may go out to the others and the loading view may go (main.lua).
+function M.ready()
+    if not (lobby and localPC) or not guest() then return true end
+    return S.done
+end
+
 -- Written at once when the guest is about to leave (inv.flush's moments).
 function M.flush(why)
     if not (lobby and localPC and guest() and S.done) or S.watch then return false end

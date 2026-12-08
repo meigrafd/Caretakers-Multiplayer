@@ -901,7 +901,8 @@ local function tick()
         local since = realTime() - worldSince
         local p = localPC().Pawn
         -- Six seconds after settling (was a fixed 36 s), with the host's position in.
-        local ready = (settledAt ~= nil and realTime() - settledAt >= 6 and peers.hostSeen() and p ~= nil and p:IsValid()) or since >= 120
+        local ready = (settledAt ~= nil and realTime() - settledAt >= 6 and peers.hostSeen() and p ~= nil and p:IsValid()
+            and require("spot").ready()) or since >= 120
         local okL, errL = timed("laddvy", loading.tick, realTime(), ready)
         if not okL then faults.fold("laddvy", "laddvy-fel", errL) end
     end
@@ -918,9 +919,12 @@ local function tick()
     timed("uppdrag", quests.tick, realTime())
     timed("moddar", mods.tick)
     timed("däck", refreshDeck)
-    posReady = true
+    -- A guest sends its place only once spot.lua has put it back where it
+    -- last stood: before, the others saw it beside the host for some seconds
+    -- and then jump away (user 2026-12-08).
+    posReady = role ~= "guest" or require("spot").ready()
     -- Sent from the frame hook; here only when that has stopped running.
-    if realTime() - lastPosSent > 0.1 then timed("pos", sendOwnPosition) end
+    if posReady and realTime() - lastPosSent > 0.1 then timed("pos", sendOwnPosition) end
     local laneT = realTime()
     if curLevel == "VoyageWorld2" and (laneT - lane.last >= lane.EVERY or laneT < lane.last) then
         local t = laneT
