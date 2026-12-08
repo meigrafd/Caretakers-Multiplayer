@@ -754,9 +754,11 @@ local function adoptPuppet(p)
 end
 
 -- The components taken off a spawned character: all of PP.strip, but the
--- streaming source stays on the host with the test switch (PP.keepStream).
+-- streaming source stays on the host: switched off, and on for a guest that
+-- leads a zone of its own far from the host (M.streamTick), or always with
+-- the test switch (PP.keepStream).
 function M.stripList()
-    if not (PP.keepStream and require("net").isHost()) then return PP.strip end
+    if not require("net").isHost() then return PP.strip end
     local list = {}
     for _, path in ipairs(PP.strip) do
         if path ~= PP.STREAM then list[#list + 1] = path end
@@ -776,13 +778,15 @@ function PP.spawn(p)
     local a = me:GetWorld():SpawnActor(cls, { X = l.X, Y = l.Y, Z = l.Z + 400 }, { Pitch = 0, Yaw = 0, Roll = 0 })
     if not valid(a) then log("docka %d: spelarkaraktären gick inte att skapa", p.id) return false end
     local strip = M.stripList()
-    if #strip < #PP.strip then log("docka %d: strömningskällan behålls (io/streaming.txt)", p.id) end
+    if #strip < #PP.strip and PP.keepStream then log("docka %d: strömningskällan behålls (io/streaming.txt)", p.id) end
     for _, path in ipairs(strip) do
         pcall(function()
             local c = a:GetComponentByClass(StaticFindObject(path))
             if c and c:IsValid() then c:K2_DestroyComponent(c) end
         end)
     end
+    p.stream, p.streamOn = nil, nil
+    if #strip < #PP.strip then pcall(PP.keepSource, p, a) end
     -- The hidden head, arm and shoe meshes still animated every frame: about
     -- 1.2 ms a frame for one character (upstream bench 2026-12-06).
     local body = a.Mesh:GetAddress()
@@ -818,6 +822,57 @@ function PP.spawn(p)
         if not okL then log("docka %d: lyssnare: %s", p.id, tostring(errL)) end
     end
     return true
+end
+
+-- Host: the puppet's streaming source, off unless wanted (M.streamTick). One
+-- that cannot be switched is taken off, as before.
+function PP.keepSource(p, a)
+    local c = a:GetComponentByClass(StaticFindObject(PP.STREAM))
+    if not (c and c:IsValid()) then return end
+    if PP.keepStream then p.stream, p.streamOn = c, true return end
+    local ok = pcall(function() c:DisableStreamingSource() end)
+    if ok then
+        p.stream, p.streamOn = c, false
+    else
+        pcall(function() c:K2_DestroyComponent(c) end)
+    end
+end
+
+-- Host: the world around a guest that leads a zone of its own (far from the
+-- host, zone.lua) is loaded here too. Without it the host's game had nothing
+-- there: a boat a guest sailed off with was left in the host's world where it
+-- went out of the host's reach, and saved there; after a restart it stood
+-- far from where the guest had moored it (user 2026-12-08). Costs the host
+-- the memory and CPU of that place while the zone is far.
+PP.STREAM_EVERY, PP.streamAt = 1, -100
+function M.streamWanted(id)
+    if PP.keepStream then return true end
+    local z = package.loaded.zone
+    local net = require("net")
+    return z ~= nil and id ~= net.HOST and z.leaderOf(id) == id
+end
+function M.streamTick(t)
+    if not require("net").isHost() or t - PP.streamAt < PP.STREAM_EVERY then return end
+    PP.streamAt = t
+    for _, id in ipairs(M.ids()) do
+        local p = M.list[id]
+        local c = p.stream
+        if c and valid(p.puppet) then
+            local want = M.streamWanted(id)
+            if want ~= p.streamOn then
+                local ok = pcall(function()
+                    if want then c:EnableStreamingSource() else c:DisableStreamingSource() end
+                end)
+                if ok then
+                    p.streamOn = want
+                    log(want and "docka %d: världen runt den laddas här också (egen zon)"
+                        or "docka %d: världen runt den laddas inte längre här", id)
+                else
+                    p.stream = nil
+                end
+            end
+        end
+    end
 end
 
 -- Not The Last Caretaker rebuilds its character puppet when it died, fell into
@@ -1136,6 +1191,8 @@ function M.tick()
         local ok, err = pcall(updatePuppet, p, ownLoc)
         if not ok then log("docka %d: %s", id, tostring(err)) end
     end
+    local okS, errS = pcall(M.streamTick, os.clock())
+    if not okS then log("strömning-fel: %s", tostring(errS)) end
     maybeBench()
 end
 

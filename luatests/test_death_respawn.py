@@ -166,3 +166,22 @@ def test_a_click_on_a_hovered_button_picks_it(game):
     _die(game)
     game.run('made[2].hover = true death.tick() death.mouse({ "mouse", "x", "1" }) death.tick()')
     assert game.eval('me.tp.X') == pytest.approx(1080)
+
+
+def test_without_the_main_boat_the_boat_last_stood_on(game):
+    # User 2026-12-08: a guest who sailed off and died could only go back to
+    # the start or to the host; the game's locator did not find the barge.
+    game.run(SETUP)
+    game.run('''local function b(x) return { K2_GetActorLocation = function() return { X = x, Y = 0, Z = 0 } end } end
+        BOATS = { id1 = b(70000), id2 = b(500) }
+        package.loaded.boat = { find = function(k) return BOATS[k] end, list = function() return BOATS end }
+        package.loaded.spot = { lastBoat = "id1" }''')
+    _die(game)
+    game.run('death.choose("boat") death.tick()')
+    assert tuple(game.eval(f'me.tp.{k}') for k in "XYZ") == (70000, 0, 400)
+    # No boat stood on: the nearest.
+    game.run('package.loaded.spot = nil me.at = { X = 0, Y = 0, Z = 0 }')
+    _die(game)
+    game.run('death.choose("boat") death.tick()')
+    assert game.eval('me.tp.X') == 500
+    game.run('package.loaded.boat = nil')

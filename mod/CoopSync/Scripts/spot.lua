@@ -177,6 +177,7 @@ local function current(p)
     local l = p:K2_GetActorLocation()
     local b = props.boatAt(l)
     if b then
+        M.lastBoat = require("boat").keyOf(b)
         local r = StaticFindObject(KML):InverseTransformLocation(b:GetTransform(), l)
         return string.format("boat %s %.0f %.0f %.0f %.0f %.0f %.0f %.0f", require("boat").keyOf(b), r.X, r.Y, r.Z,
             p:K2_GetActorRotation().Yaw - b:K2_GetActorRotation().Yaw, l.X, l.Y, l.Z)

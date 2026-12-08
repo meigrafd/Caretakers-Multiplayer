@@ -79,7 +79,31 @@ local function capture(p)
     return s
 end
 
-local function boat()
+-- The boat to respawn on: the game's main boat by its locator, else the boat
+-- this player last stood on (spot.lua), else the nearest boat the mod knows.
+-- The locator alone missed the barge a guest had sailed off with, and a
+-- guest dying out there could only go back to the start or to the host, far
+-- from the boat (user 2026-12-08).
+local function knownBoat()
+    local okB, boatMod = pcall(require, "boat")
+    if not okB then return nil end
+    local key = package.loaded.spot and package.loaded.spot.lastBoat
+    local b = key and boatMod.find(key)
+    if b then return b end
+    local p = pawn()
+    local at = p and p:K2_GetActorLocation()
+    local best, bestD
+    for _, c in pairs(boatMod.list()) do
+        local okL, v = pcall(function() return c:K2_GetActorLocation() end)
+        if okL then
+            local d = at and ((v.X - at.X) ^ 2 + (v.Y - at.Y) ^ 2) or 0
+            if not bestD or d < bestD then best, bestD = c, d end
+        end
+    end
+    return best
+end
+
+local function mainBoat()
     local ok, locs = pcall(FindObjects, 0, "VoyageLocatorComponent", "", 0, 0x10, false)
     for _, l in ipairs((ok and locs) or {}) do
         local okO, o = pcall(function()
@@ -94,6 +118,13 @@ local function boat()
         end)
         if okO and o then return o end
     end
+end
+
+local function boat()
+    local b = mainBoat()
+    if b then return b end
+    local ok, k = pcall(knownBoat)
+    if ok then return k end
 end
 
 -- The other players standing in the world, in slot order: { id, actor, name }.
