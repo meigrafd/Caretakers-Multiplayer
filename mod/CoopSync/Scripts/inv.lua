@@ -150,7 +150,6 @@ local function save(path, extra, force, tail)
     local lines, unreadable = snapshot()
     -- A partial file would lose the rest of the guest's things next time.
     if unreadable > 0 then return end
-    lastPrint, lastFull, lastPath = okF and fp or nil, os.time(), path
     if type(extra) == "function" then extra = extra() end
     if extra then table.insert(lines, 1, extra) end
     for _, line in ipairs(tail or {}) do lines[#lines + 1] = line end
@@ -158,6 +157,9 @@ local function save(path, extra, force, tail)
     if not f then return end
     f:write(table.concat(lines, "\n"), "\n")
     f:close()
+    -- Only a file written counts: a failed extra() or open is tried again at
+    -- the next save, not after FULL_EVERY.
+    lastPrint, lastFull, lastPath = okF and fp or nil, os.time(), path
 end
 
 local function bodyLine(p)

@@ -129,3 +129,22 @@ def test_vehicle_pawn_writes_nothing(game):
     game.run(INV)
     game.run('writef("inv_k1.txt", %r) tick() PAWN.isChar = false PACK.slots = {} tick(21) tick(21)' % IRON40)
     assert game.eval('readf("inv_k1.txt")') == IRON40
+
+
+def test_a_write_that_could_not_open_the_file_is_tried_again(game):
+    # Review L11: the fingerprint was taken as written before the file was
+    # opened; unchanged, the next writes were skipped for FULL_EVERY s.
+    game.run(INV)
+    game.run('''
+        local open = io.open
+        io.open = function(p, mode)
+            if FAILW and mode == "w" and p:find("inv_k1.txt", 1, true) then FAILW = false return nil end
+            return open(p, mode)
+        end
+        tick() put(PACK, 0, IRON, 40)
+        FAILW = true tick(21)
+    ''')
+    assert game.eval('FAILW') is False
+    assert game.eval('readf("inv_k1.txt")') != IRON40
+    game.run('tick(21)')
+    assert game.eval('readf("inv_k1.txt")') == IRON40
