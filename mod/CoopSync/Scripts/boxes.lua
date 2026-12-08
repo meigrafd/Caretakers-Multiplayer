@@ -257,7 +257,9 @@ end
 
 -- The part of d that did not happen, by the counts before and after (signed
 -- as in d): what was not taken out is negative, what found no room positive.
--- By counts rather than by what AddItems/RemoveItem return, as peerinv does.
+-- By counts rather than by what AddItems/RemoveItem return. peerinv's own
+-- version also asks AddItems for what it put in: equipment the game puts on
+-- at once never raises the backpack's count.
 local function notDone(d, before, after)
     local out, any = {}, false
     for p, n in pairs(d) do

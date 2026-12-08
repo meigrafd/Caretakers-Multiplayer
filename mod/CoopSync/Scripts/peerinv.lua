@@ -14,8 +14,10 @@
 -- changed (sent to all, every other player would have taken the items out of
 -- its own backpack). The owner decides what a change came to: what it could not
 -- take out (two players took the same item) goes back to the sender as pinvr,
--- which takes it out of its own backpack again. pinvq asks one player for its
--- backpack (a box just made, nothing received yet).
+-- which takes it out of its own backpack again; what was put in and found no
+-- room goes back the same way and is put back into the sender's backpack.
+-- pinvq asks one player for its backpack (a box just made, nothing received
+-- yet).
 local M = {}
 local dbg = require("dbg")
 local dlog = dbg.log
@@ -587,17 +589,24 @@ function M.tick()
     end)
 end
 
--- What of the removals in d did not happen in an inventory that held `before`
--- and now holds `after`: per item the part that is missing (negative).
--- Only removals: an item put in may leave the backpack at once (the game puts
--- equipment on), so a count that did not rise does not mean it was refused.
-local function notRemoved(d, before, after)
+-- What of d did not happen in an inventory that held `before` and now holds
+-- `after`: per item the part that was not taken out (negative) or found no
+-- room (positive). An item put in may leave the backpack at once (the game
+-- puts equipment on), so a count that did not rise alone does not mean it was
+-- refused: a put-in rest counts only where AddItems said so too (gave: per
+-- item what it returned; no number is no word, and nothing goes back), the
+-- smaller of the two.
+local function notDone(d, before, after, gave)
     local out, any = {}, false
     for p, n in pairs(d) do
+        local moved = (after[p] or 0) - (before[p] or 0)
+        local rest = 0
         if n < 0 then
-            local rest = math.max(n, math.min(0, n - ((after[p] or 0) - (before[p] or 0))))
-            if rest ~= 0 then out[p] = rest any = true end
+            rest = math.max(n, math.min(0, n - moved))
+        elseif n > 0 and type(gave[p]) == "number" then
+            rest = math.max(0, math.min(n, n - gave[p], n - moved))
         end
+        if rest ~= 0 then out[p] = rest any = true end
     end
     return out, any
 end
@@ -643,11 +652,29 @@ function M.handle(msg)
         if not msg.from or not meant(msg[5]) then return true end
         local d = boxes.decode(msg[3])
         local inv = backpack()
-        local before, after, short, written = {}, {}, 0, 0
+        local before, after, short, written, gave = {}, {}, 0, 0, {}
         if inv then
             local okC, c = pcall(boxes.counts, inv)
             local okB, keys = pcall(slotKeys, inv)
-            short = boxes.apply(inv, d)
+            -- Removals as a whole; each put-in item on its own, keeping what
+            -- AddItems itself returned (boxes.apply makes a nil 0 added).
+            local takes = {}
+            for p, n in pairs(d) do
+                if n < 0 then
+                    takes[p] = n
+                elseif n > 0 then
+                    local item = boxes.loadItem(p)
+                    if not item then
+                        short = short + n
+                        log("lådor: hittar inte föremålet %s", p)
+                    else
+                        local added = inv:AddItems({ [item] = n }, true, true, 0)
+                        gave[p] = added
+                        if (tonumber(added) or 0) < n then short = short + n - (tonumber(added) or 0) end
+                    end
+                end
+            end
+            short = short + boxes.apply(inv, takes)
             if msg[4] and msg[4] ~= "" and okB then
                 local okA, keysAfter = pcall(slotKeys, inv)
                 local fresh = {}
@@ -668,11 +695,16 @@ function M.handle(msg)
         -- either shows it gone, or the owner used it meanwhile. The owner's
         -- backpack decides: what could not be taken out here is sent back and
         -- the sender takes it out of its own backpack again (it had an item this
-        -- player never lost). Without a backpack here, every taken item goes
-        -- back. Put-in items that found no room are only logged, as before.
+        -- player never lost). Put-in items that found no room go back too (its
+        -- own game took them out of its backpack): without that the next pinv
+        -- set the sender's box to this backpack and they were gone everywhere.
+        -- Nothing goes to a player who has left (a late line), nor without a
+        -- backpack here.
         if before then
-            local rest, any = notRemoved(d, before, after)
-            if any then
+            local rest, any = notDone(d, before, after, gave)
+            if any and M.peers and not M.peers.find(msg.from) then
+                log("kompisens ryggsäck: spelare %d har lämnat, får inte tillbaka: %s", msg.from, boxes.encode(rest))
+            elseif any then
                 net.sendTo(msg.from, "pinvr", boxes.encode(rest), msg.from)
                 log("kompisens ryggsäck: gick inte hos mig, spelare %d får ta tillbaka: %s", msg.from, boxes.encode(rest))
             end
@@ -683,15 +715,28 @@ function M.handle(msg)
     elseif msg[1] == "pinvr" then
         -- The owner of a box no longer had what this player took out of it
         -- (someone else was first): those items are taken out here again.
-        -- Removals only, whatever the line says.
+        -- What this player put in and found no room there (positive) is put
+        -- back here; its state (charge, fuel) does not come back. A full
+        -- backpack here is only logged.
         if not msg.from or not meant(msg[4]) then return true end
         local inv = backpack()
         if inv then
-            local undo = {}
-            for p, n in pairs(boxes.decode(msg[3])) do if n < 0 then undo[p] = n end end
-            local short = boxes.apply(inv, undo)
-            log("kompisens ryggsäck: spelare %d kunde inte ta emot min ändring, ångrad hos mig: %s%s", msg.from, msg[3] or "",
-                short > 0 and (" (" .. short .. " gick inte)") or "")
+            local undo, back = {}, {}
+            for p, n in pairs(boxes.decode(msg[3])) do
+                if n < 0 then undo[p] = n elseif n > 0 then back[p] = n end
+            end
+            if next(undo) then
+                local short = boxes.apply(inv, undo)
+                log("kompisens ryggsäck: spelare %d kunde inte ta emot min ändring, ångrad hos mig: %s%s", msg.from,
+                    boxes.encode(undo), short > 0 and (" (" .. short .. " gick inte)") or "")
+            end
+            if next(back) then
+                local short = boxes.apply(inv, back)
+                log("kompisens ryggsäck: spelare %d hade inte plats, tillbaka hos mig: %s%s", msg.from,
+                    boxes.encode(back), short > 0 and (" (" .. short .. " gick inte)") or "")
+            end
+        else
+            log("kompisens ryggsäck: ingen ryggsäck här, spelare %d:s svar går förlorat: %s", msg.from, msg[3] or "")
         end
         return true
     end
