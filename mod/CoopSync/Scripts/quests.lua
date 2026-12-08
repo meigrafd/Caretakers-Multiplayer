@@ -93,7 +93,9 @@ local function unionDone(name)
     end)
     if need == 0 or missing > 0 then return end
     applied[name] = true
-    local res = mirrored(function() return sub:CompleteQuest(localPC(), quest, false) end)
+    -- A call that throws leaves no mark: a later word tries it again.
+    local okC, res = pcall(mirrored, function() return sub:CompleteQuest(localPC(), quest, false) end)
+    if not okC then applied[name] = nil error(res, 0) end
     log("uppdrag %s: alla uppgifter klara hos någon av oss, klaras här: %s", name, tostring(res))
     net.send("questdone", name)
 end
@@ -102,6 +104,7 @@ local function handleTask(name, idx)
     otherTasks[name] = otherTasks[name] or {}
     otherTasks[name][idx] = true
     local key = name .. "#" .. idx
+    local was = appliedTask[key]
     local ok, res = pcall(function()
         if taskDone(name, idx) then return "redan klar" end
         local quest = questAsset(name)
@@ -110,6 +113,9 @@ local function handleTask(name, idx)
         appliedTask[key] = true
         return tostring(mirrored(function() return sub:CompleteTask(localPC(), quest, idx) end))
     end)
+    -- The call threw: not marked, or the poll would not send this task when
+    -- the player completes it here himself.
+    if not ok then appliedTask[key] = was end
     log("uppdrag %s: uppgift %d klar hos den andra, klaras här: %s", name, idx, ok and res or tostring(res))
     local okU, errU = pcall(unionDone, name)
     if not okU then log("uppdrag %s: %s", name, tostring(errU)) end
@@ -136,6 +142,8 @@ function M.handle(msg)
         applied[name] = true
         return tostring(mirrored(function() return sub:CompleteQuest(localPC(), quest, false) end))
     end)
+    -- The call threw: not marked, a later questdone tries it again.
+    if not ok then applied[name] = nil end
     log("uppdrag %s: klart hos den andra, klaras här: %s", name, ok and res or tostring(res))
     return true
 end

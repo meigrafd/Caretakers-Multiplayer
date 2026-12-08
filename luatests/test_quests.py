@@ -147,3 +147,44 @@ def test_the_poll_sends_own_progress_but_not_what_came_from_others(game):
     assert game.eval('nSent("questtask")') == 1
     game.run('msg("questdone", 3, "R") STATE.R.status = 6 poll(50)')
     assert game.eval('nSent("questdone")') == 1            # R was the other's word
+
+
+# Review L10: a game call that throws leaves no mark, so it is tried again.
+
+THROWS = '''
+THROW = {}
+local cq, ct = SUB.CompleteQuest, SUB.CompleteTask
+function SUB:CompleteQuest(...) if THROW.quest then THROW.quest = nil error("not now") end return cq(self, ...) end
+function SUB:CompleteTask(...) if THROW.task then THROW.task = nil error("not now") end return ct(self, ...) end
+'''
+
+
+def test_a_questdone_whose_call_threw_is_tried_again(game):
+    _setup(game)
+    game.run(THROWS)
+    game.run('THROW.quest = true msg("questdone", 2, "Q")')
+    assert game.eval('nQuest()') == 0
+    game.run('msg("questdone", 3, "Q")')
+    assert game.eval('nQuest()') == 1
+
+
+def test_a_union_whose_call_threw_is_completed_by_a_later_questdone(game):
+    game.run(SETUP)
+    game.run(THROWS)
+    game.run('addQuest("Q") LOGIC_TASKS = true msg("questtask", 2, "Q", "0")')
+    game.run('THROW.quest = true msg("questtask", 3, "Q", "1")')
+    assert game.eval('nQuest()') == 0 and game.eval('nSent("questdone")') == 0
+    game.run('msg("questdone", 3, "Q")')
+    assert game.eval('nQuest()') == 1
+
+
+def test_a_task_whose_call_threw_is_sent_when_done_here(game):
+    game.run(SETUP)
+    game.run(POLL)
+    game.run(THROWS)
+    game.run('addQuest("R") STATE.R = { status = 4, tasks = {} } poll(10)')
+    game.run('THROW.task = true msg("questtask", 3, "R", "0")')
+    assert game.eval('nSent("questtask")') == 0
+    # The player does it himself: the others hear of it.
+    game.run('STATE.R.tasks[0] = 1 DONE.R = { [0] = true } poll(20)')
+    assert game.eval('nSent("questtask")') == 1
