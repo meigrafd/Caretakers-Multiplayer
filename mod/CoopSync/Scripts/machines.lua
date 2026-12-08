@@ -24,8 +24,12 @@
 -- the same machine within the network delay each saw the other's claim last
 -- and both gave it up, so nothing came out anywhere. The host settles it: for
 -- every claim it handles, its own included, it says who has the machine now
--- (mown), in the order the claims reached it, and that is what counts. When
--- a player leaves, its machines go back to the host in every game.
+-- (mown), in the order the claims reached it, and that is what counts. It
+-- settles each claim as it arrives, by the wire id in the message, also for
+-- a machine it has not loaded (far away): settling only once the claim was
+-- applied to its own copy left two guests far from the host each giving the
+-- machine to the other. When a player leaves, its machines go back to the
+-- host in every game.
 local M = {}
 -- At most one heavy scan per tick (slots.lua): the fabricator walk is one.
 local slots = require("slots")
@@ -49,6 +53,10 @@ local jobOwner = {}         -- machine actor path -> slot of the player whose ga
 -- this session has a path of its own in each game, its wire id is the same
 -- everywhere) and when its owner was last set here (os.clock).
 local jobKey, jobAt = {}, {}
+-- Host: wire id -> the slot it last said has the machine (mown). A claim
+-- parked until the machine is indexed sets the owner when it is replayed,
+-- to this, so a later claim settled meanwhile is not undone.
+local said = {}
 
 -- The own slot. Before it is known (never in a running session) a mark of
 -- its own, so an own claim still counts as mine.
@@ -87,11 +95,19 @@ local function runsJobAt(actorPath)
     return (jobOwner[actorPath] or net.HOST) == mine()
 end
 
--- Host: tells every guest who has the machine now (see the top).
-local function confirm(actor, slot)
-    if not isHost or type(slot) ~= "number" then return end
-    local id = boxes.idOfActor(actor)
-    if id then net.send("mown", props.wire(id), slot) end
+-- Host: tells every guest who has the machine now (see the top). id: the
+-- machine's wire id.
+local function confirm(id, slot)
+    if not isHost or type(slot) ~= "number" or not id then return end
+    said[tostring(id)] = slot
+    net.send("mown", id, slot)
+end
+
+-- Who has the machine after a claim by `from`: on the host the last word it
+-- said, a guest takes the claim until the host's word comes.
+local function claimed(id, from)
+    if isHost then return said[tostring(id)] or from end
+    return from
 end
 
 -- Blueprints are build.lua's: as machines the copy's queue was sent back and
@@ -192,8 +208,7 @@ end
 local function mirrorQueue(id, path, count, from)
     local fab, owner = fabOf(id)
     if not fab then log("maskiner: tillverkaren %s finns inte här", tostring(id)) return end
-    setOwner(owner, from, id)
-    confirm(owner, from)
+    setOwner(owner, claimed(id, from), id)
     local item = boxes.loadItem(path)
     if not item then log("maskiner: hittar inte %s", path) return end
     local list = inventoriesFor(fab)
@@ -242,7 +257,7 @@ local function sendFor(ctx, kind, ...)
     if not id then return end
     if kind == "fabq" then setOwner(owner, mine(), props.wire(id)) end
     net.send(kind, props.wire(id), ...)
-    if kind == "fabq" then confirm(owner, mine()) end
+    if kind == "fabq" then confirm(props.wire(id), mine()) end
 end
 
 local hookedNames, lastArm = {}, -100
@@ -277,7 +292,7 @@ local function arm()
                 net.send("recin", props.wire(id))
                 dlog("maskiner: kvarnen %s startad intill mig, körs här", id)
                 setOwner(owner, mine(), props.wire(id))
-                confirm(owner, mine())
+                confirm(props.wire(id), mine())
             end
         elseif not runsJobAt(pathOf(owner)) then
             -- Not the game that runs it: nothing may come out here. The one
@@ -401,8 +416,7 @@ local function recyclerTaken(id, from)
     local pc = props.findById(id)
     local owner = pc and pc:IsValid() and pc:GetOwner()
     if not (owner and owner:IsValid()) then log("maskiner: kvarnen %s finns inte här", tostring(id)) return end
-    setOwner(owner, from, id)
-    confirm(owner, from)
+    setOwner(owner, claimed(id, from), id)
 end
 
 -- Guest: the host's word on who has a machine. It comes after the claims it
@@ -427,6 +441,9 @@ local function listen()
                 dlog("maskiner: %s tillbaka hos värden, spelare %d har lämnat", path:match("[^%.]+$") or path, slot)
             end
         end
+        for id, owner in pairs(said) do
+            if owner == slot then said[id] = nil end
+        end
     end)
 end
 
@@ -434,7 +451,7 @@ function M.init(netModule, logFn, localPCFn, nowFn, propsModule, boxesModule, ho
     net, log, localPC, now, props, boxes, isHost = netModule, logFn, localPCFn, nowFn, propsModule, boxesModule, host
 end
 
-function M.reset() machinePaths, machines, lastScan, jobOwner, jobKey, jobAt = {}, {}, -100, {}, {}, {} end
+function M.reset() machinePaths, machines, lastScan, jobOwner, jobKey, jobAt, said = {}, {}, -100, {}, {}, {}, {} end
 
 -- For drift.lua: who runs which machine, by path, with each one's wire id and
 -- when its owner was last set. Read only.
@@ -452,6 +469,16 @@ function M.handle(msg)
     -- A claim or a job always has a sender, and never this game: applied to
     -- its own machine it would give the machine away and queue the job twice.
     if not msg.from or msg.from == mine() then return true end
+    -- Host: a claim is settled as it arrives, once (settled: a parked claim
+    -- replayed later sends no second, late mown), and the owner set now when
+    -- the machine is here.
+    if isHost and (kind == "fabq" or kind == "recin") and not msg.settled then
+        msg.settled = true
+        confirm(msg[3], msg.from)
+        local pc = props.findById(msg[3])
+        local owner = pc and pc:IsValid() and pc:GetOwner()
+        if owner and owner:IsValid() then setOwner(owner, msg.from, msg[3]) end
+    end
     -- The machine here but not indexed yet (P18): handled once props' next
     -- index pass is done. Every job is kept (fabq/fabx in order), the newest
     -- owner word only.
