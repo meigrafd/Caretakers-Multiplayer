@@ -630,3 +630,37 @@ def test_session_failed_on_the_host_frees_the_slot(game):
     game.run("pump()")
     assert "left:3" in _events(game)
     assert lobby.playerCount() == 1
+
+
+def test_world_file_that_cannot_be_taken_ends_the_join(game):
+    # coopnet (Bridge.file_packet): the world came in whole but could not be
+    # written or was broken; the host counts it as sent, so the guest must
+    # not wait for it for ever.
+    lobby, net = _lobby(game)
+    game.run("later(0)")
+    lobby.join("76561190000000001")
+    game.write_in("steam|0|slot|2|8\n1>welcome|1|%s||Vard|2|8\n" % lobby.VERSION)
+    game.run("pump()")
+    game.write_in("fileprogress|0|19|20\n")
+    game.run("pump()")
+    assert lobby.role() == "guest" and game.eval("require('lobby').progress") is not None
+    game.write_in("fileerror|0|Access is denied\n")
+    game.run("pump()")
+    assert lobby.role() is None and not lobby.isJoining()
+    assert game.eval("require('lobby').progress") is None
+    assert any(l.split("|")[2] == "leave" for l in _sent(game, "steam"))
+    assert "Access is denied" in lobby.statusText()
+    n = len(_sent(game, "save"))
+    game.write_in("savefile|0|C:/x/_klient.sav\n")
+    game.run("pump()")
+    assert len(_sent(game, "save")) == n                        # nothing loaded
+
+
+def test_file_error_from_another_player_is_not_ours(game):
+    lobby, net = _lobby(game)
+    lobby.join("76561190000000001")
+    game.write_in("steam|0|slot|2|8\n1>welcome|1|%s||Vard|2|8\n" % lobby.VERSION)
+    game.run("pump()")
+    game.write_in("1>fileerror|1|x\n")
+    game.run("pump()")
+    assert lobby.role() == "guest"

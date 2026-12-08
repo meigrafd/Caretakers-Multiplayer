@@ -1376,9 +1376,16 @@ function M.handle(msg)
         end
         return true
     elseif kind == "fileerror" then
-        log("filfel: %s (spelare %s)", msg[3], tostring(msg[4]))
+        log("filfel: %s (spelare %s)", tostring(msg[3]), tostring(msg[4]))
         local id = tonumber(msg[4])
-        if sendJob and id then
+        if role == "guest" and expectWorld and not from then
+            -- Our coopnet could not take the world (broken, or the write
+            -- failed): the host counts it as sent, so the join ends here and
+            -- the player joins again; no rejoin by itself.
+            joining, expectWorld, pendingLoad, M.progress, rejoinPeer = false, false, nil, nil, nil
+            leave()
+            status("error", tostring(msg[3]))
+        elseif sendJob and id then
             -- Still here: the guest has stopped saying hello and waits, so it
             -- gets the next save. Gone: coopnet's peerleft has removed it.
             if sendJob.targets[id] and M.players[id] then waiting[id] = true end

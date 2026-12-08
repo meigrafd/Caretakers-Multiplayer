@@ -71,6 +71,12 @@ def parse(line):
     return tid, i, n
 
 
+class Failed(Exception):
+    """A transfer that came in whole but could not be taken: a broken file or
+    a write that failed (disk full, the file held). The reason is short and
+    names no path; the transfer is over, the player joins again."""
+
+
 class Receiver:
     def __init__(self, dest_dir):
         self.dest_dir = dest_dir
@@ -86,6 +92,10 @@ class Receiver:
         tid, i, n, digest, name = parts[1].decode(), int(parts[2]), int(parts[3]), parts[4].decode(), parts[5].decode()
         if tid in self.finished:
             return None
+        if tid not in self.pending:
+            # A guest takes one world at a time: a new transfer (the host
+            # started over) ends any older one, whose chunks never come now.
+            self.pending.clear()
         entry = self.pending.setdefault(tid, {"n": n, "digest": digest, "name": name, "parts": {}})
         entry["parts"][i] = base64.b64decode(parts[6])
         if len(entry["parts"]) < entry["n"]:
@@ -94,14 +104,25 @@ class Receiver:
         self.finished.append(tid)
         data = b"".join(entry["parts"][k] for k in range(entry["n"]))
         if hashlib.sha1(data).hexdigest() != entry["digest"]:
-            return None
-        os.makedirs(self.dest_dir, exist_ok=True)
+            raise Failed("world file broken")
         final = os.path.join(self.dest_dir, os.path.basename(entry["name"]))
         tmp = final + ".part"
-        with open(tmp, "wb") as f:
-            f.write(data)
-        os.replace(tmp, final)
+        try:
+            os.makedirs(self.dest_dir, exist_ok=True)
+            with open(tmp, "wb") as f:
+                f.write(data)
+            os.replace(tmp, final)
+        except OSError as e:
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+            raise Failed(e.strerror or "write failed") from e
         return final
+
+    def clear(self):
+        """Leaving the session: a transfer half in is never finished."""
+        self.pending.clear()
 
     def progress(self, tid):
         entry = self.pending.get(tid)

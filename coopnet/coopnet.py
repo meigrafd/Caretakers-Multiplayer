@@ -495,6 +495,7 @@ class Bridge:
                 self.lan.leave()
             self.game = link
             self.outgoing = []
+            self.rx.clear()
             return []
         if cmd in ("approved", "state", "ask", "qsend"):
             packets, lines = self.social.command(args)
@@ -700,6 +701,14 @@ class Bridge:
             self.session.send_control(addr, f"fileack|{tid}|{i}".encode())
             try:
                 done = self.rx.feed(pkt)
+            except transfer.Failed as e:
+                # Every chunk is acknowledged, so the host counts it as sent:
+                # the game hears it here, or it waits for the world for ever.
+                self.reported.pop(tid, None)
+                reason = " ".join(str(e).replace("|", "/").split())[:80]
+                print(f"coopnet: världsfilen kunde inte tas emot: {reason}", flush=True)
+                self.file_lua.append(f"fileerror|0|{reason}".encode("utf-8"))
+                return
             except (ValueError, KeyError, IndexError) as e:
                 print(f"coopnet: trasig fildel ignoreras: {e}", flush=True)
                 return
