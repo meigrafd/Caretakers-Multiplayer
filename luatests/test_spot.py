@@ -178,7 +178,7 @@ def test_not_ready_until_put_back(game):
     # main.lua sends the guest's place and lifts the loading view only then:
     # the others saw the guest beside the host and then jump away.
     _setup(game)
-    game.run('writef("plats_k1.txt", "boat id9 0 0 300 0\n")')
+    game.run('writef("plats_k1.txt", "boat id9 0 0 300 0\\n")')
     assert game.eval('spot.ready()') is False
     game.run('tick()')
     assert game.eval('spot.ready()') is False          # still waiting for the boat
