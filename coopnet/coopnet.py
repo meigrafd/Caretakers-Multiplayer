@@ -1,7 +1,7 @@
 """Bridge between the CoopSync Lua mod (two append-only files) and the other player.
 
 Lua writes lines to out.log and reads in.log. Most lines are passed through to
-the peer as they are; `sendfile|<path>|<name>` sends a whole file, which the
+the peer as they are; `sendfile|<file>|<name>` sends a whole save, which the
 other side writes into the save folder and announces with `savefile|<path>`.
 """
 import argparse
@@ -588,10 +588,10 @@ class Bridge:
         self.sent += 1
 
     def send_file(self, dest, body):
-        """`sendfile|<seq>|<path>|<name>`: to every guest, or with `@<n>|` in
-        front to player n. Only the host sends files (the world, to a guest
-        that joins)."""
-        _, _, path, name = body.decode("utf-8").split("|", 3)
+        """`sendfile|<seq>|<file>|<name>`: the save <file> of the Coop folder
+        to every guest, or with `@<n>|` in front to player n. Only the host
+        sends files (the world, to a guest that joins). The mod names no
+        path: its LOCALAPPDATA is in the ANSI code page, not UTF-8."""
         if self.session.role != "host":
             self.to_lua([b"fileerror|0|not hosting"])
             return
@@ -604,8 +604,10 @@ class Bridge:
             self.to_lua([f"fileerror|0|player {dest.decode()} is not here|{dest.decode()}".encode("utf-8")])
             return
         try:
+            _, _, file, name = body.decode("utf-8").split("|", 3)
+            path = os.path.join(self.saves.coop, os.path.basename(file))
             lines = transfer.chunks(path, name)
-        except OSError as e:
+        except (OSError, ValueError) as e:
             self.to_lua([f"fileerror|0|{str(e).replace('|', '/')}|{dest.decode()}".encode("utf-8")])
             return
         now = time.monotonic()

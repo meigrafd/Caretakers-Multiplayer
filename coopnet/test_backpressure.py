@@ -654,7 +654,7 @@ def _transfer(b, link, src, slots, dt=0.0025, seconds=120):
     """Runs the file pump against the fake link with a receiver per player;
     returns (simulated seconds, lua lines)."""
     for s in slots:
-        coopnet.Bridge.from_lua(b, f"@{s}|sendfile|1|{src}|_klient.sav".encode())
+        coopnet.Bridge.from_lua(b, f"@{s}|sendfile|1|{src.name}|_klient.sav".encode())
     rx = {}
     lua = []
     t = 0.0
@@ -676,7 +676,7 @@ def _transfer(b, link, src, slots, dt=0.0025, seconds=120):
 def test_file_never_overflows_the_send_buffer(tmp_path):
     link = BufLink()
     b = _host_bridge(tmp_path, link, 1)
-    src = tmp_path / "w.sav"
+    src = tmp_path / "save" / "w.sav"    # in the host's Coop folder
     src.write_bytes(os.urandom(600_000))
     t, lua = _transfer(b, link, src, [2])
     assert b"filesent|0|_klient.sav|2" in lua
@@ -723,7 +723,7 @@ def _transfer_while_playing(b, link, src, slots, player, dt=0.0025, seconds=60):
     """_transfer, while one more player gets a 300 B game line every 20 ms;
     returns (seconds, lua lines, worst wait of a game line)."""
     for s in slots:
-        coopnet.Bridge.from_lua(b, f"@{s}|sendfile|1|{src}|_klient.sav".encode())
+        coopnet.Bridge.from_lua(b, f"@{s}|sendfile|1|{src.name}|_klient.sav".encode())
     rx, lua, sent_at, worst = {}, [], collections.deque(), 0.0
     t = next_line = 0.0
     while t < seconds:
@@ -755,7 +755,7 @@ def test_transfers_slow_down_while_the_uplink_is_full(tmp_path):
     link = UplinkLink(rate=400 * 1024)
     b = _host_bridge(tmp_path, link, 3)
     assert b.file_rate == 0
-    src = tmp_path / "w.sav"
+    src = tmp_path / "save" / "w.sav"    # in the host's Coop folder
     src.write_bytes(os.urandom(300_000))
     t, lua, worst = _transfer_while_playing(b, link, src, [3, 4], player=100)
     assert all(b"filesent|0|_klient.sav|%d" % s in lua for s in (3, 4))
@@ -772,7 +772,7 @@ def test_fast_uplink_sends_at_full_speed(tmp_path):
     # fixed 150 KB/s, one after another or together.
     link = UplinkLink(rate=6 << 20)
     b = _host_bridge(tmp_path, link, 3)
-    src = tmp_path / "w.sav"
+    src = tmp_path / "save" / "w.sav"    # in the host's Coop folder
     src.write_bytes(os.urandom(1_000_000))
     t, lua = _transfer(b, link, src, [2, 3, 4])
     assert all(b"filesent|0|_klient.sav|%d" % s in lua for s in (2, 3, 4))
@@ -783,7 +783,7 @@ def test_fixed_cap_still_holds_when_set(tmp_path):
     link = BufLink(rate=1 << 20)
     b = _host_bridge(tmp_path, link, 3)
     b.file_rate = 100 * 1024
-    src = tmp_path / "w.sav"
+    src = tmp_path / "save" / "w.sav"    # in the host's Coop folder
     src.write_bytes(os.urandom(100_000))
     t, lua = _transfer(b, link, src, [2, 3, 4])
     assert all(b"filesent|0|_klient.sav|%d" % s in lua for s in (2, 3, 4))
@@ -795,7 +795,7 @@ def test_fixed_cap_still_holds_when_set(tmp_path):
 def test_refused_chunk_stays_due(tmp_path):
     link = BufLink(cap=3000)       # smaller than the gate thinks: refusals happen
     b = _host_bridge(tmp_path, link, 1)
-    src = tmp_path / "w.sav"
+    src = tmp_path / "save" / "w.sav"    # in the host's Coop folder
     src.write_bytes(os.urandom(50_000))
     t, lua = _transfer(b, link, src, [2])
     assert b"filesent|0|_klient.sav|2" in lua and link.refused > 0
@@ -805,9 +805,9 @@ def test_refused_chunk_stays_due(tmp_path):
 def test_session_that_broke_sends_its_chunks_again(tmp_path):
     link = BufLink()
     b = _host_bridge(tmp_path, link, 1)
-    src = tmp_path / "w.sav"
+    src = tmp_path / "save" / "w.sav"    # in the host's Coop folder
     src.write_bytes(os.urandom(50_000))
-    coopnet.Bridge.from_lua(b, f"@2|sendfile|1|{src}|_klient.sav".encode())
+    coopnet.Bridge.from_lua(b, f"@2|sendfile|1|{src.name}|_klient.sav".encode())
     lua = []
     b.pump_files(1.0, lua)
     o = b.outgoing[0]
@@ -838,9 +838,9 @@ def test_session_that_broke_sends_its_chunks_again(tmp_path):
 def test_connecting_states_do_not_resend(tmp_path):
     link = BufLink()
     b = _host_bridge(tmp_path, link, 1)
-    src = tmp_path / "w.sav"
+    src = tmp_path / "save" / "w.sav"    # in the host's Coop folder
     src.write_bytes(os.urandom(50_000))
-    coopnet.Bridge.from_lua(b, f"@2|sendfile|1|{src}|_klient.sav".encode())
+    coopnet.Bridge.from_lua(b, f"@2|sendfile|1|{src.name}|_klient.sav".encode())
     lua = []
     for k, state in enumerate((0, 1, 2, 3, 0, 3)):
         link.state = state
@@ -861,9 +861,9 @@ def test_late_chunk_of_a_finished_file_is_ignored(tmp_path):
 def test_game_lines_reopen_the_gate_while_a_file_runs(tmp_path):
     link = BufLink(rate=1 << 20)
     b = _host_bridge(tmp_path, link, 1)
-    src = tmp_path / "w.sav"
+    src = tmp_path / "save" / "w.sav"    # in the host's Coop folder
     src.write_bytes(os.urandom(3_000_000))
-    coopnet.Bridge.from_lua(b, f"@2|sendfile|1|{src}|_klient.sav".encode())
+    coopnet.Bridge.from_lua(b, f"@2|sendfile|1|{src.name}|_klient.sav".encode())
     lua = []
     t, dt = 0.0, 0.0025
     for _ in range(40):         # the transfer gets going
@@ -901,11 +901,11 @@ def test_game_lines_reopen_the_gate_while_a_file_runs(tmp_path):
 def test_lines_sent_before_the_file_arrive_before_it(tmp_path):
     link = BufLink()
     b = _host_bridge(tmp_path, link, 1)
-    src = tmp_path / "w.sav"
+    src = tmp_path / "save" / "w.sav"    # in the host's Coop folder
     src.write_bytes(os.urandom(20_000))
     # As lobby.lua's hostSend: worldname, then sendfile, in the same step.
     b.session.from_lua(b"@2|worldname|1|W")
-    coopnet.Bridge.from_lua(b, f"@2|sendfile|1|{src}|_klient.sav".encode())
+    coopnet.Bridge.from_lua(b, f"@2|sendfile|1|{src.name}|_klient.sav".encode())
     lua = []
     b.pump_files(1.0, lua)
     b.session.flush()
@@ -917,9 +917,9 @@ def test_lines_sent_before_the_file_arrive_before_it(tmp_path):
 def test_pump_cost_does_not_grow_with_the_file(tmp_path):
     link = BufLink(cap=1 << 30, rate=1)       # nothing drains: every gate stays shut
     b = _host_bridge(tmp_path, link, 7)
-    src = tmp_path / "w.sav"
+    src = tmp_path / "save" / "w.sav"    # in the host's Coop folder
     src.write_bytes(os.urandom(5_000_000))
-    coopnet.Bridge.from_lua(b, f"sendfile|1|{src}|_klient.sav".encode())     # to every guest
+    coopnet.Bridge.from_lua(b, f"sendfile|1|{src.name}|_klient.sav".encode())     # to every guest
     assert len(b.outgoing) == 7
     lua = []
     b.file_rate = 0

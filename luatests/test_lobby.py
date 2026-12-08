@@ -127,6 +127,19 @@ def test_two_guests_are_welcomed_one_each_and_share_one_save(game):
     assert lobby.nameOf(2) == "Anna" and lobby.playerCount() == 3
 
 
+def test_sendfile_names_only_the_save(game):
+    # No path: Lua's LOCALAPPDATA is in the ANSI code page, coopnet takes the
+    # file from its own Coop folder.
+    lobby, net = _host_in_world(game)
+    game.write_in("steam|0|peer|2|udp:1\n2>hello|1|%s||Anna\n" % lobby.VERSION)
+    game.run("pump() later(2) pump()")
+    saves = table(game.eval("SAVES"))
+    files = _sent(game, "sendfile")
+    assert len(files) == 1
+    assert saves[-1].startswith("Coop/")
+    assert files[0].split("|")[3] == saves[-1][len("Coop/"):] + ".sav"
+
+
 def test_hello_during_a_transfer_gets_the_next_save(game):
     lobby, net = _host_in_world(game)
     game.write_in("steam|0|peer|2|a\n2>hello|1|x||Anna\n")

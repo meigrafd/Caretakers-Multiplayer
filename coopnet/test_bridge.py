@@ -134,9 +134,9 @@ def test_keepalives_hold_a_quiet_session(tmp_path, monkeypatch):
 
 def test_file_over_lossy_udp(tmp_path):
     a, b = _session(tmp_path, loss=0.3)
-    src = tmp_path / "w.sav"
+    src = tmp_path / "save_a" / "w.sav"    # in the host's Coop folder
     src.write_bytes(os.urandom(600_000))
-    _lua(a, f"@2|sendfile|7|{src}|_klient.sav")
+    _lua(a, f"@2|sendfile|7|{src.name}|_klient.sav")
     assert _run(a, b, lambda: "savefile|0|" in _in(b) and "filesent|0|_klient.sav|2" in _in(a), seconds=40)
     assert (tmp_path / "save_b" / "_klient.sav").read_bytes() == src.read_bytes()
     assert "fileprogress|0|" in _in(b)
@@ -146,7 +146,7 @@ def test_file_over_lossy_udp(tmp_path):
 
 def test_missing_file_reports_error(tmp_path):
     a, b = _session(tmp_path)
-    _lua(a, f"@2|sendfile|1|{tmp_path / 'finns-inte.sav'}|_klient.sav")
+    _lua(a, f"@2|sendfile|1|finns-inte.sav|_klient.sav")
     a.step()
     assert "fileerror|0|" in _in(a)
     a.link.sock.close()
@@ -155,9 +155,9 @@ def test_missing_file_reports_error(tmp_path):
 
 def test_file_to_a_player_who_is_not_there(tmp_path):
     a, b = _session(tmp_path)
-    src = tmp_path / "w.sav"
+    src = tmp_path / "save_a" / "w.sav"
     src.write_bytes(b"x" * 100)
-    _lua(a, f"@5|sendfile|1|{src}|_klient.sav")
+    _lua(a, f"@5|sendfile|1|{src.name}|_klient.sav")
     a.step()
     assert "fileerror|0|" in _in(a) and a.outgoing == []
     a.link.sock.close()
@@ -513,5 +513,34 @@ def test_name_with_a_bad_byte_does_not_stop_the_bridge(tmp_path):
     # The session goes on.
     _lua(b, "door|5|x")
     assert _run(a, b, lambda: "2>door|5|x" in _in(a))
+    a.link.sock.close()
+    b.link.sock.close()
+
+
+def test_file_from_a_coop_folder_with_unicode_in_its_path(tmp_path):
+    # Lua names only the save; coopnet knows its Coop folder as Unicode.
+    home = tmp_path / "Jörg Åsa ü"
+    home.mkdir()
+    a, b = _session(home)
+    src = home / "save_a" / "Huset ö.sav"
+    src.write_bytes(os.urandom(50_000))
+    _lua(a, "@2|sendfile|7|Huset ö.sav|_klient.sav")
+    assert _run(a, b, lambda: "savefile|0|" in _in(b) and "filesent|0|_klient.sav|2" in _in(a))
+    assert (home / "save_b" / "_klient.sav").read_bytes() == src.read_bytes()
+    a.link.sock.close()
+    b.link.sock.close()
+
+
+def test_sendfile_with_bad_bytes_reports_an_error(tmp_path):
+    a, b = _session(tmp_path)
+    _lua_raw(a, b"@2|sendfile|1|J\xf6rg Huset.sav|_klient.sav")     # ANSI, not UTF-8
+    a.step()
+    assert "fileerror|0|" in _in(a) and a.outgoing == []
+    # A path is not followed out of the Coop folder.
+    (tmp_path / "w.sav").write_bytes(b"x" * 100)
+    _lua(a, f"@2|sendfile|2|{tmp_path / 'w.sav'}|_klient.sav")
+    _lua(a, "@2|sendfile|3|../w.sav|_klient.sav")
+    a.step()
+    assert _in(a).count("fileerror|0|") == 3 and a.outgoing == []
     a.link.sock.close()
     b.link.sock.close()

@@ -36,7 +36,8 @@ class HostLua:
 
 
 def test_bot_joins_loads_moves_answers_and_is_kicked(tmp_path):
-    world = tmp_path / "world.sav"
+    world = tmp_path / "hs" / "world.sav"    # in the host's Coop folder
+    world.parent.mkdir()
     world.write_bytes(b"save" * 5000)
     (tmp_path / "host").mkdir()
     host = coopnet.Bridge(str(tmp_path / "host"), coopnet.UdpLink(0), str(tmp_path / "hs"),
@@ -57,7 +58,7 @@ def test_bot_joins_loads_moves_answers_and_is_kicked(tmp_path):
                     if ">hello|" in line:
                         slot = line[0]
                         lua.write(f"@{slot}|welcome|{bots.mod_version()}||Host|{slot}|8")
-                        lua.write(f"@{slot}|sendfile|{world}|_klient.sav")
+                        lua.write(f"@{slot}|sendfile|{world.name}|_klient.sav")
                 now = time.monotonic()
                 bot.tick(now, 1)
                 if until():

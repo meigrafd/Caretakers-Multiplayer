@@ -210,10 +210,6 @@ end
 M.progress = nil
 M.guestSaves = true
 
-local function coopDir()
-    return (os.getenv("LOCALAPPDATA") or "") .. "\\Voyage\\Saved\\SaveGames\\Coop\\"
-end
-
 -- Looked up every tick in a world: FindAllOf walks every object (0.7 ms a
 -- tick, 2026-11-21), so the path is kept and the search only made again when
 -- it no longer names a live subsystem (a new world).
@@ -854,7 +850,9 @@ end
 -- The save made for the waiting guests goes to each of them, and to nobody
 -- else: a guest already playing that got the file would load it mid-game.
 local function hostSend()
-    local path = coopDir() .. sendJob.name .. ".sav"
+    -- Only the save's name: coopnet finds it in its own Coop folder. A path
+    -- from os.getenv is in the ANSI code page and not UTF-8 for coopnet.
+    local path = sendJob.name .. ".sav"
     local n = 0
     for id in pairs(sendJob.targets) do
         if M.players[id] then

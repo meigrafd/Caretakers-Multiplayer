@@ -414,10 +414,10 @@ def test_eight_bridges_over_udp(tmp_path, loss):
         assert host.session.relayed >= 7 * 6 * n
 
         # The world copy goes to one joining player while the others play on.
-        src = tmp_path / "w.sav"
+        src = tmp_path / "save0" / "w.sav"    # in the host's Coop folder
         src.write_bytes(os.urandom(200_000))
         target = guests[3]
-        _lua(host, f"@{target.session.slot}|sendfile|9|{src}|_klient.sav")
+        _lua(host, f"@{target.session.slot}|sendfile|9|{src.name}|_klient.sav")
         assert run(lambda: "savefile|0|" in _in(target) and f"filesent|0|_klient.sav|{target.session.slot}" in _in(host), seconds=40)
         assert (tmp_path / "save4" / "_klient.sav").read_bytes() == src.read_bytes()
         assert not any("savefile|" in _in(g) for g in guests if g is not target)
