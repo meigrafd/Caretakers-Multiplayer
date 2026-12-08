@@ -5,6 +5,7 @@
 Same network protocol as 0.3.21 to 0.3.25 (0.5.1-mp8), no new line kinds.
 
 - For testing: with an empty file named `streaming.txt` in `Mods\CoopSync\io` on the host (read at game start), the host's game also loads the world around every guest, so guests can play far from the host (for example one at a station while the others sail 10 km away) without their changes to containers, power and loose items being refused or parked. It costs the host memory and CPU for every place loaded; guests need nothing. The log says "streaming source kept" for each guest's puppet. Only the host's setting counts, and only with player characters as puppets (not with `gammal_docka.txt`)
+- Fixed in 0.3.24 to 0.3.25: for a player who did not drive, the boat stopped following the driver about ten seconds after it started moving, with an error every frame in the log ("boat follow error … jumpAt"). A diagnostic counter reset every ten seconds dropped two values the boat placement needs
 - New pause menu row for everyone, "Free a stuck boat": for a boat wedged somewhere (for example the bow under a quay railing) that throttle and rudder no longer get out. Click it twice within 4 seconds while at the boat's helm: the boat is lifted 2 m, set 5 m back against its bow, levelled and stopped, and drops back into the water. Only the driver's game moves it, the others see it follow. The row says when you are not at a helm. The log notes where the boat was and where it went
 
 ## 0.3.25 (unreleased) — fixes from a second review

@@ -988,7 +988,11 @@ local function follow(key, actor, s)
             tostring(s.throttle), tostring(s.steer), placedCount.placed, placedCount.skipped, placedCount.dPos or 0, placedCount.dAng or 0)
         M.dlog("båt %s: samma tid %d, samma höjd %d (varav efter sista läget %d), längst före sista läget %.3f s", key,
             placedCount.sameT or 0, placedCount.flat or 0, placedCount.late or 0, placedCount.ahead or 0)
-        placedCount = { placed = 0, skipped = 0, prevRaw = placedCount.prevRaw }
+        -- JUMP_CM and jumpAt live here too (200-local limit): kept, or every
+        -- frame after the first ten seconds failed on a nil jumpAt and the
+        -- follower's boat was no longer placed (guest report 2026-12-08).
+        placedCount = { placed = 0, skipped = 0, prevRaw = placedCount.prevRaw,
+            JUMP_CM = placedCount.JUMP_CM, jumpAt = placedCount.jumpAt }
     end
     -- Only a state the sender has kept for ANCHOR_STEADY: a flag flipping every
     -- second there sent these anchors up and down with it (player report 29/11).
