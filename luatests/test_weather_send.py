@@ -57,3 +57,20 @@ def test_changed_volume_goes_out_at_once(game):
     assert _kinds(game).count("wvol") == 2
     game.run("weather.reset() clock = 104 weather.tick()")      # a new world: sent again
     assert _kinds(game).count("wvol") == 3
+
+
+def test_a_volume_whose_line_fails_stays_in_the_list(game):
+    """A failed field build must not drop the key from wvols: the guest
+    destroys a copy whose key is not listed."""
+    game.run(SETUP)
+    game.run('''
+        local get = volume.GetComponentByClass
+        function volume:GetComponentByClass(cls)
+            if cls == "PERSIST" then return get(self, cls) end
+            return nil
+        end
+    ''')
+    game.run("weather.tick()")
+    lists = [game.eval(f"sent[{i}]") for i in range(1, 20) if (game.eval(f"sent[{i}]") or "").startswith("wvols|")]
+    assert _kinds(game).count("wvol") == 0
+    assert len(lists) == 1 and lists[0] != "wvols|" and lists[0].split("|")[1] != ""

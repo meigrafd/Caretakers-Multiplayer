@@ -149,6 +149,9 @@ local function sendAll()
     for _, v in ipairs(dynamicVolumes()) do
         local ok, err = pcall(function()
             local key = keyOf(v)
+            -- Listed even when its line fails below: the guest destroys a copy
+            -- whose key is missing from wvols (audit #43 keeps listed ones).
+            keys[#keys + 1] = key
             local l, r = v:K2_GetActorLocation(), v:K2_GetActorRotation()
             local vol = volumeOf(v)
             local preset, curve = vol.WeatherPreset, v.WeatherCurve
@@ -157,7 +160,6 @@ local function sendAll()
                 preset and preset:IsValid() and pathOf(preset) or "-", curve and curve:IsValid() and pathOf(curve) or "-",
                 f1(vol.Radius), f1(vol.Height), f1(vol.InterpolationRange), string.format("%.3f", tonumber(vol.Priority) or 0), tonumber(vol.WeatherMask) or "",
                 string.format("%.3f", tonumber(vol.Multiplier) or 0) }
-            keys[#keys + 1] = key
             local line, was = table.concat(fields, "|"), sentVol[key]
             if was and was.line == line and now() - was.at < VOL_REFRESH then return end
             sentVol[key] = { line = line, at = now() }
