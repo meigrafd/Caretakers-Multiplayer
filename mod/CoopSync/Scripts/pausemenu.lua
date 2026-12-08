@@ -444,7 +444,10 @@ M.labelOf = function(action) return labelOf(action) end
 -- The test bench opens the report page as the Report button does.
 function M.openReport() pending = "report" end
 
+-- coopnet's own typed key (key|0|<cp>); one from another player is dropped
+-- by net.lua and here, as for mouse.
 function M.key(msg)
+    if msg.from then return end
     if boxAddr and not gameTyped then keyQueue[#keyQueue + 1] = { cp = tonumber(msg[3]), t = os.clock() } end
 end
 

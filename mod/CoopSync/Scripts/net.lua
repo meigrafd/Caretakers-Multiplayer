@@ -31,11 +31,13 @@ local DIGIT_1, DIGIT_MAX = DIGIT_0 + 1, DIGIT_0 + MAX_PLAYERS
 
 -- Kinds only the own coopnet may say. From another player they would pass for
 -- its word (a made-up "savefile" loads a world, "steam|..|clipcode" joins a
--- host), so they are dropped; so is anything from a player with sequence 0.
+-- host, "key" types into the report box), so they are dropped; so is anything
+-- from a player with sequence 0. luatests/test_net.py checks that every kind
+-- coopnet writes as its own ("<kind>|0|") is here.
 local LOCAL_ONLY = {
     steam = true, save = true, mouse = true, update = true, report = true, rotate = true,
     savefile = true, fileprogress = true, filesent = true, fileerror = true,
-    typing = true,
+    typing = true, key = true,
 }
 
 -- Written lines wait in the file's buffer (one WriteFile per flush instead of
