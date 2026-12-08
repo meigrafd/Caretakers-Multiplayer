@@ -30,10 +30,12 @@ AGENT = "CaretakersMultiplayer (https://github.com/meigrafd/Caretakers-Multiplay
 # file name has, and before the drive of a second path in the same line.
 NAME = r"(?:(?![A-Za-z]:[\\/])[^\\/\r\n\"'<>|:*?])+"
 USER_RE = re.compile(r"[A-Za-z]:[\\/]+users[\\/]+" + NAME, re.I)
+# The same without a drive: \Users\<name> and ..\..\Users\<name>.
+USER_REL_RE = re.compile(r"(?<![A-Za-z0-9_])[\\/]+users[\\/]+" + NAME, re.I)
 # Under Proton the Linux home shows up as Z:\home\<name> or /home/<name>.
 HOME_RE = re.compile(r"(?:[A-Za-z]:)?[\\/]+(?:var[\\/]+)?home[\\/]+" + NAME, re.I)
 SID_RE = re.compile(r"7656119\d{10}")
-CRASH_ID_RE = re.compile(r"<(MachineId|LoginId|EpicAccountId|UserName)>[^<]*</\1>")
+CRASH_ID_RE = re.compile(r"<(MachineId|LoginId|EpicAccountId|UserName|ComputerName|MachineName|UserDescription)>[^<]*</\1>")
 IP_RE = re.compile(r"(?<![\d.])(?!0\.0\.0\.0|127\.)(?:\d{1,3}\.){3}\d{1,3}(?![\d.])")
 
 
@@ -200,8 +202,25 @@ def gamepads():
     return f"pads={sum(1 for i in range(4) if xi.XInputGetState(i, state) == 0)}"
 
 
-def scrub(text, names):
+def own_names():
+    """This computer's account and machine name, as (value, tag): many use
+    their real name for them (user 2026-12-08), so they go from a report
+    wherever they stand, not only in a profile path. Under 3 letters they
+    would hit ordinary words and are left."""
+    out = []
+    for key, tag in (("USERNAME", "<user>"), ("COMPUTERNAME", "<pc>")):
+        v = (os.environ.get(key) or "").strip()
+        if len(v) >= 3:
+            out.append((v, tag))
+    home = os.path.basename((os.environ.get("USERPROFILE") or "").rstrip("\\/"))
+    if len(home) >= 3 and all(home.lower() != v.lower() for v, _ in out):
+        out.append((home, "<user>"))
+    return out
+
+
+def scrub(text, names, own=None):
     text = USER_RE.sub("<user>", text)
+    text = USER_REL_RE.sub("<user>", text)
     text = HOME_RE.sub("<home>", text)
     text = SID_RE.sub(lambda m: "sid-" + hashlib.sha256(m.group().encode()).hexdigest()[:8], text)
     text = CRASH_ID_RE.sub(r"<\1></\1>", text)
@@ -209,6 +228,8 @@ def scrub(text, names):
     for i, name in enumerate(names):
         if len(name) >= 3:
             text = text.replace(name, f"<player{i + 1}>")
+    for value, tag in (own_names() if own is None else own):
+        text = re.sub(r"(?<![A-Za-z0-9])" + re.escape(value) + r"(?![A-Za-z0-9])", tag, text, flags=re.I)
     return text
 
 

@@ -651,3 +651,35 @@ def test_load_webhook_empty_file_disables_reports(tmp_path, monkeypatch):
     _webhook_dir(tmp_path, monkeypatch, " \n")
     monkeypatch.setenv("COOPNET_WEBHOOK", "https://example.invalid/env")
     assert report.load_webhook() is None
+
+
+def test_scrub_the_account_and_machine_name_wherever_they_stand():
+    # Many use their real name as Windows account (user 2026-12-08).
+    own = [("Alice Example", "<user>"), ("DESKTOP-ALICE", "<pc>")]
+    text = "player alice example joined from desktop-alice; Alice Exampleson stays"
+    out = report.scrub(text, [], own)
+    assert out == "player <user> joined from <pc>; Alice Exampleson stays"
+
+
+def test_scrub_a_profile_path_without_a_drive():
+    users = "Us" + "ers"
+    rel = _win("..", "..", users, "Kalle", "AppData")
+    assert report.scrub(rel, [], []) == _win("..", "..<user>", "AppData")
+    assert report.scrub(_win("", users, "Kalle", "x"), [], []) == _win("<user>", "x")
+    assert report.scrub(_win("Steam" + users, "x"), [], []) == _win("Steam" + users, "x")
+
+
+def test_scrub_the_machine_name_in_a_crash_context():
+    xml = "<ComputerName>DESKTOP-ALICE</ComputerName><UserDescription>Alice</UserDescription>"
+    assert report.scrub(xml, [], []) == "<ComputerName></ComputerName><UserDescription></UserDescription>"
+
+
+def test_own_names_come_from_the_environment(monkeypatch):
+    monkeypatch.setenv("USERNAME", "Kalle")
+    monkeypatch.setenv("COMPUTERNAME", "PC-KALLE")
+    monkeypatch.setenv("USERPROFILE", _win("C:", "Us" + "ers", "Kalle Anka"))
+    assert report.own_names() == [("Kalle", "<user>"), ("PC-KALLE", "<pc>"), ("Kalle Anka", "<user>")]
+    monkeypatch.setenv("USERNAME", "ab")
+    monkeypatch.delenv("COMPUTERNAME")
+    monkeypatch.setenv("USERPROFILE", _win("C:", "Us" + "ers", "ab"))
+    assert report.own_names() == []
