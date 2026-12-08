@@ -859,7 +859,6 @@ return {
     ["uppdrag: %d i världen: %s"] = "quests: %d in the world: %s",
     ["uppdrag %s: %s -> %s"] = "quest %s: %s -> %s",
     ["uppdrag %s: %s -> borta"] = "quest %s: %s -> gone",
-    ["docka %d: strömningskällan behålls (io/streaming.txt)"] = "puppet %d: streaming source kept (io/streaming.txt)",
     ["docka %d: världen runt den laddas här också (egen zon)"] = "puppet %d: the world around it is loaded here too (own zone)",
     ["docka %d: världen runt den laddas inte längre här"] = "puppet %d: the world around it is no longer loaded here",
     ["hav: skräpområde %s ligger i en annan zon, stoppas"] = "ocean: trash area %s lies in another zone, stopped",

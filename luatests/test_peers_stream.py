@@ -1,9 +1,8 @@
-"""World streaming around other players (io/streaming.txt, a test switch):
-a puppet is spawned as the game's player character, which carries a
-WorldPartitionStreamingSourceComponent. peers.lua takes it off, so a puppet
-does not load the world around itself. With io/streaming.txt in the mod
-folder the host keeps it on the guests' puppets: the host's game then loads
-the world around every guest too. A guest always takes it off."""
+"""World streaming around other players: a puppet is spawned as the game's
+player character, which carries a WorldPartitionStreamingSourceComponent. A
+guest takes it off; the host keeps it switched off and on for a guest that
+leads a zone of its own far from the host, so the host's game loads the world
+there too. The old test switch io/streaming.txt is gone."""
 from test_peers_frame import SETUP
 
 STREAM = "/Script/Engine.WorldPartitionStreamingSourceComponent"
@@ -46,7 +45,7 @@ def test_the_host_loads_the_world_around_a_guest_leading_its_own_zone(game):
     game.run("package.loaded.zone = nil")
 
 
-def test_with_the_switch_the_host_keeps_it_and_a_guest_does_not(game):
+def test_the_old_switch_file_changes_nothing(game):
     (game.io.parent / "streaming.txt").write_text("")
     game.run(SETUP)
     host = _strips(game, host=True)
@@ -55,3 +54,10 @@ def test_with_the_switch_the_host_keeps_it_and_a_guest_does_not(game):
     # process over the view.
     assert "/Script/Voyage.VoyagePersistentActorComponent" in host
     assert STREAM in _strips(game, host=False)
+    game.run("""calls = {}
+        src = { IsValid = function() return true end,
+            EnableStreamingSource = function() calls[#calls + 1] = "on" end,
+            DisableStreamingSource = function() calls[#calls + 1] = "off" end }
+        package.loaded.zone = { leaderOf = function() return 1 end }""")
+    assert game.eval("peers.streamWanted(2)") is False
+    game.run("package.loaded.zone = nil")
