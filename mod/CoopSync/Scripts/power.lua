@@ -66,6 +66,12 @@ local BODY_SOCKET = "ElectricSocket"
 local PUPPET_SOCKET = "VoyageModuleSocketView"
 -- fn(slot) -> path of the socket actor on that player's puppet, or nil.
 local puppetSocketPath = function() return nil end
+-- While the pause menu is open the game hands out no save ids: the guest's copies got id 0,
+-- were not found at the next state and were made again every second, a fan of stiff
+-- cables from the socket (Zanek31 2026-12-07, 39 copies while the menu was open). Such a
+-- copy is found by its path instead: key -> path. A field: the main chunk is at Lua's
+-- limit of 200 locals.
+M.unsaved = {}
 
 -- What the module needs to know about the other players (M.peers, set by
 -- main.lua before init). Kept in one table: the file is close to Lua's limit
@@ -202,6 +208,10 @@ local function resolve(key)
     local pc = props.findById(rest)
     local owner = pc and pc:GetOwner()
     if owner and owner:IsValid() then return owner end
+    local path = M.unsaved[key]
+    local a = path and StaticFindObject(path)
+    if a and a:IsValid() then return a end
+    M.unsaved[key] = nil
 end
 
 -- Switches ----------------------------------------------------------------
@@ -1908,6 +1918,13 @@ local function giveAway(cable, key, to)
         return
     end
     local before = itemPath and counts(item) or {}
+    -- What the cable is worth: the length it still carries. The game's own
+    -- unplug put 0-33 m of a 90 m cable back and StartCableReelIn returned
+    -- false every time, so the remover got a stub and the rest of the cable was
+    -- gone (user report 2026-12-07). The rest is refunded below.
+    local okL, _, cableLen = pcall(lengthOf, cable)
+    -- CableLength is in cm (one segment is 12 cm), the inventory counts metres.
+    local expected = ((okL and tonumber(cableLen)) or 0) / 100
     local pawn = localPC().Pawn
     local a, b = plugsOf(cable)
     for _, sk in ipairs({ a, b }) do
@@ -1962,6 +1979,13 @@ local function giveAway(cable, key, to)
         end
         -- To that player only: sent to all, everyone else got the cable too.
         if sent > 0 then net.sendTo(to, "give", itemPath, sent) end
+        -- The rest of the cable's length (upstream 0.2.45), to the same player.
+        local missing = math.floor(expected - sent + 0.5)
+        if missing > 0 then
+            net.sendTo(to, "give", itemPath, missing)
+            log("kabel %s: gav %d av %d till spelare %d (spelet gav %d, resten ersätts)", key, sent + missing,
+                math.floor(expected + 0.5), to, sent)
+        end
     end)
 end
 
@@ -2628,6 +2652,8 @@ local function adoptPending()
         if id and id ~= 0 then
             props.alias(p.key:sub(2), tostring(id), pc)
             copies[tostring(id)] = p.from or true
+        else
+            M.unsaved[p.key] = pathOf(c)
         end
         if NP.dbg.on then NP.dlog("kabel %s: skapad som %s (id %s)", p.key, pathOf(c), tostring(id)) end
         if goneEarly[p.key] and now() - goneEarly[p.key] < 30 then
@@ -2996,8 +3022,20 @@ function M.init(netModule, logFn, localPCFn, nowFn, propsModule, consoleFn, host
     -- charging cable, the game reeled it in at once): the copy then hung at
     -- the puppet in the host's game (2026-11-16).
     props.missingGoneHook = function(id)
-        goneEarly["i" .. id] = now()
-        NP.wishGone("i" .. id)
+        local key = "i" .. id
+        -- A copy made while the game handed out no save id (M.unsaved) is
+        -- found by its path and goes now.
+        local path = M.unsaved[key]
+        local c = path and StaticFindObject(path)
+        M.unsaved[key] = nil
+        if c and c:IsValid() then
+            follow[key] = nil
+            pcall(function() c:K2_DestroyActor() end)
+            log("kabel %s: borta hos den andra, kopian utan save-id borttagen", key)
+        else
+            goneEarly[key] = now()
+        end
+        NP.wishGone(key)
     end
     isHost = hostRole
     console = consoleFn
@@ -3237,6 +3275,40 @@ function FZ.write(key, c, pts, freeze)
     end
     if freeze then FZ.list[key] = { path = pathOf(c), at = FZ.ends(c) } end
     return true
+end
+
+-- A dock or a quest change moves the boat in one go, and every cable on it is
+-- dragged that far within a frame: the particles whip for a moment while they
+-- catch up (user 2026-12-07, all cables on the boat twitch when it jumps).
+-- They are held still across the jump and let go once the hull has arrived.
+-- In NP, not a local of its own: power.lua's main block is at Lua's limit of 200.
+NP.HOLD = { secs = 0.6, boat = {}, untilT = 0 }   -- boat: path -> true, we turned its simulation off
+
+function M.boatJump()
+    NP.HOLD.untilT = now() + NP.HOLD.secs
+    for _, c in ipairs(allCables()) do
+        pcall(function()
+            if not c:IsValid() or c.bMooringCable then return end
+            local okB, on = pcall(FZ.onBoat, c)
+            local p = okB and on and pathOf(c)
+            -- Only what we switch off ourselves is switched on again.
+            if p and not c.Cable.bDisableSimulation then
+                c.Cable.bDisableSimulation = true
+                NP.HOLD.boat[p] = true
+            end
+        end)
+    end
+end
+
+function NP.HOLD.release()
+    if not next(NP.HOLD.boat) or now() <= NP.HOLD.untilT then return end
+    for path in pairs(NP.HOLD.boat) do
+        pcall(function()
+            local c = StaticFindObject(path)
+            if c and c:IsValid() then c.Cable.bDisableSimulation = false c.Cable:WakeUp() end
+        end)
+    end
+    NP.HOLD.boat = {}
 end
 
 local function applyShape(key, pts)
@@ -3582,6 +3654,7 @@ function M.tick()
     worldSince = worldSince or now()
     tryHookSwitch()
     sendReady()
+    NP.HOLD.release()
     hookSocketAct()
     for key, w in pairs(dirWaiting) do
         if now() > w.untilT then
@@ -3776,6 +3849,8 @@ function M.reset()
     CS.pawnAddr, CS.sockSig, CS.sockTab, CS.version, CS.forceNext = nil, nil, nil, nil, false
     CS.stats = { full = 0, gated = 0, at = -100 }
     NP.bodyIdx, NP.bodyAt, NP.snap = {}, -100, nil
+    NP.HOLD.boat, NP.HOLD.untilT = {}, 0
+    M.unsaved = {}
     resetModuleStates()
     FLOW.forced, FLOW.last, FLOW.miss = {}, -100, {}
     FLOW.sentStr, FLOW.sentAt, FLOW.parts, FLOW.top = nil, -100, {}, {}

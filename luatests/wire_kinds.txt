@@ -54,6 +54,13 @@ recv letgo
 recv liftpos
 recv lvl
 recv mod
+recv modget
+recv modhash
+recv modman
+recv modno
+recv modok
+recv modpack
+recv modrestart
 recv mouse
 recv mown
 recv mstate
@@ -169,6 +176,13 @@ send letgo
 send liftpos
 send lvl
 send mod
+send modget
+send modhash
+send modman
+send modno
+send modok
+send modpack
+send modrestart
 send mown
 send mstate
 send mstates

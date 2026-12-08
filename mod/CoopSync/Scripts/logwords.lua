@@ -287,4 +287,7 @@ return {
     ["på båten"] = "on the boat",
     ["fryst"] = "frozen",
     ["spräckt här"] = "burst here",
+    ["stänger inte menyn"] = "do not close the menu",
+    ["tillbaka"] = "back",
+    [" (utan notiser)"] = " (without notifies)",
 }

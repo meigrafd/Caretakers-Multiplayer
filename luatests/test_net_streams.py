@@ -53,12 +53,15 @@ def test_receive_sends_what_waits(game):
     assert _raw_out(game) == ["pos|1|1.5|2"]
 
 
-def test_fields_stop_at_the_first_nil_and_keep_their_text(game):
+def test_a_nil_between_fields_is_an_empty_field_and_texts_are_kept(game):
+    # Upstream 0.2.43: stopping at the first nil lost every field after it.
+    # Trailing nils are still left out (receivers test those fields for nil).
     net = _net(game)
     game.run('local net = require("net") net.send("prop", "id", 1.25, 3, nil, "x")')
     game.run('local net = require("net") net.send("flag", true, false, 1e20, -0.5)')
-    game.run('local net = require("net") net.send("short", "a")')
-    assert game.out_lines() == ["prop|1|id|1.25|3", "flag|2|true|false|1e+20|-0.5", "short|3|a"]
+    game.run('local net = require("net") net.send("short", "a", nil, nil)')
+    game.run('local net = require("net") net.send("gap", nil, "b")')
+    assert game.out_lines() == ["prop|1|id|1.25|3||x", "flag|2|true|false|1e+20|-0.5", "short|3|a", "gap|4||b"]
 
 
 def test_sure_line_is_marked_for_coopnet(game):

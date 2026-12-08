@@ -9,6 +9,7 @@ local T = require("text")
 local net = require("net")
 local bugreport = require("bugreport")
 local latency = require("latency")
+local modsync = require("modsync")
 local UEHelpers = require("UEHelpers")
 local dlog = require("dbg").log
 
@@ -189,6 +190,13 @@ local function typedName() return readBox(currentMenu) end
 
 local copiedUntil = 0    -- the Copy invite button says "Copied" until then
 
+-- After a mod install the game has to start again: UE4SS loads the mods
+-- while the game starts.
+local function restartGame()
+    log("mods: restarting the game")
+    UEHelpers.GetKismetSystemLibrary():QuitGame(localPC(), localPC(), 0, false)
+end
+
 local function copyInvite()
     return function()
         lobby.copyInvite()
@@ -253,6 +261,23 @@ local function entries()
     local e = {}
     local function add(text, fn, sig) e[#e + 1] = { text = text, fn = fn, sig = sig } end
     local function box(hint, max) e[#e + 1] = { box = true, text = "[box]", hint = hint, max = max } end
+    -- The mods of the host are a question, so it is answerable while the join
+    -- still runs: that is exactly when the host asks.
+    if page == "modsync" then
+        for _, line in ipairs(modsync.lines()) do add(line, false) end
+        if modsync.pending() then
+            add(T("mods_install"), function() modsync.accept() page = "mp" end)
+            add(T("mods_decline"), function()
+                modsync.decline()
+                if lobby.canCancel() then lobby.cancelJoin() end
+                page = "mp"
+            end)
+        elseif modsync.toRestart() then
+            add(T("mods_restart"), restartGame)
+        end
+        add(T("back"), go("mp"))
+        return e
+    end
     -- Joining waits until the host answers (a join the player started gives
     -- up after 30 s and says so, lobby's join_timeout; a rejoin after a lost
     -- host or following it out of a world waits however long); only a way
@@ -263,6 +288,10 @@ local function entries()
         -- join's end (join_timeout, full, ip_unknown) is said there.
         if page == "main" then page = "mp" end
         add(lobby.statusText() ~= "" and lobby.statusText() or T("joining"), false)
+        if modsync.pending() or modsync.busy() then
+            add(modsync.summary(), modsync.pending() and function() page = "modsync" end or false)
+        end
+        if modsync.toRestart() then add(T("mods_restart"), restartGame) end
         if lobby.canCancel() then add(T("cancel"), function() lobby.cancelJoin() page = "mp" end) end
         -- Who is in the session being joined, once the host's roster has come
         -- (it names this game too). Below Cancel, so that stays in its place.
@@ -290,6 +319,13 @@ local function entries()
     -- (user 2026-11-21).
     if page == "mp" then
         updateEntry(add)
+        if modsync.pending() or modsync.busy() then
+            add(modsync.summary(), modsync.pending() and function() page = "modsync" end or false)
+        elseif modsync.notice() then
+            -- The join is cancelled after a declined sync: say why it is over.
+            add(T(modsync.notice()), false)
+        end
+        if modsync.toRestart() then add(T("mods_restart"), restartGame) end
         inviteEntry(add)
         local joins = 0
         for _, f in ipairs(friends.list()) do
@@ -337,7 +373,10 @@ local function entries()
         add(T("host"), function() page = "host" lobby.refresh() end)
         add(T("join_ip"), function() draft = lobby.loadLastIp() page = "joinip" end)
         local reqs = #friends.requests()
-        add(reqs > 0 and T("friends_req", reqs) or T("friends"), function() draft = "" page = "friendlist" end)
+        -- The friend list goes over Steam.
+        if not lobby.noSteam then
+            add(reqs > 0 and T("friends_req", reqs) or T("friends"), function() draft = "" page = "friendlist" end)
+        end
         if not bugreport.disabled() then
             local which = bugreport.which()
             local label = which == "now" and "report_bug" or bugreport.pendingCrash and "report_crash" or "report_last"
@@ -387,7 +426,7 @@ local function entries()
         -- Also with no other world yet: the import of a singleplayer world
         -- lives there (before 0.3.1 it could not be reached at first).
         if others > 0 or #lobby.spSlots > 0 then add(T("other_worlds"), go("archive")) end
-        add(inviteLabel(), copyInvite())
+        if not lobby.noSteam then add(inviteLabel(), copyInvite()) end
         add(T("back"), go("mp"))
     elseif page == "autos" then
         for _, w in ipairs(lobby.autosaves()) do
@@ -397,7 +436,7 @@ local function entries()
         add(T("back"), go("host"))
     elseif page == "newslot" then
         local name = selected
-        add(T("host_online"), function() if lobby.newWorld(name, "online") then page = "host" end end)
+        if not lobby.noSteam then add(T("host_online"), function() if lobby.newWorld(name, "online") then page = "host" end end) end
         add(T("host_lan"), function() if lobby.newWorld(name, "lan") then page = "host" end end)
         -- An existing singleplayer world into this slot (user 2026-12-03: a
         -- host could not pick the save to play).
@@ -461,7 +500,7 @@ local function entries()
         add(T("cancel"), go("mp"))
     elseif page == "newname" then
         box()
-        add(T("host_online"), function() if lobby.newWorld(typedName(), "online") then page = "host" end end)
+        if not lobby.noSteam then add(T("host_online"), function() if lobby.newWorld(typedName(), "online") then page = "host" end end) end
         add(T("host_lan"), function() if lobby.newWorld(typedName(), "lan") then page = "host" end end)
         add(T("back"), go("host"))
     elseif page == "rename" then
@@ -485,7 +524,7 @@ local function entries()
     elseif page == "world" then
         local name = selected
         local shown = lobby.displayName(name)
-        add(T("play_online", shown), function() lobby.host(name, "online") end)
+        if not lobby.noSteam then add(T("play_online", shown), function() lobby.host(name, "online") end) end
         add(T("play_lan", shown), function() lobby.host(name, "lan") end)
         if not slotOf(name) then
             local free = firstFreeSlot()

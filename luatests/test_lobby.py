@@ -956,3 +956,22 @@ def test_guest_saves_into_the_copy_the_hosts_hsaved_names(game):
     game.run("later(61) pump()")
     saves = table(game.eval("SAVES"))
     assert saves[n:] == ["Coop/Vard-W 1"]
+
+
+def test_guest_saves_on_its_own_after_the_hosts_interval(game):
+    # Upstream 0.2.44 (the guest follows the host's choice): without the
+    # host's hsaved a guest saves after the host's autosave setting (its hset
+    # value, the same for every guest and sent to late joiners in their
+    # hello), not after its own 10 minutes; with the host's saves off, after 10.
+    game.run('AUTOSAVE = 2 package.loaded.hostset = { get = function(k) if k == "autosave" then return AUTOSAVE end end }')
+    lobby, net = _guest_in_world(game)
+    game.run("later(60) pump()")
+    n = len(table(game.eval("SAVES")))
+    game.run("later(100) pump()")
+    assert len(table(game.eval("SAVES"))) == n            # 2.5 min not over yet
+    game.run("later(51) pump()")
+    assert len(table(game.eval("SAVES"))) == n + 1
+    game.run("AUTOSAVE = 0 later(300) pump()")
+    assert len(table(game.eval("SAVES"))) == n + 1        # host's saves off: 10.5 min
+    game.run("later(331) pump()")
+    assert len(table(game.eval("SAVES"))) == n + 2

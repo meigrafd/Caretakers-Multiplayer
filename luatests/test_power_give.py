@@ -98,3 +98,15 @@ def test_a_mooring_line_is_never_given(game):
     game.run('c1.ItemsConsumed, c1.bMooringCable = 4, true')
     game.run('fakeProps.goneHook(c1, "101", 2)')
     assert game.eval('gives()') == "" and _n(game, 'destroyed') == 1
+
+
+def test_the_fallback_refunds_the_rest_of_the_length_to_the_remover_only(game):
+    # Upstream 0.2.45: the game's unplug gives back a stub of the cable; the
+    # rest of its length (CableLength, cm) is sent too, to the player who
+    # removed it, never to the others.
+    _setup(game)
+    game.run('c1.ItemsConsumed = 0')
+    game.run('c1.Cable = c1.Cable or {} c1.Cable.CableLength = 1500')
+    game.run('fakeProps.goneHook(c1, "101", 2)')
+    game.run('inv.n = inv.n + 4 for _, fn in ipairs(delayed) do fn() end')
+    assert game.eval('gives()') == "2|give|/Game/Items/Cable.Cable|4;2|give|/Game/Items/Cable.Cable|11"

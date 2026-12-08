@@ -37,7 +37,7 @@ local DIGIT_1, DIGIT_MAX = DIGIT_0 + 1, DIGIT_0 + MAX_PLAYERS
 local LOCAL_ONLY = {
     steam = true, save = true, mouse = true, update = true, report = true, rotate = true,
     savefile = true, fileprogress = true, filesent = true, fileerror = true,
-    typing = true, key = true,
+    typing = true, key = true, modpack = true,
 }
 
 -- Written lines wait in the file's buffer (one WriteFile per flush instead of
@@ -168,12 +168,19 @@ local function write(dest, kind, ...)
     if not outFile then return false end
     parts[1], parts[2] = kind, seq
     local n = 2
-    -- Up to the first nil, as before (ipairs).
-    for i = 1, select("#", ...) do
+    -- A nil between fields becomes an empty field: stopping at the first nil
+    -- (ipairs) silently dropped every field after it (upstream 0.2.43).
+    -- Trailing nils are still left out, since receivers test those for nil.
+    local last = select("#", ...)
+    while last > 0 and select(last, ...) == nil do last = last - 1 end
+    for i = 1, last do
         local v = select(i, ...)
-        if v == nil then break end
-        local t = type(v)
-        if t ~= "string" and t ~= "number" then v = tostring(v) end
+        if v == nil then
+            v = ""
+        else
+            local t = type(v)
+            if t ~= "string" and t ~= "number" then v = tostring(v) end
+        end
         n = n + 1
         parts[n] = v
     end

@@ -1,5 +1,44 @@
 # Changelog
 
+## 0.3.24 (unreleased) — upstream 0.2.42 to 0.2.47
+
+Takes in upstream 0.2.42 to 0.2.47 for up to 8 players. Same network protocol version as 0.3.21 to 0.3.23 (0.5.1-mp8), with new line kinds for the mod sync (`modman`, `modhash`, `modget`, `modok`, `modno`, `modrestart`, and coopnet's own `modpack`) and a place on the `gone` line of dismantled junk: every player needs 0.3.24, and the mod and coopnet must come from the same build.
+
+For up to 8 players:
+- Mod sync: the host asks each guest on its own when it joins, and only that guest's world waits for its answer (at most 60 s without one). One guest declining, downloading or not answering holds up nobody else; a guest that said yes is not asked again when it follows the host to another world. The pack is made for the guest who asked and sent only to it (several can download at once, and a world going to another player is not touched). A guest takes the question only from the host, the host each answer only from the guest who gave it
+- Autosave interval: upstream's new Multiplayer options page is not taken over. The host already picks the interval under Host settings in the Esc menu, and it goes to every guest, also to one who joins later. Taken from upstream: a guest's own save, when the host's word that it saved does not come, follows the host's interval, and the game's own autosave waits accordingly
+- Dismantled junk: the line goes to every player, each takes its own piece at that place, and the same piece told again by another player takes nothing more
+- Cable refunds: the rest of the cable's length goes to the player who removed it, and only where the cable is still unplugged the old way; with its consumed count readable (audit #34) the whole cable goes to that player as before
+- Cables held still when a boat jumps, the other players' draw and holster sounds and the report box keys act in each player's own game, for every other player
+- Without Steam only LAN hosting and joining are offered; a Steam host or join request starts no session
+
+Kept from our side where both fixed the same: the game watched through its process handle (audit #9), a broken guard manifest (#10), the file sender's queues, the level name read once per tick, the chest socket placed by the body mesh (#30), the puppets' animation fields set only when they change (#50), the hook retry timer and the buffered log file.
+
+Upstream:
+
+- Junk taken apart with the dismantle tool is gone for the other player too, and cannot be taken apart twice for the same materials
+- No more fan of stiff cables from a socket when a cable is laid while the other player has the Esc menu or bug report open
+- The other player's draw and holster sounds no longer play as your own
+- In the bug report box, Backspace and P no longer close the Esc menu; Escape still does
+- When the other player queues at the fabricator, the materials it takes from the boat's storage are put back again; one unreadable entry in the fabricator's inventory list used to hide everything behind it (Vxlancity)
+- A built piece whose mount is gone is placed at its world position instead of going missing (Vxlancity)
+- Dropping junk, standing at the wheel and the other player's power level no longer leave errors in the log, and the power level keeps updating while you drive the boat (Vxlancity)
+- New: when the host has mods a guest lacks, the Multiplayer menu asks first (which mods, how many MB, DLLs named), and on yes they are sent, installed with a backup and the game offers a restart (Vxlancity)
+- The player who removes a cable through another player's copy gets the whole length back, not a stub (Vxlancity)
+- An item whose save id matched one of the host's removed items could not be thrown or moved (Vxlancity)
+- The cables on deck no longer fly about when the boat docks or jumps at a quest change (Vxlancity)
+- The save guard no longer resets the game's account save, so scanned items and other account progress made in multiplayer stay
+- The cable socket on the other player sits on the chest again
+- Builds snapped to the grid on the boat stand straight for the other players too
+- More logging when a placed module is not sent to the others
+- New: when Steam is not running, the mod keeps working over LAN: the menu offers LAN hosting, the LAN list and join by IP
+- Less work every tick: the log file stays open, the boat no longer logs every tick while driving, the level name and class lookups are read once (Vxlancity)
+- Positions and pings are handled before the other message types (Vxlancity)
+- Faster world transfer, and the game watcher no longer starts a process every 3 seconds (Vxlancity)
+- A message with an empty field in the middle lost every field after it (Vxlancity)
+- coopnet no longer crashes at start on a broken save-guard file or a hand-copied install (Vxlancity)
+- When the host's world loaded with an empty backpack (for example after dying), the mod did not put the things back, because it counted the build menu's items as the player's. Backpack, weapons and gear now come back from the mod's copy
+
 ## 0.3.23 (unreleased) — upstream 0.2.40 and 0.2.41, and fixes from a full review of the 8-player code
 
 Takes in upstream 0.2.40 and 0.2.41 for up to 8 players and fixes the problems a full review of the project found (one commit each, "Fix audit #N"). Same network protocol version as 0.3.21 and 0.3.22 (0.5.1-mp8), with three new line kinds (mod bridge, save cut, material receipt) and extra fields on some lines: every player needs 0.3.23, and the mod and coopnet must come from the same build.

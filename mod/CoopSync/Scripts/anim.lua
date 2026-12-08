@@ -446,6 +446,32 @@ end
 
 local SEAT_SLOT = "DefaultSlot"
 
+-- Draw and holster montages carry the player's own raise/lower sound and the notifies that
+-- move the tool to and from the hand. On the puppet the other player heard the sound as their
+-- own (Zanek31 2026-12-07). The sequence inside has no notifies, so the puppet plays that in
+-- the montage's slot instead. Path -> { seq, slot } or false; the same for every puppet.
+local quiet = {}
+local function quietPlay(m, path)
+    local q = quiet[path]
+    if q == nil then
+        q = false
+        pcall(function()
+            local hand = false
+            local arr = m.Notifies
+            for i = 1, #arr do
+                local o = arr[i].Notify
+                local cls = o and o:IsValid() and o:GetClass():GetFName():ToString() or ""
+                if cls:find("ToHand", 1, true) or cls:find("FromHand", 1, true) then hand = true end
+            end
+            local tr = hand and m.SlotAnimTracks[1]
+            local seq = tr and tr.AnimTrack.AnimSegments[1].AnimReference
+            if seq and seq:IsValid() then q = { seq = seq, slot = FName(tr.SlotName:ToString()) } end
+        end)
+        quiet[path] = q
+    end
+    return q
+end
+
 -- Every frame, for one puppet character. st is that player's state
 -- (M.newState), vel its shown movement in its own frame (cm/s), delay how far
 -- behind the other player it is shown, seated and show as for M.apply; skc
@@ -468,8 +494,13 @@ function M.applyPawn(st, puppet, vel, delay, seated, show, skc)
     if st.action and actionDue(st, delay or 0, show) then
         local m = montage(st.action)
         if m then
-            ai:Montage_Play(m, 1.0, 0, 0.0, true)
-            if dbg.on then dlog("docka: %s", st.action:match("([^/.]+)$")) end
+            local q = quietPlay(m, st.action)
+            if q and q.seq:IsValid() then
+                ai:PlaySlotAnimationAsDynamicMontage(q.seq, q.slot, 0.2, 0.2, 1.0, 1, -1.0, 0.0)
+            else
+                ai:Montage_Play(m, 1.0, 0, 0.0, true)
+            end
+            if dbg.on then dlog("docka: %s%s", st.action:match("([^/.]+)$"), q and " (utan notiser)" or "") end
         end
         st.action, st.actionSt = nil, nil
     end

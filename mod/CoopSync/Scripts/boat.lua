@@ -885,7 +885,11 @@ M.measure = false
 -- standing on it, saw the whole world jump (2026-11-15).
 local SKIP_MOVE, SKIP_ANGLE = 0.02, 0.002
 local lastPlaced = {}
-local placedCount = { placed = 0, skipped = 0 }
+-- JUMP_CM: a step this big in one frame is a teleport, not driving: docking,
+-- a quest change. Normal sailing is under 10 cm a frame in the reports.
+-- jumpAt: when the last one was told (M.onJump). In this table for Lua's
+-- 200-local limit.
+local placedCount = { placed = 0, skipped = 0, JUMP_CM = 150, jumpAt = 0 }
 
 local function samePose(q, p)
     return q and math.abs(q.x - p.x) < SKIP_MOVE and math.abs(q.y - p.y) < SKIP_MOVE and math.abs(q.z - p.z) < SKIP_MOVE
@@ -938,6 +942,17 @@ local function follow(key, actor, s)
         end
     end
     if not samePose(lastPlaced[key], p) then
+        -- Told before the hull moves: the cables on it are dragged along and
+        -- whip for a moment otherwise (user 2026-12-07).
+        local was = lastPlaced[key]
+        if was and now() - placedCount.jumpAt > 1 then
+            local step = math.max(math.abs(was.x - p.x), math.abs(was.y - p.y), math.abs(was.z - p.z))
+            if step > placedCount.JUMP_CM then
+                placedCount.jumpAt = now()
+                log("båt %s: hopp %.0f cm, kablarna hålls stilla", key, step)
+                if M.onJump then pcall(M.onJump) end
+            end
+        end
         local hull = body(actor)
         if M.measure then pcall(measureDrift, key, hull or actor.RootComponent, p) end
         local loc, rot = { X = p.x, Y = p.y, Z = p.z }, Rot(p.pitch, p.yaw, p.roll)
@@ -1656,9 +1671,17 @@ local function orderTicks()
     local done = {}
     for name, fn in pairs({
         pawn = function() pawn:AddTickPrerequisiteActor(first) end,
-        movement = function() pawn.CharacterMovement:AddTickPrerequisiteActor(first) end,
+        -- At the wheel, and while a pawn is swapped, both are missing or stale: the
+        -- call threw and put an error into the report log per boat (0.2.44).
+        movement = function()
+            local mv = pawn.CharacterMovement
+            if mv and mv:IsValid() then mv:AddTickPrerequisiteActor(first) end
+        end,
         controller = function() pc:AddTickPrerequisiteActor(first) end,
-        camera = function() pc.PlayerCameraManager:AddTickPrerequisiteActor(first) end,
+        camera = function()
+            local cam = pc.PlayerCameraManager
+            if cam and cam:IsValid() then cam:AddTickPrerequisiteActor(first) end
+        end,
     }) do
         local okF = pcall(fn)
         done[#done + 1] = name .. (okF and " ok" or " -")

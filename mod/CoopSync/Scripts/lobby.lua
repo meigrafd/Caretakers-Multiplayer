@@ -6,6 +6,7 @@ local M = {}
 local T = require("text")
 local notice = require("notice")
 local MAX_PLAYERS = require("maxplayers")
+local modsync = require("modsync")
 
 -- 0.5-mp8 (upstream 0.4; one step per release, not per change): up to eight
 -- players over a star session; coopnet compresses large frames and splits
@@ -33,7 +34,7 @@ local MAX_PLAYERS = require("maxplayers")
 M.VERSION = "0.5.1-mp8"
 -- Hash of the kinds sent and handled (luatests/wire_kinds.txt). Only the test
 -- reads it: a reminder to raise VERSION, not something compared on the wire.
-M.WIRE_SIG = "b931f1c6f7fcff90"
+M.WIRE_SIG = "f3ff474b0dd7d2cf"
 -- Up to eight players: the host and seven guests (coopnet/session.py gives
 -- every game a slot, the host 1 and guests 2..MAX_PLAYERS from maxplayers.lua).
 M.MAX_PLAYERS = MAX_PLAYERS
@@ -62,6 +63,10 @@ local function hostEvery()
     if m == nil then return SAVE_EVERY end
     return m > 0 and m * 60 or nil
 end
+-- A guest saves when the host has (hsaved); on its own after the host's
+-- interval (upstream 0.2.44: the guest follows the host's choice), or
+-- SAVE_EVERY with the host's saves off.
+local function guestEvery() return hostEvery() or SAVE_EVERY end
 -- The ten slots are written only by the player's own Save (user 2026-11-30); the
 -- periodic saves and the save before sending the world to a guest go to
 -- autosaves, Auto-<world>-<time>, of which the newest AUTOSAVES of all worlds are kept.
@@ -656,7 +661,8 @@ end
 function M.resendHost() lastHostCmd = 0 end
 
 local function startHosting(name, mode)
-    M.hostMode = mode or "online"
+    -- Without Steam (coopnet runs on its LAN link only) every host is a LAN host.
+    M.hostMode = M.noSteam and "lan" or mode or "online"
     hostCommand()
 end
 
@@ -935,7 +941,7 @@ local heldAt                 -- the interval set for the session
 -- without a save", with its notice): 15 min, or longer than the host's
 -- setting; with the mod's saves off, an hour.
 local function sessionInterval()
-    local every = role == "host" and hostEvery() or SAVE_EVERY
+    local every = role == "host" and hostEvery() or guestEvery()
     if not every then return 60 end
     return math.max(SESSION_AUTOSAVE, math.floor(every / 60) + 10)
 end
@@ -1070,6 +1076,14 @@ function M.cancelJoin()
     joining, rejoinPeer, pendingLoad, pendingNew = false, nil, nil, nil
     leave()
     M.status = ""
+end
+
+-- modsync: this guest answered (or did not in time), so its world may go
+-- out now. Only that guest: the others wait or play on as they are.
+function M.guestReadyNow(id)
+    id = tonumber(id)
+    if role ~= "host" or not id or id == net.HOST or not M.players[id] then return end
+    if not ((saveJob and saveJob.targets[id]) or sending[id]) then waiting[id] = true end
 end
 
 function M.tick()
@@ -1223,7 +1237,7 @@ function M.tick()
     local every = hostEvery()
     local due = firstSave or (every ~= nil and since >= every)
     if role == "guest" then
-        due = (hostSaved and since >= 60) or since >= SAVE_EVERY + 30
+        due = (hostSaved and since >= 60) or since >= guestEvery() + 30
     end
     if due and os.time() - inWorldSince > 60 then
         lastSave, hostSaved = os.time(), false
@@ -1308,9 +1322,16 @@ function M.handle(msg)
             -- The host's settings (hostset.lua) to the one who came, and its
             -- kick counters start over: it is loading a world again.
             pcall(function() require("hostset").hello(from) end)
+            -- The host's mods come before the world (modsync.lua): a world
+            -- saved with a mod the guest does not have breaks there. Asked
+            -- per guest; one that has not answered yet waits on its own and
+            -- comes into waiting with modsync.onReady (M.guestReadyNow).
+            pcall(modsync.hostHello, from)
             -- Always remembered, also while a save is made or sent for
             -- someone else; not again while its own is (a slow welcome).
-            if not ((saveJob and saveJob.targets[from]) or sending[from]) then waiting[from] = true end
+            if not ((saveJob and saveJob.targets[from]) or sending[from]) and modsync.guestReady(from) then
+                waiting[from] = true
+            end
             rosterDirty = true
         end
         return true
@@ -1557,6 +1578,10 @@ function M.handle(msg)
             leave()
             status("ip_unknown", tostring(msg[4]))
         elseif what == "error" then status("no_steam", tostring(msg[4])) log("steam-fel: %s", tostring(msg[4]))
+        elseif what == "nosteam" then
+            M.noSteam = true
+            status("no_steam", tostring(msg[4]))
+            log("utan Steam: bara LAN (%s)", tostring(msg[4]))
         end
         return true
     end

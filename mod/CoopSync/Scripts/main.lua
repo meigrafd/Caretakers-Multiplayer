@@ -200,20 +200,28 @@ function pcall(f, ...) return pcallDone(rawPcall(f, ...)) end
 -- everything keys off the local one.
 -- FindAllOf walks the whole object array, and every module asks for the
 -- controller several times a tick (the boat once a frame), so it is cached.
-local cachedPC, cachedPCAt = nil, -100
-local function localPC()
-    local t = os.clock()
-    if cachedPC and t - cachedPCAt < 2 then
-        local ok, valid = pcall(function() return cachedPC:IsValid() end)
-        if ok and valid then return cachedPC end
+-- The closures are made once: every module asks for the controller several times
+-- a tick, and each of these pcall closures was short-lived garbage in the loop.
+-- In a block, for the same 200-local limit as log.
+local localPC
+do
+    local cachedPC, cachedPCAt = nil, -100
+    local function pcValid(pc) return pc:IsValid() end
+    local function pcIsLocal(pc) return pc:IsValid() and pc:IsLocalController() end
+    localPC = function()
+        local t = os.clock()
+        if cachedPC and t - cachedPCAt < 2 then
+            local ok, valid = pcall(pcValid, cachedPC)
+            if ok and valid then return cachedPC end
+        end
+        cachedPCAt = t
+        for _, pc in ipairs(FindAllOf("PlayerController") or {}) do
+            local ok, isLocal = pcall(pcIsLocal, pc)
+            if ok and isLocal then cachedPC = pc return pc end
+        end
+        cachedPC = nil
+        return UEHelpers.GetPlayerController()
     end
-    cachedPCAt = t
-    for _, pc in ipairs(FindAllOf("PlayerController") or {}) do
-        local ok, isLocal = pcall(function() return pc:IsValid() and pc:IsLocalController() end)
-        if ok and isLocal then cachedPC = pc return pc end
-    end
-    cachedPC = nil
-    return UEHelpers.GetPlayerController()
 end
 
 local function levelName()
@@ -613,7 +621,7 @@ local function handle(msg, inWorld)
     -- coopnet never hands a game its own lines; one that claims to be from
     -- this game's slot is dropped before any module sees it.
     if msg.from and msg.from == net.me then return end
-    if bugreport.handle(msg) or menu.handle(msg) or friends.handle(msg) or lobby.handle(msg) then return end
+    if bugreport.handle(msg) or menu.handle(msg) or friends.handle(msg) or lobby.handle(msg) or require("modsync").handle(msg) then return end
     -- The host's round trip table only stores numbers: taken before the role
     -- and the settled world, so a guest still joining or loading sees the
     -- others' values in its player list (never kept in early). The same line
@@ -630,19 +638,29 @@ local function handle(msg, inWorld)
     -- The host's ledger digests (drift.lua): after the settle gate, a guest
     -- still loading has nothing to compare (and inbox.lua's EARLY_SKIP drops them).
     if msg[1] == "sum" then drift.apply(msg) return end
-    if doors.handle(msg) or ladders.handle(msg) or quests.handle(msg) or swarms.handle(msg) or props.handle(msg) or drops.handle(msg) or paint.handle(msg) or gear.handle(msg) or zap.handle(msg) or drone.handle(msg) or power.handle(msg) or mods.handle(msg) or prog.handle(msg) or build.handle(msg) or boat.handle(msg) or weather.handle(msg) or npc.handle(msg) or boxes.handle(msg) or machines.handle(msg) or repair.handle(msg) or vehicles.handle(msg) or lamp.handle(msg) or phone.handle(msg) or mapicons.handle(msg) or terminals.handle(msg) or peerinv.handle(msg) or peerpower.handle(msg) or anim.handle(msg) or ocean.handle(msg) then return end
+    -- Positions, pings and pongs are what the games send most (30 positions a
+    -- second from each player), and they used to be looked for only after the
+    -- module handlers had been asked (upstream 0.2.43). No module handles these.
     local kind = msg[1]
     if kind == "pos" then
         peers.onPos(msg)
-    elseif kind == "ping" and role == "guest" and msg.from == net.HOST then
-        net.sendHost("pong", msg[3], msg[4])
-    elseif kind == "pong" and role == "host" then
-        -- Per sender: averaged over all guests, one lagging player hid among
-        -- the others. latency.pong drops answers to a stamp of the world
-        -- before (realTime starts over with each world).
-        local stamp = tonumber(msg[4])
-        if stamp then latency.pong(msg.from, (realTime() - stamp) * 1000) end
+        return
     end
+    if kind == "ping" then
+        if role == "guest" and msg.from == net.HOST then net.sendHost("pong", msg[3], msg[4]) end
+        return
+    end
+    if kind == "pong" then
+        if role == "host" then
+            -- Per sender: averaged over all guests, one lagging player hid among
+            -- the others. latency.pong drops answers to a stamp of the world
+            -- before (realTime starts over with each world).
+            local stamp = tonumber(msg[4])
+            if stamp then latency.pong(msg.from, (realTime() - stamp) * 1000) end
+        end
+        return
+    end
+    if doors.handle(msg) or ladders.handle(msg) or quests.handle(msg) or swarms.handle(msg) or props.handle(msg) or drops.handle(msg) or paint.handle(msg) or gear.handle(msg) or zap.handle(msg) or drone.handle(msg) or power.handle(msg) or mods.handle(msg) or prog.handle(msg) or build.handle(msg) or boat.handle(msg) or weather.handle(msg) or npc.handle(msg) or boxes.handle(msg) or machines.handle(msg) or repair.handle(msg) or vehicles.handle(msg) or lamp.handle(msg) or phone.handle(msg) or mapicons.handle(msg) or terminals.handle(msg) or peerinv.handle(msg) or peerpower.handle(msg) or anim.handle(msg) or ocean.handle(msg) then return end
 end
 
 local sectionCost, sectionAt = {}, os.time()
@@ -835,6 +853,9 @@ local function tick()
         sectionCost["nivånamn"] = e
     end
     timed("lobby", lobby.tick)
+    -- Also on the title screen: a guest is asked about the host's mods while
+    -- it joins, and the host's per-guest answer timers run in the world.
+    timed("modds", require("modsync").tick)
     timed("grafik", grafik.tick)
     timed("vänner", friends.tick)
     -- No level to be had: the tick stops here, as when each check asked it.
@@ -1017,12 +1038,20 @@ local function setRole(r)
     log("roll: %s", r)
 end
 grafik.init(log, cmdline)
+require("modsync").init(net, log)
 lobby.init(net, log, levelName, setRole, ioName, function() return curLevel end)
+-- modsync: a guest's world goes out once that guest has answered (per slot);
+-- after installing the host's mods the guest's join ends (it restarts).
+require("modsync").onReady = function(slot) lobby.guestReadyNow(slot) end
+require("modsync").onDone = function() pcall(lobby.cancelJoin) end
+-- A boat jump (docking, a quest change) drags every cable on it: they are
+-- held still for a moment (upstream 0.2.45), in each player's own game.
+boat.onJump = function() pcall(power.boatJump) end
 -- Back on the title screen after a session: the sync stops (a guest role left
 -- on would, among other things, stop the swarm spawners in a singleplayer world).
 -- Parked modules (faults.lua) run again in the next session's world: with the
 -- role gone the tick no longer reaches the world-left reset.
-lobby.onLeave = function() role = nil mods.setRole(nil) notice.reset() peers.clear() grafik.leave() faults.reset() latency.reset() overview.reset() drift.reset() hostset.reset() boxes.forget() slots.reset() collectAtSafePoint("sessionens slut") end
+lobby.onLeave = function() role = nil mods.setRole(nil) require("modsync").forget() notice.reset() peers.clear() grafik.leave() faults.reset() latency.reset() overview.reset() drift.reset() hostset.reset() boxes.forget() slots.reset() collectAtSafePoint("sessionens slut") end
 -- The session's players as lobby learns of them (the host from coopnet, a
 -- guest from the host's roster). The overview takes the time it first saw
 -- each one (by epoch: a new player in a freed slot starts at zero).
@@ -1039,6 +1068,7 @@ lobby.onPlayerLeft = function(id)
         drift.forget(id)
         hostset.forget(id)
         boxes.forget(id)
+        require("modsync").forgetSlot(id)
     end
     peers.remove(id)
 end

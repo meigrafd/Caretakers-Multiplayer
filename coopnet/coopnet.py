@@ -11,9 +11,11 @@ import os
 import socket
 import sys
 import time
+import zipfile
 
 import keys
 import loglang
+import modpack
 import report
 import rudp
 import saves
@@ -65,11 +67,14 @@ ACTIVE_HOLD = 0.25
 # long for it to be acknowledged before coopnet ends.
 BYE_DRAIN = 2.0
 ACCEPTED_FILE = (saves.CLIENT + ".sav").encode()
+# The host's mod pack (modpack.py), taken only after the player said yes.
+MOD_FILE = modpack.STAGE.encode()
 # Steam session states that lost what the session held: ClosedByPeer and
 # ProblemDetectedLocally. None (0) and Connecting/FindingRoute (1, 2) lose
 # nothing; resending on them only doubled what was in flight.
 LOST_STATES = (4, 5)
 DISK_FULL = (112, 39)   # Windows: ERROR_DISK_FULL, ERROR_HANDLE_DISK_FULL
+KEYS_EVERY = 0.01       # polling every key of the keyboard, not at the loop's 2 ms
 
 
 def disk_full(e):
@@ -156,9 +161,12 @@ def game_gone(args, game):
 
 
 def game_exit_code(handle):
+    """The game's exit code, and its handle is closed: it is read once, at the end."""
     import ctypes
     code = ctypes.c_ulong()
-    if not ctypes.windll.kernel32.GetExitCodeProcess(ctypes.c_void_p(handle), ctypes.byref(code)) or code.value == 259:
+    ok = ctypes.windll.kernel32.GetExitCodeProcess(ctypes.c_void_p(handle), ctypes.byref(code))
+    ctypes.windll.kernel32.CloseHandle(ctypes.c_void_p(handle))
+    if not ok or code.value == 259:
         return None
     return code.value
 
@@ -208,6 +216,34 @@ class UdpLink(rudp.DatagramLink):
         # session is on another link (LAN) or idle.
         q, self.q = self.q, []
         return q
+
+
+class NoSteamLink:
+    """Stands in for Steam when it cannot start (no Steam client, a game copy
+    without it): coopnet keeps running for LAN play, saves and bug reports
+    instead of exiting. The mod is told with steam|0|nosteam and offers LAN only."""
+
+    def __init__(self, reason):
+        self.reason = str(reason).replace("|", "/").replace("\n", " ")
+        self.my_id = ""
+
+    def hello_lines(self):
+        return [b"steam|0|me||", f"steam|0|nosteam|{self.reason}".encode("utf-8")]
+
+    def send(self, data, reliable=True):
+        pass
+
+    def send_q(self, to_id, data):
+        pass
+
+    def receive(self):
+        return []
+
+    def receive_q(self):
+        return []
+
+    def tick(self):
+        pass
 
 
 class Outgoing:
@@ -281,6 +317,11 @@ class Bridge:
         self.open_out()
         self.last_activity = float("-inf")
         self.rx = transfer.Receiver(savedir)
+        # io_dir is ue4ss/Mods/CoopSync/io/<name>: Mods is three levels up from it.
+        self.mods_dir = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(io_dir))))
+        self.mod_stage = os.path.join(self.mods_dir, modpack.DOWNLOAD)
+        self.rx_mods = None            # made by modpack|want, after the click
+        self.mod_received = None
         os.makedirs(savedir, exist_ok=True)
         self.saves = saves.Saves(savedir)
         self.guarding = False
@@ -305,11 +346,12 @@ class Bridge:
         # the mouse button is read here and the mod pairs it with hover.
         self.mouse_down = left_mouse_down
         self.mouse_was = False
+        self.last_keys = 0.0
         self.typing = keys.Typing(pid_fn=game_pid)
         self.social = social.Social()
         self.social.full_fn = self.session.is_full_for
         self.updater = None
-        kinds = {"SteamLink": "steam", "LanLink": "lan", "UdpLink": "udp"}
+        kinds = {"SteamLink": "steam", "LanLink": "lan", "UdpLink": "udp", "NoSteamLink": "none"}
         self.reporter = report.Sender(report.load_webhook(), report.Paths(io_dir, os.environ.get("LOCALAPPDATA", "")), time.time(),
                                       transport=lambda: kinds.get(type(self.game).__name__, type(self.game).__name__))
 
@@ -446,6 +488,14 @@ class Bridge:
             self.session.version = version
             self.session.host(self.lan, most if most.isdigit() else session.MAX_PLAYERS)
             return []
+        if isinstance(link, NoSteamLink) and self.game is not self.lan and (
+                cmd == "host" or (cmd == "join" and len(args) > 1 and not args[1].startswith("lan:"))):
+            # Without Steam only the LAN carries a session: the mod hosts on
+            # the LAN then (lobby.lua), and its repeated host command finds
+            # nothing to do until the LAN host runs.
+            if cmd == "host":
+                return []
+            return [f"steam|0|joinfail|{args[1]}", f"steam|0|error|{cmd} kräver Steam"]
         if cmd == "host":
             # Repeated by the mod while it hosts (coopnet may have started
             # late): hosting on the LAN stays on the LAN.
@@ -496,6 +546,10 @@ class Bridge:
             self.game = link
             self.outgoing = []
             self.rx.clear()
+            # A pack accepted for this session is not taken in the next one.
+            if self.rx_mods is not None:
+                self.rx_mods.clear()
+            self.rx_mods = self.mod_received = None
             return []
         if cmd in ("approved", "state", "ask", "qsend"):
             packets, lines = self.social.command(args)
@@ -624,6 +678,54 @@ class Bridge:
             print(f"coopnet: vakten återställde {touched}", flush=True)
             lua_lines.append(f"save|0|guarded|{len(touched)}".encode())
 
+    def mod_command(self, args, dest=b"*"):
+        """modpack|<cmd>|... from Lua; a guest says modpack|want first. The
+        host packs for one guest at a time: `@<slot>|modpack|<seq>|pack|...`,
+        and its answers name that slot, so several guests can ask at once."""
+        cmd = args[0] if args else ""
+        if cmd == "manifest":
+            try:
+                man = modpack.manifest(self.mods_dir)
+            except OSError as e:
+                return [f"modpack|0|error|{e}"]
+            return [f"modpack|0|manifest|{modpack.encode(man)}"]
+        if cmd == "want":
+            # Only from here on may a pack arrive; before this it is dropped.
+            self.rx_mods = transfer.Receiver(self.mod_stage)
+            print("coopnet: mod pack accepted", flush=True)
+            return ["modpack|0|wanted"]
+        if cmd == "pack":
+            slot = dest.decode("ascii", "replace")
+            p = self.session.by_slot(int(slot)) if self.session.role == "host" and slot.isdigit() else None
+            if p is None:
+                return [f"modpack|0|packerror|{slot}|player {slot} is not here"]
+            names = [n for n in (args[1] if len(args) > 1 else "").split(",") if n]
+            try:
+                path, total = modpack.pack(self.mods_dir, names, self.mod_stage)
+                lines = transfer.chunks(path, modpack.STAGE)
+                digest = modpack.sha256_file(path)[:16]
+            except (OSError, ValueError) as e:
+                return [f"modpack|0|packerror|{p.slot}|{str(e).replace('|', '/')}"]
+            # The chunks are read into memory: the next guest's pack may
+            # reuse the file. A world going to the same player is not touched.
+            self.outgoing = [o for o in self.outgoing if not (o.addr == p.addr and o.name == modpack.STAGE)]
+            self.outgoing.append(Outgoing(lines, modpack.STAGE, p.addr, p.slot, time.monotonic()))
+            print(f"coopnet: skickar modpack {total} bytes till spelare {p.slot}", flush=True)
+            return [f"modpack|0|packed|{digest}|{total}|{p.slot}"]
+        if cmd == "install":
+            if not self.mod_received:
+                return ["modpack|0|error|no pack received"]
+            try:
+                names, backup = modpack.install(self.mods_dir, self.mod_received,
+                                                expect=args[1] if len(args) > 1 else None)
+            except (OSError, ValueError, zipfile.BadZipFile) as e:
+                self.mod_received, self.rx_mods = None, None
+                return [f"modpack|0|error|{e}"]
+            self.mod_received, self.rx_mods = None, None
+            print(f"coopnet: installerade moddar {names} (backup: {backup})", flush=True)
+            return [f"modpack|0|installed|{len(names)}|{','.join(names)}"]
+        return [f"modpack|0|error|unknown command {cmd}"]
+
     def from_lua(self, line):
         # out.log carries bytes, not text: names and world names come from
         # other machines (or a file edited in an ANSI editor) and need not be
@@ -651,6 +753,11 @@ class Bridge:
             head, sep, rest = line.partition(b"|")
             if sep:
                 dest, body = head[1:], rest
+        if body.startswith(b"modpack|"):
+            reply = self.mod_command(body.decode("utf-8", "replace").split("|")[2:], dest)
+            if reply:
+                self.to_lua([r.encode("utf-8") for r in reply])
+            return
         if body.startswith(b"sendfile|"):
             self.send_file(dest, body)
             return
@@ -682,7 +789,7 @@ class Bridge:
             return
         now = time.monotonic()
         for addr, slot in targets:
-            self.outgoing = [o for o in self.outgoing if o.addr != addr]
+            self.outgoing = [o for o in self.outgoing if o.addr != addr or o.name == modpack.STAGE]
             self.outgoing.append(Outgoing(lines, name, addr, slot, now))
         print(f"coopnet: skickar {path} som {name} till {[s for _, s in targets]}", flush=True)
 
@@ -690,39 +797,61 @@ class Bridge:
         """A `file|` or `fileack|` line from a player of the session."""
         if pkt.startswith(b"file|"):
             # Only a guest takes a file, only from its host, and only the
-            # world copy: with seven guests anyone could otherwise write over
-            # the host's worlds by name.
+            # world copy or, after the player's yes (modpack|want), the mod
+            # pack: with seven guests anyone could otherwise write over the
+            # host's worlds by name.
             if self.session.role != "guest":
                 return
             parsed = transfer.parse(pkt)
-            if not parsed or pkt.split(b"|", 6)[5] != ACCEPTED_FILE:
+            if not parsed:
+                return
+            fname = pkt.split(b"|", 6)[5]
+            is_mods = fname == MOD_FILE
+            if fname != ACCEPTED_FILE and not is_mods:
                 return
             tid, i, n = parsed
             self.session.send_control(addr, f"fileack|{tid}|{i}".encode())
+            if is_mods and self.rx_mods is None:
+                # No yes from this player: acknowledged so the host stops
+                # resending, and nothing is written.
+                return
+            rx = self.rx_mods if is_mods else self.rx
             try:
-                done = self.rx.feed(pkt)
+                done = rx.feed(pkt)
             except transfer.Failed as e:
                 # Every chunk is acknowledged, so the host counts it as sent:
                 # the game hears it here, or it waits for the world for ever.
                 self.reported.pop(tid, None)
                 reason = " ".join(str(e).replace("|", "/").split())[:80]
+                if is_mods:
+                    self.rx_mods = None
+                    print(f"coopnet: modpaketet kunde inte tas emot: {reason}", flush=True)
+                    self.file_lua.append(f"modpack|0|error|{reason}".encode("utf-8"))
+                    return
                 print(f"coopnet: världsfilen kunde inte tas emot: {reason}", flush=True)
                 self.file_lua.append(f"fileerror|0|{reason}".encode("utf-8"))
                 return
             except (ValueError, KeyError, IndexError) as e:
                 print(f"coopnet: trasig fildel ignoreras: {e}", flush=True)
                 return
+            if done and is_mods:
+                self.reported.pop(tid, None)
+                self.mod_received = done
+                self.file_lua.append(f"modpack|0|received|{done}|{n}".encode("utf-8"))
+                print(f"coopnet: mod pack received in {done}", flush=True)
+                return
             if done:
                 self.reported.pop(tid, None)
                 self.file_lua.append(f"savefile|0|{done}".encode("utf-8"))
                 print(f"coopnet: tog emot {done}", flush=True)
                 return
-            got = self.rx.progress(tid)
+            got = rx.progress(tid)
             if got:
                 step = max(1, got[1] // 20)
                 if got[0] // step != self.reported.get(tid, -1):
                     self.reported[tid] = got[0] // step
-                    self.file_lua.append(f"fileprogress|0|{got[0]}|{got[1]}".encode())
+                    kind = "modpack|0|progress" if is_mods else "fileprogress|0"
+                    self.file_lua.append(f"{kind}|{got[0]}|{got[1]}".encode())
             return
         if pkt.startswith(b"fileack|"):
             try:
@@ -799,6 +928,9 @@ class Bridge:
         for o in list(self.outgoing):
             if o.done():
                 self.outgoing.remove(o)
+                if o.name == modpack.STAGE:
+                    lua_lines.append(f"modpack|0|sent|{o.slot}".encode("utf-8"))
+                    continue
                 lua_lines.append(f"filesent|0|{o.name}|{o.slot}".encode("utf-8"))
                 took = max(0.001, now - o.started)
                 print(f"coopnet: {o.name} till spelare {o.slot} klar på {took:.1f} s ({o.src.size / took / 1024:.0f} KB/s), "
@@ -807,7 +939,8 @@ class Bridge:
                 continue
             if self.session.slot_of(o.addr) != o.slot:
                 self.outgoing.remove(o)
-                lua_lines.append(f"fileerror|0|player left|{o.slot}".encode("utf-8"))
+                if o.name != modpack.STAGE:
+                    lua_lines.append(f"fileerror|0|player left|{o.slot}".encode("utf-8"))
         if not self.outgoing:
             return
         status = getattr(self.game, "link_status", None)
@@ -914,6 +1047,7 @@ class Bridge:
         within ACTIVE_HOLD."""
         s = self.session
         return bool(s.peers or s.host_addr is not None or self.outgoing or self.rx.pending
+                    or (self.rx_mods is not None and self.rx_mods.pending)
                     or (self.updater is not None and self.updater.busy)
                     or now - self.last_activity < ACTIVE_HOLD)
 
@@ -950,7 +1084,12 @@ class Bridge:
         if down != self.mouse_was:
             self.mouse_was = down
             lua_lines.append(b"mouse|0|1" if down else b"mouse|0|0")
-        lua_lines.extend(f"key|0|{cp}".encode() for cp in self.typing.poll(time.monotonic()))
+        # At most every KEYS_EVERY: each poll reads every key of the
+        # keyboard, and the loop runs at 500 Hz.
+        now = time.monotonic()
+        if self.typing.on and now - self.last_keys >= KEYS_EVERY:
+            self.last_keys = now
+            lua_lines.extend(f"key|0|{cp}".encode() for cp in self.typing.poll(now))
         if hasattr(self.link, "take_events"):
             lua_lines.extend(self.link.take_events())
         if hasattr(self.link, "take_lost"):
@@ -1044,10 +1183,9 @@ def main():
         try:
             link = steam.SteamLink(args.dll, args.dir)
         except steam.SteamUnavailable as e:
-            with open(os.path.join(args.dir, "in.log"), "ab") as f:
-                f.write(f"steam|0|error|{e}\n".encode("utf-8"))
-            print(f"coopnet: Steam saknas: {e}", flush=True)
-            sys.exit(2)
+            # LAN works without Steam (user 2026-12-07): coopnet used to exit here.
+            print(f"coopnet: Steam saknas, bara LAN: {e}", flush=True)
+            link = NoSteamLink(e)
     import lan
     try:
         lan_link = lan.LanLink()

@@ -132,6 +132,20 @@ function IX.reset()
 end
 IX.reset()
 
+-- The class objects are looked up once, not by name each time: grabbed() and
+-- stowed() run several times a tick, and every StaticFindObject searches all
+-- objects in the game. An invalid one (world change) is looked up again. In
+-- IX, not locals: the main chunk is at Lua's limit of 200 (as below).
+IX.classCache = {}
+function IX.cls(path)
+    if not path then return nil end
+    local c = IX.classCache[path]
+    if c and c:IsValid() then return c end
+    c = StaticFindObject(path)
+    IX.classCache[path] = c
+    return c
+end
+
 local function rawIdOf(pc) return pc.PersistentUniqueId end
 
 -- Only the save id is shared; runtime ids differ between the two games.
@@ -353,6 +367,16 @@ function M.suppressGone(localId) removedByPeer[localId] = true end
 -- not removals the peer should mirror.
 local muteUntil = 0
 local goneQueue = {}
+-- Junk taken apart with the dismantle tool spawns in each game with its own save id:
+-- the gone message found nothing and the other player could take it apart again for
+-- the same materials (Zanek31 2026-12-07, 136 and 274 misses in one evening). Its
+-- class and place go along, and the nearest one of that class within IX.PLACE_RADIUS goes.
+-- Untested whether both games place it at the same spot: a miss logs the nearest distance.
+-- Every player gets the line and takes its own piece; the one who took it apart
+-- ignores the others' (removedByPeer). Fields, not locals (Lua's 200-local limit).
+M.BY_PLACE = { BP_Actor_Recycler_C = true }
+-- Tight: a wider radius took a neighbouring piece of the same class on the bench.
+IX.PLACE_RADIUS = 50
 function M.muteGone(seconds) muteUntil = os.time() + seconds end
 
 -- Two players take the same piece within the network delay: each game
@@ -675,6 +699,22 @@ local function onEndPlay(ctx, reason)
     if not (pc and pc:IsValid()) then return end
     local id = idOf(pc)
     if not id then return end
+    -- The wire name is taken before the id is freed below: the other game knows
+    -- this object by it ("h"/"g" for something made this session).
+    local wireId = wire(id)
+    -- Our object with this id is gone, so the id belongs to the save again: both
+    -- games hand out the same new save ids, and this tag kept the id ours for
+    -- the rest of the session. A save object sharing the id stayed unreachable
+    -- (the guest's barrel was not found at the host after the host's scraps with
+    -- the same id went, and a throw of it did nothing, 2026-12-07).
+    if ownNew[id] then
+        ownNew[id] = nil
+        M.version = M.version + 1
+    end
+    if byId[id] then
+        local okV, alive = pcall(function() return byId[id]:IsValid() end)
+        if not (okV and alive) then byId[id] = nil end
+    end
     if removedByPeer[id] then removedByPeer[id] = nil return end
     -- Two safety nets from Not The Last Caretaker: an actor destroyed more than
     -- 30 m from this player is the world unloading it, not a removal; and a tick
@@ -690,8 +730,14 @@ local function onEndPlay(ctx, reason)
         if dbg.on then dbg.log("borta långt bort, räknas som urladdning: %s (id %s)", actor:GetFullName(), id) end
         return
     end
-    goneQueue[#goneQueue + 1] = { id = id, name = actor:GetFullName() }
-    local okN, errN = pcall(IX.noteOwnGone, actor, wire(id))
+    local g = { id = id, wireId = wireId, name = actor:GetFullName() }
+    local klass = actor:GetClass():GetFName():ToString()
+    if M.BY_PLACE[klass] then
+        local l = actor:K2_GetActorLocation()
+        g.place = string.format("%s|%.0f|%.0f|%.0f", klass, l.X, l.Y, l.Z)
+    end
+    goneQueue[#goneQueue + 1] = g
+    local okN, errN = pcall(IX.noteOwnGone, actor, wireId)
     if not okN then log("borta-fel: %s", tostring(errN)) end
 end
 
@@ -704,7 +750,11 @@ local function flushGone()
         return
     end
     for _, g in ipairs(q) do
-        net.send("gone", wire(g.id))
+        if g.place then
+            net.send("gone", g.wireId or wire(g.id), g.place)
+        else
+            net.send("gone", g.wireId or wire(g.id))
+        end
         if dbg.on then dbg.log("borta: %s (id %s)", g.name, g.id) end
     end
 end
@@ -777,14 +827,14 @@ end
 local function grabbed()
     local pawn = localPC().Pawn
     if not (pawn and pawn:IsValid()) then return nil end
-    local grab = pawn:GetComponentByClass(StaticFindObject(GRAB_CLASS))
+    local grab = pawn:GetComponentByClass(IX.cls(GRAB_CLASS))
     if not (grab and grab:IsValid()) then return nil end
     local ok, comp = pcall(function() return grab.GrabbedComponent:Get() end)
     if not ok or not (comp and comp:IsValid()) then return nil end
     local owner = comp:GetOwner()
     if not (owner and owner:IsValid()) then return nil end
     -- Doors are grabbed too, but they are synced by doors.lua.
-    local door = StaticFindObject(DOOR_CLASS)
+    local door = IX.cls(DOOR_CLASS)
     if door and door:IsValid() and owner:IsA(door) then return nil end
     -- Cables are synced by power.lua; moving the whole actor would tear them.
     local cable = StaticFindObject("/Script/Voyage.ModulesConnectCable")
@@ -799,7 +849,7 @@ local function grabbed()
     -- and was destroyed in both games (user 2026-12-01).
     local vehicle = StaticFindObject("/Script/Voyage.VoyageVehiclePawn")
     if vehicle and vehicle:IsValid() and owner:IsA(vehicle) then return nil end
-    local pc = owner:GetComponentByClass(StaticFindObject(PERSIST_CLASS))
+    local pc = owner:GetComponentByClass(IX.cls(PERSIST_CLASS))
     if not (pc and pc:IsValid()) then return comp, nil end
     return comp, stableId(pc)
 end
@@ -810,13 +860,13 @@ end
 local function stowed()
     local pawn = localPC().Pawn
     if not (pawn and pawn:IsValid()) then return nil end
-    local grab = pawn:GetComponentByClass(StaticFindObject(GRAB_CLASS))
+    local grab = pawn:GetComponentByClass(IX.cls(GRAB_CLASS))
     if not (grab and grab:IsValid()) then return nil end
     local comp = grab.StowedComponent:Get()
     if not (comp and comp:IsValid()) then return nil end
     local owner = comp:GetOwner()
     if not (owner and owner:IsValid()) then return nil end
-    local pc = owner:GetComponentByClass(StaticFindObject(PERSIST_CLASS))
+    local pc = owner:GetComponentByClass(IX.cls(PERSIST_CLASS))
     if not (pc and pc:IsValid()) then return comp, nil end
     return comp, stableId(pc)
 end
@@ -2133,15 +2183,57 @@ end
 local goneAt = {}
 
 local goneFrom = {}         -- id -> slot that said it was gone (for a replay later)
--- again: the second try after this game let go of it (IX.dropNext).
-local function handleGone(id, from, again)
-    goneAt[id], goneFrom[id] = now(), from
+IX.gonePlace = {}           -- id -> { class, x, y, z } of a gone line by place (M.BY_PLACE)
+
+function IX.nearestByPlace(klass, x, y, z)
+    local best, bestD = nil, math.huge
+    for _, a in ipairs(FindAllOf(klass) or {}) do
+        if a:IsValid() then
+            local l = a:K2_GetActorLocation()
+            local d = (l.X - x) ^ 2 + (l.Y - y) ^ 2 + (l.Z - z) ^ 2
+            if d < bestD then best, bestD = a, d end
+        end
+    end
+    return best, math.sqrt(bestD)
+end
+
+-- Junk taken apart elsewhere (M.BY_PLACE): this game's piece of that class at
+-- that place, which has a save id of its own. True when it went.
+function IX.goneByPlace(id, place)
+    local klass = place and place[1]
+    local x, y, z = tonumber(place and place[2]), tonumber(place and place[3]), tonumber(place and place[4])
+    if not (klass and M.BY_PLACE[klass] and x and y and z) then return false end
+    local a, d = IX.nearestByPlace(klass, x, y, z)
+    if a and d > IX.PLACE_RADIUS then
+        log("borta %s: ingen %s på platsen, närmaste %.0f cm bort", id, klass, d)
+        return false
+    end
+    if not a then return false end
+    local apc = a:GetComponentByClass(IX.cls(PERSIST_CLASS))
+    local aid = apc and apc:IsValid() and idOf(apc)
+    if aid then removedByPeer[aid] = true end
+    log("tar bort %s på platsen (%.0f cm, id %s här, %s där)", a:GetFullName(), d, tostring(aid), id)
+    a:K2_DestroyActor()
+    return true
+end
+
+-- again: the second try after this game let go of it (IX.dropNext). place:
+-- class and place of junk taken apart (msg[4..7]), or nil.
+local function handleGone(id, from, again, place)
+    goneAt[id], goneFrom[id], IX.gonePlace[id] = now(), from, place
     -- Its removal is newer than anything still waiting for it.
     clearParked(id)
     if IX.crossedGone(id, from) then return end
     local pc = findById(id)
-    if not pc and M.parkIfUnsure("gone", id, function() handleGone(id, from) end) then return end
     local owner = pc and pc:GetOwner()
+    -- By place first: such a piece is never found by its id here, and would
+    -- only be parked.
+    if not (owner and owner:IsValid()) and place then
+        local okP, gone = pcall(IX.goneByPlace, id, place)
+        if not okP then log("borta-fel: %s", tostring(gone)) end
+        if okP and gone then return end
+    end
+    if not pc and M.parkIfUnsure("gone", id, function() handleGone(id, from, nil, place) end) then return end
     if not (owner and owner:IsValid()) then
         if M.missingGoneHook then pcall(M.missingGoneHook, id) end
         dbg.log("borta-meddelande för %s, finns inte här", id)
@@ -2462,7 +2554,7 @@ local function importId(w, l)
     pairedLocal[l] = true
     -- What was said about it before its name was known here.
     if goneAt[w] then
-        handleGone(w, goneFrom[w])
+        handleGone(w, goneFrom[w], nil, IX.gonePlace[w])
     elseif early[w] then
         M.claimed(w)
     end
@@ -2485,7 +2577,7 @@ housekeeping = function()
     if os.time() - lastPrune >= 30 then
         lastPrune = os.time()
         for id, t in pairs(goneAt) do
-            if now() - t > GONE_KEEP then goneAt[id], goneFrom[id] = nil, nil end
+            if now() - t > GONE_KEEP then goneAt[id], goneFrom[id], IX.gonePlace[id] = nil, nil, nil end
         end
         -- What came for something never loaded here: no reader takes a note
         -- older than EARLY_SECONDS, and missing goes with it (audit #66).
@@ -2560,7 +2652,10 @@ function M.noteSave(slot)
 end
 
 function M.handle(msg)
-    if msg[1] == "gone" then handleGone(msg[3], msg.from) return true end
+    if msg[1] == "gone" then
+        handleGone(msg[3], msg.from, nil, msg[7] and { msg[4], msg[5], msg[6], msg[7] } or nil)
+        return true
+    end
     if msg[1] == "weld" then handleWeld(msg) return true end
     if msg[1] == "ready" then
         -- A guest's world has settled (power.lua sends it, others read it too).
@@ -2816,7 +2911,7 @@ function M.reset()
     aliased, pairedLocal, ownNew, toPeer, removedByPeer = {}, {}, {}, {}, {}
     known, renamed = {}, {}
     detached, boundsCache, watching, lastReweld, onBack, goneAt = {}, {}, {}, {}, {}, {}
-    goneFrom = {}
+    goneFrom, IX.gonePlace = {}, {}
     HO.list = {}
     muteUntil, stampOffset, goneQueue = 0, {}, {}
     boxes, boxListAt, boxPollAt, boxSeen, boxQuiet = {}, -100, -100, {}, {}

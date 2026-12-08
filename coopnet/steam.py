@@ -141,6 +141,9 @@ class SteamLink:
         # documented default) holds for the game's DLL.
         print(f"coopnet: Steam SendBufferSize {self.send_buffer_size()}, "
               f"SendRateMax {self.get_global_int(CONFIG_SEND_RATE_MAX)}", flush=True)
+        # One buffer for both receive calls: they run in the 2 ms loop, and a new
+        # 64-pointer array each time was a thousand allocations a second.
+        self.buf = (ctypes.POINTER(NetMessage) * 64)()
 
     def _prototypes(self):
         d = self.dll
@@ -243,7 +246,7 @@ class SteamLink:
             self.msgs, ctypes.byref(ident), data, len(data), SEND_RELIABLE | SEND_AUTO_RESTART, FRIEND_CHANNEL)
 
     def receive_q(self):
-        buf = (ctypes.POINTER(NetMessage) * 64)()
+        buf = self.buf
         while True:
             n = self.dll.SteamAPI_ISteamNetworkingMessages_ReceiveMessagesOnChannel(self.msgs, FRIEND_CHANNEL, buf, 64)
             for i in range(n):
@@ -367,7 +370,7 @@ class SteamLink:
     def receive(self):
         """[(steam id, frame)] from anyone: the session picks its players."""
         out = []
-        buf = (ctypes.POINTER(NetMessage) * 64)()
+        buf = self.buf
         while True:
             n = self.dll.SteamAPI_ISteamNetworkingMessages_ReceiveMessagesOnChannel(self.msgs, 0, buf, 64)
             for i in range(n):

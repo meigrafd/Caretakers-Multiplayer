@@ -755,3 +755,43 @@ def test_guard_off_with_a_failing_guard_check_ends_at_the_next_check(tmp_path, m
     assert len(calls) == 2 and not b.guard_ending
     assert not (tmp_path / saves.STORE / saves.VAULT).exists() and not (root / "Coop").exists()
     b.link.sock.close()
+
+
+def test_lan_without_steam(tmp_path):
+    """Steam could not start: coopnet keeps running on its LAN link alone."""
+    import lan
+    a_dir, b_dir = tmp_path / "a", tmp_path / "b"
+    a_dir.mkdir()
+    b_dir.mkdir()
+    a = coopnet.Bridge(str(a_dir), coopnet.NoSteamLink("no client"), str(tmp_path / "sa"),
+                       lan=lan.LanLink(game_port=47260, listen_port=47271, announce_to=("127.0.0.1", 47272)))
+    b = coopnet.Bridge(str(b_dir), coopnet.NoSteamLink("no client"), str(tmp_path / "sb"),
+                       lan=lan.LanLink(game_port=0, listen_port=47272, announce_to=("127.0.0.1", 47271)))
+    try:
+        a.to_lua(a.link.hello_lines())
+        assert "steam|0|nosteam|no client" in _in(a)
+        _lua(a, "steam|1|lanhost|hemma|Bemno|0.3")
+        assert _run(a, b, lambda: "steam|0|lanserver|127.0.0.1:47260|hemma|Bemno|0.3" in _in(b))
+        _lua(b, "steam|2|join|lan:127.0.0.1:47260")
+        _lua(b, "hello|3|0.3||Gast")
+        assert _run(a, b, lambda: "hello|3|0.3||Gast" in _in(a))
+        _lua(a, "welcome|4|0.3")
+        assert _run(a, b, lambda: "welcome|4|0.3" in _in(b))
+        _lua(b, "steam|5|friends")
+        assert _run(a, b, lambda: "steam|0|error|friends kräver Steam" in _in(b))
+    finally:
+        for x in (a, b):
+            x.lan.close()
+
+
+def test_without_steam_a_steam_host_or_join_starts_no_session(tmp_path):
+    # NoSteamLink has no session calls: a Steam host waits for the LAN host,
+    # a join by Steam id ends at once with joinfail.
+    d = tmp_path / "a"
+    d.mkdir()
+    a = coopnet.Bridge(str(d), coopnet.NoSteamLink("no client"), str(tmp_path / "sa"))
+    _lua(a, "steam|1|host|8|0.5")
+    _lua(a, "steam|2|join|76561190000000001")
+    a.step()
+    assert a.session.role is None
+    assert "steam|0|joinfail|76561190000000001" in _in(a) and "steam|0|error|join kräver Steam" in _in(a)

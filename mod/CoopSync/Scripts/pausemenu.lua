@@ -443,6 +443,7 @@ M.labelOf = function(action) return labelOf(action) end
 
 -- The test bench opens the report page as the Report button does.
 function M.openReport() pending = "report" end
+function M.press(action) pending = action end
 
 -- coopnet's own typed key (key|0|<cp>); one from another player is dropped
 -- by net.lua and here, as for mouse.
@@ -451,11 +452,38 @@ function M.key(msg)
     if boxAddr and not gameTyped then keyQueue[#keyQueue + 1] = { cp = tonumber(msg[3]), t = os.clock() } end
 end
 
+-- Backspace and P are bound to the pause menu (IA_Action_PauseMenu) and Backspace to
+-- IA_Menu_Back. When the report box did not hold the keyboard itself, Backspace and P closed
+-- the menu mid-sentence (Zanek31 2026-12-07). They are ignored while the page is open;
+-- Escape still closes it.
+local BLOCK_CTX = { IMC_Character_Action_Keyboard = true, IMC_Menu_Keyboard = true }
+local BLOCK_KEYS = { BackSpace = true, P = true }
+local function blockMenuKeys(on)
+    local n = 0
+    for _, ctx in ipairs(FindAllOf("InputMappingContext") or {}) do
+        if ctx:IsValid() and BLOCK_CTX[ctx:GetFName():ToString()] then
+            local m = ctx.DefaultKeyMappings.Mappings
+            for i = 1, #m do
+                if BLOCK_KEYS[m[i].Key.KeyName:ToString()] then m[i].bShouldBeIgnored = on n = n + 1 end
+            end
+        end
+    end
+    FindFirstOf("EnhancedInputLocalPlayerSubsystem"):RequestRebuildControlMappings(
+        { bIgnoreAllPressedKeysUntilRelease = false, bForceImmediately = true, bNotifyUserSettings = false }, 0)
+    log("pausmeny: Backspace och P %s (%d)", on and "stänger inte menyn" or "tillbaka", n)
+end
+
 local function setTyping(on)
     if on == typingSent and not (on and os.clock() - typingAt >= TYPING_RENEW) then return end
+    local changed = on ~= typingSent
     typingSent = on
     if on then typingAt = os.clock() end
     pcall(net.send, "typing", on and "1" or "0")
+    -- Only when it changes, not with each renewal of the lease.
+    if changed then
+        local ok, err = pcall(blockMenuKeys, on)
+        if not ok and log then log("pausmeny: tangentspärr: %s", tostring(err)) end
+    end
 end
 
 -- For the offline tests (luatests/test_typing_lease.py): the report page needs widgets.
