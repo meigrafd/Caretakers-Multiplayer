@@ -116,6 +116,11 @@ local indexed = {}          -- component address -> raw save id once in byId
 --                 pass since it), and for which id
 --   joinNames host: our save id -> wire name, given only in joiners' id
 --                 maps (nameForJoiners); kept here for the file's locals
+--   ownGone   wire id -> { at, item, count, inv0, cable }: what this game
+--             removed itself, for a gone of another that crosses it (audit
+--             #41; see IX.crossedGone); here for the file's locals too
+--   dropNext  list of { id, from }: a piece let go for an inventory over
+--             there, removed on the next tick
 local IX = { SLICE_MS = 1.5, MOVE_CM = 5000, BACKOFF_MAX = 10, WANT_SECONDS = 30, PARK_SECONDS = 10, started = 0 }
 function IX.reset()
     IX.wanted, IX.pending, IX.arr, IX.cursor, IX.pass = {}, {}, nil, 1, nil
@@ -123,6 +128,7 @@ function IX.reset()
     IX.dirty, IX.seenDirty, IX.lastPos, IX.force = 0, 0, nil, true
     IX.unsure, IX.asked, IX.replaying, IX.lastNow, IX.nowAt = false, nil, false, -100, -100
     IX.joinNames = {}
+    IX.ownGone, IX.dropNext = {}, {}
 end
 IX.reset()
 
@@ -348,6 +354,65 @@ function M.suppressGone(localId) removedByPeer[localId] = true end
 local muteUntil = 0
 local goneQueue = {}
 function M.muteGone(seconds) muteUntil = os.time() + seconds end
+
+-- Two players take the same piece within the network delay: each game
+-- removed its copy, the item went into both inventories, and each gone found
+-- nothing in the other game (audit #41). Every game notes its own removal at
+-- EndPlay (a gone may come before this game's flushGone), with the item, the
+-- stack and what the player's inventory held then. When another player's
+-- gone crosses it within IX.RACE_SECONDS the lower slot keeps the item, the
+-- same in every game; the other takes back what its inventory gained since,
+-- at most the stack. Cables are power.lua's (they go to whoever removed them).
+IX.RACE_SECONDS = 3
+IX.PLAYER_INVENTORY = 1   -- EVoyageInventoryType::PlayerInventory
+function IX.noteOwnGone(actor, key)
+    local e = { at = now() }
+    local cableClass = StaticFindObject("/Script/Voyage.ModulesConnectCable")
+    if cableClass and cableClass:IsValid() and actor:IsA(cableClass) then e.cable = true end
+    if not e.cable then
+        pcall(function()
+            local item = actor.CurrentVisualizeItem
+            if not (item and item:IsValid()) then return end
+            local n = 1
+            pcall(function()
+                local inv = actor:GetComponentByClass(StaticFindObject("/Script/Voyage.VoyageBaseInventoryComponent"))
+                local k = inv and inv:IsValid() and inv:GetNumItems(item)
+                if k and k > 0 then n = k end
+            end)
+            local have = localPC():GetInventoryComponent(IX.PLAYER_INVENTORY):GetNumItems(item)
+            e.item, e.count, e.inv0 = item, n, have
+        end)
+    end
+    IX.ownGone[key] = e
+end
+
+-- Another player's gone for id: true when it crossed this game's own removal
+-- (then handled here). The higher slot gives the item back.
+function IX.crossedGone(id, from)
+    local e = IX.ownGone[id]
+    if not e then return false end
+    IX.ownGone[id] = nil
+    if e.cable or not from or now() - e.at > IX.RACE_SECONDS then return false end
+    if not (net.me and from < net.me) then
+        log("borta-meddelande för %s från spelare %d korsade min borttagning: jag behåller den", id, from)
+        return true
+    end
+    local taken = 0
+    if e.item then
+        local okR, errR = pcall(function()
+            local inv = localPC():GetInventoryComponent(IX.PLAYER_INVENTORY)
+            local take = math.min(e.count, inv:GetNumItems(e.item) - e.inv0)
+            if take > 0 then
+                inv:RemoveItem(e.item, take, -1, true)
+                taken = take
+            end
+        end)
+        if not okR then log("borta-meddelande för %s: tillbakatagning misslyckades: %s", id, tostring(errR)) end
+    end
+    log("borta-meddelande för %s från spelare %d korsade min borttagning: spelaren med lägre plats behåller den, %d tillbaka ur inventariet",
+        id, from, taken)
+    return true
+end
 M.findById = function(id) return findById(id) end
 
 -- Whether the last findById(id) missed an id that a pass still to come may
@@ -626,6 +691,8 @@ local function onEndPlay(ctx, reason)
         return
     end
     goneQueue[#goneQueue + 1] = { id = id, name = actor:GetFullName() }
+    local okN, errN = pcall(IX.noteOwnGone, actor, wire(id))
+    if not okN then log("borta-fel: %s", tostring(errN)) end
 end
 
 local function flushGone()
@@ -1847,6 +1914,15 @@ function M.tick()
     if not okHo then log("dold utmatning: %s", tostring(errHo)) end
     local okG, errG = pcall(flushGone)
     if not okG then log("borta-fel: %s", tostring(errG)) end
+    -- A piece let go last tick for another player's inventory goes now.
+    if #IX.dropNext > 0 then
+        local q = IX.dropNext
+        IX.dropNext = {}
+        for _, e in ipairs(q) do
+            local okD, errD = pcall(IX.handleGone, e.id, e.from, true)
+            if not okD then log("borta-fel: %s", tostring(errD)) end
+        end
+    end
     local okIx, errIx = pcall(indexStep)
     if not okIx then
         log("föremålsindex-fel: %s", tostring(errIx))
@@ -2053,10 +2129,12 @@ end
 local goneAt = {}
 
 local goneFrom = {}         -- id -> slot that said it was gone (for a replay later)
-local function handleGone(id, from)
+-- again: the second try after this game let go of it (IX.dropNext).
+local function handleGone(id, from, again)
     goneAt[id], goneFrom[id] = now(), from
     -- Its removal is newer than anything still waiting for it.
     clearParked(id)
+    if IX.crossedGone(id, from) then return end
     local pc = findById(id)
     if not pc and M.parkIfUnsure("gone", id, function() handleGone(id, from) end) then return end
     local owner = pc and pc:GetOwner()
@@ -2071,8 +2149,22 @@ local function handleGone(id, from)
         return comp and comp:IsValid() and comp:GetOwner():GetAddress() == owner:GetAddress()
     end)
     if okH and heldNow then
-        dbg.log("borta-meddelande för %s ignoreras, jag håller den", id)
-        if M.heldGoneHook then pcall(M.heldGoneHook, owner) end
+        -- A cable stays in the hand (power.lua takes it over). Anything else
+        -- was taken into an inventory over there, and the inventory wins: the
+        -- hand lets go (the game's own release) and the piece goes on the
+        -- next tick like any removed piece, not destroyed while still grabbed
+        -- (audit #41). An error in the hook keeps it in the hand as before.
+        local okHk, cable = true, false
+        if M.heldGoneHook then okHk, cable = pcall(M.heldGoneHook, owner) end
+        if not okHk or cable ~= false or again then
+            dbg.log("borta-meddelande för %s ignoreras, jag håller den", id)
+            return
+        end
+        held, heldId, releasedAt, weldSent, heldPath = nil, nil, nil, false, nil
+        local okY, errY = pcall(yieldGrab)
+        IX.dropNext[#IX.dropNext + 1] = { id = id, from = from }
+        log("borta-meddelande för %s: jag höll den, en annan spelare tog den till sitt inventarium, jag släpper (%s)",
+            id, okY and "ok" or tostring(errY))
         return
     end
     -- The sender too: a cable's refund goes to the player who removed it.
@@ -2088,6 +2180,7 @@ local function handleGone(id, from)
     if dbg.on then dbg.log("tar bort %s (id %s)", owner:GetFullName(), id) end
     owner:K2_DestroyActor()
 end
+IX.handleGone = handleGone
 
 local function componentNamed(actor, name)
     local comps = actor:K2_GetComponentsByClass(StaticFindObject("/Script/Engine.PrimitiveComponent"))
@@ -2382,6 +2475,9 @@ housekeeping = function()
         lastPrune = os.time()
         for id, t in pairs(goneAt) do
             if now() - t > GONE_KEEP then goneAt[id], goneFrom[id] = nil, nil end
+        end
+        for id, e in pairs(IX.ownGone) do
+            if now() - e.at > IX.RACE_SECONDS then IX.ownGone[id] = nil end
         end
     end
 end

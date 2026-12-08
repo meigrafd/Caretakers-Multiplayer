@@ -2934,7 +2934,11 @@ function M.bodyCables() return NP.bodyIdx, NP.bodyAt end
 
 -- They unplugged our cable through their copy while we hold ours (props.lua ignores
 -- their removal): the copy here is now the real cable and sends its shape.
+-- Returns whether it is a cable: anything else in the hand yields to the
+-- inventory it was taken into over there (props.lua, audit #41).
 local function heldOver(actor)
+    local cableClass = StaticFindObject("/Script/Voyage.ModulesConnectCable")
+    if not (cableClass and cableClass:IsValid() and actor:IsA(cableClass)) then return false end
     local pc = actor:GetComponentByClass(StaticFindObject(PERSIST_CLASS))
     local id = pc and pc:IsValid() and tostring(pc.PersistentUniqueId)
     if id and copies[id] then
@@ -2943,6 +2947,7 @@ local function heldOver(actor)
         NP.shapeKeys[key] = true
         NP.dlog("kabel %s: tagen över här, inte längre kopia", key)
     end
+    return true
 end
 
 function M.init(netModule, logFn, localPCFn, nowFn, propsModule, consoleFn, hostRole, puppetFn)
