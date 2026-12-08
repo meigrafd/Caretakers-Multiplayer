@@ -536,6 +536,7 @@ return {
     ["npc: kopia av %s skapad: %s"] = "npc: copy of %s created: %s",
     ["npc: kopia av %s heter nu %s"] = "npc: copy of %s is now named %s",
     ["npc: kopia av %s finns inte längre (%s)"] = "npc: copy of %s no longer exists (%s)",
+    ["npc: kopia av %s saknas hos värden sedan %.0f s, dold"] = "npc: copy of %s missing on host for %.0f s, hidden",
     ["npc: skadetypen saknas, träffen på %s tas inte"] = "npc: damage type missing, hit on %s is not taken",
     ["npc: skapar kopia av värdens %s (%s)"] = "npc: creating copy of host's %s (%s)",
     ["npc: spelare %s träffade %s (%.0f): %s, liv nu %s"] = "npc: player %s hit %s (%.0f): %s, health now %s",

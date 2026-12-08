@@ -27,6 +27,9 @@ local M = {}
 local PERSIST_CLASS = "/Script/Voyage.VoyagePersistentActorComponent"
 local NPC_CLASS = "VoyageNPCBaseCharacter"
 local SCAN_SECONDS, LIST_SECONDS = 2, 2
+-- A tamed copy whose key the host's list has left for this long (two lists
+-- missed and a second) is let go: hidden, no longer a copy of anything.
+local COPY_GRACE = 2 * LIST_SECONDS + 1
 local RENDER_DELAY = 0.15
 
 local net, log, localPC, now, console, isHost
@@ -47,7 +50,7 @@ local remote = {}            -- host key -> { buf, class, t }
 local hostList, hostListAt = nil, nil
 local copies = {}            -- host key -> local actor path (summoned)
 local copyOf = {}            -- local address of a summoned copy -> the host key it was made for
-local tamed, hidden = {}, {} -- local address -> true
+local tamed, hidden = {}, {} -- local address -> true (tamed: when it was last wanted, now())
 local pending                -- { key, className, before, t }
 local clockOffset = {}
 local owner = {}             -- key -> slot of the game that runs its AI; the host when missing
@@ -450,7 +453,7 @@ end
 local function tame(a, key)
     local addr = a:GetAddress()
     if tamed[addr] then return end
-    tamed[addr] = true
+    tamed[addr] = now()
     local parts = {}
     pcall(function()
         local c = a.Controller
@@ -516,7 +519,8 @@ untame = function(a, key)
     dlog("npc: %s styrs här (ai på)", key)
 end
 
-local function hide(a, key)
+-- quiet: the caller logs its own line.
+local function hide(a, key, quiet)
     local addr = a:GetAddress()
     if hidden[addr] then return end
     hidden[addr] = true
@@ -524,7 +528,7 @@ local function hide(a, key)
     pcall(function() a:SetActorTickEnabled(false) end)
     pcall(function() a:SetActorEnableCollision(false) end)
     pcall(function() a:SetActorHiddenInGame(true) end)
-    dlog("npc: egen %s finns inte hos värden, dold", key)
+    if not quiet then dlog("npc: egen %s finns inte hos värden, dold", key) end
 end
 
 -- The copy found by its path, kept (P19): StaticFindObject per copy per
@@ -533,6 +537,21 @@ end
 -- comparing addresses, so an actor made anew in the same place is followed.
 local COPY_RECHECK = 1
 local copyObj = {}          -- key -> { path, a, addr, at }
+
+-- A tamed copy the host no longer lists (its NPC died and the wreck went, or
+-- it went inactive or was removed there): placed by nobody, it stood frozen
+-- and visible for the rest of the world. Let go after COPY_GRACE: hidden,
+-- and its key, when it comes back, gets a new copy (not taken for a wreck).
+local function release(a, key)
+    local addr = a:GetAddress()
+    if now() - tamed[addr] <= COPY_GRACE then return end
+    local hostKey = copyOf[addr] or key
+    hide(a, key, true)
+    tamed[addr], copyOf[addr] = nil, nil
+    if copies[hostKey] then copies[hostKey], copyObj[hostKey] = nil, nil end
+    deadKeys[hostKey] = nil
+    dlog("npc: kopia av %s saknas hos värden sedan %.0f s, dold", hostKey, COPY_GRACE)
+end
 
 -- The live actor of the key's class at addr, or nil. One FindObjects, only
 -- when a copy's path stopped answering (rare).
@@ -622,6 +641,7 @@ local function mirror()
         local a = localFor(key)
         if a then
             if iOwn(key) then untame(a, key) else tame(a, key) end
+            if tamed[a:GetAddress()] then tamed[a:GetAddress()] = now() end
             wanted[a:GetAddress()] = true
         elseif r and r.class and not pending then
             -- r.class: a line with the class has come (every LIST_SECONDS).
@@ -636,7 +656,9 @@ local function mirror()
         end
     end
     for key, a in pairs(npcs) do
-        if not wanted[a:GetAddress()] and not tamed[a:GetAddress()] then pcall(hide, a, key) end
+        if not wanted[a:GetAddress()] then
+            if tamed[a:GetAddress()] then pcall(release, a, key) else pcall(hide, a, key) end
+        end
     end
 end
 

@@ -32,6 +32,7 @@ function makeShark(id)
     function a:K2_GetActorLocation() return { X = self.pos.X, Y = self.pos.Y, Z = self.pos.Z } end
     function a:K2_GetActorRotation() return { Pitch = 0, Yaw = self.yaw, Roll = 0 } end
     function a:GetHealth(h, m) h.Health = self.health m.MaxHealth = 100 return true end
+    function a:SetActorHiddenInGame(v) self.hiddenInGame = v end
     return a
 end
 '''
@@ -249,3 +250,62 @@ def test_a_renamed_copy_is_followed_not_summoned_again(game):
     ''')
     assert g.consoled[1] == "summon BP_NPC_Shark_C" and g.consoled[2] is None
     assert game.eval('#moved') >= 1 and game.eval('moved[#moved] == copy')
+
+
+ADOPT = '''
+    package.loaded.boat = { moveActor = function() end }
+    StaticFindObject = function(path) if copy and copy:GetFullName():match("%S+%s+(%S+)") == path then return copy end end
+    npc.handle({ "npcs", "5", "id7", from = 1 })
+    npc.handle({ "npc", "7", "id7", "/Game/NPC/BP_NPC_Shark.BP_NPC_Shark_C", "20", "0", "0", "0.0", "0", "100.000", "100", "0", from = 1 })
+    clock = 101 npc.tick()
+    copy = makeShark(9)
+    found = { copy }
+    clock = 102.1 npc.tick()
+'''
+
+
+def test_a_tamed_copy_the_host_no_longer_lists_is_hidden_after_the_grace(game):
+    """Audit #27: a copy whose key left the host's list stayed tamed, frozen
+    and visible for the rest of the world."""
+    g = _guest(game)
+    game.run(ADOPT)
+    assert g.consoled[1] == "summon BP_NPC_Shark_C"
+    game.run('clock = 103 npc.handle({ "npcs", "6", "", from = 1 })')
+    game.run('clock = 104 npc.tick()')
+    assert not game.eval('copy.hiddenInGame')          # within the grace
+    game.run('clock = 108.5 npc.tick()')
+    assert game.eval('copy.hiddenInGame') is True
+    # The key back: a new copy is made for it.
+    game.run('''
+        clock = 110
+        npc.handle({ "npcs", "7", "id7", from = 1 })
+        npc.handle({ "npc", "8", "id7", "/Game/NPC/BP_NPC_Shark.BP_NPC_Shark_C", "20", "0", "0", "0.0", "0", "110.000", "100", "0", from = 1 })
+        clock = 111 npc.tick()
+    ''')
+    assert g.consoled[2] == "summon BP_NPC_Shark_C"
+
+
+def test_a_key_back_within_the_grace_keeps_its_copy(game):
+    g = _guest(game)
+    game.run(ADOPT)
+    game.run('clock = 103 npc.handle({ "npcs", "6", "", from = 1 })')
+    game.run('clock = 104 npc.tick()')
+    game.run('clock = 105 npc.handle({ "npcs", "7", "id7", from = 1 })')
+    for t in (106, 108, 110, 112):
+        game.run('clock = %d npc.tick()' % t)
+    assert not game.eval('copy.hiddenInGame')
+    assert g.consoled[2] is None
+    # Wanted again: the grace starts over when it next leaves the list.
+    game.run('clock = 113 npc.handle({ "npcs", "8", "", from = 1 })')
+    game.run('clock = 114 npc.tick()')
+    assert not game.eval('copy.hiddenInGame')
+    game.run('clock = 119 npc.tick()')
+    assert game.eval('copy.hiddenInGame') is True
+
+
+def test_an_own_untamed_npc_the_host_does_not_have_is_hidden_at_once(game):
+    g = _guest(game)
+    game.run('shark = makeShark(5) found = { shark }')
+    game.run('npc.handle({ "npcs", "5", "id7", from = 1 })')
+    game.run('clock = 101 npc.tick()')
+    assert game.eval('shark.hiddenInGame') is True
