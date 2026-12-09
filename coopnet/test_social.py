@@ -85,3 +85,23 @@ def test_ask_and_qsend_without_args():
     s = _social()
     assert s.command(["ask"]) == ([], [])
     assert s.command(["qsend"]) == ([], [])
+
+
+def test_mod_probe_goes_to_each_id():
+    s = social.Social("0.5.2-mp8")
+    packets, lines = s.command(["probe", "111,222"])
+    assert packets == [("111", b"mod?"), ("222", b"mod?")] and lines == []
+    assert s.command(["probe"]) == ([], [])
+
+
+def test_mod_probe_is_answered_to_steam_friends_only():
+    s = social.Social("0.5.2-mp8")
+    assert s.incoming("111", b"mod?") == ([], [])
+    s.friend_fn = lambda sid: sid == "111"
+    assert s.incoming("111", b"mod?") == ([("111", b"mod|0.5.2-mp8")], [])
+    assert s.incoming("222", b"mod?") == ([], [])
+
+
+def test_mod_answer_reaches_lua_cleaned():
+    s = social.Social()
+    assert s.incoming("111", b"mod|0.5|x\nsteam|0|bad") == ([], ["steam|0|modfriend|111|0.5"])

@@ -3,6 +3,11 @@
 Status (`who` -> `state`) is only answered for ids the mod has approved; friend
 requests (`req`, `ok`, `no`, `bye`) are passed to the mod from anyone, since
 that is how two players become friends. Nothing here ever chooses the game peer.
+
+`mod?` -> `mod|<version>` tells a Steam friend that CoopSync runs here and
+which version, nothing more (no world, no state): the Multiplayer window lists
+Steam friends with the mod, so they can be added without an invite code (user
+2026-12-09). Answered only to ids on this player's Steam friend list.
 """
 import re
 
@@ -35,6 +40,9 @@ class Social:
         self.approved = set()
         # Whether a hosted session has no room for this asker (coopnet sets it).
         self.full_fn = lambda asker: False
+        # Whether an id is a Steam friend of this player (coopnet sets it from
+        # the Steam link); nobody else learns that the mod runs here.
+        self.friend_fn = lambda sid: False
 
     def command(self, args):
         """Lua commands; returns (packets [(to_id, bytes)], lines for Lua)."""
@@ -52,6 +60,8 @@ class Social:
             return [], []
         if cmd == "ask":
             return [(i, b"who") for i in filter(None, args[1].split(","))], []
+        if cmd == "probe":
+            return [(i, b"mod?") for i in filter(None, (args[1] if len(args) > 1 else "").split(","))], []
         if cmd == "qsend":
             return [(args[1], "|".join(args[2:]).encode("utf-8"))], []
         return [], [f"steam|0|error|okänt kommando {cmd}"]
@@ -72,6 +82,10 @@ class Social:
                 return [], []
             mode, world, version = (_clean(p) for p in (parts[1:] + ["", "", ""])[:3])
             return [], [f"steam|0|friendstate|{sender}|{mode}|{world}|{version}"]
+        if kind == "mod?":
+            return ([(sender, f"mod|{_clean(self.version)}".encode("utf-8"))], []) if self.friend_fn(sender) else ([], [])
+        if kind == "mod":
+            return [], [f"steam|0|modfriend|{sender}|{_clean(parts[1] if len(parts) > 1 else '')}"]
         if kind == "req":
             return [], [f"steam|0|request|{sender}|{_clean(parts[1] if len(parts) > 1 else '')}"]
         if kind == "ok":

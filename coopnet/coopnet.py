@@ -13,7 +13,6 @@ import sys
 import time
 import zipfile
 
-import keys
 import loglang
 import modpack
 import report
@@ -78,7 +77,6 @@ MOD_FILE = modpack.STAGE.encode()
 # nothing; resending on them only doubled what was in flight.
 LOST_STATES = (4, 5)
 DISK_FULL = (112, 39)   # Windows: ERROR_DISK_FULL, ERROR_HANDLE_DISK_FULL
-KEYS_EVERY = 0.01       # polling every key of the keyboard, not at the loop's 2 ms
 
 
 def disk_full(e):
@@ -350,10 +348,9 @@ class Bridge:
         # the mouse button is read here and the mod pairs it with hover.
         self.mouse_down = left_mouse_down
         self.mouse_was = False
-        self.last_keys = 0.0
-        self.typing = keys.Typing(pid_fn=game_pid)
         self.social = social.Social()
         self.social.full_fn = self.session.is_full_for
+        self.social.friend_fn = lambda sid: bool(getattr(self.link, "is_friend", lambda _: False)(sid))
         self.updater = None
         kinds = {"SteamLink": "steam", "LanLink": "lan", "UdpLink": "udp", "NoSteamLink": "none"}
         self.reporter = report.Sender(report.load_webhook(), report.Paths(io_dir, os.environ.get("LOCALAPPDATA", "")), time.time(),
@@ -605,6 +602,14 @@ class Bridge:
             return [f"steam|0|error|{cmd} kräver Steam"]
         if cmd == "friends":
             return [f"steam|0|friend|{fid}|{name.replace('|', '/')}" for fid, name in link.friends()] + ["steam|0|friendsdone"]
+        if cmd == "modfriends":
+            # The online Steam friends (sfriend lines), each asked whether the
+            # mod runs there (mod? -> modfriend, social.py).
+            online = link.friends()
+            packets, _ = self.social.command(["probe", ",".join(str(fid) for fid, _ in online)])
+            for to_id, data in packets:
+                link.send_q(to_id, data)
+            return [f"steam|0|sfriend|{fid}|{name.replace('|', '/')}" for fid, name in online] + ["steam|0|sfrienddone"]
         if cmd == "invite":
             ok = link.invite(int(args[1]), f"-coopJoin={link.me}")
             return [f"steam|0|invited|{args[1]}|{1 if ok else 0}"]
@@ -753,9 +758,6 @@ class Bridge:
         if line.startswith(b"update|"):
             if self.updater:
                 self.updater.command(line.decode("utf-8", "replace").split("|")[2:])
-            return
-        if line.startswith(b"typing|"):
-            self.typing.set(line.endswith(b"|1"), time.monotonic())
             return
         if line.startswith(b"report|"):
             self.reporter.command(line.decode("utf-8", "replace").split("|")[2:])
@@ -1104,12 +1106,6 @@ class Bridge:
         if down != self.mouse_was:
             self.mouse_was = down
             lua_lines.append(b"mouse|0|1" if down else b"mouse|0|0")
-        # At most every KEYS_EVERY: each poll reads every key of the
-        # keyboard, and the loop runs at 500 Hz.
-        now = time.monotonic()
-        if self.typing.on and now - self.last_keys >= KEYS_EVERY:
-            self.last_keys = now
-            lua_lines.extend(f"key|0|{cp}".encode() for cp in self.typing.poll(now))
         if hasattr(self.link, "take_events"):
             lua_lines.extend(self.link.take_events())
         if hasattr(self.link, "take_lost"):
@@ -1218,8 +1214,6 @@ def main():
         print(f"coopnet: LAN saknas: {e}", flush=True)
     bridge = Bridge(args.dir, link, args.savedir, lan=lan_link)
     bridge.guard_ending = leftover_held
-    if args.gamepid:
-        bridge.typing.pid_fn = lambda: args.gamepid
     bridge.file_rate = max(0, args.filerate) * 1024
     bridge.to_lua(link.hello_lines())
     try:

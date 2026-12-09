@@ -38,6 +38,7 @@ CONFIG_TYPE_INT32 = 1
 # transfers once game lines queue (coopnet.py, FILE_*).
 SEND_RATE_MAX = 4 * 1024 * 1024
 PERSONA_OFFLINE = 0
+FRIEND_RELATIONSHIP = 3   # k_EFriendRelationshipFriend
 FRIEND_FLAG_IMMEDIATE = 4
 
 
@@ -165,6 +166,8 @@ class SteamLink:
         d.SteamAPI_ISteamFriends_GetFriendPersonaName.argtypes = [c_void_p, c_uint64]
         d.SteamAPI_ISteamFriends_GetFriendPersonaName.restype = c_char_p
         d.SteamAPI_ISteamFriends_GetFriendPersonaState.argtypes = [c_void_p, c_uint64]
+        d.SteamAPI_ISteamFriends_GetFriendRelationship.argtypes = [c_void_p, c_uint64]
+        d.SteamAPI_ISteamFriends_GetFriendRelationship.restype = c_int
         d.SteamAPI_ISteamFriends_InviteUserToGame.argtypes = [c_void_p, c_uint64, c_char_p]
         d.SteamAPI_ISteamFriends_InviteUserToGame.restype = c_bool
         d.SteamAPI_ISteamNetworkingMessages_SendMessageToUser.argtypes = [c_void_p, ctypes.POINTER(Identity), c_void_p, c_uint32, c_int, c_int]
@@ -205,6 +208,14 @@ class SteamLink:
             name = (d.SteamAPI_ISteamFriends_GetFriendPersonaName(self.friends_if, fid) or b"?").decode("utf-8", "replace")
             out.append((fid, name))
         return out
+
+    def is_friend(self, sid):
+        """Whether a Steam id is on this player's Steam friend list
+        (k_EFriendRelationshipFriend)."""
+        try:
+            return self.dll.SteamAPI_ISteamFriends_GetFriendRelationship(self.friends_if, int(sid)) == FRIEND_RELATIONSHIP
+        except (ValueError, OSError):
+            return False
 
     def status(self, sid):
         """Name and whether a (friend) Steam user is online right now."""

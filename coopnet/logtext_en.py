@@ -59,8 +59,6 @@ LINES = {
     "coopnet: uppströmmen fri igen, filer utan gräns": "coopnet: uplink free again, files uncapped",
     "coopnet: uppströmmen full, filer dras ner till {} KB/s": "coopnet: uplink full, files capped at {} KB/s",
     "coopnet: vakt väntar: {}": "coopnet: guard waiting: {}",
-    "coopnet: tangentläsaren hittar inte spelets process, läser inga tangenter":
-        "coopnet: the key reader cannot find the game's process, reads no keys",
     "coopnet: vaktens manifest gick inte att läsa, valvet flyttat till {}": "coopnet: the guard's manifest could not be read, the vault moved to {}",
     "coopnet: vakten kunde inte stängas av, försöker igen: {}": "coopnet: the guard could not be turned off, trying again: {}",
     "coopnet: vakten kunde inte slås på: {}": "coopnet: the guard could not be turned on: {}",

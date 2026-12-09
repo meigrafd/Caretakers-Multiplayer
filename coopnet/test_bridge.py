@@ -817,3 +817,25 @@ def test_new_session_drops_a_half_received_world(tmp_path):
     finally:
         a.link.sock.close()
         b.link.sock.close()
+
+
+def test_modfriends_lists_and_probes_online_steam_friends(tmp_path):
+    # The Multiplayer window's "Steam friends with the mod" (user 2026-12-09).
+    b = _steam_bridge(tmp_path)
+    sent = []
+    b.link.send_q = lambda to_id, data: sent.append((to_id, data))
+    _lua(b, "steam|1|modfriends")
+    b.step()
+    out = _in(b)
+    assert "steam|0|sfriend|111|Kompis" in out and "steam|0|sfriend|222|Annan/namn" in out
+    assert "steam|0|sfrienddone" in out
+    assert sent == [("111", b"mod?"), ("222", b"mod?")]
+    b.link.sock.close()
+
+
+def test_the_mod_is_told_only_to_a_steam_friend(tmp_path):
+    b = _steam_bridge(tmp_path)
+    assert b.social.friend_fn("111") is False      # no is_friend on the link: nobody
+    b.link.is_friend = lambda sid: str(sid) == "111"
+    assert b.social.friend_fn("111") is True and b.social.friend_fn("222") is False
+    b.link.sock.close()
