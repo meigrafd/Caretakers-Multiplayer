@@ -209,5 +209,5 @@ def test_the_overview_is_wired():
         assert s in main, s
     lobby = (SCRIPTS / "lobby.lua").read_text(encoding="utf-8")
     assert "pcall(M.onLinkEvent, msg[4], msg[5])" in lobby
-    pause = (SCRIPTS / "pausemenu.lua").read_text(encoding="utf-8")
-    assert "return overview.row(slot)" in pause
+    win = (SCRIPTS / "mpwindow.lua").read_text(encoding="utf-8")
+    assert "overview.state(slot)" in win and "overview.age(slot)" in win

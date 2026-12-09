@@ -71,58 +71,41 @@ def test_a_failed_move_says_so(game):
     assert game.eval("boat.unstuck()") == "fail"
 
 
-MENU = '''
+WINDOW = '''
 package.preload.UEHelpers = function() return {} end
 function LoopInGameThreadWithDelay() end
 calls = 0
-package.loaded.boat = { unstuck = function() calls = calls + 1 return RESULT end }
+package.loaded.boat = { unstuck = function() calls = calls + 1 if RESULT == "boom" then error("boom") end return RESULT end }
 RESULT = "ok"
-package.loaded.pausemenu = nil
-PM = require("pausemenu")
-PM.init(function() end, function() end, { role = function() return "host" end })
+MW = require("mpwindow")
+MW.init(function() end, function() end, { role = function() return "host" end })
 T = require("text")
 '''
 
 
-def test_the_row_asks_first_then_moves(game):
-    game.run(MENU)
-    assert game.eval('PM.labelOf("unstuck")') == game.eval('T("unstuck")')
-    game.run("PM.unstuckClick()")
-    assert game.eval("calls") == 0
-    assert game.eval('PM.labelOf("unstuck")') == game.eval('T("unstuck_confirm")')
-    game.clock += 1
-    game.run("PM.unstuckClick()")
-    assert game.eval("calls") == 1
-    assert game.eval('PM.labelOf("unstuck")') == game.eval('T("unstuck_ok")')
-    game.clock += 6
-    assert game.eval('PM.labelOf("unstuck")') == game.eval('T("unstuck")')
+def test_one_click_moves_the_boat(game):
+    # The Multiplayer window's Help page: one click, no second one in a hurry
+    # (user 2026-12-09); the result goes to the description panel.
+    game.run(WINDOW)
+    assert game.eval("MW.unstuck()") == "ok" and game.eval("calls") == 1
 
 
-def test_a_second_click_too_late_only_asks_again(game):
-    game.run(MENU)
-    game.run("PM.unstuckClick()")
-    game.clock += 5
-    game.run("PM.unstuckClick()")
-    assert game.eval("calls") == 0
-    assert game.eval('PM.labelOf("unstuck")') == game.eval('T("unstuck_confirm")')
-
-
-def test_not_driving_is_shown(game):
-    game.run(MENU)
-    game.run('RESULT = "nodrive" PM.unstuckClick()')
-    game.clock += 1
-    game.run('PM.unstuckClick()')
-    assert game.eval('PM.labelOf("unstuck")') == game.eval('T("unstuck_nodrive")')
+def test_not_driving_and_a_failure_are_told(game):
+    game.run(WINDOW)
+    game.run('RESULT = "nodrive"')
+    assert game.eval("MW.unstuck()") == "nodrive"
+    game.run('RESULT = "boom"')
+    assert game.eval("MW.unstuck()") == "fail"
 
 
 def test_every_language_has_the_texts():
     src = (SCRIPTS / "text.lua").read_text(encoding="utf-8")
     langs = src.count("joining = ")
-    for key in ("unstuck = ", "unstuck_confirm = ", "unstuck_ok = ", "unstuck_nodrive = ", "unstuck_fail = "):
+    for key in (" unstuck = ", " unstuck_ok = ", " unstuck_nodrive = ", " unstuck_fail = "):
         assert src.count(key) == langs, key
 
 
-def test_the_row_is_in_the_menu_for_host_and_guest():
-    pause = (SCRIPTS / "pausemenu.lua").read_text(encoding="utf-8")
-    assert '"hset", "unstuck", "report" } or { "players", "hset", "unstuck", "report" }' in pause
-    assert 'act == "unstuck"' in pause
+def test_the_button_is_on_the_help_page():
+    win = (SCRIPTS / "mpwindow.lua").read_text(encoding="utf-8")
+    assert 'ui.button(list, T("unstuck"), "unstuck")' in win
+    assert 'show(S, upper(T("unstuck")), T("unstuck_" .. res))' in win

@@ -25,6 +25,7 @@ def _friends(game):
         package.loaded.menu = nil
         MENU = require("menu")
         MENU.init(require("lobby"), testlog, function() end, FRIENDS)
+        MENU.noWindow()     -- no window offline: the "mp" page's fallback rows
         T = require("text")
         function pump()
             for _, m in ipairs(require("net").receive()) do
@@ -232,3 +233,16 @@ def test_guest_following_the_host_that_takes_an_invite_joins_only_that_host(game
     joins = [a for a in after if a[0] == "join"]
     assert ["leave"] in after
     assert joins == [["join", "76561190000000008"]]
+
+
+def test_steam_friends_with_the_mod_are_listed_until_added(game):
+    # The Multiplayer window's "Steam friends with the mod" (user 2026-12-09).
+    _setup(game)
+    game.write_in("steam|0|sfriend|111|Kompis\nsteam|0|sfriend|222|Annan\nsteam|0|sfrienddone\n"
+                  "steam|0|modfriend|111|0.5.2-mp8\n")
+    game.run("pump()")
+    got = game.eval("FRIENDS.steamWithMod()")
+    assert len(got) == 1 and got[1].id == "111" and got[1].name == "Kompis" and got[1].version == "0.5.2-mp8"
+    game.run('FRIENDS.addId("111", "Kompis")')
+    assert len(game.eval("FRIENDS.steamWithMod()")) == 0
+    assert game.eval('FRIENDS.entries["111"].state') == "vantar"

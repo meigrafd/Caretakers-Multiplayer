@@ -88,18 +88,10 @@ def test_player_cannot_speak_as_coopnet(game):
     assert _msgs(net) == [(2, ["door", "6", "open"])]
 
 
-def test_own_coopnet_key_still_arrives(game):
-    # The report box takes the own coopnet's typed keys (key|0|<cp>, no prefix).
-    net = _net(game)
-    game.write_in("2>key|5|65\nkey|0|104\n")
-    assert _msgs(net) == [(None, ["key", "0", "104"])]
-
-
 def test_every_kind_coopnet_says_itself_is_local_only():
     # coopnet writes its own word to the game as "<kind>|0|...". Each such kind
     # must be in LOCAL_ONLY, or another player could send it as that word
-    # (key was missing: a guest could type into this player's report box).
-    # typing goes the other way (the game to coopnet), so a subset is enough.
+    # (key was missing once: a guest could type into this player's report box).
     from test_protocol import table_kinds
     root = pathlib.Path(__file__).resolve().parent.parent
     said = set()
@@ -107,7 +99,7 @@ def test_every_kind_coopnet_says_itself_is_local_only():
         if f.name.startswith("test_") or f.name == "conftest.py":
             continue
         said |= set(re.findall(r"[\"']([a-z]+)\|0\|", f.read_text(encoding="utf-8")))
-    assert {"steam", "save", "key"} <= said
+    assert {"steam", "save"} <= said
     code = (root / "mod" / "CoopSync" / "Scripts" / "net.lua").read_text(encoding="utf-8")
     assert said - table_kinds("net.lua", code, "LOCAL_ONLY") == set()
 

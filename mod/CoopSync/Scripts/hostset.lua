@@ -1,5 +1,6 @@
--- Host settings: what the host can see and change during the game, on a page
--- of the pause menu (pausemenu.lua). Guests see the same page read only.
+-- Host settings: what the host can see and change during the game, on the
+-- Settings page of the Multiplayer window (mpwindow.lua). Guests see the same
+-- page read only.
 --
 --   debuglog debug output (dbg.lua): the routine debug lines in the UE4SS
 --            console and the log file, and the work done only for them. Off
@@ -27,8 +28,12 @@
 --            share its creatures (zone.lua); farther off a player leads a zone
 --            of its own, for itself and those near it.
 --   autokeep how many autosaves are kept, of all worlds together (lobby.lua);
---            older ones go, with the game's backups of them. Last in the hset
---            line.
+--            older ones go, with the game's backups of them.
+--   respawn  how far, in metres, from where a player died a backup station
+--            may be and still be offered on the death screen (death.lua).
+--            Its own setting since 2026-12-09; before, the zone range was used
+--            for it too. Last in the hset line: a host without it sends one
+--            field less, and a guest takes the default.
 --
 -- The host keeps its values in a small file in its io folder, like the
 -- player name (lobby.lua). They go to the guests as "hset" when one changes
@@ -51,6 +56,7 @@ M.SILENCE_STEPS = { 0, 30, 60, 120 }
 M.AUTOSAVE_STEPS = { 0, 2, 5, 10, 30 }
 M.ZONE_STEPS = { 150, 200, 300, 500, 1000 }
 M.AUTOKEEP_STEPS = { 3, 5, 10, 20, 50 }
+M.RESPAWN_STEPS = { 150, 300, 500, 1000, 2000 }
 M.MAX_MIN, M.MAX_MAX = 2, MAX_PLAYERS
 -- How long the round trip must stay over the limit: a single save or a
 -- world streaming in on the guest lifts it for a few seconds, which is no
@@ -62,12 +68,10 @@ M.FRESH = 2
 -- The longest step one tick adds to a guest's count. The host's own stall (a
 -- save, a hitch) is not the guest's silence: a 10 s freeze counts as 1 s.
 M.STEP_MAX = 1
--- The second click on a player row must come within this to kick.
-M.KICK_CONFIRM = 5
 
-M.DEFAULTS = { debuglog = false, hints = true, ping = 0, silence = 0, max = MAX_PLAYERS, skills = true, autosave = 10, savenote = true, zone = 300, autokeep = 5 }
+M.DEFAULTS = { debuglog = false, hints = true, ping = 0, silence = 0, max = MAX_PLAYERS, skills = true, autosave = 10, savenote = true, zone = 300, autokeep = 5, respawn = 300 }
 -- The order of the hset fields and of the page's rows.
-local KEYS = { "debuglog", "hints", "ping", "silence", "max", "skills", "autosave", "savenote", "zone", "autokeep" }
+local KEYS = { "debuglog", "hints", "ping", "silence", "max", "skills", "autosave", "savenote", "zone", "autokeep", "respawn" }
 local function isBool(key) return key == "debuglog" or key == "hints" or key == "skills" or key == "savenote" end
 
 local net, log, lobby
@@ -82,7 +86,6 @@ local fromHost = false
 local watch = {}
 local kicked = {}            -- slot -> true once a kick went out for it
 local lastTick
-local armedSlot, armedAt = nil, -100
 
 local function now() return os.clock() end
 local function noop() end
@@ -112,6 +115,7 @@ local function parse(key, s)
     if key == "autosave" then return inSteps(M.AUTOSAVE_STEPS, n) and n or nil end
     if key == "zone" then return inSteps(M.ZONE_STEPS, n) and n or nil end
     if key == "autokeep" then return inSteps(M.AUTOKEEP_STEPS, n) and n or nil end
+    if key == "respawn" then return inSteps(M.RESPAWN_STEPS, n) and n or nil end
     if key == "max" then return (n >= M.MAX_MIN and n <= M.MAX_MAX) and n or nil end
 end
 
@@ -182,38 +186,85 @@ local function broadcast()
     net.send("hset", fields())
 end
 
--- Host: a setting changed on the page. Cycles to the next value; true when
--- something changed.
-function M.cycle(key)
-    if not (lobby and lobby.role() == "host") then return false end
-    local v = cur[key]
-    if isBool(key) then
-        v = not v
-    elseif key == "ping" or key == "silence" or key == "autosave" or key == "zone" or key == "autokeep" then
-        local steps = key == "ping" and M.PING_STEPS or key == "silence" and M.SILENCE_STEPS
-            or key == "zone" and M.ZONE_STEPS or key == "autokeep" and M.AUTOKEEP_STEPS or M.AUTOSAVE_STEPS
-        local nextV = steps[1]
-        for i, s in ipairs(steps) do
-            if s == v then nextV = steps[i % #steps + 1] break end
-        end
-        v = nextV
-    elseif key == "max" then
-        v = v >= M.MAX_MAX and M.MAX_MIN or v + 1
-    else
-        return false
+-- The values a setting can take, in the order the page shows them.
+function M.steps(key)
+    if isBool(key) then return { true, false } end
+    if key == "ping" then return M.PING_STEPS end
+    if key == "silence" then return M.SILENCE_STEPS end
+    if key == "autosave" then return M.AUTOSAVE_STEPS end
+    if key == "zone" then return M.ZONE_STEPS end
+    if key == "autokeep" then return M.AUTOKEEP_STEPS end
+    if key == "respawn" then return M.RESPAWN_STEPS end
+    if key == "max" then
+        local out = {}
+        for n = M.MAX_MIN, M.MAX_MAX do out[#out + 1] = n end
+        return out
     end
-    own[key], cur[key] = v, v
-    -- A limit switched on starts counting from now, not from what the
-    -- counters saw while it was off.
-    if key == "ping" or key == "silence" then
-        for _, w in pairs(watch) do w.lag, w.quiet = 0, 0 end
+end
+
+-- Host: several settings at once (the Multiplayer window's Apply). Values
+-- that a setting cannot take are left out; the file is written and the
+-- guests get the values once. The keys that changed, in KEYS order.
+function M.setMany(values)
+    if not (lobby and lobby.role() == "host") then return {} end
+    local changed = {}
+    for _, key in ipairs(KEYS) do
+        local v = values[key]
+        local kind = isBool(key) and "boolean" or "number"
+        if type(v) == kind and v ~= cur[key] and parse(key, text(v)) == v then
+            own[key], cur[key] = v, v
+            changed[#changed + 1] = key
+        end
+    end
+    if #changed == 0 then return changed end
+    for _, key in ipairs(changed) do
+        -- A limit switched on starts counting from now, not from what the
+        -- counters saw while it was off.
+        if key == "ping" or key == "silence" then
+            for _, w in pairs(watch) do w.lag, w.quiet = 0, 0 end
+        end
+        log("värdinställning %s = %s", key, text(cur[key]))
     end
     save()
     apply()
-    if key == "max" and lobby.resendHost then lobby.resendHost() end
-    log("värdinställning %s = %s", key, text(v))
+    for _, key in ipairs(changed) do
+        if key == "max" and lobby.resendHost then lobby.resendHost() end
+    end
     broadcast()
-    return true
+    return changed
+end
+
+-- Outside a session (the title screen's Multiplayer window): this game's own
+-- values, saved and used when it hosts next. The changed keys, as setMany.
+function M.setOwnMany(values)
+    if fromHost or (lobby and lobby.role and lobby.role()) then return {} end
+    local changed = {}
+    for _, key in ipairs(KEYS) do
+        local v = values[key]
+        local kind = isBool(key) and "boolean" or "number"
+        if type(v) == kind and v ~= own[key] and parse(key, text(v)) == v then
+            own[key], cur[key] = v, v
+            changed[#changed + 1] = key
+            log("egen inställning %s = %s", key, text(v))
+        end
+    end
+    if #changed > 0 then
+        save()
+        apply()
+    end
+    return changed
+end
+
+-- Host: one setting stepped to its next value. True when something changed.
+function M.cycle(key)
+    if not (lobby and lobby.role() == "host") then return false end
+    local steps = M.steps(key)
+    if not steps then return false end
+    local nextV = steps[1]
+    for i, s in ipairs(steps) do
+        if s == cur[key] then nextV = steps[i % #steps + 1] break end
+    end
+    return #M.setMany({ [key] = nextV }) > 0
 end
 
 -- Outside a session (the Multiplayer menu): this game's own debug output,
@@ -273,26 +324,13 @@ local function kick(slot, why)
     net.send("steam", "kick", slot)
 end
 
--- Host: the pause menu's player row clicked. The first click arms, a second
--- within KICK_CONFIRM kicks. True when it kicked.
-function M.click(slot)
+-- Host: the Multiplayer window's Kick, after its question. True when it kicked.
+function M.kickNow(slot)
     slot = tonumber(slot)
     if not (lobby and lobby.role() == "host") or not slot or slot < 2 or slot > MAX_PLAYERS then return false end
     if not lobby.players[slot] or kicked[slot] then return false end
-    local t = now()
-    if armedSlot == slot and t - armedAt <= M.KICK_CONFIRM and t >= armedAt then
-        armedSlot = nil
-        kick(slot, "värden valde det i spelarlistan")
-        return true
-    end
-    armedSlot, armedAt = slot, t
-    return false
-end
-
--- Whether the row of slot waits for the second click.
-function M.armed(slot)
-    local t = now()
-    return armedSlot ~= nil and armedSlot == tonumber(slot) and t - armedAt <= M.KICK_CONFIRM and t >= armedAt
+    kick(slot, "värden valde det i fönstret")
+    return true
 end
 
 -- Host, every tick in a settled world (main.lua, beside the pings): counts
@@ -344,17 +382,16 @@ function M.forget(slot)
     slot = tonumber(slot)
     if not slot then return end
     watch[slot], kicked[slot] = nil, nil
-    if armedSlot == slot then armedSlot = nil end
 end
 
 -- The session is over: this game's own values again.
 function M.reset()
-    watch, kicked, lastTick, armedSlot = {}, {}, nil, nil
+    watch, kicked, lastTick = {}, {}, nil
     cur, fromHost = copy(own), false
     apply()
 end
 
--- The page's rows (pausemenu.lua): the label of a setting or an info row.
+-- A setting's label with its value (the title screen's debug row, menu.lua).
 local function onOff(v) return T(v and "hs_on" or "hs_off") end
 
 local function driftWord()
@@ -398,6 +435,7 @@ function M.label(key)
     if key == "savenote" then return T("hs_savenote", onOff(cur.savenote)) end
     if key == "zone" then return T("hs_zone", cur.zone) end
     if key == "autokeep" then return T("hs_autokeep", cur.autokeep) end
+    if key == "respawn" then return T("hs_respawn", cur.respawn) end
     if key == "drift" then return T("hs_drift", driftWord()) end
     if key == "parked" then return T("hs_parked", parkedWord()) end
     if key == "retry" then return T("hs_retry") end
@@ -405,28 +443,17 @@ function M.label(key)
     return key
 end
 
--- The rows of the page, in order. The host's settings can be clicked; a
--- guest sees them under a read-only line. Retry is each game's own: the
--- parked modules are this game's.
-function M.rows(isHost)
-    local out = {}
-    if not isHost then out[#out + 1] = "ro" end
-    for _, k in ipairs(KEYS) do out[#out + 1] = k end
-    out[#out + 1] = "drift"
-    out[#out + 1] = "parked"
-    out[#out + 1] = "retry"
-    return out
-end
-
 M.KEYS = KEYS
+-- The info rows' values alone, for the Multiplayer window (mpwindow.lua).
+M.driftWord, M.parkedWord = driftWord, parkedWord
 
 -- For the bug report: one Swedish line.
 function M.describe()
-    return string.format("felsökning %s, ledtrådar %s, ping %s, tystnad %s, max %d, skills %s, autosparning %s, zon %d m, %d autosparningar behålls%s",
+    return string.format("felsökning %s, ledtrådar %s, ping %s, tystnad %s, max %d, skills %s, autosparning %s, zon %d m, %d autosparningar behålls, återuppståndelse %d m%s",
         cur.debuglog and "på" or "av", cur.hints and "på" or "av",
         cur.ping == 0 and "av" or (cur.ping .. " ms"), cur.silence == 0 and "av" or (cur.silence .. " s"),
         cur.max, cur.skills and "delade" or "egna", cur.autosave == 0 and "av" or (cur.autosave .. " min"),
-        cur.zone, cur.autokeep, fromHost and " (från värden)" or "")
+        cur.zone, cur.autokeep, cur.respawn, fromHost and " (från värden)" or "")
 end
 
 return M

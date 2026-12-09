@@ -22,6 +22,9 @@ local modsync = require("modsync")
 -- questtask (quests.lua), coopnet's key and typing (the report box), mod (mods.lua, 0.3.23),
 -- savecut (where the host's save for a joining guest was made); doorstate
 -- is sent as 2/0 from the polled wanted state (older games' raw 1/3 are still read).
+-- 0.5.2-mp8 (0.3.27): coopnet's key and typing are gone (the report box is
+-- the game's own text again, user 2026-12-09); hset has a last field, respawn
+-- (hostset.lua; an older host's line without it still reads).
 -- Raise it once per release that changes the wire, in the smallest step (user
 -- 2026-12-06: the next is 0.5.2-mp8, never a jump like 0.6),
 -- not again for further changes before that release: a kind added, removed
@@ -31,10 +34,10 @@ local modsync = require("modsync")
 -- switches debug output (hostset.lua debuglog) instead of the echo of every
 -- line: a 0.3.0 game still reads it as its echo, which only shows or hides
 -- lines in its UE4SS console, so the two still play together.
-M.VERSION = "0.5.1-mp8"
+M.VERSION = "0.5.2-mp8"
 -- Hash of the kinds sent and handled (luatests/wire_kinds.txt). Only the test
 -- reads it: a reminder to raise VERSION, not something compared on the wire.
-M.WIRE_SIG = "6b911978e0d3bdbe"
+M.WIRE_SIG = "2e1d91e408416c39"
 -- Up to eight players: the host and seven guests (coopnet/session.py gives
 -- every game a slot, the host 1 and guests 2..MAX_PLAYERS from maxplayers.lua).
 M.MAX_PLAYERS = MAX_PLAYERS
@@ -836,6 +839,9 @@ function M.loadWorld(name)
     status("loading", name)
     -- What the teardown removes is not news for the guest.
     pcall(function() require("props").pause() require("drops").pause() end)
+    -- The Multiplayer window goes first: its widgets must not outlive the
+    -- world they belong to (a load from the window crashed, 2026-12-09).
+    pcall(function() require("mpwindow").beforeTravel() end)
     -- world changes on the title screen (tick): until then the old world's
     -- player and saves must not be written under the new name.
     pendingLoad = "Coop/" .. name
@@ -855,6 +861,9 @@ function M.newWorldFromGame(name)
     log("ny värld %s från spelet", name)
     status("creating", name)
     pcall(function() require("props").pause() require("drops").pause() end)
+    -- The Multiplayer window goes first: its widgets must not outlive the
+    -- world they belong to (a load from the window crashed, 2026-12-09).
+    pcall(function() require("mpwindow").beforeTravel() end)
     pendingNew = name
     pcall(function() UEHelpers.GetGameInstance():GotoInitialState() end)
     return true
@@ -1154,6 +1163,9 @@ function M.tick()
         -- The inventory file now, not up to 20 s old (audit #18).
         pcall(function() require("inv").flush("kicked") end)
         pcall(function() require("props").pause() require("drops").pause() end)
+        -- The Multiplayer window goes first: its widgets must not outlive the
+        -- world they belong to (a load from the window crashed, 2026-12-09).
+        pcall(function() require("mpwindow").beforeTravel() end)
         pcall(function() UEHelpers.GetGameInstance():GotoInitialState() end)
     end
     if followHost and role == "guest" and level ~= MAP then followHost = false end
@@ -1165,6 +1177,9 @@ function M.tick()
         status("joining")
         pcall(function() require("inv").flush("followhost") end)
         pcall(function() require("props").pause() require("drops").pause() end)
+        -- The Multiplayer window goes first: its widgets must not outlive the
+        -- world they belong to (a load from the window crashed, 2026-12-09).
+        pcall(function() require("mpwindow").beforeTravel() end)
         pcall(function() UEHelpers.GetGameInstance():GotoInitialState() end)
     end
     if wasInMp and level == "Empty" and not pendingLoad and not pendingNew and not joining and not saveJob and not next(sending) and not traveling then

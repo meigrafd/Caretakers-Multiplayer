@@ -148,6 +148,9 @@ function M.tick(settled)
             -- The guest's inventory file now, not up to 20 s old (audit #18).
             pcall(function() require("inv").flush("hostlost") end)
             pcall(function() require("props").pause() require("drops").pause() end)
+            -- The Multiplayer window goes first: its widgets must not outlive the
+            -- world they belong to (a load from the window crashed, 2026-12-09).
+            pcall(function() require("mpwindow").beforeTravel() end)
             pcall(function() require("UEHelpers").GetGameInstance():GotoInitialState() end)
             return
         end
@@ -155,6 +158,9 @@ function M.tick(settled)
         lobby.rejoinFromTitle()
         pcall(function() require("inv").flush("hostlost") end)
         pcall(function() require("props").pause() require("drops").pause() end)
+        -- The Multiplayer window goes first: its widgets must not outlive the
+        -- world they belong to (a load from the window crashed, 2026-12-09).
+        pcall(function() require("mpwindow").beforeTravel() end)
         pcall(function() require("UEHelpers").GetGameInstance():GotoInitialState() end)
         return
     end

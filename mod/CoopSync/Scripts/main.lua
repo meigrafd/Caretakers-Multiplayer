@@ -47,6 +47,7 @@ local hostlost = require("hostlost")
 local menu = require("menu")
 local death = require("death")
 local pausemenu = require("pausemenu")
+local mpwindow = require("mpwindow")
 local notice = require("notice")
 local prog = require("prog")
 local inv = require("inv")
@@ -606,7 +607,7 @@ local function guestSettled(inWorld)
 end
 
 local function handle(msg, inWorld)
-    if msg[1] == "mouse" then pcall(death.mouse, msg) pcall(pausemenu.mouse, msg) end
+    if msg[1] == "mouse" then pcall(death.mouse, msg) pcall(pausemenu.mouse, msg) pcall(mpwindow.mouse, msg) end
     -- coopnet's own lines have no sender. Only the host's own lines show that
     -- the host is alive: its coopnet goes on passing the other guests' lines
     -- while its game hangs.
@@ -617,7 +618,6 @@ local function handle(msg, inWorld)
         return
     end
     -- A key typed into the game window while the chat is open (keys.py).
-    if msg[1] == "key" then pcall(pausemenu.key, msg) return end
     -- coopnet never hands a game its own lines; one that claims to be from
     -- this game's slot is dropped before any module sees it.
     if msg.from and msg.from == net.me then return end
@@ -769,7 +769,6 @@ end
 -- name, function, error label, takes the time
 local worldModules = {
     { "death", function() return death.tick() end, "död-fel" },
-    { "pausemenu", function() return pausemenu.tick() end, "pausmeny-fel" },
     { "prog", function() return prog.tick() end, "progressions-fel" },
     { "inv", function(t) return inv.tick(t) end, "inventarie-fel", true },
     { "spot", function(t) return require("spot").tick(t) end, "plats-fel", true },
@@ -867,7 +866,8 @@ local function tick()
         local okMenu, errMenu = pcall(menu.tick)
         if not okMenu then log("meny-fel: %s", tostring(errMenu)) end
     else
-        friends.setActive(false)
+        -- In a world: only while the Multiplayer window shows its Friends page.
+        friends.setActive(mpwindow.friendsOpen())
     end
     spy.tick()
     timed("nät", pumpNet)
@@ -885,7 +885,7 @@ local function tick()
         -- GetRealTimeSeconds starts over with each world: with the old stamps kept, no own
         -- position was sent and the other's new ones were dropped as older (user 2026-11-27).
         lastPosSent = -100 posGate = gate.newPos() peers.worldLeft() lane.last = -100
-        worldSince = nil posReady = false death.reset() inv.reset() build.reset() boat.reset() weather.reset() ocean.reset() swarms.reset() npc.reset() loading.reset() boxes.reset() machines.reset() repair.reset() vehicles.reset() lamp.reset() phone.reset() paint.reset() gear.reset() zap.reset() drone.reset() mapicons.reset() terminals.reset() peerinv.reset() peerpower.reset() hostlost.reset() notice.reset() require("spot").reset() require("zone").reset() require("resync").reset()
+        worldSince = nil posReady = false death.reset() inv.reset() build.reset() boat.reset() weather.reset() ocean.reset() swarms.reset() npc.reset() loading.reset() boxes.reset() machines.reset() repair.reset() vehicles.reset() lamp.reset() phone.reset() paint.reset() gear.reset() zap.reset() drone.reset() mapicons.reset() terminals.reset() peerinv.reset() peerpower.reset() hostlost.reset() notice.reset() pausemenu.reset() require("spot").reset() require("zone").reset() require("resync").reset()
         if leftWorld then collectAtSafePoint("världsbyte") end
         return
     end
@@ -906,6 +906,14 @@ local function tick()
             and require("spot").ready()) or since >= 120
         local okL, errL = timed("laddvy", loading.tick, realTime(), ready)
         if not okL then faults.fold("laddvy", "laddvy-fel", errL) end
+    end
+    -- The Esc menu every tick and from the start of the world, not in the
+    -- round of world modules once it has settled: its rows came seconds
+    -- after the menu opened, and not at all in the first 15-30 s (user
+    -- 2026-12-09). Parked like a world module when it keeps failing.
+    if curLevel == "VoyageWorld2" and faults.due("pausemenu") then
+        local okPm, errPm = timed("pausemenu", pausemenu.tick)
+        faults.result("pausemenu", "pausmeny-fel", okPm, errPm)
     end
     if not settledAt then return end
     timed("värdkoll", hostlost.tick, true)
@@ -1095,6 +1103,7 @@ hostlost.init(log, localPC, lobby)
 menu.init(lobby, log, localPC, friends)
 death.init(log, localPC, anyPuppet)
 pausemenu.init(log, localPC, lobby)
+mpwindow.init(log, localPC, lobby)
 notice.init(log, localPC)
 bugreport.init(log)
 faults.init(log)

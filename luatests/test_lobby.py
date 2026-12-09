@@ -369,6 +369,7 @@ def _menu(game, lobby):
             requests = function() return {} end, online = function() return false end,
             invite = function() return nil end,
         })
+        MENU.noWindow()     -- no window offline: the "mp" page's fallback rows
     ''')
 
 

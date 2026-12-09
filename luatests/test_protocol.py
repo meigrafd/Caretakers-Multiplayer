@@ -62,8 +62,7 @@ DYNAMIC_SENDS = {
 FOREIGN_SENDS = {
     ("main.lua", "drone.send"),
     ("main.lua", "anim.send"),
-    ("menu.lua", "bugreport.send"),
-    ("pausemenu.lua", "bugreport.send"),
+    ("mpwindow.lua", "bugreport.send"),
     ("power.lua", "FLOW.send"),
 }
 

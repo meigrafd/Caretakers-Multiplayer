@@ -228,13 +228,25 @@ def test_no_backup_station_within_300_m_means_no_button_and_the_boat(game):
     assert tuple(game.eval(f'me.tp.{k}') for k in "XYZ") == (10, 20, 30)   # no boat either: the start
 
 
-def test_the_station_distance_is_the_hosts_zone_setting(game):
-    # One value for zones, stations and an own boat (user 2026-12-08).
+def test_the_station_distance_is_the_hosts_respawn_setting(game):
+    # Its own setting, apart from the zone range (user 2026-12-09).
     game.run(SETUP)
     game.run(STATIONS)
-    game.run('package.loaded.hostset = { get = function(k) if k == "zone" then return 500 end end }')
+    game.run('package.loaded.hostset = { get = function(k) if k == "respawn" then return 500 end if k == "zone" then return 150 end end }')
     game.run('addStation(40000) friend(2, 0)')
     _die(game)
     assert len(table(game.eval('labels()'))) == 3
     game.run('death.choose("station") death.tick()')
     assert game.eval('me.tp.X') == 40000
+
+
+def test_a_station_on_a_boat_is_not_taken(game):
+    # The barge's station came first in a new world, before the player had been
+    # aboard (user 2026-12-09); the boat has its own button.
+    game.run(SETUP)
+    game.run(STATIONS)
+    game.run('addStation(3000) addStation(9000) friend(2, 0)')
+    game.run('STATIONS[1].GetFullName = function() return "BP_Module_Checkpoint_C /Game/Maps/Boats/TestBoat.TestBoat:PersistentLevel.Cp" end')
+    _die(game)
+    game.run('death.choose("station") death.tick()')
+    assert game.eval('me.tp.X') == 9000

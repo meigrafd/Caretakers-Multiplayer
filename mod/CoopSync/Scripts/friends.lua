@@ -10,6 +10,11 @@ local M = {}
 local T = require("text")
 
 local ASK_EVERY = 5         -- status rounds while the friend list is open
+-- Steam friends with the mod (the Multiplayer window, user 2026-12-09):
+-- coopnet lists the online Steam friends (sfriend) and asks each whether the
+-- mod runs there (modfriend). A round every PROBE_EVERY s while asked for;
+-- one not heard from for PROBE_KEEP s drops off the list.
+local PROBE_EVERY, PROBE_KEEP = 15, 40
 local ONLINE_SECONDS = 12   -- a friend who answered this recently is online
 local RESEND_EVERY = 30     -- requests and our own state go out again
 local RANK = { host = 1, full = 2, guest = 3, menu = 4 }
@@ -17,6 +22,9 @@ local RANK = { host = 1, full = 2, guest = 3, menu = 4 }
 local net, log, lobby, path
 M.entries = {}              -- id -> entry
 M.message = nil             -- last error for the menu (bad id)
+M.steam = {}                -- Steam id -> { name, version, at } (modfriend)
+local steamNames = {}       -- Steam id -> name, from the last sfriend round
+local lastProbe = -100
 local active = false
 local lastAsk, lastResend = -100, -100
 local lastTick
@@ -162,6 +170,27 @@ function M.list()
         return a.name:lower() < b.name:lower()
     end)
     return out
+end
+
+-- Steam friends where the mod runs and who are not in the friend list in any
+-- state (asked, declined, removed): one to add without an invite code.
+function M.steamWithMod()
+    local out, now = {}, os.time()
+    for id, s in pairs(M.steam) do
+        if now - s.at <= PROBE_KEEP and not M.entries[id] and id ~= lobby.me then
+            out[#out + 1] = { id = id, name = s.name or steamNames[id] or id, version = s.version }
+        end
+    end
+    table.sort(out, function(a, b) return a.name:lower() < b.name:lower() end)
+    return out
+end
+
+-- A probe round now and then while the window's Friends page asks for it.
+function M.probeSteam()
+    local now = os.time()
+    if now - lastProbe < PROBE_EVERY then return end
+    lastProbe = now
+    net.send("steam", "modfriends")
 end
 
 function M.requests()
@@ -342,6 +371,18 @@ function M.handle(msg)
             local e = M.entries[id]
             if e and name ~= "" and e.auto then e.name, e.auto = name, false save() end
         end
+    elseif what == "sfriend" then
+        steamNames[id] = msg[5]
+        if M.steam[id] then M.steam[id].name = msg[5] end
+    elseif what == "sfrienddone" then
+        return true
+    elseif what == "modfriend" then
+        M.steam[id] = { name = steamNames[id], version = msg[5], at = os.time() }
+    elseif what == "invited" then
+        -- coopnet's answer to an invite into this session (mpwindow.lua).
+        M.invited = { id = id, ok = msg[5] == "1" }
+        if msg[5] == "1" then log("inbjudan till %s skickad", tostring(id))
+        else log("inbjudan till %s misslyckades", tostring(id)) end
     elseif what == "clippedid" then
         M.message = T("copied_id")
     else

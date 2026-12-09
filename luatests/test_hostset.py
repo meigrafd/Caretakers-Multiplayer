@@ -62,7 +62,7 @@ def test_host_cycles_saves_and_sends(game):
     hs.cycle("debuglog")
     assert game.eval("package.loaded.dbg.on") is True
     lines = _hset_lines(game)
-    assert lines[-1].split("|")[2:] == ["1", "0", "0", "0", "2", "1", "10", "1", "300", "5"]
+    assert lines[-1].split("|")[2:] == ["1", "0", "0", "0", "2", "1", "10", "1", "300", "5", "300"]
     assert not hs.cycle("nonsense")
     text = (game.io / "vardinstallningar.txt").read_text(encoding="utf-8")
     assert "hints=0" in text and "max=2" in text and "debuglog=1" in text and "\ndebug=" not in text
@@ -104,7 +104,7 @@ def test_guest_cannot_change_and_applies_the_hosts_values_for_the_session(game):
 def test_skills_setting_cycles_and_an_older_host_means_shared(game):
     net, hs = _hostset(game, 1)
     assert hs.cycle("skills") and hs.get("skills") is False
-    assert _hset_lines(game)[-1].split("|")[-5] == "0"
+    assert _hset_lines(game)[-1].split("|")[-6] == "0"
     assert "skills=0" in (game.io / "vardinstallningar.txt").read_text(encoding="utf-8")
     net2, guest = _hostset(game, 3)
     game.write_in("1>hset|5|0|1|0|0|8|0\n")
@@ -121,7 +121,7 @@ def test_skills_setting_cycles_and_an_older_host_means_shared(game):
 def test_hello_gets_the_values(game):
     _, hs = _hostset(game, 1)
     hs.hello(3)
-    assert _hset_lines(game) == ["@3|hset|1|0|1|0|0|8|1|10|1|300|5"]
+    assert _hset_lines(game) == ["@3|hset|1|0|1|0|0|8|1|10|1|300|5|300"]
     hs.hello(1)
     hs.hello(9)
     assert len(_hset_lines(game)) == 1
@@ -200,26 +200,23 @@ def test_off_limits_never_kick(game):
     assert _kicks(game) == []
 
 
-def test_kick_from_the_player_list_needs_a_second_click(game):
+def test_kick_from_the_window_kicks_a_guest_once(game):
     _, hs = _hostset(game, 1)
-    assert not hs.click(2) and hs.armed(2) and not hs.armed(3)
-    game.clock += hs.KICK_CONFIRM + 1
-    assert not hs.armed(2)
-    assert not hs.click(2)                                    # armed again, not kicked
-    game.clock += 1
-    assert hs.click(2)
+    assert hs.kickNow(2)
     assert [k.split("|")[3] for k in _kicks(game)] == ["2"]
-    assert not hs.click(1) and not hs.armed(1)                # never the host
-    assert not hs.click(5)                                    # nobody there
+    assert not hs.kickNow(2)                                  # once
+    assert not hs.kickNow(1)                                  # never the host
+    assert not hs.kickNow(5)                                  # nobody there
+    assert len(_kicks(game)) == 1
 
 
-def test_guest_click_never_kicks(game):
+def test_guest_never_kicks(game):
     _, hs = _hostset(game, 3)
-    assert not hs.click(2) and not hs.click(2)
+    assert not hs.kickNow(2)
     assert _kicks(game) == []
 
 
-def test_labels_and_rows(game):
+def test_labels(game):
     _, hs = _hostset(game, 1)
     game.run('package.preload.UEHelpers = function() return {} end')
     assert hs.label("ping") == "Kick at ping over: off"
@@ -227,9 +224,6 @@ def test_labels_and_rows(game):
     assert hs.label("ping") == "Kick at ping over: 500 ms for %d s" % hs.LAG_SECONDS
     assert hs.label("hints") == "Desync hints: on"
     assert hs.label("parked") == "Modules paused after errors: none"
-    rows = table(hs.rows(True))
-    assert rows[0] != "ro" and "retry" in rows and "parked" in rows
-    assert table(hs.rows(False))[0] == "ro"
 
 
 def test_retry_unparks(game):
@@ -352,7 +346,9 @@ def test_main_and_pausemenu_wire_the_settings():
     assert "dbg.sink = writeLine" in main and "dbg.on = cur.debuglog" in (SCRIPTS / "hostset.lua").read_text(encoding="utf-8")
     assert "DEBUG_LINES" not in main and "isDebugLine" not in main      # no prefix guessing any more
     pm = (SCRIPTS / "pausemenu.lua").read_text(encoding="utf-8")
-    assert '"hset"' in pm and "hostset.click(" in pm and "faults.retry()" in pm and "hostset.cycle(" in pm
+    assert '"mp"' in pm and "mpwindow.open(menu" in pm
+    win = (SCRIPTS / "mpwindow.lua").read_text(encoding="utf-8")
+    assert "faults.retry()" in win and "hostset.setMany" in win and "hostset.setOwnMany" in win and "hostset.kickNow(slot)" in win
     lobby = (SCRIPTS / "lobby.lua").read_text(encoding="utf-8")
     assert 'require("hostset").hello(from)' in lobby and 'what == "kicked"' in lobby
 
@@ -363,7 +359,7 @@ def test_an_old_files_debug_line_does_not_turn_debug_output_on(game):
     (game.io / "vardinstallningar.txt").write_text("debug=1\nhints=1\nmax=6\n", encoding="utf-8")
     _, hs = _hostset(game, 1)
     assert hs.get("debuglog") is False and game.eval("package.loaded.dbg.on") is False and hs.get("max") == 6
-    assert game.eval('table.concat(require("hostset").rows(true), ",", 1, 2)') == "debuglog,hints"
+    assert game.eval('table.concat(require("hostset").KEYS, ",", 1, 2)') == "debuglog,hints"
 
 
 def test_debug_logger_writes_only_when_on_and_marks_its_lines(game):
@@ -401,8 +397,23 @@ def test_own_debug_switch_outside_a_session_only(game):
     assert not hs.cycleOwn("hints")
     game.run('FAKE_LOBBY.ROLE = "host"')
     assert not hs.cycleOwn("debuglog") and hs.get("debuglog") is True
-    menu = (SCRIPTS / "menu.lua").read_text(encoding="utf-8")
-    assert 'hostset.cycleOwn("debuglog")' in menu
+
+
+def test_title_window_sets_own_values_outside_a_session(game):
+    # The title screen's Multiplayer window: this game's own values, saved and
+    # used when it hosts next; refused in a session (the host's page decides).
+    _, hs = _hostset(game, 1)
+    game.run("FAKE_LOBBY.ROLE = nil")
+    game.run("CH = package.loaded.hostset.setOwnMany({ max = 4, zone = 500, debuglog = true, ping = 7 })")
+    assert int(game.eval("#CH")) == 3                       # ping 7 is no step
+    assert hs.get("max") == 4 and hs.get("zone") == 500 and game.eval("package.loaded.dbg.on") is True
+    saved = (game.io / "vardinstallningar.txt").read_text(encoding="utf-8")
+    assert "max=4" in saved and "zone=500" in saved and "debuglog=1" in saved
+    game.run('FAKE_LOBBY.ROLE = "host"')
+    game.run("CH = package.loaded.hostset.setOwnMany({ max = 6 })")
+    assert int(game.eval("#CH")) == 0 and hs.get("max") == 4
+    win = (SCRIPTS / "mpwindow.lua").read_text(encoding="utf-8")
+    assert "S.title and hostset.setOwnMany or hostset.setMany" in win
 
 
 def test_every_log_call_is_classified_by_its_call_site():
@@ -422,7 +433,7 @@ def test_autosave_setting_cycles_through_its_steps_and_an_older_host_means_ten(g
         seen.append(hs.get("autosave"))
     assert seen == [30, 0, 2, 5, 10]
     hs.cycle("autosave")
-    assert _hset_lines(game)[-1].split("|")[-4] == "30"
+    assert _hset_lines(game)[-1].split("|")[-5] == "30"
     assert "autosave=30" in (game.io / "vardinstallningar.txt").read_text(encoding="utf-8")
     net2, guest = _hostset(game, 3)
     game.write_in("1>hset|5|0|1|0|0|8|1|0\n")
@@ -440,5 +451,48 @@ def test_savenote_is_on_by_default_and_switches(game):
     _, hs = _hostset(game, 1)
     assert hs.get("savenote") is True
     assert hs.cycle("savenote") and hs.get("savenote") is False
-    assert _hset_lines(game)[-1].split("|")[-3] == "0"
+    assert _hset_lines(game)[-1].split("|")[-4] == "0"
     assert "savenote=0" in (game.io / "vardinstallningar.txt").read_text(encoding="utf-8")
+
+
+def test_set_many_saves_and_sends_once(game):
+    net, hs = _hostset(game, 1)
+    changed = hs.setMany(game.lua.table_from({"ping": 1000, "zone": 500, "hints": False, "max": 8}))
+    assert table(changed) == ["hints", "ping", "zone"]               # KEYS order, max unchanged
+    assert hs.get("ping") == 1000 and hs.get("zone") == 500 and hs.get("hints") is False
+    assert len(_hset_lines(game)) == 1
+    text = (game.io / "vardinstallningar.txt").read_text(encoding="utf-8")
+    assert "ping=1000" in text and "zone=500" in text and "hints=0" in text
+
+
+def test_set_many_drops_values_a_setting_cannot_take(game):
+    _, hs = _hostset(game, 1)
+    changed = hs.setMany(game.lua.table_from({"ping": 750, "max": 99, "zone": 300, "skills": "yes"}))
+    assert table(changed) == []
+    assert hs.get("ping") == 0 and hs.get("max") == 8
+    assert _hset_lines(game) == []
+    assert not (game.io / "vardinstallningar.txt").exists()
+
+
+def test_set_many_on_a_guest_changes_nothing(game):
+    _, hs = _hostset(game, 2)
+    assert table(hs.setMany(game.lua.table_from({"ping": 500}))) == [] and hs.get("ping") == 0
+
+
+def test_steps_are_the_pages_values(game):
+    _, hs = _hostset(game, 1)
+    assert table(hs.steps("max")) == [2, 3, 4, 5, 6, 7, 8]
+    assert table(hs.steps("ping")) == [0, 500, 1000, 2000]
+    assert table(hs.steps("savenote")) == [True, False]
+    assert hs.steps("nonsense") is None
+
+
+def test_respawn_range_is_its_own_setting(game):
+    # Split off from the zone range (user 2026-12-09): the death screen's
+    # station search has its own distance, last in the hset line.
+    hs = game.require("hostset")
+    assert hs.DEFAULTS["respawn"] == 300
+    assert list(hs.KEYS.values())[-1] == "respawn"
+    assert list(hs.steps("respawn").values()) == [150, 300, 500, 1000, 2000]
+    death = (SCRIPTS / "death.lua").read_text(encoding="utf-8")
+    assert 'get("respawn")' in death and 'get("zone")' not in death

@@ -128,34 +128,52 @@ local function boat()
 end
 
 -- The backup station (the game's save point) nearest to where the player
--- died, within the zone distance of the host settings (M.range, the same one
--- value for zones, stations and an own boat, user 2026-12-08), and the place in front of it: STATION_FRONT in
+-- died, within the respawn range of the host settings (M.range; until
+-- 2026-12-09 the zone range, split off at the user's wish), and the place in front of it: STATION_FRONT in
 -- the station's own frame, where a player stands to use it (measured at
 -- the Lazarus complex, 2026-12-08). A guest who stayed behind while another
 -- sailed the boat away had only the boat, the start or a far friend to go
 -- back to (user 2026-12-08).
 M.STATION_CLASS = "BP_Module_Checkpoint_C"
 M.STATION_FRONT = { X = 0, Y = 250, Z = 110 }
--- The host's zone setting in cm; 300 m until the host's settings came.
+-- The host's respawn range in cm; 300 m until the host's settings came.
 function M.range()
-    local ok, m = pcall(function() return require("hostset").get("zone") end)
+    local ok, m = pcall(function() return require("hostset").get("respawn") end)
     return ((ok and tonumber(m)) or 300) * 100
 end
-function M.station()
+-- A station on a boat is not one: the boat has its own button, and in a new
+-- world the barge's station was taken before the player had ever been
+-- aboard (user 2026-12-09). The game marks no station as reached: all are
+-- on and ready from the start (read live 2026-12-09).
+local function onBoat(s)
+    if s:GetFullName():find("/Boats/", 1, true) then return true end
+    local ok, par = pcall(function() return s:GetAttachParentActor() end)
+    return ok and par ~= nil and par:IsValid()
+end
+
+-- report: each station's distance to the debug log (once per death screen),
+-- to check which one was taken.
+function M.station(report)
     local p = pawn()
     if not p then return nil end
     local at = p:K2_GetActorLocation()
     local ok, all = pcall(FindAllOf, M.STATION_CLASS)
     local best, bestD = nil, M.range() ^ 2
+    local seen = {}
     for _, s in ipairs((ok and all) or {}) do
-        local okL, v = pcall(function()
+        local okL, v, boat = pcall(function()
             if not s:IsValid() or s:GetFullName():find("Default__", 1, true) then return nil end
-            return s:K2_GetActorLocation()
+            return s:K2_GetActorLocation(), onBoat(s)
         end)
         if okL and v then
             local d = (v.X - at.X) ^ 2 + (v.Y - at.Y) ^ 2 + (v.Z - at.Z) ^ 2
-            if d <= bestD then best, bestD = s, d end
+            if report then seen[#seen + 1] = string.format("%d m%s", math.floor(math.sqrt(d) / 100), boat and " (båt)" or "") end
+            if not boat and d <= bestD then best, bestD = s, d end
         end
+    end
+    if report then
+        dlog("död: backupstationer %s, gräns %d m, vald %s", #seen > 0 and table.concat(seen, ", ") or "-",
+            M.range() // 100, best and string.format("%d m", math.floor(math.sqrt(bestD) / 100)) or "ingen")
     end
     if not best then return nil end
     local l = StaticFindObject("/Script/Engine.Default__KismetMathLibrary"):TransformLocation(best:GetTransform(), M.STATION_FRONT)
@@ -371,7 +389,7 @@ local function addButtons(hud)
     pcall(function() hud.ContinueFromLast:SetVisibility(COLLAPSED) end)
     local cls, wbl, pc = StaticFindObject(BTN_CLASS), StaticFindObject(WBL), localPC()
     local list = {}
-    local okS, st = pcall(M.station)
+    local okS, st = pcall(M.station, true)
     if okS and st then list[#list + 1] = { T("respawn_station"), "station" } end
     list[#list + 1] = { boat() and T("respawn_boat") or T("respawn_start"), "boat" }
     local fr = friends()

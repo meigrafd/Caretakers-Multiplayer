@@ -1,36 +1,33 @@
 -- Multiplayer entry in the game's main menu. The menu's own buttons live in
--- BP_VoyageMainMenu_C.ButtonRoot; this adds a "Multiplayer" button there, and
--- while a multiplayer page is open it hides the game's buttons and fills the
--- panel with its own (same button class, so it looks like the game's menu).
+-- BP_VoyageMainMenu_C.ButtonRoot; this adds a "Multiplayer" button there. It
+-- opens the Multiplayer window (mpwindow.lua, mode "title"; user 2026-12-09:
+-- it took the place of this menu's pages of buttons). While a join runs, or
+-- the host's mods are asked about, the menu's own panel shows that instead
+-- (same button class as the game's, so it looks like the game's menu).
 -- No widget references are kept between ticks: buttons are recognised by
 -- address and the menu is looked up again each time.
 local M = {}
 local T = require("text")
 local net = require("net")
-local bugreport = require("bugreport")
 local latency = require("latency")
 local modsync = require("modsync")
 local UEHelpers = require("UEHelpers")
 local dlog = require("dbg").log
 
 local BTN_CLASS = "/Game/UI/Focusable/BP_FocusableButton.BP_FocusableButton_C"
-local BOX_CLASS = "/Game/UI/Focusable/BP_FocusableTextBox.BP_FocusableTextBox_C"
 local WBL = "/Script/UMG.Default__WidgetBlueprintLibrary"
 local RF_CLASS_DEFAULT = 0x10
 local VISIBLE, COLLAPSED = 0, 1
-local MAX_LIST = 6
--- release.lua is written by package.py; a source install has none.
-local okRelease, RELEASE = pcall(require, "release")
-if not okRelease then RELEASE = "dev" end
 
 local lobby, log, localPC, friends
 local page = "main"
-local selected           -- world chosen in the archive
-local selectedFriend     -- friend id chosen in the friend list
-local draft = ""         -- text in the name box; kept when the page is redrawn
-local boxAddr            -- the name box, when the page has one
-local focusBox = false
-local reportWhich, reportBack = "last", "mp"
+-- The window was open at the last tick; it failed to open on this visit to
+-- the "mp" page (not tried again until the page changes).
+local windowFailed = false
+-- The window was closed to host or join: not opened again while that runs
+-- (a session left a moment ago still has its role: no wait then, user
+-- 2026-12-09).
+local windowStarted = false
 local ours = {}          -- address -> action (false for the status line)
 local origVis = {}       -- address of a game button -> its visibility
 local renderedFor, renderedSig = nil, nil
@@ -67,8 +64,6 @@ end
 -- another world now takes up to seven guests along, so such a click is dropped.
 local menuSeenAt = -100
 local MENU_STALE = 2
--- Address of the LAN host this game last asked to join (see the LAN list).
-local lastLan = nil
 
 local function addClick(a, how)
     local t = os.clock()
@@ -123,32 +118,7 @@ local function findMenu()
     end
 end
 
-local function stamp(t)
-    return t and os.date("%Y-%m-%d %H:%M", t) or ""
-end
-
 local function go(p) return function() page = p friends.message = nil end end
-
-local function friendText(e)
-    local s = friends.statusOf(e)
-    local t
-    if s == "host" or s == "full" then t = T("st_" .. s, e.name, e.world or "")
-    elseif s == "waiting" or s == "declined" or s == "removed" or s == "offline" or s == "guest" or s == "menu" or s == "lan" then
-        t = T("st_" .. s, e.name)
-    else t = e.name end
-    if friends.online(e) and e.version and e.version ~= "" and e.version ~= lobby.VERSION then
-        t = t .. "  " .. T("other_version", e.version)
-    end
-    return t
-end
-
--- A host of another version speaks another protocol (the eight-player
--- transport is not the two-player one): joining it waited on "Joining…" for
--- ever, so it is listed but not offered. A friend whose version is not known
--- yet is offered as before.
-local function sameVersion(v)
-    return v == nil or v == "" or v == lobby.VERSION
-end
 
 -- One row of the list of players in the session (lobby's roster), with the
 -- player's round trip to the host once the host's table has it (latency.lua).
@@ -170,26 +140,6 @@ local function playerRow(slot)
     return latency.label(name, slot), name
 end
 
-local function boxWidget(menu)
-    if not boxAddr then return nil end
-    for _, w in ipairs(children(buttonPanel(menu))) do
-        if w:GetAddress() == boxAddr then return w end
-    end
-end
-
-local function readBox(menu)
-    local w = boxWidget(menu)
-    if not w then return draft end
-    local ok, t = pcall(function() return w.EditableTextBox:GetText():ToString() end)
-    if ok and t then draft = t end
-    return draft
-end
-
-local currentMenu
-local function typedName() return readBox(currentMenu) end
-
-local copiedUntil = 0    -- the Copy invite button says "Copied" until then
-
 -- After a mod install the game has to start again: UE4SS loads the mods
 -- while the game starts.
 local function restartGame()
@@ -197,40 +147,28 @@ local function restartGame()
     UEHelpers.GetKismetSystemLibrary():QuitGame(localPC(), localPC(), 0, false)
 end
 
-local function copyInvite()
-    return function()
-        lobby.copyInvite()
-        copiedUntil = os.time() + 4
-    end
-end
-
-local function inviteLabel()
-    return os.time() < copiedUntil and T("copied_clip") or T("copy_invite")
-end
-
 -- coopnet found a newer release on GitHub (update|0|available|x.y.z). The
 -- download is verified there; quitting lets coopnet run the installer, which
 -- starts the game again through Steam.
 local upd = { version = nil, pct = nil, ready = false, failed = false }
 
-local function updateEntry(add)
-    if not upd.version then return end
-    if upd.ready then
-        add(T("update_restart", upd.version), function()
-            log("uppdatering: avslutar för installation av %s", upd.version)
-            -- net.lua buffers its lines: out before the game goes.
-            pcall(net.flush)
-            UEHelpers.GetKismetSystemLibrary():QuitGame(localPC(), localPC(), 0, false)
-        end)
-    elseif upd.pct then
-        add(T("update_downloading", upd.pct), false)
-    else
-        add(T(upd.failed and "update_failed" or "update_to", upd.version), function()
-            upd.pct, upd.failed = 0, false
-            net.send("update", "get")
-        end)
-    end
+-- The Multiplayer window's Join page shows it and starts these.
+function M.updateState() return upd end
+function M.getUpdate()
+    if not upd.version or upd.pct or upd.ready then return end
+    upd.pct, upd.failed = 0, false
+    net.send("update", "get")
 end
+function M.installUpdate()
+    if not upd.ready then return end
+    log("uppdatering: avslutar för installation av %s", upd.version)
+    -- net.lua buffers its lines: out before the game goes.
+    pcall(net.flush)
+    UEHelpers.GetKismetSystemLibrary():QuitGame(localPC(), localPC(), 0, false)
+end
+M.restartGame = function() restartGame() end
+-- The host's mods asked about (modsync), on the menu's own page.
+function M.showMods() page = "modsync" end
 
 -- An invite that came while in a world (friends.lua keeps it two minutes):
 -- "Join <name>" on the title screen until it runs out. Only a click joins;
@@ -245,22 +183,10 @@ local function inviteEntry(add)
     end)
 end
 
-local SLOTS = 10
-local worldBack             -- page the world page returns to
-local function slotOf(name)
-    local n = tonumber((name or ""):match("^[Ss]lot(%d+)$"))
-    return n and n >= 1 and n <= SLOTS and n or nil
-end
-local function firstFreeSlot()
-    local used = {}
-    for _, w in ipairs(lobby.worlds) do local n = slotOf(w.name) if n then used[n] = true end end
-    for i = 1, SLOTS do if not used[i] then return i end end
-end
 
 local function entries()
     local e = {}
     local function add(text, fn, sig) e[#e + 1] = { text = text, fn = fn, sig = sig } end
-    local function box(hint, max) e[#e + 1] = { box = true, text = "[box]", hint = hint, max = max } end
     -- The mods of the host are a question, so it is answerable while the join
     -- still runs: that is exactly when the host asks.
     if page == "modsync" then
@@ -306,245 +232,21 @@ local function entries()
         end
         return e
     end
-    local function openReport(which, back)
-        return function() draft, reportWhich, reportBack = "", which, back bugreport.reset() page = "report" end
-    end
     if page == "main" then
         add(T("multiplayer"), function() page = "mp" lobby.refresh() end)
         inviteEntry(add)
         return e
     end
-    -- The update button tops the multiplayer page; servers to join follow, then
-    -- a status line. No gap below the servers: it showed as an empty button
-    -- (user 2026-11-21).
-    if page == "mp" then
-        updateEntry(add)
-        if modsync.pending() or modsync.busy() then
-            add(modsync.summary(), modsync.pending() and function() page = "modsync" end or false)
-        elseif modsync.notice() then
-            -- The join is cancelled after a declined sync: say why it is over.
-            add(T(modsync.notice()), false)
-        end
-        if modsync.toRestart() then add(T("mods_restart"), restartGame) end
-        inviteEntry(add)
-        local joins = 0
-        for _, f in ipairs(friends.list()) do
-            if f.state == "ok" and friends.online(f) and f.mode == "host" then
-                local id = f.id
-                if sameVersion(f.version) then
-                    add(T("join_server", f.world or "", f.name), function() lobby.join(id) end)
-                    joins = joins + 1
-                else
-                    add(T("host_version", f.world or "", f.name, f.version), false)
-                end
-            end
-        end
-        -- A LAN host goes on announcing itself when it is full, and one of the
-        -- two-player mod says no player count: both are listed, neither offered.
-        -- Except the full host this game joined last: a player who fell out
-        -- (crash, Cancel) still holds its slot there until the host times it
-        -- out, the count still says full, and coopnet lets it back in. If the
-        -- slot is gone after all, the join ends in the "full" status.
-        for _, l in ipairs(lobby.lanList()) do
-            local addr = l.addr
-            if l.version ~= lobby.VERSION or not (l.players and l.max) then
-                add(T("host_version", l.world, l.name, l.version ~= "" and l.version or "?"), false)
-            elseif l.players >= l.max and addr ~= lastLan then
-                add(T("lan_full", l.world, l.name, l.players, l.max), false)
-            else
-                add(T("join_lan_n", l.world, l.name, l.players, l.max), function() lastLan = addr lobby.join("lan:" .. addr) end)
-                joins = joins + 1
-            end
-        end
-    end
+    -- "mp": the Multiplayer window is open over the hidden menu (tick opens
+    -- it). Only when it could not be built: the invite, the status line, the
+    -- way back. Otherwise nothing, also while it is closed for a moment.
+    if not windowFailed then return e end
+    inviteEntry(add)
     local status = lobby.statusText()
     if friends.message then status = friends.message end
-    -- Two lines: the mod warning used to take the status line's place, which
-    -- hid "The server is full" (and "Deleted x", "Can't find x") behind it.
     if status ~= "" then add(status, false) end
     if lobby.modWarning then add(T("mods_differ", lobby.modWarning), false) end
-    if page == "mp" then
-        -- Just the name once one is typed; the label only while it is empty.
-        local nameLabel = lobby.playerName ~= "" and lobby.playerName
-            or (T("player_name", ""):gsub("[:：]%s*$", ""))
-        add(nameLabel, function()
-            draft = lobby.playerName page = "playername"
-        end)
-        add(T("host"), function() page = "host" lobby.refresh() end)
-        add(T("join_ip"), function() draft = lobby.loadLastIp() page = "joinip" end)
-        local reqs = #friends.requests()
-        -- The friend list goes over Steam.
-        if not lobby.noSteam then
-            add(reqs > 0 and T("friends_req", reqs) or T("friends"), function() draft = "" page = "friendlist" end)
-        end
-        if not bugreport.disabled() then
-            local which = bugreport.which()
-            local label = which == "now" and "report_bug" or bugreport.pendingCrash and "report_crash" or "report_last"
-            add(T(label), openReport(which, "mp"))
-        end
-        -- Debug output (dbg.lua) outside a session, this game's own value; in
-        -- a session the host's settings page has it (user 2026-12-03: the
-        -- menu's own debug lines could not be switched on here).
-        local hostset = require("hostset")
-        add(hostset.label("debuglog"), function() hostset.cycleOwn("debuglog") end)
-        -- The language of the mod's log lines (loglang.lua), this game's own.
-        local loglang = require("loglang")
-        add(T("log_lang", loglang.english and "English" or "Svenska"), function() loglang.toggle() end)
-        add(T("back"), go("main"))
-        add(RELEASE, false)
-    elseif page == "report" then
-        box("report_hint", 200)
-        if bugreport.status() ~= "" then add(bugreport.status(), false) end
-        if bugreport.canSend() then add(T("send"), function() bugreport.send(reportWhich, typedName()) end) end
-        if reportWhich == "last" and bugreport.pendingCrash then
-            add(T("dont_send"), function() bugreport.dismiss() page = "mp" end)
-        end
-        add(T("back"), go(reportBack))
-    elseif page == "playername" then
-        box("player_hint", 30)
-        add(T("save_name"), function() if lobby.setPlayerName(typedName()) then page = "mp" end end)
-        add(T("cancel"), go("mp"))
-    elseif page == "host" then
-        -- Ten numbered slots like singleplayer (user 2026-11-20); a slot is the
-        -- world named Slot<n>. Older named worlds stay under Other worlds.
-        local byName, others = {}, 0
-        for _, w in ipairs(lobby.worlds) do
-            byName[w.name:lower()] = w
-            if not slotOf(w.name) and not lobby.isAuto(w.name) then others = others + 1 end
-        end
-        for i = 1, SLOTS do
-            local name = "Slot" .. i
-            local w = byName[name:lower()]
-            if w then
-                add(T("slot", i, stamp(w.time)), function() selected, worldBack = w.name, "host" page = "world" end)
-            else
-                add(T("slot", i, T("new_world")), function() selected = name page = "newslot" end)
-            end
-        end
-        -- The newest autosaves of all worlds (user 2026-11-30).
-        if #lobby.autosaves() > 0 then add(T("autosaves"), go("autos")) end
-        -- Also with no other world yet: the import of a singleplayer world
-        -- lives there (before 0.3.1 it could not be reached at first).
-        if others > 0 or #lobby.spSlots > 0 then add(T("other_worlds"), go("archive")) end
-        if not lobby.noSteam then add(inviteLabel(), copyInvite()) end
-        add(T("back"), go("mp"))
-    elseif page == "autos" then
-        for _, w in ipairs(lobby.autosaves()) do
-            local name = w.name
-            add(lobby.displayName(name), function() selected, worldBack = name, "autos" page = "world" end)
-        end
-        add(T("back"), go("host"))
-    elseif page == "newslot" then
-        local name = selected
-        if not lobby.noSteam then add(T("host_online"), function() if lobby.newWorld(name, "online") then page = "host" end end) end
-        add(T("host_lan"), function() if lobby.newWorld(name, "lan") then page = "host" end end)
-        -- An existing singleplayer world into this slot (user 2026-12-03: a
-        -- host could not pick the save to play).
-        if #lobby.spSlots > 0 then add(T("from_sp"), go("spslot")) end
-        add(T("back"), go("host"))
-    elseif page == "spslot" then
-        local name = selected
-        for _, s in ipairs(lobby.spSlots) do
-            local index = s.index
-            add(T("slot", index, stamp(s.time)), function() if lobby.import(index, name) then page = "host" end end)
-        end
-        add(T("back"), go("newslot"))
-    elseif page == "friendlist" then
-        for _, r in ipairs(friends.requests()) do
-            local id = r.id
-            add(T("approve", r.name), function() friends.approve(id) end)
-            add(T("decline", r.name), function() friends.decline(id) end)
-        end
-        local list = friends.list()
-        if #list == 0 then add(T("no_friends_yet"), false) end
-        for i, f in ipairs(list) do
-            if i > MAX_LIST * 2 then break end
-            local id = f.id
-            add(friendText(f), function() selectedFriend = id page = "friend" end)
-        end
-        add(T("add_friend"), function() draft = "" page = "addfriend" end)
-        add(inviteLabel(), copyInvite())
-        add(T("back"), go("mp"))
-    elseif page == "addfriend" then
-        box("id_hint", 80)
-        add(T("add"), function() friends.add(typedName()) draft = "" page = "friendlist" end)
-        add(T("back"), go("friendlist"))
-    elseif page == "friend" then
-        -- A friend hosting can be joined or removed; otherwise the click asks
-        -- whether to remove.
-        local f = selectedFriend and friends.entries[selectedFriend]
-        if not f then page = "friendlist" return entries() end
-        local id = f.id
-        if f.state == "ok" and friends.online(f) and f.mode == "host" then
-            if sameVersion(f.version) then
-                add(T("join_server", f.world or "", f.name), function() lobby.join(id) end)
-            else
-                add(T("host_version", f.world or "", f.name, f.version), false)
-            end
-            add(T("remove_friend", f.name), go("confirmfriend"))
-            add(T("back"), go("friendlist"))
-        else
-            add(T("remove_question", f.name), false)
-            add(T("confirm_remove", f.name), function() friends.remove(id) selectedFriend = nil page = "friendlist" end)
-            add(T("cancel"), go("friendlist"))
-        end
-    elseif page == "confirmfriend" then
-        local f = selectedFriend and friends.entries[selectedFriend]
-        if not f then page = "friendlist" return entries() end
-        local id = f.id
-        add(T("confirm_remove", f.name), function() friends.remove(id) selectedFriend = nil page = "friendlist" end)
-        add(T("cancel"), go("friend"))
-    elseif page == "joinip" then
-        box("ip_hint", 60)
-        add(T("connect"), function() if lobby.joinIp(typedName()) then page = "mp" end end)
-        add(T("cancel"), go("mp"))
-    elseif page == "newname" then
-        box()
-        if not lobby.noSteam then add(T("host_online"), function() if lobby.newWorld(typedName(), "online") then page = "host" end end) end
-        add(T("host_lan"), function() if lobby.newWorld(typedName(), "lan") then page = "host" end end)
-        add(T("back"), go("host"))
-    elseif page == "rename" then
-        box()
-        local old = selected
-        add(T("save_name"), function()
-            if lobby.renameWorld(old, typedName()) then page = "archive" end
-        end)
-        add(T("cancel"), go("world"))
-    elseif page == "archive" then
-        local shown = 0
-        for _, w in ipairs(lobby.worlds) do
-            if not slotOf(w.name) and not lobby.isAuto(w.name) and shown < MAX_LIST * 2 then
-                shown = shown + 1
-                add(w.name .. "  (" .. stamp(w.time) .. ")", function() selected, worldBack = w.name, "archive" page = "world" end)
-            end
-        end
-        if shown == 0 then add(T("no_worlds"), false) end
-        add(T("import"), go("import"))
-        add(T("back"), go("host"))
-    elseif page == "world" then
-        local name = selected
-        local shown = lobby.displayName(name)
-        if not lobby.noSteam then add(T("play_online", shown), function() lobby.host(name, "online") end) end
-        add(T("play_lan", shown), function() lobby.host(name, "lan") end)
-        if not slotOf(name) then
-            local free = firstFreeSlot()
-            if free then
-                add(T("to_slot", free), function() if lobby.renameWorld(name, "Slot" .. free) then page = "host" end end)
-            end
-            if not lobby.isAuto(name) then add(T("rename"), function() draft = name page = "rename" end) end
-        end
-        add(T("delete", shown), go("confirm"))
-        add(T("back"), go(worldBack or "archive"))
-    elseif page == "confirm" then
-        local name = selected
-        add(T("confirm_delete", lobby.displayName(name)), function() lobby.deleteWorld(name) page = worldBack or "archive" end)
-        add(T("cancel"), go("world"))
-    elseif page == "import" then
-        for _, s in ipairs(lobby.spSlots) do
-            add(T("slot", s.index, stamp(s.time)), function() lobby.import(s.index) page = "archive" end)
-        end
-        add(T("back"), go("archive"))
-    end
+    add(T("back"), go("main"))
     return e
 end
 
@@ -630,25 +332,7 @@ local function render(menu, list)
     local look = slotOf(menu.NewBtn)
     local cls = StaticFindObject(BTN_CLASS)
     local wbl = StaticFindObject(WBL)
-    boxAddr = nil
-    local boxSeen = false
     for i, x in ipairs(list) do
-        if x.box then
-            boxSeen = true
-            local b = wbl:Create(menu, StaticFindObject(BOX_CLASS), localPC())
-            if b and b:IsValid() then
-                local max, hint = x.max or 40, x.hint or "name_hint"
-                pcall(function() b.MaxTextLength = max end)
-                applySlot(root:AddChild(b), look)
-                pcall(function() b:SetHintText(FText(T(hint))) end)
-                pcall(function() b:SetEditTextNoDelegate(FText(draft)) end)
-                b:SetVisibility(VISIBLE)
-                boxAddr, focusBox = b:GetAddress(), true
-                -- Ours, so the next render removes it like the buttons.
-                ours[boxAddr] = false
-            end
-            goto continue
-        end
         local btn = wbl:Create(menu, cls, localPC())
         if btn and btn:IsValid() then
             copyLook(menu.NewBtn, btn)
@@ -668,10 +352,9 @@ local function render(menu, list)
             btn:SetVisibility(VISIBLE)
             local a = btn:GetAddress()
             ours[a] = x.fn or false
-            if not boxSeen then placeAddr[i], addrPlace[a] = a, i end
+            placeAddr[i], addrPlace[a] = a, i
             if x.sig then liveAt[i], liveText[a] = a, x.text end
         end
-        ::continue::
     end
     for _, t in ipairs(tail) do applySlot(root:AddChild(t.w), t.slot) end
 end
@@ -814,12 +497,39 @@ M.signature = function(list) return signature(list) end
 
 function M.init(lobbyModule, logFn, localPCFn, friendsModule)
     lobby, log, localPC, friends = lobbyModule, logFn, localPCFn, friendsModule
+    -- The window closed: by the player (Close, Esc) back to the main page;
+    -- to join, host or load the page stays, so a join that ends (timeout,
+    -- full) opens it again, its status on the Join page. Drawn on the next
+    -- tick, not after the next check (the fallback row showed for a moment
+    -- before the main page, user 2026-12-09).
+    require("mpwindow").onTitleClose = function(why)
+        if why == "stäng" or why == "esc" then page = "main" end
+        windowStarted = why == "start" or why == "host"
+        renderedSig, lastCheck = nil, 0
+    end
+end
+
+-- For the offline tests: the "mp" page as when the window cannot be built.
+function M.noWindow() windowFailed = true end
+
+-- The window on the "mp" page, over the hidden menu. Not while a join runs
+-- or a world of this game loads.
+local function windowTick(menu)
+    local mpwindow = require("mpwindow")
+    if mpwindow.isOpen() then return end
+    if page ~= "mp" then
+        windowFailed, windowStarted = false, false
+        return
+    end
+    if windowFailed or lobby.isConnecting() or (windowStarted and lobby.role()) then return end
+    mpwindow.open(menu, nil, "title")
+    windowFailed = not mpwindow.isOpen()
 end
 
 -- Runs on the title screen only.
 function M.tick()
     local menu = findMenu()
-    friends.setActive(menu ~= nil and (page == "mp" or page == "friendlist" or page == "friend"))
+    friends.setActive(menu ~= nil and page == "mp")
     if not menu then
         renderedFor = nil
         clicked, hoverWas, pressedWas, stillPlace = {}, nil, {}, nil
@@ -829,10 +539,14 @@ function M.tick()
     -- it counts (ours stays, so that render can take our old buttons out).
     if os.clock() - menuSeenAt > MENU_STALE then
         clicked, hoverWas, pressedWas, stillPlace = {}, nil, {}, nil
+        -- Back from a world (or a host start): the main page, the menu shown
+        -- (a host start hid it). The "mp" page waited for the host role to
+        -- end and showed its fallback row meanwhile (user 2026-12-09).
+        page = "main"
+        if not require("mpwindow").isOpen() then pcall(function() menu:SetVisibility(VISIBLE) end) end
     end
     menuSeenAt = os.clock()
     hook()
-    currentMenu = menu
     local q = clicked
     clicked = {}
     local seen = {}
@@ -849,19 +563,14 @@ function M.tick()
     local list = entries()
     local sig = signature(list)
     local addr = menu:GetAddress()
-    if focusBox then
-        -- Typing goes to the box only once it has keyboard focus.
-        local w = boxWidget(menu)
-        if w and pcall(function() w.EditableTextBox:SetKeyboardFocus() end) then focusBox = false end
-    end
     if addr ~= renderedFor or sig ~= renderedSig then
-        readBox(menu)
         local ok, err = pcall(render, menu, list)
         if not ok then log("meny-ritfel: %s", tostring(err)) end
         renderedFor, renderedSig = addr, sig
     else
         updateLive(menu, list)
     end
+    windowTick(menu)
 end
 
 return M
