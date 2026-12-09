@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.3.27 (unreleased) — Multiplayer window, more anonymous bug reports
+## 0.3.27 — Multiplayer window, more anonymous bug reports
 
 Network protocol 0.5.2-mp8: 0.3.26 and this build do not play together, all players need 0.3.27 (the host's settings carry the new respawn range).
 
@@ -13,6 +13,7 @@ Network protocol 0.5.2-mp8: 0.3.26 and this build do not play together, all play
 - Saving into a slot always asks once, also into the slot being played or an empty one; saving into another slot moves the world there.
 - coopnet no longer reads the keyboard. The bug report box takes what the game itself types into it, as in the game's own feedback dialog; typed letters no longer came twice.
 - The window closes before the game leaves its world (load, new world, host lost): left open, it crashed the game while loading.
+- A headless server started with `-coopHost` on a machine without Steam (for example under wine) now hosts on the LAN. Before, it hosted over Steam, reached nobody and never opened UDP 47020, so "Join by IP" found no one.
 - Bug reports no longer carry the Windows account name or the computer name anywhere. Before, only profile paths (`C:\Users\<name>`) were cleaned; the account name could still stand in other lines, and many use their real name for it. Now both are replaced wherever they appear (as `<user>` and `<pc>`), also in profile paths without a drive letter and in the game's crash files.
 
 ## 0.3.26 — players far apart: zones, guests start where they left, shared loose loot, backup station respawn, free a stuck boat
@@ -52,7 +53,7 @@ Network protocol 0.5.1-mp8 (0.3.1 had 0.5-mp8): 0.3.1 and this build do not play
 - Fixed in 0.3.24 to 0.3.25: for a player who did not drive, the boat stopped following the driver about ten seconds after it started moving, with an error every frame in the log ("boat follow error … jumpAt"). A diagnostic counter reset every ten seconds dropped two values the boat placement needs
 - New pause menu row for everyone, "Free a stuck boat": for a boat wedged somewhere (for example the bow under a quay railing) that throttle and rudder no longer get out. Click it twice within 4 seconds while at the boat's helm: the boat is lifted 2 m, set 5 m back against its bow, levelled and stopped, and drops back into the water. Only the driver's game moves it, the others see it follow. The row says when you are not at a helm. The log notes where the boat was and where it went
 
-## 0.3.25 (unreleased) — fixes from a second review
+## 0.3.25 (released with 0.3.26) — fixes from a second review
 
 Fixes from a second review of the 8-player code (one commit each, "Fix review <id>"). Same network protocol version as 0.3.21 to 0.3.24 (0.5.1-mp8) and no new line kinds: 0.3.24 and 0.3.25 can play together, but the same build for everyone is still best.
 
@@ -79,7 +80,7 @@ Power, machines and sync:
 - L11 An inventory file that could not be written is tried again at once
 - L12 An egg sack hook that failed to register is tried again (up to 3 times)
 
-## 0.3.24 (unreleased) — upstream 0.2.42 to 0.2.47
+## 0.3.24 (released with 0.3.26) — upstream 0.2.42 to 0.2.47
 
 Takes in upstream 0.2.42 to 0.2.47 for up to 8 players. Same network protocol version as 0.3.21 to 0.3.23 (0.5.1-mp8), with new line kinds for the mod sync (`modman`, `modhash`, `modget`, `modok`, `modno`, `modrestart`, and coopnet's own `modpack`) and a place on the `gone` line of dismantled junk: every player needs 0.3.24, and the mod and coopnet must come from the same build.
 
@@ -118,7 +119,7 @@ Upstream:
 - coopnet no longer crashes at start on a broken save-guard file or a hand-copied install (Vxlancity)
 - When the host's world loaded with an empty backpack (for example after dying), the mod did not put the things back, because it counted the build menu's items as the player's. Backpack, weapons and gear now come back from the mod's copy
 
-## 0.3.23 (unreleased) — upstream 0.2.40 and 0.2.41, and fixes from a full review of the 8-player code
+## 0.3.23 (released with 0.3.26) — upstream 0.2.40 and 0.2.41, and fixes from a full review of the 8-player code
 
 Takes in upstream 0.2.40 and 0.2.41 for up to 8 players and fixes the problems a full review of the project found (one commit each, "Fix audit #N"). Same network protocol version as 0.3.21 and 0.3.22 (0.5.1-mp8), with three new line kinds (mod bridge, save cut, material receipt) and extra fields on some lines: every player needs 0.3.23, and the mod and coopnet must come from the same build.
 
@@ -205,7 +206,7 @@ Upstream:
 - A guest who rejoins keeps what they wear: weapons, grenades, injectors, headlight and backpack are put back on in the same holster and equipment slots, with their wear and attachments (before, they were laid on the ground behind the loading screen and often lost). A full backpack still lays them down as before
 - New: a small bridge for other UE4SS mods (`Scripts/mods.lua`). A mod appends a line to `io/<game>/mods_out.txt` and every other player's game gets it in `mods_in.txt`, with object ids (`#<save id>`) translated to that game's ids; `mods_role.txt` says whether this game is the host or a guest. With several players a line goes to all of them. The first user is the RemoteSwitch mod (remote switch for junction boxes on the boat), still in testing
 
-## 0.3.22 (unreleased) — upstream 0.2.36 to 0.2.39: players as real characters, smoother movement
+## 0.3.22 (released with 0.3.26) — upstream 0.2.36 to 0.2.39: players as real characters, smoother movement
 
 Takes in upstream 0.2.36 to 0.2.39 for up to 8 players. Same network protocol as 0.3.21 (0.5.1-mp8): every player needs 0.3.22 or 0.3.21.
 
@@ -220,7 +221,7 @@ Takes in upstream 0.2.36 to 0.2.39 for up to 8 players. Same network protocol as
 - Bug reports sent after a restart include the previous run's logs; only the 2 newest crash dumps are kept
 - Linux README: the in-game updater works under Proton
 
-## 0.3.21 (unreleased) — upstream 0.2.33 to 0.2.35: quests, engines, anchors, machine output
+## 0.3.21 (released with 0.3.26) — upstream 0.2.33 to 0.2.35: quests, engines, anchors, machine output
 
 Takes in upstream 0.2.33, 0.2.34 and 0.2.35 for up to 8 players. The network protocol changes (0.5.1-mp8): every player needs 0.3.21.
 
@@ -235,7 +236,7 @@ Takes in upstream 0.2.33, 0.2.34 and 0.2.35 for up to 8 players. The network pro
 - Cable flow direction is rounded before it is sent
 - Not taken over: upstream resets the boxes' pairings and cable states on the host whenever it sends the world to a joining player. With up to 8 players that would undo them for everyone already playing; each new guest gets fresh ids instead
 
-## 0.3.2 (unreleased) — upstream 0.2.32: doors, elevators, egg sacks, cables
+## 0.3.2 (released with 0.3.26) — upstream 0.2.32: doors, elevators, egg sacks, cables
 
 Takes in upstream 0.2.32 for up to 8 players. The network protocol changes: every player needs 0.3.2 (never released; its changes went out with 0.3.21).
 
