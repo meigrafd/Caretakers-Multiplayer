@@ -58,7 +58,7 @@ def test_lines_follow_the_choice_file(tmp_path):
     tr = loglang.Translator(str(tmp_path))
     line = "coopnet: spelare 3 ansluten (lan:127.0.0.1:5), 3/8"
     assert tr.line(line) == line                      # no file: Swedish
-    (tmp_path / "loggsprak.txt").write_text("en\n")
+    (tmp_path / "state.json").write_text('{\n  "logLanguage": "en"\n}\n')
     tr.checked = float("-inf")
     assert tr.line(line) == "coopnet: player 3 connected (lan:127.0.0.1:5), 3/8"
     assert tr.line("coopnet: Steam SendBufferSize 524288") == "coopnet: Steam SendBufferSize 524288"
@@ -66,9 +66,23 @@ def test_lines_follow_the_choice_file(tmp_path):
     assert tr.line("coopnet: okänd rad helt utan post") == "coopnet: okänd rad helt utan post"
     # The particular line, not the general "coopnet: {} ({})".
     assert tr.line("coopnet: spelare 2 sparkas ut av värden (tyst)") == "coopnet: player 2 kicked by the host (tyst)"
-    (tmp_path / "loggsprak.txt").write_text("sv\n")
+    (tmp_path / "state.json").write_text('{"logLanguage": "sv"}')
     tr.checked = float("-inf")
     assert tr.line(line) == line
+    # Being rewritten (missing for a moment): the last choice stays.
+    (tmp_path / "state.json").write_text('{"logLanguage": "en"}')
+    tr.checked = float("-inf")
+    tr.line(line)
+    (tmp_path / "state.json").unlink()
+    tr.checked = float("-inf")
+    assert tr.line(line) == "coopnet: player 3 connected (lan:127.0.0.1:5), 3/8"
+
+
+def test_old_choice_file_still_counts(tmp_path):
+    # Before the mod moved it into state.json (0.3.27).
+    tr = loglang.Translator(str(tmp_path))
+    (tmp_path / "loggsprak.txt").write_text("en\n")
+    assert tr.line("coopnet: spelare 3 ansluten (lan:127.0.0.1:5), 3/8") == "coopnet: player 3 connected (lan:127.0.0.1:5), 3/8"
 
 
 def test_steam_link_line_is_translated_whole():

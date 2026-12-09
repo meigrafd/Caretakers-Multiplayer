@@ -119,19 +119,18 @@ def test_values_are_translated_in_english_only(game):
 
 
 def test_swedish_by_default_english_when_chosen_and_kept(game):
-    io = game.io
     game.run('ll = require("loglang") ll.init("main")')
     fmt = "spelare %d ansluten (%s)"
     assert game.eval(f'll.format("{fmt}")') == fmt
     assert game.eval("ll.toggle()") is True
     assert game.eval(f'll.format("{fmt}")') == "player %d connected (%s)"
     assert game.eval('ll.format("finns inte i tabellen %s")') == "finns inte i tabellen %s"
-    assert (io / "loggsprak.txt").read_text().strip() == "en"
+    assert game.state()["logLanguage"] == "en"
     # The next start reads the choice back.
-    game.run('package.loaded.loglang = nil ll = require("loglang") ll.init("main")')
+    game.run('package.loaded.loglang, package.loaded.store = nil, nil ll = require("loglang") ll.init("main")')
     assert game.eval("ll.english") is True
     game.run("ll.toggle()")
-    assert (io / "loggsprak.txt").read_text().strip() == "sv"
+    assert game.state()["logLanguage"] == "sv"
 
 
 def test_every_language_has_the_menu_row():
@@ -157,3 +156,10 @@ def test_folded_frame_error_labels_are_english(game):
     ]:
         assert game.eval(f'll.args("{sv}")') == en
     game.run("ll.toggle()")
+
+
+def test_the_old_choice_file_moves_into_state_json(game):
+    (game.io / "loggsprak.txt").write_text("en\n")
+    game.run('ll = require("loglang") ll.init("main")')
+    assert game.eval("ll.english") is True
+    assert game.state()["logLanguage"] == "en" and not (game.io / "loggsprak.txt").exists()

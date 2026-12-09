@@ -25,21 +25,52 @@ local function pathOf(obj)
     return obj:GetFullName():match("%S+%s+(%S+)")
 end
 
+-- The files, in the game's io folder: guest_inventory_<key>.txt (a guest's
+-- things per host world, its .missing.txt beside it) and
+-- host_inventory_<world>.txt (the host's own player, its .bak beside it).
+-- Until 0.3.28 they were inv_<key>.txt (.saknas.txt) and spelare_<world>.txt:
+-- an old one is renamed the first time its name is asked for.
+local OLD_PREFIX = { guest_inventory_ = "inv_", host_inventory_ = "spelare_" }
+local renamed = {}
+
+local function exists(p)
+    local f = io.open(p, "r")
+    if f then f:close() return true end
+    return false
+end
+
+local function invPath(prefix, key)
+    local dir = "ue4ss/Mods/CoopSync/io/" .. ioName .. "/"
+    local p = dir .. prefix .. key .. ".txt"
+    if not renamed[p] then
+        renamed[p] = true
+        local old = dir .. OLD_PREFIX[prefix] .. key
+        if not exists(p) and exists(old .. ".txt") then
+            os.rename(old .. ".txt", p)
+            -- What lies beside it.
+            if exists(old .. ".txt.bak") then os.rename(old .. ".txt.bak", p .. ".bak") end
+            if exists(old .. ".saknas.txt") then os.rename(old .. ".saknas.txt", dir .. prefix .. key .. ".missing.txt") end
+            log("inventarie: %s heter nu %s", old .. ".txt", p)
+        end
+    end
+    return p
+end
+
 local function filePath()
     local key = lobby.guestKey()
-    return key and ("ue4ss/Mods/CoopSync/io/" .. ioName .. "/inv_" .. key .. ".txt")
+    return key and invPath("guest_inventory_", key)
 end
 
 local function namePath()
     local key = lobby.guestNameKey()
-    return key and ("ue4ss/Mods/CoopSync/io/" .. ioName .. "/inv_" .. key .. ".txt")
+    return key and invPath("guest_inventory_", key)
 end
 
 -- The host's own player, kept by the mod: after a death the game saves the
 -- world without the player (inventories, vault, battery, health all reset).
 local function hostFilePath()
     local world = lobby.home()
-    return world and ("ue4ss/Mods/CoopSync/io/" .. ioName .. "/spelare_" .. world .. ".txt")
+    return world and invPath("host_inventory_", world)
 end
 
 local includeVault = false
@@ -502,10 +533,10 @@ local function hostTick(now, p)
 end
 
 -- Guest: lines of its file that the restore could not put back, added to
--- inv_<key>.saknas.txt (they would be gone from the file with the next write).
+-- guest_inventory_<key>.missing.txt (they would be gone from the file with the next write).
 local function keepAside(missed)
     local path = filePath()
-    local aside = path and (path:gsub("%.txt$", ".saknas.txt"))
+    local aside = path and (path:gsub("%.txt$", ".missing.txt"))
     local f = aside and io.open(aside, "a")
     if not f then return end
     f:write(table.concat(missed, "\n"), "\n")
@@ -554,7 +585,7 @@ function M.tick(now)
         -- Back as the guest in a copy of a world it hosted itself: its things are in
         -- its own host file for that world (user 2026-12-05, swapping host).
         local origin = lobby.ownOrigin()
-        local own = origin and ("ue4ss/Mods/CoopSync/io/" .. ioName .. "/spelare_" .. origin .. ".txt")
+        local own = origin and invPath("host_inventory_", origin)
         if origin and not hasLines(path) then
             if hasLines(own) then
                 log("inventarie: förra värdens egna saker från %s", own)
@@ -565,7 +596,7 @@ function M.tick(now)
         -- too: its things are in the name file from then (audit #22).
         if not hasLines(path) then
             for _, k in ipairs(lobby.copyNameKeys() or {}) do
-                local p = "ue4ss/Mods/CoopSync/io/" .. ioName .. "/inv_" .. k .. ".txt"
+                local p = invPath("guest_inventory_", k)
                 if hasLines(p) then
                     log("inventarie: inget sparat för %s, tar %s (kopia av en värld vi var gäst i)", tostring(path), p)
                     path = p

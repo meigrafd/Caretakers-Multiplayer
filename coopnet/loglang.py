@@ -1,12 +1,14 @@
 """coopnet's log in Swedish, as the code writes it, or in English, like the
-mod's own lines (Lua loglang.lua). The choice is loggsprak.txt in the io
-folder, read again every CHECK_EVERY seconds, so the switch in the
-Multiplayer menu reaches coopnet.log while coopnet runs.
+mod's own lines (Lua loglang.lua). The choice is "logLanguage" in the io
+folder's state.json (the mod's store.lua; until 0.3.27 loggsprak.txt), read
+again every CHECK_EVERY seconds, so a switch reaches coopnet.log while
+coopnet runs.
 
 Each line written to stdout/stderr is matched against logtext_en.LINES; the
 values in it are kept (a WORDS one is translated), a line without an entry
 stays as it is, and tracebacks pass through unchanged.
 """
+import json
 import os
 import re
 import time
@@ -32,7 +34,8 @@ def _fill(en, values):
 
 class Translator:
     def __init__(self, io_dir=None, english=False):
-        self.path = os.path.join(io_dir, "loggsprak.txt") if io_dir else None
+        self.path = os.path.join(io_dir, "state.json") if io_dir else None
+        self.old_path = os.path.join(io_dir, "loggsprak.txt") if io_dir else None
         self.english = english
         self.checked = float("-inf")
         self.rules = None
@@ -42,11 +45,21 @@ class Translator:
         if now - self.checked < CHECK_EVERY:
             return
         self.checked = now
+        # The mod writes state.json whole, through a .tmp file: missing or
+        # half written for a moment, the last choice stays.
         try:
-            with open(self.path, encoding="utf-8") as f:
+            with open(self.path, encoding="utf-8-sig") as f:
+                state = json.load(f)
+            if isinstance(state, dict):
+                self.english = state.get("logLanguage") == "en"
+            return
+        except (OSError, ValueError):
+            pass
+        try:
+            with open(self.old_path, encoding="utf-8") as f:
                 self.english = f.read().strip() == "en"
         except OSError:
-            self.english = False
+            pass
 
     def line(self, text):
         if self.path:

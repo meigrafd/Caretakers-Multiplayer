@@ -1149,6 +1149,40 @@ def game_closed(bridge, code):
     bridge.updater.install()
 
 
+# The mod's inventory files by their names until 0.3.28 (inv.lua): the new
+# name for the old prefix and ending. The mod renames one too when it needs
+# it; here all at once, also those of worlds not played for a while.
+OLD_INVENTORIES = (
+    ("spelare_", ".txt.bak", "host_inventory_", ".txt.bak"),
+    ("spelare_", ".txt", "host_inventory_", ".txt"),
+    ("inv_", ".saknas.txt", "guest_inventory_", ".missing.txt"),
+    ("inv_", ".txt", "guest_inventory_", ".txt"),
+)
+
+
+def rename_old_inventories(io_dir):
+    """Renames inv_*.txt and spelare_*.txt in io_dir; one whose new name is taken stays."""
+    try:
+        names = os.listdir(io_dir)
+    except OSError:
+        return 0
+    done = 0
+    for name in names:
+        for old, old_end, new, new_end in OLD_INVENTORIES:
+            if name.startswith(old) and name.endswith(old_end) and len(name) > len(old) + len(old_end):
+                target = new + name[len(old):-len(old_end)] + new_end
+                try:
+                    if not os.path.exists(os.path.join(io_dir, target)):
+                        os.rename(os.path.join(io_dir, name), os.path.join(io_dir, target))
+                        done += 1
+                except OSError as e:
+                    print(f"coopnet: {name} gick inte att döpa om: {e}", flush=True)
+                break
+    if done:
+        print(f"coopnet: {done} inventariefiler har fått nya namn", flush=True)
+    return done
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--dir", required=True, help="CoopSync io folder")
@@ -1181,6 +1215,7 @@ def main():
     tr = loglang.Translator(args.dir)
     sys.stdout = loglang.Stream(sys.stdout, tr)
     sys.stderr = sys.stdout if sys.stderr is getattr(sys.stdout, "raw", None) else loglang.Stream(sys.stderr, tr)
+    rename_old_inventories(args.dir)
     try:
         game = open_game(args.gamepid)
     except (OSError, ValueError, IndexError):

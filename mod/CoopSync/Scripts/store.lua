@@ -1,0 +1,128 @@
+-- This game's own values, kept in one file: io/<name>/state.json.
+--
+-- Until 0.3.27 each value had a small file of its own (the player name, the
+-- last address joined, the log language, the host settings, the friend list,
+-- a guest's place and progression per host world, the puppets of a hot
+-- reload). Each module still reads its old file once, puts what it found here
+-- and removes it (store.migrate).
+--
+-- What stays a file of its own: the lines to and from coopnet (in.log,
+-- out.N.log, *.cur, coopnet.*, mods_*), steam_appid.txt (Steam reads it) and
+-- the inventories (inv_*, spelare_*), which are large and written apart.
+--
+-- The sections, by their key in the file:
+--   playerName       the name on the LAN (lobby.lua)
+--   lastJoinAddress  the last address typed for "Join by IP" (lobby.lua)
+--   logLanguage      "en" or "sv": the language of the mod's log lines
+--                    (loglang.lua; coopnet's loglang.py reads it too)
+--   hostSettings     the values this game hosts with (hostset.lua)
+--   friends          steamId -> { name, state } (friends.lua)
+--   guestPositions   host world key -> where this player was as a guest (spot.lua)
+--   guestProgression host world key -> own skills etc. as a guest (prog.lua)
+--   puppets          the other players' puppets, for a hot reload (peers.lua)
+--
+-- Written whole on every change, through a .tmp file: a crash between
+-- removing the old file and renaming the new one leaves the .tmp, which is
+-- read then.
+local json = require("json")
+
+local M = {}
+
+M.FILE = "state.json"
+M.VERSION = 1
+
+local dir           -- "ue4ss/Mods/CoopSync/io/<name>/"
+local path
+local data = {}
+local log = function() end
+
+local function readFile(p)
+    local f = io.open(p, "rb")
+    if not f then return nil end
+    local s = f:read("a")
+    f:close()
+    return s
+end
+
+local function load()
+    data = {}
+    local s, from = readFile(path), path
+    if not s then s, from = readFile(path .. ".tmp"), path .. ".tmp" end
+    if not s then return end
+    local v, err = json.decode(s)
+    if type(v) == "table" then
+        data = v
+    else
+        -- Kept aside, not overwritten: a hand edit that broke it can be fixed.
+        log("state.json gick inte att läsa (%s), börjar om", tostring(err))
+        os.remove(from .. ".bad")
+        os.rename(from, from .. ".bad")
+    end
+end
+
+local function save()
+    if not path then return false end
+    data.version = M.VERSION
+    local ok, text = pcall(json.encode, data)
+    if not ok then
+        log("state.json gick inte att skriva: %s", tostring(text))
+        return false
+    end
+    local tmp = path .. ".tmp"
+    local f = io.open(tmp, "wb")
+    if not f then return false end
+    f:write(text, "\n")
+    f:close()
+    os.remove(path)
+    return os.rename(tmp, path) and true or false
+end
+
+-- ioName: the game's io folder (main, or the bench's host/guest). Again with
+-- the same name it keeps what it has; another name reads that folder's file.
+function M.init(ioName, logFn)
+    if logFn then log = logFn end
+    local d = "ue4ss/Mods/CoopSync/io/" .. ioName .. "/"
+    if d == dir then return end
+    dir, path = d, d .. M.FILE
+    load()
+end
+
+function M.dir() return dir end
+
+function M.get(key) return data[key] end
+
+function M.set(key, value)
+    data[key] = value
+    return save()
+end
+
+-- One entry of a section that is a map (friends, guestPositions, ...).
+function M.getIn(key, sub)
+    local t = data[key]
+    return type(t) == "table" and t[sub] or nil
+end
+
+function M.setIn(key, sub, value)
+    local t = data[key]
+    if type(t) ~= "table" then t = {} data[key] = t end
+    t[sub] = value
+    return save()
+end
+
+-- An old file of this io folder: its text, or nil. done(text) moves it into
+-- this file; the old one is removed only when that was saved.
+function M.migrate(name, done)
+    if not dir then return false end
+    local old = dir .. name
+    local s = readFile(old)
+    if not s then return false end
+    local ok, err = pcall(done, s)
+    if not ok then
+        log("%s gick inte att flytta till state.json: %s", name, tostring(err))
+        return false
+    end
+    if save() then os.remove(old) end
+    return true
+end
+
+return M

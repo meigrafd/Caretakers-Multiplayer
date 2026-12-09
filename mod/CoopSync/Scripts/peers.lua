@@ -12,11 +12,12 @@ local UEHelpers = require("UEHelpers")
 local anim = require("anim")
 local boat = require("boat")
 local dbg = require("dbg")
+local json = require("json")
+local store = require("store")
 local MAX_PLAYERS = require("maxplayers")
 local dlog = dbg.log
 
 local log, localPC, realTime, console
-local PUPPET_FILE
 
 -- slot -> player. Fields other modules may read: id, name, puppet (may be nil
 -- or no longer valid: use M.puppet(id)), target (last position received).
@@ -152,7 +153,7 @@ end
 
 function M.init(logFn, localPCFn, realTimeFn, consoleFn, ioName)
     log, localPC, realTime, console = logFn, localPCFn, realTimeFn, consoleFn
-    PUPPET_FILE = "ue4ss/Mods/CoopSync/io/" .. ioName .. "/puppet.txt"
+    store.init(ioName, logFn)
 end
 
 function M.onLeave(fn) leaveListeners[#leaveListeners + 1] = fn end
@@ -665,13 +666,17 @@ local SUMMON_RETRY, SUMMON_GIVE_UP = 5, 20
 -- summon lost while the world loaded (P6).
 local SUMMON_SCAN = 1
 
+-- In state.json ("puppets", store.lua); written only when the names changed.
 local function savePuppetNames()
-    local f = io.open(PUPPET_FILE, "w")
-    if not f then return end
+    local names = json.array()
     for _, p in pairs(M.list) do
-        if valid(p.puppet) then f:write(p.puppet:GetFullName():match("%S+%s+(%S+)") or "", "\n") end
+        local name = valid(p.puppet) and p.puppet:GetFullName():match("%S+%s+(%S+)")
+        if name then names[#names + 1] = name end
     end
-    f:close()
+    table.sort(names)
+    local was = store.get("puppets")
+    if type(was) == "table" and table.concat(was, "\n") == table.concat(names, "\n") then return end
+    store.set("puppets", names)
 end
 
 -- The engine skips the pose of a puppet nobody sees (P3): its mesh only ticks
@@ -921,12 +926,19 @@ end
 -- A hot reload starts a fresh Lua state, so the previous puppets are found by
 -- the names saved when they were adopted and removed.
 function M.removeOld()
-    local f = io.open(PUPPET_FILE, "r")
-    if not f then return end
+    -- Until 0.3.27 in puppet.txt.
+    store.migrate("puppet.txt", function(s)
+        local names = json.array()
+        for line in s:gmatch("[^\r\n]+") do names[#names + 1] = line end
+        store.set("puppets", names)
+    end)
     local paths = {}
-    for line in f:lines() do if line ~= "" then paths[#paths + 1] = line end end
-    f:close()
-    os.remove(PUPPET_FILE)
+    local saved = store.get("puppets")
+    for _, name in ipairs(type(saved) == "table" and saved or {}) do
+        if type(name) == "string" and name ~= "" then paths[#paths + 1] = name end
+    end
+    if #paths == 0 then return end
+    store.set("puppets", json.array())
     for _, path in ipairs(paths) do
         local old = StaticFindObject(path)
         if old and old:IsValid() then

@@ -125,7 +125,7 @@ IRON40 = "WeightInventory|0|/Game/Items/Iron.Iron|40|0|1|\n"
 def joined(game, text=IRON40):
     """A guest whose file holds text, restored on its first tick."""
     game.run(INV)
-    game.run('writef("inv_k1.txt", %r) tick()' % text)
+    game.run('writef("guest_inventory_k1.txt", %r) tick()' % text)
     if text == IRON40:
         assert game.eval('PACK.slots[0].item == IRON')
 
@@ -134,41 +134,41 @@ def test_removed_after_restore_is_written_at_once(game):
     joined(game)
     game.run('PACK.slots = {} ok = inv.flush("test")')
     assert game.eval('ok') is True
-    assert game.eval('readf("inv_k1.txt")') == "\n"
-    assert game.eval('readf("inv_n1.txt")') == "\n"
+    assert game.eval('readf("guest_inventory_k1.txt")') == "\n"
+    assert game.eval('readf("guest_inventory_n1.txt")') == "\n"
 
 
 def test_swap_with_the_same_fingerprint_is_written(game):
     joined(game)
     game.run('tick(21)')
-    assert game.eval('readf("inv_k1.txt")') == IRON40
+    assert game.eval('readf("guest_inventory_k1.txt")') == IRON40
     # Iron for cloth, the same count in the same slot: the rough fingerprint
     # does not change, and the tick skips the write.
     game.run('put(PACK, 0, CLOTH, 40) tick(21)')
-    assert game.eval('readf("inv_k1.txt")') == IRON40
+    assert game.eval('readf("guest_inventory_k1.txt")') == IRON40
     game.run('inv.flush("test")')
-    assert game.eval('readf("inv_k1.txt")') == "WeightInventory|0|/Game/Items/Cloth.Cloth|40|0|1|\n"
+    assert game.eval('readf("guest_inventory_k1.txt")') == "WeightInventory|0|/Game/Items/Cloth.Cloth|40|0|1|\n"
 
 
 def test_name_copy_is_the_same(game):
     joined(game)
     game.run('put(PACK, 3, CLOTH, 2) inv.flush("test")')
-    assert game.eval('readf("inv_n1.txt")') == game.eval('readf("inv_k1.txt")')
-    assert "Cloth" in game.eval('readf("inv_k1.txt")')
+    assert game.eval('readf("guest_inventory_n1.txt")') == game.eval('readf("guest_inventory_k1.txt")')
+    assert "Cloth" in game.eval('readf("guest_inventory_k1.txt")')
 
 
 def test_nothing_is_written_before_the_restore(game):
     game.run(INV)
-    game.run('writef("inv_k1.txt", %r) put(PACK, 0, CLOTH, 1) ok = inv.flush("test")' % IRON40)
+    game.run('writef("guest_inventory_k1.txt", %r) put(PACK, 0, CLOTH, 1) ok = inv.flush("test")' % IRON40)
     assert game.eval('ok') is False
-    assert game.eval('readf("inv_k1.txt")') == IRON40
+    assert game.eval('readf("guest_inventory_k1.txt")') == IRON40
 
 
 def test_nothing_is_written_from_a_vehicle(game):
     joined(game)
     game.run('PACK.slots = {} PAWN.isChar = false ok = inv.flush("test")')
     assert game.eval('ok') is False
-    assert game.eval('readf("inv_k1.txt")') == IRON40
+    assert game.eval('readf("guest_inventory_k1.txt")') == IRON40
 
 
 def test_nothing_is_written_while_worn_things_wait_for_their_slot(game):
@@ -179,14 +179,14 @@ def test_nothing_is_written_while_worn_things_wait_for_their_slot(game):
     game.run('tick(2)')         # equipTick moves it to its slot
     game.run('ok = inv.flush("test")')
     assert game.eval('ok') is True
-    assert game.eval('readf("inv_k1.txt")') == "EquipmentComponent|2|/Game/Items/Lamp.Lamp|1|0|1|\n"
+    assert game.eval('readf("guest_inventory_k1.txt")') == "EquipmentComponent|2|/Game/Items/Lamp.Lamp|1|0|1|\n"
 
 
 def test_the_host_is_a_no_op(game):
     game.run(INV)
     game.run('ROLE = "host" put(PACK, 0, IRON, 1) tick(30) ok = inv.flush("test")')
     assert game.eval('ok') is False
-    assert game.eval('readf("inv_k1.txt")') is None and game.eval('readf("spelare_W.txt")') is None
+    assert game.eval('readf("guest_inventory_k1.txt")') is None and game.eval('readf("host_inventory_W.txt")') is None
 
 
 # Callers: each writes before the game goes to the title ---------------------

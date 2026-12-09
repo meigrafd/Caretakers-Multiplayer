@@ -59,10 +59,26 @@ function readf(name)
     f:close()
     return s
 end
+-- A plats_<key>.txt is the old file (until 0.3.27): the next read moves it
+-- into state.json.
 function writef(name, s)
     local f = io.open(DIR .. name, "w")
     f:write(s)
     f:close()
+end
+-- The kept place of a host world key (state.json, "guestPositions") written
+-- as the old file's line, nil when none.
+function place(k)
+    local e = require("store").getIn("guestPositions", k)
+    if not e then return nil end
+    if e.boat == true then return "boat\n" end
+    local function n(v) return string.format("%.0f", v) end
+    local s = n(e.x) .. " " .. n(e.y) .. " " .. n(e.z) .. " " .. n(e.yaw)
+    if type(e.boat) == "string" then
+        s = "boat " .. e.boat .. " " .. s
+        if e.world then s = s .. " " .. n(e.world.x) .. " " .. n(e.world.y) .. " " .. n(e.world.z) end
+    end
+    return s .. "\n"
 end
 T = 100
 function tick(dt) T = T + (dt or 1) spot.tick(T) end
@@ -77,8 +93,8 @@ def _setup(game):
 def test_the_place_is_kept_while_walking_and_the_guest_is_put_back_there(game):
     _setup(game)
     game.run('tick() AT = { X = 5000, Y = -2000, Z = 300 } YAW = 45 tick(5)')
-    assert game.eval('readf("plats_k1.txt")') == "5000 -2000 300 45\n"
-    assert game.eval('readf("plats_n1.txt")') == "5000 -2000 300 45\n"
+    assert game.eval('place("k1")') == "5000 -2000 300 45\n"
+    assert game.eval('place("n1")') == "5000 -2000 300 45\n"
     # Back the next time: the save puts the guest at the host.
     game.run('spot.reset() AT = { X = 0, Y = 0, Z = 100 } teleports = {} tick()')
     assert game.eval('#teleports') == 1
@@ -98,7 +114,7 @@ def test_on_a_boat_the_guest_is_put_back_on_that_boat_wherever_it_lies(game):
     _setup(game)
     game.run('BOATS.id7 = makeBoat(9000, 0, 0, 30) BOAT = BOATS.id7')
     game.run('tick() AT = { X = 9200, Y = 50, Z = 300 } YAW = 40 tick(5)')
-    assert game.eval('readf("plats_k1.txt")') == "boat id7 200 50 300 10 9200 50 300\n"
+    assert game.eval('place("k1")') == "boat id7 200 50 300 10 9200 50 300\n"
     # The boat has sailed on since.
     game.run('BOATS.id7.X = 50000 BOATS.id7.yaw = 90 BOAT = false')
     game.run('spot.reset() AT = { X = 0, Y = 0, Z = 100 } teleports = {} tick()')
@@ -123,7 +139,7 @@ def test_a_boat_not_loaded_where_the_guest_starts_is_gone_to_and_boarded(game):
     _setup(game)
     game.run('writef("plats_k1.txt", "boat id5 100 0 300 0 334700 67100 490\\n") tick() tick(5) tick(6)')
     assert (game.eval('AT.X'), game.eval('AT.Y')) == (334700, 67100)
-    assert game.eval('readf("plats_k1.txt")') == "boat id5 100 0 300 0 334700 67100 490\n"   # not overwritten meanwhile
+    assert game.eval('place("k1")') == "boat id5 100 0 300 0 334700 67100 490\n"   # not overwritten meanwhile
     game.run('BOATS.id5 = makeBoat(334600, 67100, 100, 0) tick()')
     assert (game.eval('AT.X'), game.eval('AT.Y'), game.eval('AT.Z')) == (334700, 67100, 450)
 
@@ -143,7 +159,7 @@ def test_not_kept_while_falling_swimming_dead_or_in_a_vehicle(game):
     for change in ('PAWN.CharacterMovement.MovementMode = 3', 'PAWN.CharacterMovement.MovementMode = 4',
                    'DEAD = true', 'function PAWN:IsA() return false end'):
         game.run(change + ' AT = { X = 7000, Y = 0, Z = 100 } tick(5)')
-        assert game.eval('readf("plats_k1.txt")') == "100 0 100 0\n", change
+        assert game.eval('place("k1")') == "100 0 100 0\n", change
 
 
 def test_falling_through_the_ground_is_put_back_a_few_times(game):
@@ -161,9 +177,9 @@ def test_falling_through_the_ground_is_put_back_a_few_times(game):
 def test_the_host_and_a_world_without_a_key_keep_nothing(game):
     _setup(game)
     game.run('ROLE = "host" AT = { X = 7000, Y = 0, Z = 100 } tick() tick(5)')
-    assert game.eval('readf("plats_k1.txt")') is None
+    assert game.eval('place("k1")') is None
     game.run('ROLE = "guest" KEY = nil tick(5)')
-    assert game.eval('readf("plats_k1.txt")') is None
+    assert game.eval('place("k1")') is None
 
 
 def test_flush_writes_at_once_after_the_restore(game):
@@ -171,7 +187,7 @@ def test_flush_writes_at_once_after_the_restore(game):
     assert game.eval('spot.flush("x")') is False        # not restored yet
     game.run('tick() AT = { X = 6000, Y = 0, Z = 100 }')
     assert game.eval('spot.flush("pausemenu")') is True
-    assert game.eval('readf("plats_k1.txt")') == "6000 0 100 90\n"
+    assert game.eval('place("k1")') == "6000 0 100 90\n"
 
 
 def test_not_ready_until_put_back(game):
@@ -205,3 +221,13 @@ def test_still_falling_at_the_place_keeps_the_watch(game):
     game.run('PAWN.CharacterMovement.MovementMode = 3 tick()')   # in the air, ground not there yet
     game.run('AT.Z = 200 tick()')
     assert game.eval('#teleports') == 2
+
+
+def test_the_place_is_kept_in_state_json_with_english_names(game):
+    _setup(game)
+    game.run('tick() AT = { X = 5000, Y = -2000, Z = 300 } YAW = 45 tick(5)')
+    assert game.state()["guestPositions"]["k1"] == {"x": 5000, "y": -2000, "z": 300, "yaw": 45}
+    game.run('writef("plats_k1.txt", "boat id7 200 50 300 10 9200 50 300\\n") spot.reset() tick()')
+    assert not (game.root / "ue4ss/Mods/CoopSync/io/main/plats_k1.txt").exists()
+    assert game.state()["guestPositions"]["k1"] == {"boat": "id7", "x": 200, "y": 50, "z": 300, "yaw": 10,
+                                                    "world": {"x": 9200, "y": 50, "z": 300}}

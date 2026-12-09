@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.28 (unreleased) — one state.json for this game's own values
+
+- This game's own values are kept in one file, `io\main\state.json`, with English names, instead of a small file each: the player name (`playerName`), the last address for "Join by IP" (`lastJoinAddress`), the log language (`logLanguage`), the host settings (`hostSettings`, e.g. `maxPlayers`, `zoneRangeMeters`, `respawnRangeMeters`), the friend list (`friends`, each with `name` and `state`: friend, requested, incoming, declined, removed), a guest's last place and own progression per host world (`guestPositions`, `guestProgression`) and the puppets kept for a hot reload (`puppets`). The old files (`spelarnamn.txt`, `senaste_ip.txt`, `loggsprak.txt`, `vardinstallningar.txt`, `vanner.txt`, `plats_*.txt`, `progression_*.txt`, `puppet.txt`) are taken over at the first start and removed. A `state.json` that cannot be read is kept aside as `state.json.bad`. The lines to and from coopnet, `steam_appid.txt` and the inventories stay files of their own.
+- The inventory files have English names: `host_inventory_<world>.txt` (was `spelare_<world>.txt`, with its `.bak`) and `guest_inventory_<key>.txt` (was `inv_<key>.txt`; the lines that could not be put back go to `.missing.txt`, was `.saknas.txt`). coopnet renames the old ones at its start, also those of worlds not played for a while.
+
 ## 0.3.27 — Multiplayer window, more anonymous bug reports
 
 Network protocol 0.5.2-mp8: 0.3.26 and this build do not play together, all players need 0.3.27 (the host's settings carry the new respawn range).

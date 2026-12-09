@@ -1,7 +1,7 @@
 -- The guest's last place (user 2026-12-08). A guest loads the host's save,
 -- made just before it was sent, so it always started where the host stood.
 -- Now the guest keeps where it last stood on its own feet in a file per host
--- and world on its own computer (as its inventory, inv.lua), and is put back
+-- and world on its own computer (state.json, store.lua), and is put back
 -- there once its world has settled, while the loading view still covers it.
 -- On a boat the place is kept on the boat (its key and the place in the
 -- boat's own frame) and the guest is put back on that boat wherever it lies
@@ -18,6 +18,7 @@
 -- more than FALL cm below it within WATCH s is put back (TRIES times).
 local M = {}
 local dlog = require("dbg").log
+local store = require("store")
 
 local SAVE_SECONDS = 5
 local NEAR = 1000
@@ -27,51 +28,86 @@ local MOVE_WALKING, MOVE_NAVWALKING = 1, 2
 local BOAT_WAIT, BOAT_AFTER = 10, 30
 local KML = "/Script/Engine.Default__KismetMathLibrary"
 
-local log, localPC, lobby, ioName, props
+local log, localPC, lobby, props
 local S = { done = false, lastSave = -100, watch = nil, last = nil, since = nil, after = nil }
 
-local function dir() return "ue4ss/Mods/CoopSync/io/" .. ioName .. "/" end
-local function paths()
+-- The keys of this host world: by its id and by its name (lobby.lua), the
+-- place is kept under both.
+local function keys()
     local out = {}
     local k = lobby.guestKey()
-    if k then out[#out + 1] = dir() .. "plats_" .. k .. ".txt" end
+    if k then out[#out + 1] = k end
     local n = lobby.guestNameKey and lobby.guestNameKey()
-    if n then out[#out + 1] = dir() .. "plats_" .. n .. ".txt" end
+    if n then out[#out + 1] = n end
     return out
 end
 
--- "x y z yaw", "boat <key> x y z yaw wx wy wz" (on the boat, in its frame,
--- and where that was in the world) or the older "boat"; nil when there is
--- no file.
+-- A place from a line: "x y z yaw", "boat <key> x y z yaw wx wy wz" (on the
+-- boat, in its frame, and where that was in the world) or the older "boat".
+local function fromLine(line)
+    if line == "boat" then return { boat = true } end
+    local key, rest = (line or ""):match("^boat (%S+) (.+)$")
+    local n = {}
+    for v in (rest or ""):gmatch("%S+") do n[#n + 1] = tonumber(v) end
+    if key and #n >= 4 and n[1] and n[2] and n[3] and n[4] then
+        local at = { boat = key, X = n[1], Y = n[2], Z = n[3], yaw = n[4] }
+        if n[5] and n[6] and n[7] then at.world = { X = n[5], Y = n[6], Z = n[7], yaw = 0 } end
+        return at
+    end
+    local x, y, z, yaw = (line or ""):match("^(%S+) (%S+) (%S+) (%S+)$")
+    x, y, z, yaw = tonumber(x), tonumber(y), tonumber(z), tonumber(yaw)
+    if x and y and z and yaw then return { X = x, Y = y, Z = z, yaw = yaw } end
+    return nil
+end
+
+-- In state.json ("guestPositions", store.lua): { x, y, z, yaw } in the world,
+-- or on a boat { boat = key, x, y, z, yaw in the boat's frame, world = { x, y, z } };
+-- { boat = true } is the older "boat" line.
+local function toEntry(at)
+    if at.boat == true then return { boat = true } end
+    local e = { x = at.X, y = at.Y, z = at.Z, yaw = at.yaw, boat = at.boat }
+    if at.world then e.world = { x = at.world.X, y = at.world.Y, z = at.world.Z } end
+    return e
+end
+
+local function num(v) return type(v) == "number" and v or nil end
+
+local function fromEntry(e)
+    if type(e) ~= "table" then return nil end
+    if e.boat == true then return { boat = true } end
+    local x, y, z, yaw = num(e.x), num(e.y), num(e.z), num(e.yaw)
+    if not (x and y and z and yaw) then return nil end
+    local at = { X = x, Y = y, Z = z, yaw = yaw }
+    if type(e.boat) == "string" then
+        at.boat = e.boat
+        local w = type(e.world) == "table" and e.world
+        if w and num(w.x) and num(w.y) and num(w.z) then at.world = { X = w.x, Y = w.y, Z = w.z, yaw = 0 } end
+    end
+    return at
+end
+
+-- The kept place, nil when there is none.
 local function read()
-    for _, p in ipairs(paths()) do
-        local f = io.open(p, "r")
-        if f then
-            local line = f:read("*l")
-            f:close()
-            if line == "boat" then return { boat = true } end
-            local key, rest = (line or ""):match("^boat (%S+) (.+)$")
-            local n = {}
-            for v in (rest or ""):gmatch("%S+") do n[#n + 1] = tonumber(v) end
-            if key and #n >= 4 and n[1] and n[2] and n[3] and n[4] then
-                local at = { boat = key, X = n[1], Y = n[2], Z = n[3], yaw = n[4] }
-                if n[5] and n[6] and n[7] then at.world = { X = n[5], Y = n[6], Z = n[7], yaw = 0 } end
-                return at
-            end
-            local x, y, z, yaw = (line or ""):match("^(%S+) (%S+) (%S+) (%S+)$")
-            x, y, z, yaw = tonumber(x), tonumber(y), tonumber(z), tonumber(yaw)
-            if x and y and z and yaw then return { X = x, Y = y, Z = z, yaw = yaw } end
-        end
+    for _, k in ipairs(keys()) do
+        -- Until 0.3.27 a file per host world.
+        store.migrate("plats_" .. k .. ".txt", function(s)
+            local at = fromLine(s:match("[^\r\n]*"))
+            if at then store.setIn("guestPositions", k, toEntry(at)) end
+        end)
+        local at = fromEntry(store.getIn("guestPositions", k))
+        if at then return at end
     end
     return nil
 end
 
 local function write(line)
     if line == S.last then return end
-    for _, p in ipairs(paths()) do
-        local f = io.open(p, "w")
-        if f then f:write(line, "\n") f:close() end
-    end
+    local at = fromLine(line)
+    if not at then return end
+    local all = store.get("guestPositions")
+    if type(all) ~= "table" then all = {} end
+    for _, k in ipairs(keys()) do all[k] = toEntry(at) end
+    store.set("guestPositions", all)
     S.last = line
 end
 
@@ -205,7 +241,8 @@ local function save()
 end
 
 function M.init(logFn, localPCFn, lobbyModule, io, propsModule)
-    log, localPC, lobby, ioName, props = logFn, localPCFn, lobbyModule, io, propsModule
+    log, localPC, lobby, props = logFn, localPCFn, lobbyModule, propsModule
+    if io then store.init(io, logFn) end
 end
 
 -- On the mod tick once the world has settled.

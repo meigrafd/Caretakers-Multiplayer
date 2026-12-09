@@ -27,38 +27,38 @@ def test_round_trip_keeps_count_flags_and_state(game):
     # The worn cloth went through the backpack back to its own slot.
     assert game.eval('EQUIP.slots[2].item == CLOTH')
     game.run('tick(21)')
-    text = game.eval('readf("inv_k1.txt")')
+    text = game.eval('readf("guest_inventory_k1.txt")')
     assert "WeightInventory|4|/Game/Items/Lamp.Lamp|1|3|1|7,0,255" in text
     assert "EquipmentComponent|2|/Game/Items/Cloth.Cloth|1|0|1|" in text
 
 
 def test_item_that_does_not_load_is_carried_in_both_files(game):
     game.run(INV)
-    game.run('writef("inv_k1.txt", %r) tick() tick(21)' % (IRON40 + GONE))
-    assert game.eval('readf("inv_k1.txt")') == IRON40 + GONE_LEDIG
-    assert game.eval('readf("inv_n1.txt")') == IRON40 + GONE_LEDIG
+    game.run('writef("guest_inventory_k1.txt", %r) tick() tick(21)' % (IRON40 + GONE))
+    assert game.eval('readf("guest_inventory_k1.txt")') == IRON40 + GONE_LEDIG
+    assert game.eval('readf("guest_inventory_n1.txt")') == IRON40 + GONE_LEDIG
     # Still there after the next load and write.
     game.run('inv.reset() tick() tick(21)')
-    assert game.eval('readf("inv_k1.txt")') == IRON40 + GONE_LEDIG
+    assert game.eval('readf("guest_inventory_k1.txt")') == IRON40 + GONE_LEDIG
 
 
 def test_add_to_slot_zero_is_carried(game):
     game.run(INV)
-    game.run('writef("inv_k1.txt", %r) PACK.refuse = true tick() tick(21)' % IRON40)
-    assert game.eval('readf("inv_k1.txt")') == IRON40.replace("|0|", "|ledig|", 1)
+    game.run('writef("guest_inventory_k1.txt", %r) PACK.refuse = true tick() tick(21)' % IRON40)
+    assert game.eval('readf("guest_inventory_k1.txt")') == IRON40.replace("|0|", "|ledig|", 1)
 
 
 def test_carried_item_that_loads_later_is_there_exactly_once(game):
     game.run(INV)
-    game.run('writef("inv_k1.txt", %r) tick() tick(21)' % (IRON40 + GONE))
+    game.run('writef("guest_inventory_k1.txt", %r) tick() tick(21)' % (IRON40 + GONE))
     game.run('item("/Game/Items/Gone.Gone") inv.reset() tick() tick(21)')
-    assert game.eval('readf("inv_k1.txt")') == IRON40 + GONE
+    assert game.eval('readf("guest_inventory_k1.txt")') == IRON40 + GONE
 
 
 def test_no_free_slot_carries_without_adding(game):
     game.run(INV)
     game.run('''
-        writef("inv_k1.txt", %r)
+        writef("guest_inventory_k1.txt", %r)
         ADDS = 0
         local add = PACK.AddToSlot
         PACK.AddToSlot = function(...) ADDS = ADDS + 1 return add(...) end
@@ -66,15 +66,15 @@ def test_no_free_slot_carries_without_adding(game):
         tick() tick(21)
     ''' % (IRON40 + GONE_LEDIG.replace("Gone.Gone", "Cloth.Cloth").replace("Items/Gone", "Items/Cloth")))
     assert game.eval('ADDS') == 1                                   # the iron only
-    assert game.eval('readf("inv_k1.txt")') == IRON40 + "WeightInventory|ledig|/Game/Items/Cloth.Cloth|2|0|1|\n"
+    assert game.eval('readf("guest_inventory_k1.txt")') == IRON40 + "WeightInventory|ledig|/Game/Items/Cloth.Cloth|2|0|1|\n"
 
 
 def test_other_lines_are_carried_unchanged(game):
     game.run(INV)
     odd = "HotbarInventory|3|/Game/Items/Iron.Iron|1|0|1|\nnot a line\n"
     worn = "EquipmentComponent|2|/Game/Items/Gone.Gone|1|0|1|\n"
-    game.run('writef("inv_k1.txt", %r) tick() tick(21)' % (IRON40 + odd + worn))
-    assert game.eval('readf("inv_k1.txt")') == IRON40 + odd + worn
+    game.run('writef("guest_inventory_k1.txt", %r) tick() tick(21)' % (IRON40 + odd + worn))
+    assert game.eval('readf("guest_inventory_k1.txt")') == IRON40 + odd + worn
 
 
 def test_worn_item_laid_on_the_ground_is_not_carried(game):
@@ -93,17 +93,17 @@ def test_worn_item_laid_on_the_ground_is_not_carried(game):
         PAWN.GetWorld = function() return {} end
         FindObjects = function() return {} end
         PACK.full = true
-        writef("inv_k1.txt", "EquipmentComponent|2|/Game/Items/Lamp.Lamp|1|0|1|\\n")
+        writef("guest_inventory_k1.txt", "EquipmentComponent|2|/Game/Items/Lamp.Lamp|1|0|1|\\n")
         tick() tick(21)
     ''')
     assert game.eval('SPAWNED') == 1
-    assert game.eval('readf("inv_k1.txt")') == "\n"
+    assert game.eval('readf("guest_inventory_k1.txt")') == "\n"
 
 
 def test_restore_that_throws_keeps_the_file_byte_for_byte(game):
     game.run(INV)
     game.run('''
-        writef("inv_k1.txt", %r)
+        writef("guest_inventory_k1.txt", %r)
         local find = StaticFindObject
         StaticFindObject = function(p)
             if p == "/Game/Items/Gone.Gone" and BREAK then error("asset load") end
@@ -112,23 +112,23 @@ def test_restore_that_throws_keeps_the_file_byte_for_byte(game):
         BREAK = true
         tick() put(PACK, 5, LAMP, 1) tick(21) tick(21)
     ''' % (IRON40 + GONE))
-    assert game.eval('readf("inv_k1.txt")') == IRON40 + GONE
+    assert game.eval('readf("guest_inventory_k1.txt")') == IRON40 + GONE
     game.run('BREAK = false inv.reset() tick() tick(21)')
-    assert game.eval('readf("inv_k1.txt")') == IRON40 + GONE_LEDIG
+    assert game.eval('readf("guest_inventory_k1.txt")') == IRON40 + GONE_LEDIG
 
 
 def test_vault_line_of_the_own_host_file_is_not_carried(game):
     game.run(INV)
     game.run('''ORIGIN = "Min"
-        writef("spelare_Min.txt", "PlayerVault|0|/Game/Items/Iron.Iron|5|0|1|\\n" .. %r)
+        writef("host_inventory_Min.txt", "PlayerVault|0|/Game/Items/Iron.Iron|5|0|1|\\n" .. %r)
         tick() tick(21)''' % IRON40)
-    assert game.eval('readf("inv_k1.txt")') == IRON40
+    assert game.eval('readf("guest_inventory_k1.txt")') == IRON40
 
 
 def test_vehicle_pawn_writes_nothing(game):
     game.run(INV)
-    game.run('writef("inv_k1.txt", %r) tick() PAWN.isChar = false PACK.slots = {} tick(21) tick(21)' % IRON40)
-    assert game.eval('readf("inv_k1.txt")') == IRON40
+    game.run('writef("guest_inventory_k1.txt", %r) tick() PAWN.isChar = false PACK.slots = {} tick(21) tick(21)' % IRON40)
+    assert game.eval('readf("guest_inventory_k1.txt")') == IRON40
 
 
 def test_a_write_that_could_not_open_the_file_is_tried_again(game):
@@ -138,13 +138,23 @@ def test_a_write_that_could_not_open_the_file_is_tried_again(game):
     game.run('''
         local open = io.open
         io.open = function(p, mode)
-            if FAILW and mode == "w" and p:find("inv_k1.txt", 1, true) then FAILW = false return nil end
+            if FAILW and mode == "w" and p:find("guest_inventory_k1.txt", 1, true) then FAILW = false return nil end
             return open(p, mode)
         end
         tick() put(PACK, 0, IRON, 40)
         FAILW = true tick(21)
     ''')
     assert game.eval('FAILW') is False
-    assert game.eval('readf("inv_k1.txt")') != IRON40
+    assert game.eval('readf("guest_inventory_k1.txt")') != IRON40
     game.run('tick(21)')
-    assert game.eval('readf("inv_k1.txt")') == IRON40
+    assert game.eval('readf("guest_inventory_k1.txt")') == IRON40
+
+
+def test_files_by_their_old_names_are_renamed_and_read(game):
+    # Until 0.3.28: inv_<key>.txt (.saknas.txt beside it) and spelare_<world>.txt.
+    game.run(INV)
+    game.run('writef("inv_k1.txt", %r) writef("inv_k1.saknas.txt", "x\\n") tick() tick(21)' % IRON40)
+    assert game.eval('readf("inv_k1.txt")') is None and game.eval('readf("inv_k1.saknas.txt")') is None
+    assert game.eval('readf("guest_inventory_k1.txt")') == IRON40
+    assert game.eval('readf("guest_inventory_k1.missing.txt")') == "x\n"
+    assert game.eval('PACK.slots[0].item == IRON and PACK.slots[0].count == 40')

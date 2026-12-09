@@ -35,7 +35,7 @@
 --            for it too. Last in the hset line: a host without it sends one
 --            field less, and a guest takes the default.
 --
--- The host keeps its values in a small file in its io folder, like the
+-- The host keeps its values in its state.json ("hostSettings", store.lua), like the
 -- player name (lobby.lua). They go to the guests as "hset" when one changes
 -- and to each guest when it says hello. A guest applies what concerns its
 -- own game (debug, hints, the limit for its player count) for the session
@@ -50,6 +50,7 @@ local MAX_PLAYERS = require("maxplayers")
 local latency = require("latency")
 local faults = require("faults")
 local drift = require("drift")
+local store = require("store")
 
 M.PING_STEPS = { 0, 500, 1000, 2000 }
 M.SILENCE_STEPS = { 0, 30, 60, 120 }
@@ -73,10 +74,25 @@ M.DEFAULTS = { debuglog = false, hints = true, ping = 0, silence = 0, max = MAX_
 -- The order of the hset fields and of the page's rows.
 local KEYS = { "debuglog", "hints", "ping", "silence", "max", "skills", "autosave", "savenote", "zone", "autokeep", "respawn" }
 local function isBool(key) return key == "debuglog" or key == "hints" or key == "skills" or key == "savenote" end
+-- The names in state.json ("hostSettings", store.lua); the short keys stay the
+-- code's and the hset line's.
+M.FILE_KEYS = {
+    debuglog = "debugOutput",
+    hints = "driftHints",
+    ping = "kickPingMs",
+    silence = "kickSilenceSeconds",
+    max = "maxPlayers",
+    skills = "sharedSkills",
+    autosave = "autosaveMinutes",
+    savenote = "saveNotice",
+    zone = "zoneRangeMeters",
+    autokeep = "autosavesKept",
+    respawn = "respawnRangeMeters",
+}
 
 local net, log, lobby
 local dbg = require("dbg")
-local path
+local persist          -- false without an io folder (tests that only need the values)
 -- What this game's file (or the defaults) says; changed only by this game as host.
 local own = {}
 -- What is in effect: own, or the host's while a guest is in a session.
@@ -137,29 +153,40 @@ local function apply()
     if lobby.role and lobby.role() == "host" then net.max = own.max end
 end
 
-local function load()
-    own = copy(M.DEFAULTS)
-    local f = path and io.open(path, "r")
-    if not f then return end
-    for line in f:lines() do
+-- The old file (until 0.3.27): "key=value" lines with the short keys.
+local function migrateOld(s)
+    local t = {}
+    for line in s:gmatch("[^\r\n]+") do
         local k, v = line:match("^%s*([%w_]+)%s*=%s*(%S+)")
         if k and M.DEFAULTS[k] ~= nil then
             local val = parse(k, v)
+            if val ~= nil then t[M.FILE_KEYS[k]] = val end
+        end
+    end
+    store.set("hostSettings", t)
+end
+
+local function load()
+    own = copy(M.DEFAULTS)
+    if not persist then return end
+    store.migrate("vardinstallningar.txt", migrateOld)
+    local t = store.get("hostSettings")
+    if type(t) ~= "table" then return end
+    for _, k in ipairs(KEYS) do
+        local v = t[M.FILE_KEYS[k]]
+        if v ~= nil then
+            -- Through the same check as a hset field: an edited file may hold anything.
+            local val = parse(k, type(v) == "boolean" and (v and "1" or "0") or tostring(v))
             if val ~= nil then own[k] = val end
         end
     end
-    f:close()
 end
 
 local function save()
-    if not path then return end
-    local tmp = path .. ".tmp"
-    local f = io.open(tmp, "w")
-    if not f then return end
-    for _, k in ipairs(KEYS) do f:write(k, "=", text(own[k]), "\n") end
-    f:close()
-    os.remove(path)
-    os.rename(tmp, path)
+    if not persist then return end
+    local t = {}
+    for _, k in ipairs(KEYS) do t[M.FILE_KEYS[k]] = own[k] end
+    store.set("hostSettings", t)
 end
 
 -- The fields of a hset line, in KEYS order.
@@ -172,7 +199,8 @@ end
 -- ioName: the game's io folder (main, or the bench's host/guest).
 function M.init(netModule, logFn, lobbyModule, ioName)
     net, log, lobby = netModule, logFn or noop, lobbyModule
-    path = ioName and ("ue4ss/Mods/CoopSync/io/" .. ioName .. "/vardinstallningar.txt") or nil
+    persist = ioName ~= nil
+    if ioName then store.init(ioName, log) end
     load()
     cur, fromHost = copy(own), false
     apply()

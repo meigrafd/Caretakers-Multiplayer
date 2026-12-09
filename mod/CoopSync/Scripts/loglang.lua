@@ -6,22 +6,21 @@
 -- from the game stay as they are, and anything without a translation stays
 -- Swedish.
 --
--- This game's own choice, kept in a small file in its io folder like the
--- player name, switched in the Multiplayer menu. Swedish by default: the logs
--- stay as the author's builds write them.
+-- This game's own choice, "logLanguage" in its state.json (store.lua).
+-- Swedish by default: the logs stay as the author's builds write them.
+local store = require("store")
 local M = {}
 
 M.english = false
-local path
 local table_      -- logtext.lua, loaded the first time English is on
 
 function M.init(ioName)
-    path = "ue4ss/Mods/CoopSync/io/" .. ioName .. "/loggsprak.txt"
-    local f = io.open(path, "r")
-    if not f then return end
-    local s = f:read("l")
-    f:close()
-    M.english = s ~= nil and s:match("^%s*en%s*$") ~= nil
+    store.init(ioName)
+    -- Until 0.3.27 in a file of its own.
+    store.migrate("loggsprak.txt", function(s)
+        store.set("logLanguage", s:match("^%s*en%s*$") and "en" or "sv")
+    end)
+    M.english = store.get("logLanguage") == "en"
 end
 
 -- The format to write for fmt.
@@ -165,11 +164,7 @@ end
 
 function M.toggle()
     M.english = not M.english
-    local f = path and io.open(path, "w")
-    if f then
-        f:write(M.english and "en" or "sv", "\n")
-        f:close()
-    end
+    store.set("logLanguage", M.english and "en" or "sv")
     return M.english
 end
 

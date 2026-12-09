@@ -3,6 +3,7 @@
 Only the parts that need no game objects: the link to coopnet (net.lua), the
 player registry (peers.lua) and other plain-Lua logic. `pip install lupa`.
 """
+import json
 import os
 import pathlib
 
@@ -41,6 +42,14 @@ class Game:
     def write_in(self, text, name="in.log"):
         with open(self.io / name, "ab") as f:
             f.write(text.encode("utf-8"))
+
+    def state(self):
+        """This game's state.json (store.lua) as a dict; {} when there is none."""
+        p = self.io / "state.json"
+        return json.loads(p.read_text(encoding="utf-8")) if p.exists() else {}
+
+    def write_state(self, data):
+        (self.io / "state.json").write_text(json.dumps(data), encoding="utf-8")
 
     def out_lines(self, name="out.log"):
         # net.lua buffers what it writes: out to the file first, as the

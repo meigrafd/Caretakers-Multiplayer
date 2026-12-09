@@ -35,6 +35,8 @@
 -- the setting was shared). Items no skill gives (scanned) stay.
 local M = {}
 local dbg = require("dbg")
+local json = require("json")
+local store = require("store")
 local dlog = dbg.log
 
 local LIB = "/Script/Voyage.Default__VoyageGameplayBlueprintFunctionLibrary"
@@ -419,6 +421,7 @@ end
 function M.init(netModule, logFn, localPCFn, nowFn, lobbyModule, io)
     net, log, localPC, now = netModule, logFn, localPCFn, nowFn
     lobby, ioName = lobbyModule, io
+    if io then store.init(io, logFn) end
     if not leaveHooked and M.peers then
         leaveHooked = true
         -- The slot may be the next player's: no answer meant for the one who left.
@@ -511,11 +514,12 @@ local function addToVault(list)
     end
 end
 
--- Separate mode, guest: the file with its own skills, enhancers and level-cap
--- exp for this host and world (nil when not a guest of a known host world).
-local function ownPath()
+-- Separate mode, guest: the key under which its own skills, enhancers and
+-- level-cap exp for this host and world are kept (nil when not a guest of a
+-- known host world).
+local function ownKey()
     local key = lobby and lobby.role and lobby.role() == "guest" and lobby.guestKey and lobby.guestKey()
-    return key and ioName and ("ue4ss/Mods/CoopSync/io/" .. ioName .. "/progression_" .. key .. ".txt")
+    return key and ioName and key or nil
 end
 
 -- What is kept: "cap=N", "skill=path", "enh=path=points", "vault=path", sorted.
@@ -572,29 +576,64 @@ local function pruneVault(pc, ps)
     end
 end
 
-local function readOwn(path)
+-- The kept values from ownText's lines.
+local function parseOwn(text)
     local own = { cap = 0, skills = {}, enh = {}, vault = {} }
-    local f = io.open(path, "r")
-    if not f then return own, false end
-    for line in f:lines() do
+    for line in text:gmatch("[^\r\n]+") do
         local k, v = line:match("^(%a+)=(.+)$")
         if k == "cap" then own.cap = tonumber(v) or 0
         elseif k == "skill" then own.skills[#own.skills + 1] = v
         elseif k == "enh" and v:match("^.*=%d+$") then own.enh[#own.enh + 1] = v
         elseif k == "vault" then own.vault[#own.vault + 1] = v end
     end
-    f:close()
+    return own
+end
+
+-- In state.json ("guestProgression", store.lua), per host world:
+-- { levelCapExp, skills = [path], enhancers = [{ item, points }], vault = [path] }.
+local function toEntry(own)
+    local enh = json.array()
+    for _, s in ipairs(own.enh) do
+        local item, points = s:match("^(.*)=(%d+)$")
+        if item then enh[#enh + 1] = { item = item, points = tonumber(points) } end
+    end
+    local skills, vault = json.array(), json.array()
+    for i, p in ipairs(own.skills) do skills[i] = p end
+    for i, p in ipairs(own.vault) do vault[i] = p end
+    return { levelCapExp = own.cap, skills = skills, enhancers = enh, vault = vault }
+end
+
+local function strings(t)
+    local out = {}
+    for _, v in ipairs(type(t) == "table" and t or {}) do
+        if type(v) == "string" then out[#out + 1] = v end
+    end
+    return out
+end
+
+local function fromEntry(e)
+    local own = { cap = 0, skills = {}, enh = {}, vault = {} }
+    if type(e) ~= "table" then return own, false end
+    own.cap = type(e.levelCapExp) == "number" and e.levelCapExp or 0
+    own.skills, own.vault = strings(e.skills), strings(e.vault)
+    for _, x in ipairs(type(e.enhancers) == "table" and e.enhancers or {}) do
+        if type(x) == "table" and type(x.item) == "string" and math.type(x.points) == "integer" then
+            own.enh[#own.enh + 1] = x.item .. "=" .. x.points
+        end
+    end
     return own, true
 end
 
-local function writeOwn(path, text)
-    local tmp = path .. ".tmp"
-    local f = io.open(tmp, "w")
-    if not f then return false end
-    f:write(text)
-    f:close()
-    os.remove(path)
-    return os.rename(tmp, path) and true or false
+local function readOwn(key)
+    -- Until 0.3.27 a file per host world.
+    store.migrate("progression_" .. key .. ".txt", function(s)
+        store.setIn("guestProgression", key, toEntry(parseOwn(s)))
+    end)
+    return fromEntry(store.getIn("guestProgression", key))
+end
+
+local function writeOwn(key, text)
+    return store.setIn("guestProgression", key, toEntry(parseOwn(text)))
 end
 
 -- The world came with the host's skills: they make way for the guest's own.
@@ -636,7 +675,7 @@ end
 -- file whenever they change.
 local function ownTick(pc, ps)
     if M.shared() then return end
-    local path = ownPath()
+    local path = ownKey()
     if path and not restored then
         firstSeen = firstSeen or now()
         if now() - firstSeen < M.RESTORE_DELAY then return end

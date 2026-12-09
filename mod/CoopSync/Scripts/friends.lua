@@ -3,11 +3,17 @@
 -- adding someone sends a request, the other approves it in the menu.
 -- Status comes from asking the friend's coopnet directly (channel 1), so it
 -- works when the friend shows as offline or invisible in Steam.
--- File: io\<name>\vanner.txt, one line per friend: id|name|state, state one
--- of ok, vantar (request sent), nekad, inkommen (request received),
--- borttagen (the friend removed us).
+-- The code's states: ok, vantar (request sent), nekad, inkommen (request
+-- received), borttagen (the friend removed us). Kept in state.json
+-- ("friends", store.lua) as id -> { name, state } with the states in English
+-- (STATE_NAMES); until 0.3.27 in vanner.txt, one line per friend: id|name|state.
 local M = {}
 local T = require("text")
+local store = require("store")
+
+local STATE_NAMES = { ok = "friend", vantar = "requested", nekad = "declined", inkommen = "incoming", borttagen = "removed" }
+local STATE_CODES = {}
+for code, name in pairs(STATE_NAMES) do STATE_CODES[name] = code end
 
 local ASK_EVERY = 5         -- status rounds while the friend list is open
 -- Steam friends with the mod (the Multiplayer window, user 2026-12-09):
@@ -19,7 +25,7 @@ local ONLINE_SECONDS = 12   -- a friend who answered this recently is online
 local RESEND_EVERY = 30     -- requests and our own state go out again
 local RANK = { host = 1, full = 2, guest = 3, menu = 4 }
 
-local net, log, lobby, path
+local net, log, lobby
 M.entries = {}              -- id -> entry
 M.message = nil             -- last error for the menu (bad id)
 M.steam = {}                -- Steam id -> { name, version, at } (modfriend)
@@ -41,15 +47,11 @@ M.INVITE_SECONDS = 120
 local held                  -- { id = host, name = shown name or nil, at = os.time() }
 
 local function save()
-    local tmp = path .. ".tmp"
-    local f = io.open(tmp, "w")
-    if not f then return end
+    local t = {}
     for id, e in pairs(M.entries) do
-        f:write(id, "|", (e.name or ""):gsub("[|\r\n]", "/"), "|", e.state, "\n")
+        t[id] = { name = (e.name or ""):gsub("[|\r\n]", "/"), state = STATE_NAMES[e.state] or e.state }
     end
-    f:close()
-    os.remove(path)
-    os.rename(tmp, path)
+    store.set("friends", t)
 end
 
 local function sendApproved()
@@ -409,14 +411,20 @@ end
 function M.init(netModule, logFn, lobbyModule, ioName)
     net, log, lobby = netModule, logFn, lobbyModule
     local dir = "ue4ss/Mods/CoopSync/io/" .. ioName .. "/"
-    path = dir .. "vanner.txt"
-    local f = io.open(path, "r")
-    if f then
-        for line in f:lines() do
+    store.init(ioName, log)
+    -- Until 0.3.27 the list had a file of its own.
+    store.migrate("vanner.txt", function(s)
+        local t = {}
+        for line in s:gmatch("[^\r\n]+") do
             local id, name, state = line:match("^([^|]+)|([^|]*)|(%a+)$")
-            if id then M.entries[id] = { id = id, name = name, state = state } end
+            if id then t[id] = { name = name, state = STATE_NAMES[state] or state } end
         end
-        f:close()
+        store.set("friends", t)
+    end)
+    local saved = store.get("friends")
+    for id, e in pairs(type(saved) == "table" and saved or {}) do
+        local state = type(e) == "table" and STATE_CODES[e.state]
+        if state then M.entries[tostring(id)] = { id = tostring(id), name = type(e.name) == "string" and e.name or "", state = state } end
     end
     migrateRecent(dir)
     -- A host we joined becomes a friend (a request when not one already).

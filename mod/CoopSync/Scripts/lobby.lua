@@ -7,6 +7,7 @@ local T = require("text")
 local notice = require("notice")
 local MAX_PLAYERS = require("maxplayers")
 local modsync = require("modsync")
+local store = require("store")
 
 -- 0.5-mp8 (upstream 0.4; one step per release, not per change): up to eight
 -- players over a star session; coopnet compresses large frames and splits
@@ -220,7 +221,7 @@ local lastLevel
 -- Our name goes to the other player during a session (pname), again when it
 -- changes and now and then, so it arrives whatever the timing of hello.
 local sentName, lastNameSent = nil, 0
-local namePath
+local function firstLine(s) return s:match("[^\r\n]*") or "" end
 -- io\main normally; -coopIo=<name> gives a copy its own (two copies on one PC).
 local ioDir = [[ue4ss\Mods\CoopSync\io\main\]]
 M.status, M.me, M.code, M.modWarning = "", nil, nil, nil
@@ -493,21 +494,20 @@ function M.init(netModule, logFn, levelNameFn, setRoleFn, ioName, cachedLevelFn)
     if cachedLevelFn then
         cachedLevel = function() return cachedLevelFn() or levelName() end
     end
-    namePath = "ue4ss/Mods/CoopSync/io/" .. ioName .. "/spelarnamn.txt"
     ioDir = [[ue4ss\Mods\CoopSync\io\]] .. ioName .. [[\]]
-    local f = io.open(namePath, "r")
-    if f then
-        M.playerName = (f:read("*l") or ""):gsub("[|\r\n]", "")
-        f:close()
-    end
+    store.init(ioName, logFn)
+    -- Until 0.3.27 each in a file of its own.
+    store.migrate("spelarnamn.txt", function(s) store.set("playerName", (firstLine(s):gsub("[|\r\n]", ""))) end)
+    store.migrate("senaste_ip.txt", function(s) store.set("lastJoinAddress", (firstLine(s):gsub("%s", ""))) end)
+    local name = store.get("playerName")
+    if type(name) == "string" then M.playerName = name:gsub("[|\r\n]", "") end
 end
 
 function M.setPlayerName(name)
     name = (name or ""):gsub("[|\r\n]", ""):gsub("^%s+", ""):gsub("%s+$", "")
     if name == "" then return false end
     M.playerName = name
-    local f = io.open(namePath, "w")
-    if f then f:write(name) f:close() end
+    store.set("playerName", name)
     return true
 end
 
@@ -515,10 +515,9 @@ end
 -- broadcast, so the host is never found by itself). The last address is kept.
 M.lastIp = ""
 local LAN_PORT = 47020
-local function ipPath() return ioDir .. "senaste_ip.txt" end
 function M.loadLastIp()
-    local f = io.open(ipPath(), "r")
-    if f then M.lastIp = (f:read("*l") or ""):gsub("%s", "") f:close() end
+    local addr = store.get("lastJoinAddress")
+    if type(addr) == "string" then M.lastIp = addr:gsub("%s", "") end
     return M.lastIp
 end
 function M.joinIp(text)
@@ -528,8 +527,7 @@ function M.joinIp(text)
         return false
     end
     M.lastIp = addr
-    local f = io.open(ipPath(), "w")
-    if f then f:write(addr) f:close() end
+    store.set("lastJoinAddress", addr)
     if not addr:find(":", 1, true) then addr = addr .. ":" .. LAN_PORT end
     return M.join("lan:" .. addr)
 end

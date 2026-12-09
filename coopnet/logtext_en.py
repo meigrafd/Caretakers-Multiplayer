@@ -1,5 +1,5 @@
 """English for coopnet's own log lines (loglang.py), when the game's log
-language is English (loggsprak.txt, switched in the Multiplayer menu).
+language is English ("logLanguage" in state.json).
 
 Each key is a print's text as coopnet.py and the others write it, with {}
 where a value goes; the value is the same in English, in the same place.
@@ -27,6 +27,8 @@ LINES = {
     "coopnet: ingen spelare {} att sparka ut": "coopnet: no player {} to kick",
     "coopnet: hejdå till värden skickat (kvitterat: {})": "coopnet: goodbye sent to the host (acknowledged: {})",
     "coopnet: installerade {} i {}": "coopnet: installed {} in {}",
+    "coopnet: {} gick inte att döpa om: {}": "coopnet: {} could not be renamed: {}",
+    "coopnet: {} inventariefiler har fått nya namn": "coopnet: {} inventory files renamed",
     "coopnet: installerar {}: {}": "coopnet: installing {}: {}",
     "coopnet: kunde inte starta spelet igen: {}": "coopnet: could not start the game again: {}",
     "coopnet: köer {}, hålls {}": "coopnet: queues {}, held {}",

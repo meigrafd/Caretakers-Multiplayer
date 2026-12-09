@@ -43,7 +43,7 @@ def test_defaults_keep_todays_behaviour(game):
     assert game.eval("package.loaded.dbg.on") is False and game.eval("package.loaded.drift.hints") is True
     assert game.eval("FAKE_LOBBY.playerLimit") == 8
     # No file is written until something is changed.
-    assert not (game.io / "vardinstallningar.txt").exists()
+    assert "hostSettings" not in game.state()
 
 
 def test_host_cycles_saves_and_sends(game):
@@ -64,8 +64,9 @@ def test_host_cycles_saves_and_sends(game):
     lines = _hset_lines(game)
     assert lines[-1].split("|")[2:] == ["1", "0", "0", "0", "2", "1", "10", "1", "300", "5", "300"]
     assert not hs.cycle("nonsense")
-    text = (game.io / "vardinstallningar.txt").read_text(encoding="utf-8")
-    assert "hints=0" in text and "max=2" in text and "debuglog=1" in text and "\ndebug=" not in text
+    saved = game.state()["hostSettings"]
+    assert saved["driftHints"] is False and saved["maxPlayers"] == 2 and saved["debugOutput"] is True
+    assert sorted(saved) == sorted(hs.FILE_KEYS.values())       # the English names only
     # A new start reads them back.
     hs.init(net, None, game.eval("FAKE_LOBBY"), "main", None)
     assert hs.get("hints") is False and hs.get("max") == 2
@@ -105,7 +106,7 @@ def test_skills_setting_cycles_and_an_older_host_means_shared(game):
     net, hs = _hostset(game, 1)
     assert hs.cycle("skills") and hs.get("skills") is False
     assert _hset_lines(game)[-1].split("|")[-6] == "0"
-    assert "skills=0" in (game.io / "vardinstallningar.txt").read_text(encoding="utf-8")
+    assert game.state()["hostSettings"]["sharedSkills"] is False
     net2, guest = _hostset(game, 3)
     game.write_in("1>hset|5|0|1|0|0|8|0\n")
     for m in net2.receive().values():
@@ -393,7 +394,7 @@ def test_own_debug_switch_outside_a_session_only(game):
     _, hs = _hostset(game, 1)
     game.run("FAKE_LOBBY.ROLE = nil")
     assert hs.cycleOwn("debuglog") and hs.get("debuglog") is True and game.eval("package.loaded.dbg.on") is True
-    assert "debuglog=1" in (game.io / "vardinstallningar.txt").read_text(encoding="utf-8")
+    assert game.state()["hostSettings"]["debugOutput"] is True
     assert not hs.cycleOwn("hints")
     game.run('FAKE_LOBBY.ROLE = "host"')
     assert not hs.cycleOwn("debuglog") and hs.get("debuglog") is True
@@ -407,8 +408,8 @@ def test_title_window_sets_own_values_outside_a_session(game):
     game.run("CH = package.loaded.hostset.setOwnMany({ max = 4, zone = 500, debuglog = true, ping = 7 })")
     assert int(game.eval("#CH")) == 3                       # ping 7 is no step
     assert hs.get("max") == 4 and hs.get("zone") == 500 and game.eval("package.loaded.dbg.on") is True
-    saved = (game.io / "vardinstallningar.txt").read_text(encoding="utf-8")
-    assert "max=4" in saved and "zone=500" in saved and "debuglog=1" in saved
+    saved = game.state()["hostSettings"]
+    assert saved["maxPlayers"] == 4 and saved["zoneRangeMeters"] == 500 and saved["debugOutput"] is True
     game.run('FAKE_LOBBY.ROLE = "host"')
     game.run("CH = package.loaded.hostset.setOwnMany({ max = 6 })")
     assert int(game.eval("#CH")) == 0 and hs.get("max") == 4
@@ -434,7 +435,7 @@ def test_autosave_setting_cycles_through_its_steps_and_an_older_host_means_ten(g
     assert seen == [30, 0, 2, 5, 10]
     hs.cycle("autosave")
     assert _hset_lines(game)[-1].split("|")[-5] == "30"
-    assert "autosave=30" in (game.io / "vardinstallningar.txt").read_text(encoding="utf-8")
+    assert game.state()["hostSettings"]["autosaveMinutes"] == 30
     net2, guest = _hostset(game, 3)
     game.write_in("1>hset|5|0|1|0|0|8|1|0\n")
     for m in net2.receive().values():
@@ -452,7 +453,7 @@ def test_savenote_is_on_by_default_and_switches(game):
     assert hs.get("savenote") is True
     assert hs.cycle("savenote") and hs.get("savenote") is False
     assert _hset_lines(game)[-1].split("|")[-4] == "0"
-    assert "savenote=0" in (game.io / "vardinstallningar.txt").read_text(encoding="utf-8")
+    assert game.state()["hostSettings"]["saveNotice"] is False
 
 
 def test_set_many_saves_and_sends_once(game):
@@ -461,8 +462,8 @@ def test_set_many_saves_and_sends_once(game):
     assert table(changed) == ["hints", "ping", "zone"]               # KEYS order, max unchanged
     assert hs.get("ping") == 1000 and hs.get("zone") == 500 and hs.get("hints") is False
     assert len(_hset_lines(game)) == 1
-    text = (game.io / "vardinstallningar.txt").read_text(encoding="utf-8")
-    assert "ping=1000" in text and "zone=500" in text and "hints=0" in text
+    saved = game.state()["hostSettings"]
+    assert saved["kickPingMs"] == 1000 and saved["zoneRangeMeters"] == 500 and saved["driftHints"] is False
 
 
 def test_set_many_drops_values_a_setting_cannot_take(game):
@@ -471,7 +472,7 @@ def test_set_many_drops_values_a_setting_cannot_take(game):
     assert table(changed) == []
     assert hs.get("ping") == 0 and hs.get("max") == 8
     assert _hset_lines(game) == []
-    assert not (game.io / "vardinstallningar.txt").exists()
+    assert "hostSettings" not in game.state()
 
 
 def test_set_many_on_a_guest_changes_nothing(game):
@@ -496,3 +497,19 @@ def test_respawn_range_is_its_own_setting(game):
     assert list(hs.steps("respawn").values()) == [150, 300, 500, 1000, 2000]
     death = (SCRIPTS / "death.lua").read_text(encoding="utf-8")
     assert 'get("respawn")' in death and 'get("zone")' not in death
+
+
+def test_the_old_file_moves_into_state_json(game):
+    (game.io / "vardinstallningar.txt").write_text("hints=0\nmax=6\nrespawn=1000\n", encoding="utf-8")
+    _, hs = _hostset(game, 1)
+    assert hs.get("hints") is False and hs.get("max") == 6 and hs.get("respawn") == 1000
+    assert not (game.io / "vardinstallningar.txt").exists()
+    assert game.state()["hostSettings"] == {"driftHints": False, "maxPlayers": 6, "respawnRangeMeters": 1000}
+
+
+def test_bad_values_in_state_json_keep_the_default(game):
+    game.write_state({"hostSettings": {"kickPingMs": 777, "kickSilenceSeconds": 60, "maxPlayers": 12,
+                                       "driftHints": "x", "sharedSkills": False, "zoneRangeMeters": 500.5}})
+    _, hs = _hostset(game, 1)
+    assert hs.get("ping") == 0 and hs.get("silence") == 60 and hs.get("max") == 8
+    assert hs.get("hints") is True and hs.get("skills") is False and hs.get("zone") == 300

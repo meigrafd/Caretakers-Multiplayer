@@ -113,8 +113,9 @@ def _held(game):
     return sorted(game.eval('(function() local t = {} for p in pairs(PS.held) do t[#t + 1] = p end table.sort(t) return table.concat(t, ",") end)()').split(",")) if game.eval("next(PS.held) ~= nil") else []
 
 
-def _file(game):
-    return game.io / "progression_host_World1.txt"
+def _own(game):
+    """What this guest keeps for the host world host_World1 (state.json)."""
+    return game.state().get("guestProgression", {}).get("host_World1")
 
 
 def test_separate_guest_replaces_the_hosts_skills_with_its_own_and_keeps_them(game):
@@ -128,7 +129,7 @@ def test_separate_guest_replaces_the_hosts_skills_with_its_own_and_keeps_them(ga
     assert any("inga ännu" in l for l in game.eval("LOGS").values())
     game.run('PS:AddSkill(BY_PATH["/Game/S/C.C"])')
     _poll(game)
-    assert "skill=/Game/S/C.C" in _file(game).read_text(encoding="utf-8")
+    assert "/Game/S/C.C" in _own(game)["skills"]
     # The next session: the world comes with the host's skills again.
     game.run('prog.reset() PS = newPS({ "/Game/S/A.A" }, {}, 5, 40)')
     _poll(game)
@@ -155,7 +156,7 @@ def test_shared_takes_everything_as_before(game):
     assert game.eval('PS.enh["/Game/E/X.X"]') == 2
     assert game.eval("PS.PlayerGameProgress.PlayerData.LevelCapExp") == 90
     _poll(game, 10)
-    assert not _file(game).exists()                           # shared: no own file
+    assert _own(game) is None                                 # shared: nothing of its own
 
 
 def test_separate_vault_is_own(game):
@@ -172,8 +173,8 @@ def test_separate_vault_is_own(game):
     # Its own unlock is kept in its file and comes back next session.
     game.run('PS:AddSkill(BY_PATH["/Game/S/C.C"]) VAULT.n["/Game/I/GunC.GunC"] = 1')
     _poll(game)
-    text = _file(game).read_text(encoding="utf-8")
-    assert "vault=/Game/I/GunC.GunC" in text and "vault=/Game/I/GunA.GunA" not in text
+    own = _own(game)
+    assert "/Game/I/GunC.GunC" in own["vault"] and "/Game/I/GunA.GunA" not in own["vault"]
     game.run('prog.reset() PS = newPS({ "/Game/S/A.A" }, {}, 5, 0) VAULT.n = { ["/Game/I/GunA.GunA"] = 1 }')
     _poll(game)
     _poll(game, 6)
@@ -247,3 +248,17 @@ def test_lobby_without_a_world_number_counts_as_zero(game):
     assert game.eval("PS.PlayerGameProgress.PlayerData.Level") == 5
     sent = [game.eval("SENT[%d]" % i) for i in range(1, game.eval("#SENT") + 1)]
     assert [s[7] for s in sent if s[1] == "prog"][-1] == "0"
+
+
+def test_the_kept_values_are_named_in_english_and_an_old_file_moves_over(game):
+    (game.io / "progression_host_World1.txt").write_text(
+        "cap=40\nskill=/Game/S/C.C\nenh=/Game/E/X.X=3\nvault=/Game/I/GunC.GunC\n", encoding="utf-8")
+    _prog(game)
+    game.run('MODE.skills = false PS = newPS({ "/Game/S/A.A" }, {}, 5, 0)')
+    _poll(game)
+    _poll(game, 6)
+    assert _held(game) == ["/Game/S/C.C"] and game.eval('PS.enh["/Game/E/X.X"]') == 3
+    assert not (game.io / "progression_host_World1.txt").exists()
+    own = _own(game)
+    assert own["levelCapExp"] == 40 and own["skills"] == ["/Game/S/C.C"]
+    assert own["enhancers"] == [{"item": "/Game/E/X.X", "points": 3}]
