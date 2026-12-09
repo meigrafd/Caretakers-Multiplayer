@@ -108,6 +108,33 @@ def test_lan_host_repeats_lanhost_and_never_plain_host(game):
     assert len(lan) >= 2 and lan[-1].split("|")[3:] == ["Huset", "Me", lobby.VERSION, "8"]
 
 
+def test_headless_host_without_steam_hosts_on_the_lan(game):
+    # -coopHost on a server with no Steam client (Pelican, wine): coopnet says
+    # "nosteam" once it runs, which may be before or after the command line.
+    # The host must then announce a LAN session (lanhost), or coopnet never
+    # opens UDP 47020 and "Join by IP" finds nobody (2026-12-09).
+    lobby, net = _lobby(game)
+    lobby.fromCommandLine(None, None, None, "Slot3")
+    game.run("pump()")
+    game.write_in("steam|0|nosteam|no Steam client\n")
+    game.run("pump()")
+    steam = _sent(game, "steam")
+    lan = [l for l in steam if l.split("|")[2] == "lanhost"]
+    assert lan and lan[-1].split("|")[3] == "Slot3"
+    assert lobby.hostMode == "lan"
+    n = len([l for l in _sent(game, "steam") if l.split("|")[2] == "host"])
+    game.run("later(4) pump()")
+    assert len([l for l in _sent(game, "steam") if l.split("|")[2] == "host"]) == n   # no Steam host any more
+
+
+def test_headless_host_knows_no_steam_before_the_command_line(game):
+    lobby, net = _lobby(game)
+    game.write_in("steam|0|nosteam|no Steam client\n")
+    game.run("pump()")
+    lobby.fromCommandLine(None, None, None, "Slot3")
+    assert lobby.hostMode == "lan"
+
+
 def test_two_guests_are_welcomed_one_each_and_share_one_save(game):
     lobby, net = _host_in_world(game)
     saves_before = len(table(game.eval("SAVES")))

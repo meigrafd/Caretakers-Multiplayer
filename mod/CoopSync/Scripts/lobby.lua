@@ -616,7 +616,9 @@ end
 function M.fromCommandLine(cmdRole, cmdSlot, cmdJoin, cmdHost)
     if cmdHost then
         becomeRole("host", cmdHost)
-        M.hostMode = "online"
+        -- Without Steam (a headless server under wine) a LAN host; coopnet's
+        -- "nosteam" may also come later (handle switches it then).
+        M.hostMode = M.noSteam and "lan" or "online"
         status("loading", cmdHost)
         pendingLoad = "Coop/" .. cmdHost
     elseif cmdJoin then
@@ -1601,6 +1603,13 @@ function M.handle(msg)
             M.noSteam = true
             status("no_steam", tostring(msg[4]))
             log("utan Steam: bara LAN (%s)", tostring(msg[4]))
+            -- Hosting already (-coopHost before coopnet said it): a Steam host
+            -- reaches nobody, the LAN one opens UDP 47020 for "Join by IP".
+            if role == "host" and M.hostMode ~= "lan" then
+                M.hostMode = "lan"
+                log("värd utan Steam: byter till LAN")
+                hostCommand()
+            end
         end
         return true
     end

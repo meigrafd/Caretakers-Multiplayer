@@ -592,6 +592,7 @@ return {
     ["mp-fönster stängt (%s)"] = "Multiplayer window closed (%s)",
     ["mp-fönster: Esc gick inte att binda: %s"] = "Multiplayer window: could not bind Esc: %s",
     ["mp-fönster: går med hos %s"] = "Multiplayer window: joining %s",
+    ["värd utan Steam: byter till LAN"] = "host without Steam: switching to LAN",
     ["mp-fönster: går med i LAN %s"] = "Multiplayer window: joining LAN host %s",
     ["mp-fönster: hostar %s (%s)"] = "Multiplayer window: hosting %s (%s)",
     ["pausmeny: lossa båten: %s"] = "pause menu: free the boat: %s",
