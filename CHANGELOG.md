@@ -1,7 +1,18 @@
 # Changelog
 
-## 0.3.27 (unreleased) — more anonymous bug reports
+## 0.3.27 (unreleased) — Multiplayer window, more anonymous bug reports
 
+Network protocol 0.5.2-mp8: 0.3.26 and this build do not play together, all players need 0.3.27 (the host's settings carry the new respawn range).
+
+- New: one "Multiplayer" window, in the pause menu and on the title screen, takes the place of the menus' long pages of buttons. It is built from the game's own widgets, like its Options: tabs on top, a list on the left, a description of what the pointer is on at the right, the buttons for the selected row at the bottom. One click selects a row; what cannot be undone (kick, overwrite, load, delete, remove a friend) asks once, with Yes and Cancel. Esc or "Close" closes it.
+- In a world the tabs are Players (ping, connection, distance and zone of each player; the host can kick), Save/Load (host: save into a slot, load, start a new world in an empty slot, delete a slot or autosave that is not being played), Friends, Settings (the host's settings; guests see them only) and Help (free a stuck boat, report a bug).
+- On the title screen the tabs are Join (friends who host, hosts on the local network, and notes such as an update, the host's mods or an invite; "Join by IP" for a host not in the list), Host (the ten slots, autosaves, worlds with a name of their own and singleplayer saves; the buttons follow the selection: host online or on LAN, new world, move to a slot, rename, take a singleplayer save over into a slot, delete), Friends, Settings (debug output and your values for the next session you host) and Help (report a bug or the last crash, the version). A join that ends without getting in (no answer, server full) opens the window again with the reason under Notes.
+- Friends: requests, your friends and what they are doing, and Steam friends who run the mod but are not in your list yet; one of those is added with "Add as friend", without an invite code. In a world the host invites an online friend into the session over Steam; on the title screen you join a friend who hosts.
+- The player limit is a slider. The respawn range is now a host setting of its own, "Respawn range": 150, 300 (default), 500, 1000 or 2000 m; the zone range no longer decides it.
+- "Respawn at the nearest backup station" takes the nearest station on land again: the one on the boat counted too and was taken also before the boat had ever been reached. The shorter button texts on the death screen fit their buttons.
+- Saving into a slot always asks once, also into the slot being played or an empty one; saving into another slot moves the world there.
+- coopnet no longer reads the keyboard. The bug report box takes what the game itself types into it, as in the game's own feedback dialog; typed letters no longer came twice.
+- The window closes before the game leaves its world (load, new world, host lost): left open, it crashed the game while loading.
 - Bug reports no longer carry the Windows account name or the computer name anywhere. Before, only profile paths (`C:\Users\<name>`) were cleaned; the account name could still stand in other lines, and many use their real name for it. Now both are replaced wherever they appear (as `<user>` and `<pc>`), also in profile paths without a drive letter and in the game's crash files.
 
 ## 0.3.26 — players far apart: zones, guests start where they left, shared loose loot, backup station respawn, free a stuck boat
