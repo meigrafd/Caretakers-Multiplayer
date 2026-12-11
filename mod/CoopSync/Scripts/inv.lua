@@ -1,13 +1,27 @@
 -- The guest's own inventory. The guest loads the host's save, which carries the
 -- host's inventory; that is replaced by the guest's own, kept in a file per
--- host and world on the guest's computer (empty the first time). The vault is
--- left alone: prog.lua handles it with the skills.
+-- host and world on the guest's computer (the start kit the first time). The
+-- vault is left alone: prog.lua handles it with the skills.
 local M = {}
 local dlog = require("dbg").log
 
 local INV_CLASS = "/Script/Voyage.VoyageBaseInventoryComponent"
 local VAULT = 2             -- EVoyageInventoryType::PlayerVault
 local SAVE_SECONDS = 20
+
+-- What a new player starts with (singleplayer: head light and repair tool).
+-- A guest with nothing saved started with nothing at all: no head light
+-- while the host had one (players' report 2026-12-10). It keeps these from
+-- the host's character in the save, left where they are: emptying destroyed
+-- the worn head light's actor, and both guests' games crashed a frame
+-- later on their first join (2026-12-10). A head light the save has not
+-- got is given (through the backpack, as a worn line of a file).
+local HEADLIGHT = "/Game/Data/Assets/Equipment/Head/DA_Equipment_HeadLight.DA_Equipment_HeadLight"
+M.STARTER = {
+    [HEADLIGHT] = true,
+    ["/Game/Data/Assets/Equipment/Hands/DA_Equipment_RepairTool.DA_Equipment_RepairTool"] = true,
+}
+M.STARTER_LINES = { [HEADLIGHT] = "EquipmentComponent|1|" .. HEADLIGHT .. "|1|1|30|" }
 
 local log, localPC, lobby, ioName, props
 local restored = false
@@ -166,6 +180,11 @@ local function fingerprint()
     pcall(function()
         parts[#parts + 1] = string.format("%.0f", localPC().Pawn.PlayerModuleComponent:GetResourceAmount(ELECTRICITY) / 25)
     end)
+    pcall(function()
+        local h = {}
+        survival(localPC().Pawn):GetAttributeValue(HEALTH, h)
+        parts[#parts + 1] = string.format("%.0f", h.OutValue or 0)
+    end)
     return table.concat(parts, "|")
 end
 
@@ -209,6 +228,19 @@ local function setBody(p, battery, health)
     end
     if health > 0 then survival(p):SetAttributeValue(HEALTH, health, true) end
 end
+
+-- A new guest's body: the host's battery and health came with the host's
+-- save (user 2026-12-10). Full, as a new player in singleplayer.
+local function freshBody(p)
+    local pm = p.PlayerModuleComponent
+    local battery = pm:GetMaxResourceAmount(ELECTRICITY)
+    local s = survival(p)
+    local o = {}
+    local health = (s:HasAttribute(HEALTH) and s:GetAttributeMaxValue(HEALTH, o)) and o.OutValue or 0
+    setBody(p, battery, health)
+    return battery, health
+end
+M.freshBody = freshBody
 
 local function itemCount()
     local n = 0
@@ -269,25 +301,102 @@ end
 -- back (as they stand in the file), and of those the ones not laid on the
 -- ground either, to be carried on (carryLine). Throws when it cannot go
 -- through.
+-- Empties an inventory but for the first slot of each start kit item, which
+-- stays where it is. Returns the start kit paths kept.
+local function clearToStarter(name, inv, kept)
+    local paths = {}
+    local okA, all = pcall(function() return inv:GetAllItems() end)
+    for _, e in ipairs((okA and type(all) == "table" and all) or {}) do
+        local okG, it = pcall(function() return e:get() end)
+        it = (okG and it) or e
+        if it:IsValid() then paths[it:GetFName():ToString()] = pathOf(it) end
+    end
+    local keepSlot = {}
+    for i = 0, math.min(inv:GetLastOccupiedSlot(), 2000) do
+        local o = {}
+        if inv:IsSlotOccupied(i) and inv:GetSlot(i, o) then
+            local s = o.OutItemData or (o.AssetName and o)
+            local path = s and paths[s.AssetName:ToString()]
+            if path and M.STARTER[path] and not kept[path] then
+                kept[path] = true
+                keepSlot[i] = true
+            end
+        end
+    end
+    if not next(keepSlot) then
+        inv:ClearItems(true)
+        return
+    end
+    for i = 0, math.min(inv:GetLastOccupiedSlot(), 2000) do
+        if not keepSlot[i] and inv:IsSlotOccupied(i) then
+            local o = {}
+            local s = inv:GetSlot(i, o) and (o.OutItemData or (o.AssetName and o))
+            inv:RemoveSlot(i, (s and s.Data and s.Data.ItemCount) or 1, true)
+        end
+    end
+    dlog("inventarie: %s tömd utom startutrustningen", name)
+end
+
+-- A guest's file without its body line (none at all, or written before
+-- 0.3.28, when only the host's had one): full values, not the host's.
+local function giveFreshBody()
+    local okB, battery, health = pcall(freshBody, localPC().Pawn)
+    if okB then log("spelare: ny gäst, batteri %.0f och liv %.0f fulla", battery, health)
+    else log("spelare: fulla värden: %s", tostring(battery)) end
+end
+
 local function restore(path, clear)
     local byName = {}
     for _, inv in ipairs(inventories()) do byName[inv:GetFName():ToString()] = inv end
     -- Nothing to empty or fill: the guest would keep the host's things and
     -- write them as its own.
     if clear and not next(byName) then error("no inventories") end
+    local f = path and io.open(path, "r")
+    local kept = {}
     if clear then
         -- Emptying destroys the equipped items' actors, which share save ids
         -- with the host's (same save): their removal must not reach the host.
         props.muteGone(5)
-        for name, inv in pairs(byName) do
-            local ok, err = pcall(function() inv:ClearItems(true) end)
+        -- Worn first: a start kit item worn is the one kept, not one in the backpack.
+        local names = {}
+        for name in pairs(byName) do names[#names + 1] = name end
+        local function worn(n) return (n == "EquipmentComponent" or n == "WeaponHolsterComponent") and 0 or 1 end
+        table.sort(names, function(a, b)
+            if worn(a) ~= worn(b) then return worn(a) < worn(b) end
+            return a < b
+        end)
+        for _, name in ipairs(names) do
+            local inv = byName[name]
+            local ok, err = pcall(function()
+                if f then inv:ClearItems(true) else clearToStarter(name, inv, kept) end
+            end)
             if not ok then log("inventarie: tömma %s: %s", name, tostring(err)) end
         end
     end
-    local f = path and io.open(path, "r")
-    if not f then
-        log("inventarie: inget sparat för %s, börjar tomt", tostring(path))
-        return 0, {}
+    -- Nothing saved: the start kit, as a file of the lines it lacks. Those
+    -- that cannot be put back are not kept aside or carried on.
+    local starter = not f
+    local fileLines = {}
+    if f then
+        for line in f:lines() do fileLines[#fileLines + 1] = line end
+        f:close()
+    else
+        local given = {}
+        if clear then
+            for p, line in pairs(M.STARTER_LINES) do
+                if not kept[p] then
+                    fileLines[#fileLines + 1] = line
+                    given[#given + 1] = p:match("[^%.]+$")
+                end
+            end
+        end
+        if clear then giveFreshBody() end
+        if #given > 0 then
+            log("inventarie: inget sparat för %s, börjar med startutrustningen, får %s", tostring(path), table.concat(given, ", "))
+        else
+            log("inventarie: inget sparat för %s, börjar med startutrustningen", tostring(path))
+        end
+        if #fileLines == 0 then return 0, {}, {} end
     end
     local n, failed = 0, 0
     -- AddToSlot straight into the equipment or holster crashed (headlight, pistol,
@@ -295,7 +404,8 @@ local function restore(path, clear)
     -- lost (player report 2026-12-06). They go into the backpack, and the game's
     -- own TransferSlot moves them to their slot a moment later (equipTick).
     local lines, packedAt, wornLines = {}, {}, {}
-    for line in f:lines() do
+    local hadBody = false
+    for _, line in ipairs(fileLines) do
         if line:match("^EquipmentComponent|") or line:match("^WeaponHolsterComponent|") then
             wornLines[#wornLines + 1] = line
         else
@@ -334,6 +444,7 @@ local function restore(path, clear)
         local item = itemPath and loadItem(itemPath)
         local battery, health = line:match("^#kropp|([%d%.]+)|([%d%.]+)$")
         if battery then
+            hadBody = true
             local ok, err = pcall(setBody, localPC().Pawn, tonumber(battery), tonumber(health))
             if ok then dlog("spelare: batteri %s, liv %s: %s", battery, health, "ok")
             else log("spelare: batteri %s, liv %s: %s", battery, health, tostring(err)) end
@@ -381,7 +492,6 @@ local function restore(path, clear)
             log("inventarie: hoppar över %s", line:sub(1, 120))
         end
     end
-    f:close()
     -- A full backpack: laid down as before rather than lost. What can be
     -- neither put back nor laid down is carried on in the file (audit #20).
     local carry = {}
@@ -430,7 +540,12 @@ local function restore(path, clear)
             end
         end
     end
+    if starter then
+        log("inventarie: startutrustning %d platser (%d misslyckades)", n, failed)
+        return n, {}, {}
+    end
     log("inventarie: återställt %d platser (%d misslyckades) från %s", n, failed, path)
+    if clear and not hadBody then giveFreshBody() end
     return n, missed, carry
 end
 
@@ -489,6 +604,27 @@ local function hasLines(path)
     return any
 end
 
+-- Lines of the mod's copy that are things carried or worn (not the vault, which
+-- prog.lua refills from the skills, and not the body line).
+local function carriedLines(path)
+    local f = path and io.open(path, "r")
+    if not f then return 0 end
+    local n = 0
+    for line in f:lines() do
+        if line ~= "" and line:sub(1, 1) ~= "#" and not line:match("^VaultInventory|") then n = n + 1 end
+    end
+    f:close()
+    return n
+end
+M.carriedLines = carriedLines
+-- Whether the world gave the player back too little: nothing, or a quarter or
+-- less of the copy's things. The game gives the photo drone at load on its own;
+-- with it the count was 1 and a player loaded without lamp, pistol and
+-- backpack was not put back, then saved over empty (user 2026-12-10).
+function M.loadedTooLittle(n, saved)
+    return n == 0 and saved > 0 or (saved >= 4 and n * 4 <= saved)
+end
+
 -- The host: a world loaded with an empty player while the mod's copy has
 -- things is one saved after a death; the copy is put back.
 local function hostTick(now, p)
@@ -508,19 +644,27 @@ local function hostTick(now, p)
         includeVault = false
         local n = itemCount()
         includeVault = true
-        if n == 0 and hasLines(path) then
-            log("spelare: världen laddades utan spelare, lägger tillbaka från %s", path)
-            local src = io.open(path, "r")
-            local bak = src and io.open(path .. ".bak", "w")
-            if bak then bak:write(src:read("*a")) bak:close() end
-            if src then src:close() end
+        local saved = carriedLines(path)
+        -- The copy as it was at this load, kept until the next load: the file
+        -- is written over every SAVE_SECONDS, a loss seen later was gone with it.
+        local src = io.open(path, "r")
+        local data = src and src:read("*a")
+        if src then src:close() end
+        if data and data ~= "" then
+            local keep = io.open(path .. ".load.bak", "w")
+            if keep then keep:write(data) keep:close() end
+        end
+        if M.loadedTooLittle(n, saved) and hasLines(path) then
+            log("spelare: världen gav %d föremål, kopian har %d, lägger tillbaka från %s", n, saved, path)
+            local bak = data and io.open(path .. ".bak", "w")
+            if bak then bak:write(data) bak:close() end
             local ok, err = pcall(restore, path, false)
             if not ok then
                 hostBroken = true
                 log("spelare-fel vid återställning, sparar inte över filen: %s", tostring(err))
             end
         else
-            dlog("spelare: %d föremål i världen, ingen återställning", n)
+            dlog("spelare: %d föremål i världen (kopian %d), ingen återställning", n, saved)
         end
         return
     end
@@ -546,7 +690,13 @@ end
 
 -- Guest: the file, and the copy under the host's name (namePath).
 local function guestSave(force)
-    save(filePath(), nil, force, carried)
+    -- The body too (battery, health): without it a guest took over the
+    -- host's values at every join (user 2026-12-10). Not while dead.
+    save(filePath(), function()
+        local p = localPC().Pawn
+        local okD, dead = pcall(function() return survival(p):IsDead() end)
+        if okD and not dead then return bodyLine(p) end
+    end, force, carried)
     local np = namePath()
     if not np then return end
     local src = io.open(filePath(), "r")

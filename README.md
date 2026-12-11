@@ -93,7 +93,7 @@ The number is how many bots (1 to 7). They join the host on this PC; `--host <ip
 
 ## Finding the others
 
-Every other player carries a dot with their name, seen through walls up to 300 m. Press **F6** to show every player's dot with name and distance however far away they are; press **F6** again for the near dots only.
+Every other player's name stands above their head, turned toward you (seen like the player, not through walls). They also carry a dot with their name, meant to be seen through walls up to 300 m; in recent tests it did not show. Press **F6** to show every player's dot with name and distance however far away they are; press **F6** again for the near dots only.
 
 ## Host settings
 

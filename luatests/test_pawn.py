@@ -146,7 +146,9 @@ end
 local me = { IsValid = function() return true end, K2_GetActorLocation = function() return own end,
     GetWorld = function() return cls_world end }
 peers.init(function(fmt, ...) logs[#logs + 1] = string.format(fmt, ...) end,
-    function() return { Pawn = me } end, function() return clock end, function() end, "main")
+    function() return { Pawn = me, GetControlRotation = function() return { Pitch = 0, Yaw = camYaw or 0, Roll = 0 } end,
+        PlayerCameraManager = { GetCameraLocation = function() return { X = camX or 0, Y = 0, Z = 0 } end } } end,
+    function() return clock end, function() end, "main")
 peers.ensure(2)
 '''
 
@@ -256,4 +258,43 @@ def test_reset_pawn_drops_the_override_and_asks_for_the_anim_instance_again(game
     assert game.eval('a.aiCalls') > calls
     game.run('clearFields(a.ai) runHooks(a.ai)')
     assert game.eval('written(a.ai)') == 10
+    assert _errors(game) == []
+
+
+def test_a_spawned_character_carries_its_players_name_turned_to_the_camera(game):
+    """The F6 dots were never seen in the players' games (user 2026-12-10):
+    each character gets the player's name above its head, turned every
+    frame to face the own camera, and renamed with the player."""
+    _start(game)
+    game.run(SPAWN)
+    game.run('peers.setName(2, "Anna")')
+    _walk(game, [2], 100, 100.5, flags="S")
+    tag = game.eval('last.tag')
+    assert tag is not None and tag.text == "Anna"
+    assert tag.cls == "/Script/Engine.TextRenderComponent"
+    turns = tag.turns
+    game.run('camYaw = 30 peers.frame()')
+    assert tag.turns == turns + 1 and tag.yaw == 210
+    game.run('peers.setName(2, "Bert")')
+    assert tag.text == "Bert"
+    assert _errors(game) == []
+
+
+def test_a_name_tag_grows_with_the_distance_to_the_camera(game):
+    """Hard to read from afar (user 2026-12-10): the name keeps about its
+    near size on screen, up to a cap, and is not resized for small changes."""
+    _start(game)
+    game.run(SPAWN)
+    game.run('peers.setName(2, "Anna")')
+    _walk(game, [2], 100, 100.5, flags="S")
+    tag = game.eval('last.tag')
+    assert tag.size == 16
+    game.run('camX = 1800 clock = clock + 1 peers.frame()')
+    assert tag.size == 48
+    game.run('camX = 1850 clock = clock + 1 peers.frame()')
+    assert tag.size == 48
+    game.run('camX = 100000 clock = clock + 1 peers.frame()')
+    assert tag.size == 600
+    game.run('camX = 100 clock = clock + 1 peers.frame()')
+    assert tag.size == 16
     assert _errors(game) == []

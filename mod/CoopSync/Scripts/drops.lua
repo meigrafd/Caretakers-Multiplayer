@@ -343,9 +343,37 @@ local function releaseMachineOutput()
     lastMachineDrop = now()
     root:SetSimulatePhysics(true)
     root:WakeAllRigidBodies()
-    following[#following + 1] = { comp = root, id = m.id, untilT = now() + FOLLOW_SECONDS, still = 0 }
+    local l = root:K2_GetComponentLocation()
+    following[#following + 1] = { comp = root, id = m.id, untilT = now() + FOLLOW_SECONDS, still = 0,
+        start = { X = l.X, Y = l.Y, Z = l.Z }, nudges = 0 }
 end
 local WAIT_FOR_REST = FOLLOW_SECONDS + 10
+
+-- Another game's machine output this game lets fall stood still in the fabricator's
+-- outlet for a moment: taken as its rest, it was fastened there in every game and
+-- hung in the outlet (user 2026-12-10). Still within NUDGE_NEAR of where it came
+-- out, it is pushed out, away from the machine and down, up to NUDGE_TRIES times.
+local NUDGE_NEAR, NUDGE_TRIES, NUDGE_SPEED = 60, 3, 150
+function M.nudgeOutput(f, l)
+    if f.nudges >= NUDGE_TRIES or dist(l, f.start) >= NUDGE_NEAR then return false end
+    f.nudges = f.nudges + 1
+    local dx, dy = 0, 0
+    pcall(function()
+        local m = require("machines").nearMachine(l, 400)
+        local a = m and StaticFindObject(m.actor)
+        local c = a and a:IsValid() and a:K2_GetActorLocation()
+        if c then
+            local h = math.sqrt((l.X - c.X) ^ 2 + (l.Y - c.Y) ^ 2)
+            if h > 1 then dx, dy = (l.X - c.X) / h, (l.Y - c.Y) / h end
+        end
+    end)
+    pcall(function()
+        f.comp:SetPhysicsLinearVelocity({ X = dx * NUDGE_SPEED, Y = dy * NUDGE_SPEED, Z = -NUDGE_SPEED }, false, FName("None"))
+        f.comp:WakeAllRigidBodies()
+    end)
+    dlog("maskinutmatning %s står still i utkastet, knuffas ut (%d)", tostring(f.id), f.nudges)
+    return true
+end
 
 local function putDownOrphans()
     for i = #waiting, 1, -1 do
@@ -353,7 +381,11 @@ local function putDownOrphans()
         if now() > w.untilT then
             table.remove(waiting, i)
             local a = StaticFindObject(w.path)
-            local root = a and a:IsValid() and a.RootComponent
+            -- Taken into an inventory over there, the copy here was destroyed but is
+            -- found until the next garbage collection: twelve such pieces were "put
+            -- down" a second apart after the guest picked them up (2026-12-10).
+            local okD, dying = pcall(function() return a and a:IsActorBeingDestroyed() end)
+            local root = a and a:IsValid() and not (okD and dying) and a.RootComponent
             if root and root:IsValid() and not root:IsSimulatingPhysics(FName("None")) then
                 local pa = root:GetAttachParent()
                 if not (pa and pa:IsValid()) then
@@ -940,12 +972,15 @@ function M.tick()
             -- Followed until it rests (it was 3 s, and an item still rolling
             -- then ended elsewhere in the other game); the rest message makes
             -- the copy stay exactly there.
-            if f.still >= REST_TICKS or now() > f.untilT then
+            if f.still >= REST_TICKS and f.start and now() <= f.untilT and M.nudgeOutput(f, l) then
+                f.still = 0
+            elseif f.still >= REST_TICKS or now() > f.untilT then
                 table.remove(following, i)
                 -- The copies rest at the last pose sent: that must be this one,
                 -- and it must arrive (prop lines go unreliable).
                 props.sendProp(f.id, f.comp, nil, true)
                 net.send("rest", f.id)
+                if props.noteRested then pcall(props.noteRested, f.id, f.comp) end
             end
         end
     end

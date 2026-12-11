@@ -593,6 +593,12 @@ end
 -- A loose end is only in the player's hand when it is close to them; a cable
 -- pulled out by the boat sailing off lies where it fell.
 local HELD_RADIUS = 400
+-- HELD_AFTER: seconds in the world before proximity counts as held (see looseEnd).
+-- FOLLOW_MAX: cm between a followed end's puppet and the plugged end (see FZ.followEnds).
+NP.HELD_AFTER, NP.FOLLOW_MAX = 30, 15000
+function NP.tooFar(a, b)
+    return (a.X - b.X) ^ 2 + (a.Y - b.Y) ^ 2 + (a.Z - b.Z) ^ 2 > NP.FOLLOW_MAX ^ 2
+end
 
 -- In the hand is what the player's grab component holds: an end dropped next
 -- to the player was within the radius and stayed in the puppet's hand at the
@@ -615,7 +621,10 @@ local function looseEnd(c, a, b)
     local okG, g = pcall(grabbing, c)
     if okG and g ~= nil then
         held = g and "1" or "0"
-    else
+    elseif NP.worldSince and now() - NP.worldSince >= NP.HELD_AFTER then
+        -- Not in the first seconds in the world: a joiner standing among the
+        -- cables of blueprints its game had just built sent 15 ends as held,
+        -- and the host's copies followed its puppet out to sea (user 2026-12-10).
         pcall(function()
             local p = localPC().Pawn:K2_GetActorLocation()
             if (p.X - l.X) ^ 2 + (p.Y - l.Y) ^ 2 + (p.Z - l.Z) ^ 2 < HELD_RADIUS ^ 2 then held = "1" end
@@ -749,15 +758,31 @@ local function keepMooringCopies()
         -- owner, who removes the line too, and both boats get their own
         -- built-in line back.
         if okP and a ~= "-" and b ~= "-" then mooringPlugged[path] = true end
-        if okP and (a == "-" or b == "-") and mooringPlugged[path] then
-            mooringCopies[path], mooringPlugged[path] = nil, nil
+        -- One that never got into both: here a line of this game's own holds the
+        -- boat's socket, laid at the same moment (host and guest moored with the
+        -- same boat socket within a second, 2026-12-10). It stayed plugged into
+        -- the quay beside that line, two lines in one socket. Removed without
+        -- telling anyone: the other's line is theirs to keep.
+        local since = NP.moorSince[path] or now()
+        NP.moorSince[path] = since
+        if okP and (a == "-" or b == "-") and not mooringPlugged[path] and now() - since > NP.MOOR_HALF then
+            mooringCopies[path], NP.moorSince[path] = nil, nil
+            pcall(function()
+                local pc = c:GetComponentByClass(StaticFindObject(PERSIST_CLASS))
+                local id = pc and pc:IsValid() and pc.PersistentUniqueId
+                if id and id ~= 0 then props.suppressGone(tostring(id)) end
+            end)
+            c:K2_DestroyActor()
+            log("förtöjning %s: kopian kom aldrig in i båda uttagen (%s|%s), borttagen", path:match("[^.]+$"), tostring(a), tostring(b))
+        elseif okP and (a == "-" or b == "-") and mooringPlugged[path] then
+            mooringCopies[path], mooringPlugged[path], NP.moorSince[path] = nil, nil, nil
             noteEmptied(a, b)
             c:K2_DestroyActor()
             NP.dlog("förtöjning %s: urkopplad här, kopian borttagen", path:match("[^.]+$"))
         elseif c and c:IsValid() then
             pcall(mooringLength, c, len)
         else
-            mooringCopies[path] = nil
+            mooringCopies[path], NP.moorSince[path] = nil, nil
         end
     end
 end
@@ -2313,6 +2338,27 @@ local spawnLog = {}
 local SPAWN_LIMIT, SPAWN_WINDOW = 6, 30
 
 local skippedMooring = {}
+NP.busyLogged, NP.moorSince, NP.MOOR_HALF = {}, {}, 5
+-- The key of a cable other than key plugged here into sockA or sockB, if any.
+function NP.heldElsewhere(key, sockA, sockB)
+    for _, c in ipairs(allCables()) do
+        local ok, held = pcall(function()
+            local k = keyOf(c)
+            if k == key or c:IsActorBeingDestroyed() then return nil end
+            local a, b = plugsOf(c)
+            for _, w in ipairs({ sockA, sockB }) do
+                if w ~= "-" and (a == w or b == w) then return k end
+            end
+        end)
+        if ok and held then return held end
+    end
+    return nil
+end
+-- The cable whose socket keeps a copy of key out: mooring lines only (see spawnCopy).
+function NP.busyFor(key, class, sockA, sockB)
+    if not (class and class:find("Mooring", 1, true)) then return nil end
+    return NP.heldElsewhere(key, sockA, sockB)
+end
 -- from: slot of the player whose cable it is a copy of.
 spawnCopy = function(key, class, sockA, sockB, maxLen, len, from)
     -- A copy with one end never plugs in, and a mooring line's loose end is
@@ -2327,6 +2373,20 @@ spawnCopy = function(key, class, sockA, sockB, maxLen, len, from)
         return
     end
     skippedMooring[key] = nil
+    -- A mooring socket here held by another line (one of this game's, laid at the
+    -- same time): a copy into it would be a second line in one socket. Mooring
+    -- lines only: a distributor's or virtual socket's input takes many cables, and
+    -- the copies of a guest's wind turbine cables were refused there, so no power
+    -- came through them for the host (user 2026-12-10).
+    local busy = NP.busyFor(key, class, sockA, sockB)
+    if busy then
+        if NP.busyLogged[key] ~= busy then
+            NP.busyLogged[key] = busy
+            log("kabel %s: uttaget har redan kabel %s här, ingen kopia", key, busy)
+        end
+        return
+    end
+    NP.busyLogged[key] = nil
     local recent = {}
     for _, t in ipairs(spawnLog[key] or {}) do if now() - t < SPAWN_WINDOW then recent[#recent + 1] = t end end
     if #recent >= SPAWN_LIMIT then
@@ -3221,7 +3281,7 @@ local function sendShapes()
             if key:sub(1, 1) ~= "i" or not NP.shapeKeys[key] or not sendsShape(isCopyOf(c), key) then return end
             local a, b = plugsOf(c)
             if a == "-" or b == "-" then return end
-            local pts = pointsOf(c)
+            local pts = NP.toBoat(c, pointsOf(c))
             if #pts < 2 then return end
             local last = shapeSent[key]
             if last and not moved(pts, last.pts) and now() - last.at < SHAPE_AGAIN then return end
@@ -3229,7 +3289,7 @@ local function sendShapes()
             shapeSent[key] = { pts = pts, at = now() }
             local parts = {}
             for i, p in ipairs(pts) do parts[i] = string.format("%.0f,%.0f,%.0f", p.X, p.Y, p.Z) end
-            net.send("cshape", key, table.concat(parts, ";"))
+            net.send("cshape", key, table.concat(parts, ";"), pts.onBoat and "b" or "")
         end)
         if not okS and not shapeErrLogged then
             shapeErrLogged = true
@@ -3375,6 +3435,49 @@ function NP.HOLD.release()
     NP.HOLD.boat = {}
 end
 
+-- A cable on the boat: its points go relative to the hull (cshape's last field
+-- "b"), and are put back on the hull of the receiving game. In world points the
+-- shape of a cable on a boat under way had moved on by every 3 s and went again,
+-- and the copy was written where the sender's hull had been a moment before,
+-- away from its sockets: it whipped back each time (user 2026-12-10, a fastened
+-- cable glitching on the roof all through the trip).
+-- The boat the cable lies on: boatAt asks for the deck, a socket low in the hull
+-- is under it; with one boat in the world that one.
+function NP.boatOf(c)
+    local l = c.SphereA:K2_GetComponentLocation()
+    local b = props.boatAt and props.boatAt(l)
+    if b then return b end
+    local only, n = nil, 0
+    for _, x in pairs(require("boat").list()) do only, n = x, n + 1 end
+    return n == 1 and only or nil
+end
+function NP.toBoat(c, pts)
+    local okB, on = pcall(FZ.onBoat, c)
+    if not (okB and on) then return pts end
+    local b = NP.boatOf(c)
+    if not b then return pts end
+    local kml, tf = StaticFindObject("/Script/Engine.Default__KismetMathLibrary"), b:GetTransform()
+    local out = { onBoat = true }
+    for i, p in ipairs(pts) do
+        local q = kml:InverseTransformLocation(tf, p)
+        out[i] = { X = q.X, Y = q.Y, Z = q.Z }
+    end
+    return out
+end
+-- World points for this game's hull; nil while the cable's boat is not found here.
+function NP.fromBoat(c, pts)
+    if not pts.onBoat then return pts end
+    local b = NP.boatOf(c)
+    if not b then return nil end
+    local kml, tf = StaticFindObject("/Script/Engine.Default__KismetMathLibrary"), b:GetTransform()
+    local out = {}
+    for i, p in ipairs(pts) do
+        local q = kml:TransformLocation(tf, p)
+        out[i] = { X = q.X, Y = q.Y, Z = q.Z }
+    end
+    return out
+end
+
 local function applyShape(key, pts)
     local c = resolve(key)
     if not c then return false end
@@ -3386,10 +3489,13 @@ local function applyShape(key, pts)
     if a:sub(1, 1) == "@" or b:sub(1, 1) == "@" then return true end
     if follow[key] then return true end
     if type(shapeBuilt[key]) == "table" and not moved(pts, shapeBuilt[key]) then return true end
+    local sent = pts
+    pts = NP.fromBoat(c, sent)
+    if not pts then return false end
     local okB, boat = pcall(FZ.onBoat, c)
     local okW, wrote = pcall(FZ.write, key, c, pts, not (okB and boat))
     if okW and wrote then
-        shapeBuilt[key] = pts
+        shapeBuilt[key] = sent
         if not shapeLogged[key] then
             shapeLogged[key] = true
             NP.dlog("kabel %s: formen skriven (%d punkter, %s), nu %s", key, #pts, (okB and boat) and "på båten" or "fryst", stateOf(c))
@@ -3469,6 +3575,7 @@ local function handleShape(msg)
         pts[#pts + 1] = { X = tonumber(x), Y = tonumber(y), Z = tonumber(z) }
     end
     if #pts < 2 then return end
+    if msg[5] == "b" then pts.onBoat = true end
     shapeLast[key] = pts
     shapeWanted[key] = { pts = pts, t = now() }
 end
@@ -3690,6 +3797,18 @@ function FZ.followEnds()
             local other = f.side == "SphereA" and c.ConnectorMeshB or c.ConnectorMeshA
             local okS, sock = pcall(function() return c:GetSocket(other) end)
             if okS and sock and sock:IsValid() and pawn and pawn:IsValid() and sock:GetOwner():GetAddress() == pawn:GetAddress() then return end
+            -- Never further from the plugged end than a player can carry it: ends
+            -- taken for held stretched from a station to the boat for kilometres
+            -- (user 2026-12-10). The end goes back under its socket and stays.
+            local anchor = okS and sock and sock:IsValid() and sock:K2_GetComponentLocation()
+            local pp = puppet:K2_GetActorLocation()
+            if anchor and NP.tooFar(anchor, pp) then
+                follow[key] = nil
+                c[f.side]:K2_SetWorldLocation({ X = anchor.X, Y = anchor.Y, Z = anchor.Z - 100 }, false, {}, true)
+                log("kabel %s: lösa änden %.0f m från uttaget, följer inte längre spelare %s", key,
+                    math.sqrt((anchor.X - pp.X) ^ 2 + (anchor.Y - pp.Y) ^ 2 + (anchor.Z - pp.Z) ^ 2) / 100, tostring(f.from))
+                return
+            end
             -- The other player's hand on the puppet (their weapon's socket when
             -- they hold one); a point above the puppet sat nowhere near it.
             local okG, gear = pcall(require, "gear")
@@ -3716,6 +3835,7 @@ end
 function M.tick()
     NP.tickNo = NP.tickNo + 1
     worldSince = worldSince or now()
+    NP.worldSince = worldSince
     tryHookSwitch()
     sendReady()
     NP.HOLD.release()
@@ -3798,7 +3918,7 @@ M.findSocket, M.stateOf, M.keyOf, M.resolve = findSocket, stateOf, keyOf, resolv
 -- For the offline tests (luatests): the flow stream, the module registry and
 -- the per-guest charge and machine-state rounds.
 M.FLOW, M.NP, M.sendCharges, M.MS = FLOW, NP, sendCharges, MS
-M.CS, M.pollCables, M.adoptPending = CS, pollCables, adoptPending
+M.CS, M.pollCables, M.adoptPending, NP.plugsOf = CS, pollCables, adoptPending, plugsOf
 -- For the tests: spawnCopy is set further up, at load.
 M.spawnCopy = spawnCopy
 M.listModuleStates, M.pollModuleStates = listModuleStates, pollModuleStates

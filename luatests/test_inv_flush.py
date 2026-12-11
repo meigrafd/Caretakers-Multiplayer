@@ -60,7 +60,8 @@ function newInv(name)
         for _, s in pairs(self.slots) do n = n + s.count end
         return n
     end
-    function inv:ClearItems() self.slots = {} end
+    function inv:ClearItems() self.cleared = true self.slots = {} end
+    function inv:RemoveSlot(i) self.slots[i] = nil end
     function inv:GetNextEmptySlot()
         if self.throwNext then error("GetNextEmptySlot") end
         if self.full then return -1 end

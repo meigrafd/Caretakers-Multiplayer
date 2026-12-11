@@ -26,8 +26,11 @@ local store = require("store")
 -- 0.5.2-mp8 (0.3.27): coopnet's key and typing are gone (the report box is
 -- the game's own text again, user 2026-12-09); hset has a last field, respawn
 -- (hostset.lua; an older host's line without it still reads).
+-- 0.5.3-mp8 (0.3.28): boxpos, where the host's buoys are (boxes.lua); cshape has
+-- a last field, "b" for points relative to the boat (power.lua NP.toBoat);
+-- same, a grabbed piece with a save id of its own per game (props.lua IX.sendSame).
 -- Raise it once per release that changes the wire, in the smallest step (user
--- 2026-12-06: the next is 0.5.2-mp8, never a jump like 0.6),
+-- 2026-12-06: after 0.5.2-mp8 came 0.5.3-mp8, never a jump like 0.6),
 -- not again for further changes before that release: a kind added, removed
 -- or made unreliable (luatests/test_protocol.py fails until WIRE_SIG below
 -- is taken again), and also a field added, dropped or moved inside a kind,
@@ -35,10 +38,10 @@ local store = require("store")
 -- switches debug output (hostset.lua debuglog) instead of the echo of every
 -- line: a 0.3.0 game still reads it as its echo, which only shows or hides
 -- lines in its UE4SS console, so the two still play together.
-M.VERSION = "0.5.2-mp8"
+M.VERSION = "0.5.3-mp8"
 -- Hash of the kinds sent and handled (luatests/wire_kinds.txt). Only the test
 -- reads it: a reminder to raise VERSION, not something compared on the wire.
-M.WIRE_SIG = "2e1d91e408416c39"
+M.WIRE_SIG = "25d1551880df6bf8"
 -- Up to eight players: the host and seven guests (coopnet/session.py gives
 -- every game a slot, the host 1 and guests 2..MAX_PLAYERS from maxplayers.lua).
 M.MAX_PLAYERS = MAX_PLAYERS

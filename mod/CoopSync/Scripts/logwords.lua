@@ -125,6 +125,8 @@ return {
     ["förtöjd"] = "moored",
     ["förtöjning "] = "mooring ",
     ["förtöjningen släppt"] = "mooring released",
+    ["jag kör båten"] = "I steer the boat",
+    ["jag följer båten"] = "I follow the boat",
     ["förtöjningskopior"] = "mooring copies",
     ["förälder"] = "parent",
     ["föräldern"] = "the parent",

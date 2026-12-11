@@ -262,3 +262,23 @@ def test_the_kept_values_are_named_in_english_and_an_old_file_moves_over(game):
     own = _own(game)
     assert own["levelCapExp"] == 40 and own["skills"] == ["/Game/S/C.C"]
     assert own["enhancers"] == [{"item": "/Game/E/X.X", "points": 3}]
+
+
+def test_separate_guest_keeps_the_start_skills_and_their_items(game):
+    """Players' report 2026-12-10: a guest in separate mode started with no
+    skill at all, and its vault lost the start items (dismantle tool, head
+    light, repair tool...). A skill whose items are all start items stays."""
+    _prog(game)
+    game.run('prog.START_ITEMS = { ["/Game/I/GunA.GunA"] = true }')
+    game.run('MODE.skills = false PS = newPS({ "/Game/S/A.A", "/Game/S/C.C" }, {}, 5, 0) '
+             'VAULT.n = { ["/Game/I/GunA.GunA"] = 1, ["/Game/I/GunC.GunC"] = 1 }')
+    _poll(game)
+    _poll(game, 6)
+    # A (start item only) stays; C, the host's own unlock, goes with its gun.
+    assert _held(game) == ["/Game/S/A.A"]
+    assert game.eval('VAULT.n["/Game/I/GunA.GunA"]') == 1 and game.eval('VAULT.n["/Game/I/GunC.GunC"]') == 0
+    # A start item stays in the vault even without its skill.
+    game.run('prog.reset() PS = newPS({}, {}, 5, 0) VAULT.n = { ["/Game/I/GunA.GunA"] = 1 }')
+    _poll(game)
+    _poll(game, 6)
+    assert game.eval('VAULT.n["/Game/I/GunA.GunA"]') == 1

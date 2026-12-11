@@ -19,6 +19,7 @@ StaticFindObject = function(path) return { IsValid = function() return true end,
 LoadAsset = StaticFindObject
 FName = function(s) return s end
 FindObjects = function() return {} end
+FText = function(s) return s end
 RotP = function(r) return r.pitch or r.Pitch end
 function RotInto(t, p, y, r) t.pitch, t.Pitch, t.Yaw, t.Roll = p, p, y, r return t end
 Rot = function(p, y, r) return { pitch = p, Pitch = p, Yaw = y, Roll = r } end
@@ -54,7 +55,7 @@ peers = require("peers")
 own = { X = 0, Y = 0, Z = 0 }
 local pawn = { IsValid = function() return true end, K2_GetActorLocation = function() return own end }
 peers.init(function(fmt, ...) logs[#logs + 1] = string.format(fmt, ...) end,
-    function() return { Pawn = pawn } end, function() return clock end, function() end, "main")
+    function() return { Pawn = pawn, GetControlRotation = function() return { Pitch = 0, Yaw = camYaw or 0, Roll = 0 } end } end, function() return clock end, function() end, "main")
 
 function makeDeck(addr)
     local d = { addr = addr }
@@ -105,6 +106,22 @@ function makeChar(id)
     end
     function a:K2_DestroyActor() self.destroyed = true end
     function a:K2_GetComponentsByClass() return {} end
+    -- Only the name tag (TextRenderComponent) is added to a character here.
+    function a:AddComponentByClass(cls, _, tf)
+        local t = { cls = cls.path, z = tf.Translation.Z, turns = 0 }
+        function t:IsValid() return true end
+        function t:SetHorizontalAlignment() end
+        function t:SetVerticalAlignment() end
+        function t:SetWorldSize(s) self.size = s end
+        function t:SetTextRenderColor() end
+        function t:SetCollisionEnabled() end
+        function t:SetCastShadow() end
+        function t:K2_SetText(s) self.text = s end
+        function t:K2_SetWorldRotation(r) self.turns = self.turns + 1 self.yaw = r.Yaw end
+        function t:K2_GetComponentLocation() return { X = 0, Y = 0, Z = 0 } end
+        a.tag = t
+        return t
+    end
     function a:GetFullName() return "BP_FirstPersonCharacter_New_C /Game/Puppet" .. id end
     function a:IsValid()
         if self.broken then error("kaputt") end

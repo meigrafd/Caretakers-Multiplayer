@@ -534,6 +534,37 @@ local function ownText(s, vault)
     return table.concat(lines, "\n") .. "\n"
 end
 
+-- What a new world's vault holds for every new player (the start skills'
+-- items, read off a new world 2026-12-10). In separate mode a guest started
+-- with no skill at all, and pruneVault took these out: no dismantle tool,
+-- head light, repair tool, crowbar or cables to build (players' report
+-- 2026-12-10). The start skills stay, and these items never go.
+M.START_ITEMS = {
+    ["/Game/Data/Assets/Equipment/Hands/DA_Equipment_DismantleTool.DA_Equipment_DismantleTool"] = true,
+    ["/Game/Data/Assets/Equipment/Hands/DA_Equipment_RepairTool.DA_Equipment_RepairTool"] = true,
+    ["/Game/Data/Assets/Equipment/Head/DA_Equipment_HeadLight.DA_Equipment_HeadLight"] = true,
+    ["/Game/Data/Assets/Equipment/Melee/DA_Equipment_Melee_Crowbar.DA_Equipment_Melee_Crowbar"] = true,
+    ["/Game/Data/Assets/Cable/DA_Cable_Electricity.DA_Cable_Electricity"] = true,
+    ["/Game/Data/Assets/Cable/DA_Cable_Extender_Electricity.DA_Cable_Extender_Electricity"] = true,
+    ["/Game/Data/Assets/Parts/DA_Part_OpticalLens.DA_Part_OpticalLens"] = true,
+    ["/Game/Data/Assets/Parts/DA_Part_BatteryCell.DA_Part_BatteryCell"] = true,
+}
+
+-- A start skill: it gives items, all of them start items.
+local function startSkill(s)
+    local any, other = false, false
+    pcall(function()
+        s.Items:ForEach(function(_, e)
+            local it = e:get()
+            if it and it:IsValid() then
+                any = true
+                if not M.START_ITEMS[pathOf(it)] then other = true end
+            end
+        end)
+    end)
+    return any and not other
+end
+
 -- Item path -> true for every item some skill puts in the vault, and the
 -- items of the skills this player holds.
 local function skillItems(ps)
@@ -561,7 +592,7 @@ local function pruneVault(pc, ps)
     local all, mine = skillItems(ps)
     local out = {}
     for path in pairs(vaultItems(vault)) do
-        if all[path] and not mine[path] then
+        if all[path] and not mine[path] and not M.START_ITEMS[path] then
             local item = StaticFindObject(path)
             if item and item:IsValid() then
                 local n = vault:GetNumItems(item)
@@ -641,11 +672,18 @@ end
 local function restoreOwn(pc, ps, path)
     local own, found = readOwn(path)
     local gp = ps.PlayerGameProgress
+    local start = {}
+    for _, s in ipairs(assets("VoyageSkill")) do
+        if ps:HasSkill(s) and startSkill(s) then start[#start + 1] = s end
+    end
     gp.Skills:Empty()
     local n = 0
     for _, p in ipairs(own.skills) do
         local s = StaticFindObject(p)
         if s and s:IsValid() and ps:AddSkill(s, false) then n = n + 1 end
+    end
+    for _, s in ipairs(start) do
+        if not ps:HasSkill(s) and ps:AddSkill(s, false) then n = n + 1 end
     end
     pcall(function() gp.Enhancers:Empty() end)
     local m = 0

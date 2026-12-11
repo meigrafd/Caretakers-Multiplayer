@@ -1,25 +1,82 @@
 # Changelog
 
-## 0.3.28 (unreleased) — one state.json for this game's own values
+## 0.3.28 — one state.json for this game's own values, start kit for new guests, names above players
 
-- This game's own values are kept in one file, `io\main\state.json`, with English names, instead of a small file each: the player name (`playerName`), the last address for "Join by IP" (`lastJoinAddress`), the log language (`logLanguage`), the host settings (`hostSettings`, e.g. `maxPlayers`, `zoneRangeMeters`, `respawnRangeMeters`), the friend list (`friends`, each with `name` and `state`: friend, requested, incoming, declined, removed), a guest's last place and own progression per host world (`guestPositions`, `guestProgression`) and the puppets kept for a hot reload (`puppets`). The old files (`spelarnamn.txt`, `senaste_ip.txt`, `loggsprak.txt`, `vardinstallningar.txt`, `vanner.txt`, `plats_*.txt`, `progression_*.txt`, `puppet.txt`) are taken over at the first start and removed. A `state.json` that cannot be read is kept aside as `state.json.bad`. The lines to and from coopnet, `steam_appid.txt` and the inventories stay files of their own.
-- The inventory files have English names: `host_inventory_<world>.txt` (was `spelare_<world>.txt`, with its `.bak`) and `guest_inventory_<key>.txt` (was `inv_<key>.txt`; the lines that could not be put back go to `.missing.txt`, was `.saknas.txt`). coopnet renames the old ones at its start, also those of worlds not played for a while.
+Network protocol 0.5.3-mp8: 0.3.27 and this build do not play together, all players need 0.3.28 (new line kinds `boxpos`, for where the host's buoys are, and `same`, for a picked-up piece with an id of its own in every game, and a new last field on `cshape`).
+
+- New: every other player's name stands above their head, turned toward you. It grows with the distance, so it stays readable from afar.
+
+  The F6 dots never showed up in the players' games. The names are plain text in the world, so they are seen like the player, not through walls. F6 stays as it was.
+- A guest who joins a host's world for the first time starts with the start kit again (head light and repair tool, as in singleplayer). Before, it started with nothing at all, while the host had a head light.
+
+  The start kit is kept from the host's save where it is; a head light the save does not have is given.
+- Slime blobs and other creatures that sleep until a player comes now go for guests too. A guest's copy of such a creature stayed asleep after the host's had woken, so on the guest's side it never moved or attacked.
+
+  The host now says when a creature sent asleep has woken, and the guest makes its copy again, awake. A guest with an older build ignores the note.
+- A guest who joins a world for the first time starts with full battery and health, and a guest keeps its own battery and health from then on. Before, it took over the host's values from the host's save every time.
+- Things set down below deck or on the boat no longer fall through the hull. A chest the host built and carried into the hold fell through the floor wherever it was set down, and so did pallets a guest carried aboard. The game turns collision between a carried thing and the boat off and did not turn it back on.
+
+  The mod now turns it back on whenever something is let go, in every player's game.
+- Pieces another player dropped and picked up again a moment later are no longer "put down" in the host's game afterwards. Their copy was already gone; the mod still tried to lay it on the ground or weld it to the boat, about once a second.
+- With the pause menu open on a moving boat, a player stays where they stood on it. The host saved on a boat a guest steered, stood still while the boat sailed off and was in the sea when the menu closed: the mod only carried a player who stood perfectly still, and the host had still been walking along.
+- No more two mooring lines in one quay socket. When the host and a guest moored with the same boat socket within a second, each game kept its own line and copied the other's into the quay socket beside it, with the boat end lying loose on the ground. A mooring line copy now goes into no socket that already holds another line here (other sockets, such as a distributor's input, take many cables), and one that is not in both sockets after 5 s is removed (only here: the other player keeps their line).
+- No more cables stretched from a station all the way to the boat. A player who had just joined and stood among cables sent their loose ends as held in their hand, and the other games had those ends follow that player out to sea. In the first 30 seconds in the world a nearby end no longer counts as held, and an end never follows a player more than 150 m from where its other end is plugged in.
+- The boat no longer leans to starboard at half speed after someone joins. Each joining game reported the welds of the boxes on the boat, and the host welded the 20 player boxes into the hull once more (17 instead of 32 km/h until the next load). A box already fastened there is now left as it is.
+- The boat no longer stops at full throttle when the host opens the menu. The host's character, held on its spot on the boat while the menu is open, stood a frame behind the hull, and the boat ran into it every frame (34 to 0 km/h in 10 s). The held character has no collision until the menu closes.
+- Single-use batteries and diesel cans lying at a station load with an id of their own in every game. One a player picked up and set down was missing for the others, and cables plugged into it never reached them. Picking one up now sends its kind and place, and every other game links its own piece at that spot to it.
+- Power from a guest's wind turbines or solar panels reaches the host again. A distributor or station input takes many cables, but copies of cables plugged into one that already held a cable were refused, so they looked plugged in and carried no power.
+- Bug reports: when the boat is jolted, the creatures within 40 m of the hull are written down too (a ram shark nobody saw is the likeliest cause of a sudden stop at sea).
+- A guest whose kept place turns out to be open sea is no longer left swimming. After the host's game crashed at sea and the host loaded its save at the last station, a guest started 1 km out where the boat had been, and was put there again after the world was fetched anew. After falling through three times the guest is now put back beside the host, and that place is kept.
+- A fastened cable on the boat no longer glitches while the boat is under way. Its shape went to the other players in world points: on a moving boat it had moved on by every send, went again every 3 s, and was written where the sender's hull had been a moment before, away from its sockets, so the cable whipped back each time. Cables on the boat now send their points relative to the hull, and each game puts them on its own hull.
+- Buoys lie in the same place for everyone. They float with physics in every game, and the boat of the player at the wheel pushed them away in that game only: a buoy two players stood on was not there for the third. The host now sends where its buoys are when one moved, and all of them every 10 s; a guest's copy 3 m or more away is put there.
+- The host gets their things back when a world loads with far fewer than the mod's copy. The copy was put back only when the player loaded with nothing at all, but the game gives the photo drone on its own: a host loaded without lamp and pistol was left so and the copy written over 20 s later. Now a quarter or less of the copy's carried things is enough, and the copy as it was at each load is kept in `host_inventory_<slot>.txt.load.bak` until the next load.
+- Pieces that were knocked about after they came to rest are sent again. Recycler output lay scattered on the host's floor while the guests saw it stacked in the air where it had first come to rest: only the game that let it fall moved it later, by physics, and nobody was told. That game now looks at such a piece for 10 minutes and sends its new place once it lies still somewhere else.
+- Output of a machine on the boat no longer hangs in the machine's outlet. The game that lets it fall took a moment of standing still in the outlet as its rest, and it was fastened there in every game. It is now pushed out of the outlet first.
+- Taking over a boat right after it loaded no longer logs an error.
+- Egg sacks a guest destroyed stay destroyed after loading the world again. The host's game took them away without the game's own destruction, so the save never knew and every one hung there again.
+
+  The host's sack now goes through the game's own destruction.
+- With debug output on, every game logs a built module coming off the boat. A wind turbine and a power distributor on the roof were gone in the steering guest's game until it joined again, and no log showed why.
+- Every player's game logs it when its own player moves more than 5 m from one frame to the next, with the movement mode, the boat below and whether the mod moved it. A guest standing high on the boat was suddenly 17 m away and falling into the sea, and no log showed why.
+- With debug output on, a player's game logs the damage it takes, so a report shows whether a creature attacked at all.
+- With "Skills: separate", guests can build the start equipment again (dismantle tool, head light, repair tool, crowbar, cables). A guest started with no skill at all, not even the start skills every new player has, and the mod took their items out of its build menu.
+
+  The start skills now stay with every guest, and their items never leave the build menu. A guest who lost them gets them back at the next join.
+- Probably fixed: the guests' games crashed a moment after their first join into a new world. Right before, the mod emptied the guest's inventory, which destroyed the head light it was wearing. With nothing saved yet the worn head light now stays on.
+- This game's own values are kept in one file, `io\main\state.json`, with English names, instead of a small file each: the player name (`playerName`), the last address for "Join by IP" (`lastJoinAddress`), the log language (`logLanguage`), the host settings (`hostSettings`, e.g. `maxPlayers`, `zoneRangeMeters`, `respawnRangeMeters`), the friend list (`friends`, each with `name` and `state`: friend, requested, incoming, declined, removed), a guest's last place and own progression per host world (`guestPositions`, `guestProgression`) and the puppets kept for a hot reload (`puppets`).
+
+  The old files (`spelarnamn.txt`, `senaste_ip.txt`, `loggsprak.txt`, `vardinstallningar.txt`, `vanner.txt`, `plats_*.txt`, `progression_*.txt`, `puppet.txt`) are taken over at the first start and removed. A `state.json` that cannot be read is kept aside as `state.json.bad`.
+
+  The lines to and from coopnet, `steam_appid.txt` and the inventories stay files of their own.
+- The inventory files have English names: `host_inventory_<world>.txt` (was `spelare_<world>.txt`, with its `.bak`) and `guest_inventory_<key>.txt` (was `inv_<key>.txt`; the lines that could not be put back go to `.missing.txt`, was `.saknas.txt`).
+
+  coopnet renames the old ones at its start, also those of worlds not played for a while.
 
 ## 0.3.27 — Multiplayer window, more anonymous bug reports
 
 Network protocol 0.5.2-mp8: 0.3.26 and this build do not play together, all players need 0.3.27 (the host's settings carry the new respawn range).
 
-- New: one "Multiplayer" window, in the pause menu and on the title screen, takes the place of the menus' long pages of buttons. It is built from the game's own widgets, like its Options: tabs on top, a list on the left, a description of what the pointer is on at the right, the buttons for the selected row at the bottom. One click selects a row; what cannot be undone (kick, overwrite, load, delete, remove a friend) asks once, with Yes and Cancel. Esc or "Close" closes it.
+- New: one "Multiplayer" window, in the pause menu and on the title screen, takes the place of the menus' long pages of buttons.
+
+  It is built from the game's own widgets, like its Options: tabs on top, a list on the left, a description of what the pointer is on at the right, the buttons for the selected row at the bottom.
+
+  One click selects a row; what cannot be undone (kick, overwrite, load, delete, remove a friend) asks once, with Yes and Cancel. Esc or "Close" closes it.
 - In a world the tabs are Players (ping, connection, distance and zone of each player; the host can kick), Save/Load (host: save into a slot, load, start a new world in an empty slot, delete a slot or autosave that is not being played), Friends, Settings (the host's settings; guests see them only) and Help (free a stuck boat, report a bug).
-- On the title screen the tabs are Join (friends who host, hosts on the local network, and notes such as an update, the host's mods or an invite; "Join by IP" for a host not in the list), Host (the ten slots, autosaves, worlds with a name of their own and singleplayer saves; the buttons follow the selection: host online or on LAN, new world, move to a slot, rename, take a singleplayer save over into a slot, delete), Friends, Settings (debug output and your values for the next session you host) and Help (report a bug or the last crash, the version). A join that ends without getting in (no answer, server full) opens the window again with the reason under Notes.
-- Friends: requests, your friends and what they are doing, and Steam friends who run the mod but are not in your list yet; one of those is added with "Add as friend", without an invite code. In a world the host invites an online friend into the session over Steam; on the title screen you join a friend who hosts.
+- On the title screen the tabs are Join (friends who host, hosts on the local network, and notes such as an update, the host's mods or an invite; "Join by IP" for a host not in the list), Host (the ten slots, autosaves, worlds with a name of their own and singleplayer saves; the buttons follow the selection: host online or on LAN, new world, move to a slot, rename, take a singleplayer save over into a slot, delete), Friends, Settings (debug output and your values for the next session you host) and Help (report a bug or the last crash, the version).
+
+  A join that ends without getting in (no answer, server full) opens the window again with the reason under Notes.
+- Friends: requests, your friends and what they are doing, and Steam friends who run the mod but are not in your list yet; one of those is added with "Add as friend", without an invite code.
+
+  In a world the host invites an online friend into the session over Steam; on the title screen you join a friend who hosts.
 - The player limit is a slider. The respawn range is now a host setting of its own, "Respawn range": 150, 300 (default), 500, 1000 or 2000 m; the zone range no longer decides it.
 - "Respawn at the nearest backup station" takes the nearest station on land again: the one on the boat counted too and was taken also before the boat had ever been reached. The shorter button texts on the death screen fit their buttons.
 - Saving into a slot always asks once, also into the slot being played or an empty one; saving into another slot moves the world there.
 - coopnet no longer reads the keyboard. The bug report box takes what the game itself types into it, as in the game's own feedback dialog; typed letters no longer came twice.
 - The window closes before the game leaves its world (load, new world, host lost): left open, it crashed the game while loading.
 - A headless server started with `-coopHost` on a machine without Steam (for example under wine) now hosts on the LAN. Before, it hosted over Steam, reached nobody and never opened UDP 47020, so "Join by IP" found no one.
-- Bug reports no longer carry the Windows account name or the computer name anywhere. Before, only profile paths (`C:\Users\<name>`) were cleaned; the account name could still stand in other lines, and many use their real name for it. Now both are replaced wherever they appear (as `<user>` and `<pc>`), also in profile paths without a drive letter and in the game's crash files.
+- Bug reports no longer carry the Windows account name or the computer name anywhere.
+
+  Before, only profile paths (`C:\Users\<name>`) were cleaned; the account name could still stand in other lines, and many use their real name for it. Now both are replaced wherever they appear (as `<user>` and `<pc>`), also in profile paths without a drive letter and in the game's crash files.
 
 ## 0.3.26 — players far apart: zones, guests start where they left, shared loose loot, backup station respawn, free a stuck boat
 
@@ -27,36 +84,94 @@ The first release since 0.3.1: it also brings everything listed below under 0.3.
 
 Network protocol 0.5.1-mp8 (0.3.1 had 0.5-mp8): 0.3.1 and this build do not play together, all players need 0.3.26. It has one new line kind over 0.3.21 to 0.3.25 (`zone`, the host's word on the zones below).
 
-- New: zones for players far apart. The players are split into zones: the host leads everyone within the zone range of it; a player farther off leads a zone of its own, and every other player near it joins that zone. Inside a zone everything runs in the leader's game as it would with the host there. A leader stays leader while it leads; one that comes back near the host (or near another leader) gives its zone up. The log says "zones" on the host and "following player"/"leading the zone" in each game.
-- The zone range is a new host setting in the pause menu, "Zone range": 150, 200, 300 (default), 500 or 1000 m. Joining a zone needs two thirds of it, so a player at the edge does not go back and forth. The same range is used for the backup station respawn below.
-- Players far from the host have creatures again, shared among those in the same zone. Creatures, swarms, egg sacks and floating loot come from one game and are copied to the others, and that was always the host's, which has nothing loaded far away from it: a guest who sailed off met no creature at all, and a broken egg sack let out no swarm. Now they come from the zone leader's game.
-- A guest now starts where it last stood instead of always next to the host. Its game keeps the place every few seconds (and when leaving) in a file per host and world on its own computer, and puts it back there once the world has loaded, behind the loading view. Last on a boat, it is put back on that boat at the same place on deck, wherever the boat lies now; a boat far from the host is not loaded where the guest starts, so the guest first goes to where the boat lay and is set on its deck once it has loaded (a guest started next to the host had no way back to a boat 2 km away). With no place kept yet it starts next to the host as before. The guest's place goes out to the others, and its loading view goes, only once it has been put back: before, the others saw it beside the host for some seconds and then jump away. If the ground there has not loaded yet and the guest falls through, it is put back on the spot up to three times
-- The first throw of a piece is seen by the others again. The game renames a piece when it gives it a save id, often while you hold it; the mod looked for it under the old name when you let go, took it for gone and sent nothing, so a throw was only seen from the second or third time on.
+- New: zones for players far apart. The players are split into zones: the host leads everyone within the zone range of it; a player farther off leads a zone of its own, and every other player near it joins that zone.
+
+  Inside a zone everything runs in the leader's game as it would with the host there. A leader stays leader while it leads; one that comes back near the host (or near another leader) gives its zone up. The log says "zones" on the host and "following player"/"leading the zone" in each game.
+- The zone range is a new host setting in the pause menu, "Zone range": 150, 200, 300 (default), 500 or 1000 m.
+
+  Joining a zone needs two thirds of it, so a player at the edge does not go back and forth. The same range is used for the backup station respawn below.
+- Players far from the host have creatures again, shared among those in the same zone.
+
+  Creatures, swarms, egg sacks and floating loot come from one game and are copied to the others, and that was always the host's, which has nothing loaded far away from it: a guest who sailed off met no creature at all, and a broken egg sack let out no swarm. Now they come from the zone leader's game.
+- A guest now starts where it last stood instead of always next to the host.
+
+  Its game keeps the place every few seconds (and when leaving) in a file per host and world on its own computer, and puts it back there once the world has loaded, behind the loading view.
+
+  Last on a boat, it is put back on that boat at the same place on deck, wherever the boat lies now; a boat far from the host is not loaded where the guest starts, so the guest first goes to where the boat lay and is set on its deck once it has loaded (a guest started next to the host had no way back to a boat 2 km away). With no place kept yet it starts next to the host as before.
+
+  The guest's place goes out to the others, and its loading view goes, only once it has been put back: before, the others saw it beside the host for some seconds and then jump away. If the ground there has not loaded yet and the guest falls through, it is put back on the spot up to three times
+- The first throw of a piece is seen by the others again.
+
+  The game renames a piece when it gives it a save id, often while you hold it; the mod looked for it under the old name when you let go, took it for gone and sent nothing, so a throw was only seen from the second or third time on.
 - A shared piece the game loads again somewhere else (after you went away and came back, as with a robot left in a cave) is put back where it last came to rest.
-- Pieces that lay frozen after loading a save are usable again. While the mod waits for the other game it holds a dropped or copied piece without physics; the game saved some of them that way, and after loading they were only a picture: nobody could grab them, take them apart or bump into them (a robot in front of the recycler). The host now replaces such a piece: dropped or copied during play, loaded frozen and lying still near a player for 30 seconds, it is removed and made anew at its place, for everyone. Stacks and pieces with their own state (wear, charge) are left as they are; the level's own props and anything on a boat too.
-- No more stutter for a player left behind when another sails the boat away. Cables on a boat that is not loaded here were looked for under twenty level numbers on every retry, about 0.2 s each time; the other numbers are now looked up again only every 10 seconds, a few at a time.
-- A boat a guest sailed far from the host is saved where the guest left it. The host's game, which holds the save, had nothing loaded far from the host: the boat stayed in its world where it went out of the host's reach, was saved there, and after a restart it stood far from where the guest had moored it (and the guest started beside the host). The host's game now also loads the world around every guest that leads a zone of its own (see zones above), so it keeps such a boat moving with the guest. This costs the host the memory and CPU of that place while the guest is far.
-- A guest far from the host can empty containers out there again, and a looted buoy sinks. The host's game, which keeps the contents of every container, had the place not loaded, and the guest's game took back every item it took: the buoy never emptied. A guest leading a zone of its own now keeps such a change (it reaches the host's save once the host's game has the place loaded, see above).
-- New first button on the death screen: "Respawn at the nearest backup station" (the game's save point), in front of the station nearest to where you died, within 300 m (the host's zone distance, see below). A player who stayed behind while another sailed the boat away had only the boat, the start of the world or a far friend to go back to. Without a station within 300 m the button is not there.
-- Respawning on the boat finds the boat a guest sailed off with. The death screen offered only "where the world started" or "at a friend" when the game's main boat marker did not find the boat; it now takes the boat the player last stood on, or else the nearest boat.
-- No more lag for a player far from the boat after a restart. Power changes that could not be applied here (cables, switches on a boat not loaded) were looked up again every few seconds, each lookup of an object that is not there costing about 8 ms: over a third of every second. A change that keeps missing is now tried less and less often, up to once a minute.
+- Pieces that lay frozen after loading a save are usable again.
+
+  While the mod waits for the other game it holds a dropped or copied piece without physics; the game saved some of them that way, and after loading they were only a picture: nobody could grab them, take them apart or bump into them (a robot in front of the recycler).
+
+  The host now replaces such a piece: dropped or copied during play, loaded frozen and lying still near a player for 30 seconds, it is removed and made anew at its place, for everyone. Stacks and pieces with their own state (wear, charge) are left as they are; the level's own props and anything on a boat too.
+- No more stutter for a player left behind when another sails the boat away.
+
+  Cables on a boat that is not loaded here were looked for under twenty level numbers on every retry, about 0.2 s each time; the other numbers are now looked up again only every 10 seconds, a few at a time.
+- A boat a guest sailed far from the host is saved where the guest left it.
+
+  The host's game, which holds the save, had nothing loaded far from the host: the boat stayed in its world where it went out of the host's reach, was saved there, and after a restart it stood far from where the guest had moored it (and the guest started beside the host).
+
+  The host's game now also loads the world around every guest that leads a zone of its own (see zones above), so it keeps such a boat moving with the guest. This costs the host the memory and CPU of that place while the guest is far.
+- A guest far from the host can empty containers out there again, and a looted buoy sinks.
+
+  The host's game, which keeps the contents of every container, had the place not loaded, and the guest's game took back every item it took: the buoy never emptied. A guest leading a zone of its own now keeps such a change (it reaches the host's save once the host's game has the place loaded, see above).
+- New first button on the death screen: "Respawn at the nearest backup station" (the game's save point), in front of the station nearest to where you died, within 300 m (the host's zone distance, see below).
+
+  A player who stayed behind while another sailed the boat away had only the boat, the start of the world or a far friend to go back to. Without a station within 300 m the button is not there.
+- Respawning on the boat finds the boat a guest sailed off with.
+
+  The death screen offered only "where the world started" or "at a friend" when the game's main boat marker did not find the boat; it now takes the boat the player last stood on, or else the nearest boat.
+- No more lag for a player far from the boat after a restart.
+
+  Power changes that could not be applied here (cables, switches on a boat not loaded) were looked up again every few seconds, each lookup of an object that is not there costing about 8 ms: over a third of every second. A change that keeps missing is now tried less and less often, up to once a minute.
 - How many autosaves are kept is now a host setting in the pause menu, "Autosaves kept": 3, 5 (default, as before), 10, 20 or 50, of all worlds together. Older ones go, with the game's backups of them.
 - coopnet ends sooner after the game: it looked every 3 seconds whether the game had closed, and Steam showed the game as running meanwhile. Now every half second; the log says how long its cleanup took.
-- Less lag for a guest far from the host's base. Every switch or machine state the host sent for a thing not loaded at the guest started its retry wait over, so the guest looked them all up again and again (up to 125 ms a second). The wait is now kept, the lookups take at most 4 ms a tick, and after moving 200 m everything is tried soon again.
-- In a zone of its own the guest's game decides again, as the host would. Since the host's game also loads the world around a far zone's leader (so the boat there is saved where it lies), it acted there as host. Now the leader of the zone decides about what lies in it (the next four points).
+- Less lag for a guest far from the host's base.
+
+  Every switch or machine state the host sent for a thing not loaded at the guest started its retry wait over, so the guest looked them all up again and again (up to 125 ms a second). The wait is now kept, the lookups take at most 4 ms a tick, and after moving 200 m everything is tried soon again.
+- In a zone of its own the guest's game decides again, as the host would.
+
+  Since the host's game also loads the world around a far zone's leader (so the boat there is saved where it lies), it acted there as host. Now the leader of the zone decides about what lies in it (the next four points).
 - A boat nobody has driven belongs to the leader of the zone it lies in. The host's game moved a far guest's boat from afar, and the guest lagged on it.
 - Crates and loose things in a far zone stay where the guest put them. The host's game simulated them, and the crates welded on the guest's boat fell into the water.
 - Loot in a far zone is no longer sent twice. The host's game sent what it found there as new, and its own trash areas there spawned more; it now leaves both to the zone's leader.
 - An unclaimed machine (recycler, fabricator) runs only in the game of the zone it stands in; before, the host's game ran a far guest's machines too.
 - A guest who jumps down soon after being put back at its last place is no longer put back again. The watch for a floor that has not loaded yet now ends once the guest stands at the place.
 - The backup station a player can come back to after death is looked for within the zone distance of the host settings, the same one value as for zones (300 m unless the host set another).
-- A guest whose world has a boat in the wrong place fetches the world again. The world a guest plays is the host's save from when it joined; a boat the host had since brought home from far out at sea stayed out there in the guest's world, the game loads a boat only near where it lies, so the boat lines moved nothing and the guest saw the host stand in the air. When a boat the others send stays close by for 20 seconds but is not in the guest's world, the guest goes through the title screen and joins again (the host saves first), at most once in 10 minutes. The log says "world behind".
+- A guest whose world has a boat in the wrong place fetches the world again.
+
+  The world a guest plays is the host's save from when it joined; a boat the host had since brought home from far out at sea stayed out there in the guest's world, the game loads a boat only near where it lies, so the boat lines moved nothing and the guest saw the host stand in the air.
+
+  When a boat the others send stays close by for 20 seconds but is not in the guest's world, the guest goes through the title screen and joins again (the host saves first), at most once in 10 minutes. The log says "world behind".
 - F6 and the players' dots also work for a guest whose boat was not loaded when the others' characters were made: the dot is made from the main boat's marker, and without it there was no dot for good. It is now tried again every 10 seconds.
-- No glowing streaks where swarm creatures were. A player who came to lead a zone of its own kept the copies of the host's swarm creatures it had seen; nobody moved them any more and they stood in the air as glowing streaks. They now go when the player takes the lead.
-- The fabricator on a boat far from the host hands out what it makes again. A machine nobody started from the menu (a fabricator making the parts for a blueprint by itself) counted as the host's, so a guest far away had every finished part thrown away by its own game, waiting for the host's game, which had not even loaded the boat. Such a machine now runs in the game of the zone's leader (above).
-- Loose loot lying about (crates, scrap, robot bodies) is now the same piece for everyone. The game lays such loot out as an area loads, in every player's game on its own, with no common id: carried by one player it was seen by nobody, grabbing it made a second piece next to the others' own, and a piece one player picked up or recycled stayed with the others ("double loot"). Now a piece that is grabbed is announced with its item and place, and every other game takes its own piece of that item lying there (within 2 m) instead of making a copy; the host's new world loot does the same within 1 m. A piece you held and then picked up, recycled or broke also sends its item and place when the others may not know it, and they remove their own piece there (within 1 m). Only pieces you held: the game removes loose loot by itself too, many pieces a second, and in a first test build those removals took the host's real pieces away. Only pieces no other game knows yet are taken, never a copy of someone's drop or the piece in your hand; with several of the same item, the nearest. All players need this build; a piece that already exists twice stays twice
-- Fixed in 0.3.24 to 0.3.25: for a player who did not drive, the boat stopped following the driver about ten seconds after it started moving, with an error every frame in the log ("boat follow error … jumpAt"). A diagnostic counter reset every ten seconds dropped two values the boat placement needs
-- New pause menu row for everyone, "Free a stuck boat": for a boat wedged somewhere (for example the bow under a quay railing) that throttle and rudder no longer get out. Click it twice within 4 seconds while at the boat's helm: the boat is lifted 2 m, set 5 m back against its bow, levelled and stopped, and drops back into the water. Only the driver's game moves it, the others see it follow. The row says when you are not at a helm. The log notes where the boat was and where it went
+- No glowing streaks where swarm creatures were.
+
+  A player who came to lead a zone of its own kept the copies of the host's swarm creatures it had seen; nobody moved them any more and they stood in the air as glowing streaks. They now go when the player takes the lead.
+- The fabricator on a boat far from the host hands out what it makes again.
+
+  A machine nobody started from the menu (a fabricator making the parts for a blueprint by itself) counted as the host's, so a guest far away had every finished part thrown away by its own game, waiting for the host's game, which had not even loaded the boat. Such a machine now runs in the game of the zone's leader (above).
+- Loose loot lying about (crates, scrap, robot bodies) is now the same piece for everyone.
+
+  The game lays such loot out as an area loads, in every player's game on its own, with no common id: carried by one player it was seen by nobody, grabbing it made a second piece next to the others' own, and a piece one player picked up or recycled stayed with the others ("double loot").
+
+  Now a piece that is grabbed is announced with its item and place, and every other game takes its own piece of that item lying there (within 2 m) instead of making a copy; the host's new world loot does the same within 1 m. A piece you held and then picked up, recycled or broke also sends its item and place when the others may not know it, and they remove their own piece there (within 1 m).
+
+  Only pieces you held: the game removes loose loot by itself too, many pieces a second, and in a first test build those removals took the host's real pieces away. Only pieces no other game knows yet are taken, never a copy of someone's drop or the piece in your hand; with several of the same item, the nearest.
+
+  All players need this build; a piece that already exists twice stays twice
+- Fixed in 0.3.24 to 0.3.25: for a player who did not drive, the boat stopped following the driver about ten seconds after it started moving, with an error every frame in the log ("boat follow error … jumpAt").
+
+  A diagnostic counter reset every ten seconds dropped two values the boat placement needs
+- New pause menu row for everyone, "Free a stuck boat": for a boat wedged somewhere (for example the bow under a quay railing) that throttle and rudder no longer get out.
+
+  Click it twice within 4 seconds while at the boat's helm: the boat is lifted 2 m, set 5 m back against its bow, levelled and stopped, and drops back into the water.
+
+  Only the driver's game moves it, the others see it follow. The row says when you are not at a helm. The log notes where the boat was and where it went
 
 ## 0.3.25 (released with 0.3.26) — fixes from a second review
 
@@ -87,11 +202,19 @@ Power, machines and sync:
 
 ## 0.3.24 (released with 0.3.26) — upstream 0.2.42 to 0.2.47
 
-Takes in upstream 0.2.42 to 0.2.47 for up to 8 players. Same network protocol version as 0.3.21 to 0.3.23 (0.5.1-mp8), with new line kinds for the mod sync (`modman`, `modhash`, `modget`, `modok`, `modno`, `modrestart`, and coopnet's own `modpack`) and a place on the `gone` line of dismantled junk: every player needs 0.3.24, and the mod and coopnet must come from the same build.
+Takes in upstream 0.2.42 to 0.2.47 for up to 8 players.
+
+Same network protocol version as 0.3.21 to 0.3.23 (0.5.1-mp8), with new line kinds for the mod sync (`modman`, `modhash`, `modget`, `modok`, `modno`, `modrestart`, and coopnet's own `modpack`) and a place on the `gone` line of dismantled junk: every player needs 0.3.24, and the mod and coopnet must come from the same build.
 
 For up to 8 players:
-- Mod sync: the host asks each guest on its own when it joins, and only that guest's world waits for its answer (at most 60 s without one). One guest declining, downloading or not answering holds up nobody else; a guest that said yes is not asked again when it follows the host to another world. The pack is made for the guest who asked and sent only to it (several can download at once, and a world going to another player is not touched). A guest takes the question only from the host, the host each answer only from the guest who gave it
-- Autosave interval: upstream's new Multiplayer options page is not taken over. The host already picks the interval under Host settings in the Esc menu, and it goes to every guest, also to one who joins later. Taken from upstream: a guest's own save, when the host's word that it saved does not come, follows the host's interval, and the game's own autosave waits accordingly
+- Mod sync: the host asks each guest on its own when it joins, and only that guest's world waits for its answer (at most 60 s without one).
+
+  One guest declining, downloading or not answering holds up nobody else; a guest that said yes is not asked again when it follows the host to another world.
+
+  The pack is made for the guest who asked and sent only to it (several can download at once, and a world going to another player is not touched). A guest takes the question only from the host, the host each answer only from the guest who gave it
+- Autosave interval: upstream's new Multiplayer options page is not taken over. The host already picks the interval under Host settings in the Esc menu, and it goes to every guest, also to one who joins later.
+
+  Taken from upstream: a guest's own save, when the host's word that it saved does not come, follows the host's interval, and the game's own autosave waits accordingly
 - Dismantled junk: the line goes to every player, each takes its own piece at that place, and the same piece told again by another player takes nothing more
 - Cable refunds: the rest of the cable's length goes to the player who removed it, and only where the cable is still unplugged the old way; with its consumed count readable (audit #34) the whole cable goes to that player as before
 - Cables held still when a boat jumps, the other players' draw and holster sounds and the report box keys act in each player's own game, for every other player
@@ -126,7 +249,9 @@ Upstream:
 
 ## 0.3.23 (released with 0.3.26) — upstream 0.2.40 and 0.2.41, and fixes from a full review of the 8-player code
 
-Takes in upstream 0.2.40 and 0.2.41 for up to 8 players and fixes the problems a full review of the project found (one commit each, "Fix audit #N"). Same network protocol version as 0.3.21 and 0.3.22 (0.5.1-mp8), with three new line kinds (mod bridge, save cut, material receipt) and extra fields on some lines: every player needs 0.3.23, and the mod and coopnet must come from the same build.
+Takes in upstream 0.2.40 and 0.2.41 for up to 8 players and fixes the problems a full review of the project found (one commit each, "Fix audit #N").
+
+Same network protocol version as 0.3.21 and 0.3.22 (0.5.1-mp8), with three new line kinds (mod bridge, save cut, material receipt) and extra fields on some lines: every player needs 0.3.23, and the mod and coopnet must come from the same build.
 
 Fixes, in the order of the review (most serious first). Numbers are the review numbers in the commit titles ("Fix audit #N"):
 
@@ -208,15 +333,25 @@ Tests only (no change in the game):
 
 Upstream:
 
-- A guest who rejoins keeps what they wear: weapons, grenades, injectors, headlight and backpack are put back on in the same holster and equipment slots, with their wear and attachments (before, they were laid on the ground behind the loading screen and often lost). A full backpack still lays them down as before
-- New: a small bridge for other UE4SS mods (`Scripts/mods.lua`). A mod appends a line to `io/<game>/mods_out.txt` and every other player's game gets it in `mods_in.txt`, with object ids (`#<save id>`) translated to that game's ids; `mods_role.txt` says whether this game is the host or a guest. With several players a line goes to all of them. The first user is the RemoteSwitch mod (remote switch for junction boxes on the boat), still in testing
+- A guest who rejoins keeps what they wear: weapons, grenades, injectors, headlight and backpack are put back on in the same holster and equipment slots, with their wear and attachments (before, they were laid on the ground behind the loading screen and often lost).
+
+  A full backpack still lays them down as before
+- New: a small bridge for other UE4SS mods (`Scripts/mods.lua`).
+
+  A mod appends a line to `io/<game>/mods_out.txt` and every other player's game gets it in `mods_in.txt`, with object ids (`#<save id>`) translated to that game's ids; `mods_role.txt` says whether this game is the host or a guest. With several players a line goes to all of them.
+
+  The first user is the RemoteSwitch mod (remote switch for junction boxes on the boat), still in testing
 
 ## 0.3.22 (released with 0.3.26) — upstream 0.2.36 to 0.2.39: players as real characters, smoother movement
 
 Takes in upstream 0.2.36 to 0.2.39 for up to 8 players. Same network protocol as 0.3.21 (0.5.1-mp8): every player needs 0.3.22 or 0.3.21.
 
-- Every other player is a player character of its own instead of a mesh puppet: walking, sprinting, crouching, falling, swimming, diving, ladders, crafting and death use the game's own animation; crowbar and fist swings and the scanner play on the upper body while the legs keep walking. These characters are never saved, take no damage and are rebuilt if one breaks
-- They cost more CPU than the old puppets, and with up to seven other players more than in a game for two. If you lose FPS, put an empty file named `gammal_docka.txt` in `Mods\CoopSync\io` and restart the game to get the old puppets back, and tell us the difference
+- Every other player is a player character of its own instead of a mesh puppet: walking, sprinting, crouching, falling, swimming, diving, ladders, crafting and death use the game's own animation; crowbar and fist swings and the scanner play on the upper body while the legs keep walking.
+
+  These characters are never saved, take no damage and are rebuilt if one breaks
+- They cost more CPU than the old puppets, and with up to seven other players more than in a game for two.
+
+  If you lose FPS, put an empty file named `gammal_docka.txt` in `Mods\CoopSync\io` and restart the game to get the old puppets back, and tell us the difference
 - The other players no longer jerk or stop for a frame now and then when the frame rate is uneven; past their newest position they slow down instead of running straight on, so there is no small step back after a sharp turn
 - Their sprint animation plays at a rate that follows their speed, so the legs match the ground (old puppets)
 - Carried crates, sharks and other creatures move smoothly with uneven frame rate (positions are stamped and shown with the frame's time)
@@ -230,7 +365,9 @@ Takes in upstream 0.2.36 to 0.2.39 for up to 8 players. Same network protocol as
 
 Takes in upstream 0.2.33, 0.2.34 and 0.2.35 for up to 8 players. The network protocol changes (0.5.1-mp8): every player needs 0.3.21.
 
-- Quests: a quest step done by any player counts for everyone, so a quest finishes when the steps are done between you; a quest finished by one player is finished for all, and no longer starts over after the next load. Quest changes are written to the log for bug reports
+- Quests: a quest step done by any player counts for everyone, so a quest finishes when the steps are done between you; a quest finished by one player is finished for all, and no longer starts over after the next load.
+
+  Quest changes are written to the log for bug reports
 - Engines: one press of an engine switch turns the engine on or off the same way for everyone
 - A boat saved moored with the anchor down keeps the anchor down when the world loads, and a boat saved with the throttle forward no longer lifts its anchors on load
 - Loose pieces frozen inside the boat that held it in place are found and freed automatically, also in existing saves
@@ -245,7 +382,9 @@ Takes in upstream 0.2.33, 0.2.34 and 0.2.35 for up to 8 players. The network pro
 
 Takes in upstream 0.2.32 for up to 8 players. The network protocol changes: every player needs 0.3.2 (never released; its changes went out with 0.3.21).
 
-- Doors: a door dragged open by hand now follows smoothly for the others, in both directions (every door is polled; the others glide to its position). With several players the rules stay: two players dragging one door at once, everyone follows the lower slot; two opening and closing it at once, the host settles what it ends as; a door not loaded yet in a game gets its state once it is
+- Doors: a door dragged open by hand now follows smoothly for the others, in both directions (every door is polled; the others glide to its position).
+
+  With several players the rules stay: two players dragging one door at once, everyone follows the lower slot; two opening and closing it at once, the host settles what it ends as; a door not loaded yet in a game gets its state once it is
 - Elevators: rides stop at the same height for everyone (the host sends where each one stopped), and the Stop button no longer stays pressed for the others
 - Egg sacks that burst for the host now burst for every guest too
 - Cables keep their shape for the others without being unplugged, and a cable another player holds follows their hand every frame, more smoothly
@@ -261,28 +400,64 @@ Works with game Update 7.0 (beta); the game now shows its own "mods detected" no
 - F6 shows every other player's dot with name and distance, however far away; F6 again goes back to the dots within 300 m (README: Finding the others)
 - A short note at the top of the screen when a player joins (once in the world, not while still loading it) or leaves ("Anna joined the game"), in the look of the game's save notice and in all languages; a guest arriving says nothing about those already there
 - Host settings: clearer texts for "Kick after no response for" and "Modules paused after errors", in all languages
-- Debug output separated properly: every log line of the mod is now either important (errors, warnings, players, worlds, saves, settings: always written) or debugging (marked `[debug]`). "Debug messages" switches only the debugging lines, in the UE4SS console and the log file alike, and the extra work done only for them. Off by default, for performance with many players. Also in the Multiplayer menu outside a session
-- Log language: the mod's log lines (UE4SS console and `coopsync_*.log`) are written in Swedish, as before; a new row in the Multiplayer menu switches them to English, kept per game. The fixed text of every line and the words the mod puts into it are translated; names and errors from the game stay as they are; coopnet's own log (`coopnet.log`) follows the same switch
+- Debug output separated properly: every log line of the mod is now either important (errors, warnings, players, worlds, saves, settings: always written) or debugging (marked `[debug]`).
+
+  "Debug messages" switches only the debugging lines, in the UE4SS console and the log file alike, and the extra work done only for them. Off by default, for performance with many players. Also in the Multiplayer menu outside a session
+- Log language: the mod's log lines (UE4SS console and `coopsync_*.log`) are written in Swedish, as before; a new row in the Multiplayer menu switches them to English, kept per game.
+
+  The fixed text of every line and the words the mod puts into it are translated; names and errors from the game stay as they are; coopnet's own log (`coopnet.log`) follows the same switch
 - The UE4SS text console showed å, ä, ö as broken characters; it now gets a, a, o (the log files keep the real letters). The README says how to turn on UE4SS's console, which UE4SS ships switched off
 - Multiplayer menu on the title screen: no longer in capitals, like the pause menu, and the debug row is shorter, so the menu no longer grows wide
 - A harmless "pcall-fel props.lua" line on loading a world is gone (a part without an owner yet is no error), and so is a "pcall-fel peerpower.lua" line when a guest is ready (the cable of a power socket was asked for a mesh it does not have)
-- The most players per session (8) is set in one place, `Scripts/maxplayers.lua`; every Lua module and coopnet read it from there (before: a constant in coopnet and in lobby.lua, plus 8 written into a dozen modules). A test fails if the number turns up elsewhere again
-- Host settings: "Skills and enhancements: shared / separate". Shared is the behaviour so far (one player's unlock takes everyone's points). Separate: level and experience stay shared, skills, enhancements and level-cap experience are each player's own, so players can specialise and split the skill tree; the build and craft recipes a skill unlocks are each player's own too, so another player's unlock cannot be built or crafted. A guest keeps its own skills per host and world on its computer (README: Host settings). A 0.3.0 host sends no such setting, which a 0.3.1 guest takes as shared
-- Carrying loose loot the game spawned on its own (scraps, trash, tyres, crates lying about) was not seen by the others: such items have no save id yet, and the mod finds items only by that id. Grabbed, such an item now gets an id from the mod and goes to the others like a dropped item, so they see it carried, put down and picked up
-- A guest's lights stayed off in a room next to a save room: the mod keeps a guest from powering the save room (that brought up the host's backup dialog in the guest's game) and took every room outlet within 15 m of a save room light for the save room's. Now only one within 7 m, so the host's cable to the next room's outlet reaches the guest
-- Crash when an item carried in the hand was let go into the recycler: the game destroys the item, and a second later the mod still asked it where it was. Once the game had already freed it, that read freed memory and the game crashed (a guest throwing tyres into the recycler). The mod now looks the item up again by its name and lets it go if it is gone
-- The other players' dots (name and distance through walls) no longer showed since game Update 7.0: the game's HUD now leaves out markers of the type "player", which the mod gave them. They now have the boat marker's type, and they no longer take their settings from the boat's marker (each was a second "boat" marker, with its name and dot unused)
-- Host settings: "Silent autosave": every 2, 5, 10 (default) or 30 min, or off. Before, the host saved every 10 min with the game's save notice; now these saves show no notice. The game's own autosave is held back beyond the chosen interval during the session. A host without the setting (older 0.3.1 builds, 0.3.0) means every 10 min to a guest's page
+- The most players per session (8) is set in one place, `Scripts/maxplayers.lua`; every Lua module and coopnet read it from there (before: a constant in coopnet and in lobby.lua, plus 8 written into a dozen modules).
+
+  A test fails if the number turns up elsewhere again
+- Host settings: "Skills and enhancements: shared / separate".
+
+  Shared is the behaviour so far (one player's unlock takes everyone's points). Separate: level and experience stay shared, skills, enhancements and level-cap experience are each player's own, so players can specialise and split the skill tree; the build and craft recipes a skill unlocks are each player's own too, so another player's unlock cannot be built or crafted.
+
+  A guest keeps its own skills per host and world on its computer (README: Host settings). A 0.3.0 host sends no such setting, which a 0.3.1 guest takes as shared
+- Carrying loose loot the game spawned on its own (scraps, trash, tyres, crates lying about) was not seen by the others: such items have no save id yet, and the mod finds items only by that id.
+
+  Grabbed, such an item now gets an id from the mod and goes to the others like a dropped item, so they see it carried, put down and picked up
+- A guest's lights stayed off in a room next to a save room: the mod keeps a guest from powering the save room (that brought up the host's backup dialog in the guest's game) and took every room outlet within 15 m of a save room light for the save room's.
+
+  Now only one within 7 m, so the host's cable to the next room's outlet reaches the guest
+- Crash when an item carried in the hand was let go into the recycler: the game destroys the item, and a second later the mod still asked it where it was. Once the game had already freed it, that read freed memory and the game crashed (a guest throwing tyres into the recycler).
+
+  The mod now looks the item up again by its name and lets it go if it is gone
+- The other players' dots (name and distance through walls) no longer showed since game Update 7.0: the game's HUD now leaves out markers of the type "player", which the mod gave them.
+
+  They now have the boat marker's type, and they no longer take their settings from the boat's marker (each was a second "boat" marker, with its name and dot unused)
+- Host settings: "Silent autosave": every 2, 5, 10 (default) or 30 min, or off.
+
+  Before, the host saved every 10 min with the game's save notice; now these saves show no notice. The game's own autosave is held back beyond the chosen interval during the session.
+
+  A host without the setting (older 0.3.1 builds, 0.3.0) means every 10 min to a guest's page
 - Host settings: "Autosave note" (on by default): a small "Saved" in the top right corner for 2.5 s once a silent autosave is written, in all languages
-- Loose loot carried onto the boat by a guest hung in the air in the guest's game and stayed where it lay in the host's (a pallet from the quay): the game gave the item its own save id a moment after the mod had given it one, and from then on the guest's game named it by an id the host did not know. The mod now notices the new id and keeps sending the old name (also when the game renames the item itself as it gives the id)
-- A shark at the host's boat was far away in a guest's game: the game renames a creature it gives a save id, the guest lost its copy of the shark about once a minute, made a new one and left the old one where it was. The copy is now found again under its new name
+- Loose loot carried onto the boat by a guest hung in the air in the guest's game and stayed where it lay in the host's (a pallet from the quay): the game gave the item its own save id a moment after the mod had given it one, and from then on the guest's game named it by an id the host did not know.
+
+  The mod now notices the new id and keeps sending the old name (also when the game renames the item itself as it gives the id)
+- A shark at the host's boat was far away in a guest's game: the game renames a creature it gives a save id, the guest lost its copy of the shark about once a minute, made a new one and left the old one where it was.
+
+  The copy is now found again under its new name
 - The pause menu on a moving boat left the character behind while the boat sailed on, and put it back on deck once the menu closed; the character now stays on deck with the menu open
 - The dismantle tool could take apart another player: the hidden battery in their chest (where the power cable plugs in) offered "Dismantle (Durapack)" and gave out its parts. It is now locked against dismantling
-- Throwing a whole inventory onto a standing boat welded every pile into the hull within seconds; the boat rolled over and was flung away. After 6 welds into one boat within 10 s, further items are fastened to the boat without welding, as on a moving boat
-- What a player drops or sets down on a boat they move is no longer also welded by the mod once it rests: the game welds it itself, and the mod only passes that on to the others. The mod still welds the other players' items, which the game never welds there
+- Throwing a whole inventory onto a standing boat welded every pile into the hull within seconds; the boat rolled over and was flung away.
+
+  After 6 welds into one boat within 10 s, further items are fastened to the boat without welding, as on a moving boat
+- What a player drops or sets down on a boat they move is no longer also welded by the mod once it rests: the game welds it itself, and the mod only passes that on to the others.
+
+  The mod still welds the other players' items, which the game never welds there
 - A guest's "Wait" / "Quit" when the host is gone did nothing since game Update 7.0 (the guest played on): the game no longer reports which button of its dialog was clicked the way the mod listened for. The mod now tells the buttons by their labels
-- Micro-stutter that set in after about ten minutes of play and never went away (every fourth frame 25-60 ms, in every game at once, often right after a busy moment such as the recycler running): the crash-crumb file `coopsync_*.crumb.log` could not be renamed when it reached 2 MB (a virus scanner holding it), and from then on the mod closed, renamed and reopened it for every single line it wrote. It now starts the file over in place when the rename fails
-- Faster joins with several guests: the world went out at a fixed 150 KB/s to everyone once two guests were in (about 30 s per guest for a 3 MB world, whatever the host's upload). Now there is no fixed limit; transfers are slowed down only when the host's upload is actually full, measured by other players' game traffic starting to queue, and run free again once it clears. `--filerate` / `COOPNET_FILERATE` still sets a fixed cap if wanted. Over Steam, Steam's own cap of 256 KB/s per player is raised to 4 MB/s (Steam still measures what the line takes below that)
+- Micro-stutter that set in after about ten minutes of play and never went away (every fourth frame 25-60 ms, in every game at once, often right after a busy moment such as the recycler running): the crash-crumb file `coopsync_*.crumb.log` could not be renamed when it reached 2 MB (a virus scanner holding it), and from then on the mod closed, renamed and reopened it for every single line it wrote.
+
+  It now starts the file over in place when the rename fails
+- Faster joins with several guests: the world went out at a fixed 150 KB/s to everyone once two guests were in (about 30 s per guest for a 3 MB world, whatever the host's upload).
+
+  Now there is no fixed limit; transfers are slowed down only when the host's upload is actually full, measured by other players' game traffic starting to queue, and run free again once it clears.
+
+  `--filerate` / `COOPNET_FILERATE` still sets a fixed cap if wanted. Over Steam, Steam's own cap of 256 KB/s per player is raised to 4 MB/s (Steam still measures what the line takes below that)
 - Less network traffic (measured on a host's own session, 2026-12-03): weapon rays that stand still go out only with their header every 0.5 s instead of 10 times a second (21 % of the lines); swarm particles at rest and unchanged weather volumes are repeated only every 5 and 6 s (14 % and 6 %); a host with no guest writes no game lines at all (coopnet dropped them anyway)
 - For testing: `bench\bots.py` starts headless guests (bots) that join a session hosted on the LAN, take the world, walk around the host and answer pings, so a host can try a full session alone (README: Test with bots)
 - README: where multiplayer worlds are kept (`Saved\CoopWorlds` between sessions; `SaveGames\Coop` only exists during one)
@@ -317,7 +492,9 @@ Sessions can now hold a host and up to seven guests. Not yet tested in the game,
 
 Other UE4SS mods can now share their state between the two players through Caretakers Multiplayer. Still a beta for 2 players; feedback is very welcome.
 
-- New: a small bridge for other mods (Scripts/mods.lua). A mod writes a line to a file and the other player's game gets it, with object ids translated to that game's ids. The first user is the RemoteSwitch mod (remote switch for junction boxes on the boat), still in testing.
+- New: a small bridge for other mods (Scripts/mods.lua).
+
+  A mod writes a line to a file and the other player's game gets it, with object ids translated to that game's ids. The first user is the RemoteSwitch mod (remote switch for junction boxes on the boat), still in testing.
 - Nothing else changed in this version.
 
 ## 0.2.40 — 2026-12-06
@@ -441,7 +618,9 @@ Boxes keep syncing after sea mines explode. Still a beta for 2 players; feedback
 
 Version 0.2.27: The boat no longer goes into a rodeo when the net is lowered or raised. Still a beta for 2 players; feedback is very welcome.
 
-- Fixed: the boat bucked back and forth for minutes after lowering or raising the net, even when playing alone. The mod's tilt limit kept levelling the boat while the net pulled the stern down; it now only applies for a few seconds after the mod itself has placed the boat, and the game's own buoyancy handles the rest.
+- Fixed: the boat bucked back and forth for minutes after lowering or raising the net, even when playing alone.
+
+  The mod's tilt limit kept levelling the boat while the net pulled the stern down; it now only applies for a few seconds after the mod itself has placed the boat, and the game's own buoyancy handles the rest.
 
 ## 0.2.26 — 2026-12-01
 

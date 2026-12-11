@@ -487,6 +487,7 @@ end
 function M.reset()
     candidates, known, lastScan, lastPoll, invCache = {}, {}, -100, -100, {}
     absentLogged, acked = {}, {}
+    M.FL.sent, M.FL.at = {}, -100
 end
 
 -- A player has left (slot), or the session is over (nil). The host's ack for
@@ -518,6 +519,10 @@ function M.tick()
     if t - lastScan >= SCAN_EVERY and slots.take("boxes") then lastScan = t scan() end
     if t - lastPoll < POLL_EVERY then return end
     lastPoll = t
+    if isHost then
+        local okF, errF = pcall(M.floatPoll)
+        if not okF then log("lådor: bojar: %s", tostring(errF)) end
+    end
     local pawn = localPC().Pawn
     if not (pawn and pawn:IsValid()) then return end
     local me = pawn:K2_GetActorLocation()
@@ -537,17 +542,66 @@ function M.tick()
     end
 end
 
+-- Buoys float with physics in every game, and the boat of the one who steers it
+-- pushes them about in that game only: a buoy two players stood on was not
+-- there for the one at the wheel (user 2026-12-10), like the sea mines before;
+-- after a relog it was. The host's place is the place: it sends where its
+-- buoys are (boxpos) when one moved, and all of them now and then; a guest
+-- puts its own copy there when that lies POS_OFF cm or more away.
+local FL = { EVERY = 2, AGAIN = 10, MOVED = 30, OFF = 300, sent = {}, at = -100 }
+M.FL = FL
+local function isFloater(owner)
+    return owner:GetClass():GetFName():ToString():find("Buoy", 1, true) ~= nil
+end
+local function floatPoll()
+    local t = now()
+    if t - FL.at < FL.EVERY then return end
+    FL.at = t
+    for _, cand in ipairs(candidates) do
+        pcall(function()
+            local inv = StaticFindObject(cand.path)
+            local owner = inv and inv:IsValid() and inv:GetOwner()
+            if not (owner and owner:IsValid() and isFloater(owner)) then return end
+            local l, r = owner:K2_GetActorLocation(), owner:K2_GetActorRotation()
+            local o = FL.sent[cand.id]
+            local d = o and math.sqrt((l.X - o.X) ^ 2 + (l.Y - o.Y) ^ 2 + (l.Z - o.Z) ^ 2) or math.huge
+            if d < FL.MOVED and t - o.t < FL.AGAIN then return end
+            FL.sent[cand.id] = { X = l.X, Y = l.Y, Z = l.Z, t = t }
+            net.send("boxpos", props.wire(cand.id), string.format("%.0f", l.X), string.format("%.0f", l.Y),
+                string.format("%.0f", l.Z), string.format("%.1f", r.Pitch), string.format("%.1f", r.Yaw),
+                string.format("%.1f", r.Roll))
+        end)
+    end
+end
+M.floatPoll = floatPoll
+local function placeFloater(id, owner, msg)
+    if not isFloater(owner) then return end
+    local x, y, z = tonumber(msg[4]), tonumber(msg[5]), tonumber(msg[6])
+    if not (x and y and z) then return end
+    local l = owner:K2_GetActorLocation()
+    local d = math.sqrt((l.X - x) ^ 2 + (l.Y - y) ^ 2 + (l.Z - z) ^ 2)
+    if d < FL.OFF then return end
+    owner:K2_SetActorLocationAndRotation({ X = x, Y = y, Z = z },
+        { Pitch = tonumber(msg[7]) or 0, Yaw = tonumber(msg[8]) or 0, Roll = tonumber(msg[9]) or 0 }, false, {}, true)
+    pcall(function()
+        local root = owner.RootComponent
+        root:SetPhysicsLinearVelocity({ X = 0, Y = 0, Z = 0 }, false, FName("None"))
+        root:SetPhysicsAngularVelocityInDegrees({ X = 0, Y = 0, Z = 0 }, false, FName("None"))
+    end)
+    dlog("lådor: boj %s låg %.0f cm från värdens plats, flyttad dit", tostring(id), d)
+end
+
 function M.handle(msg)
     local kind = msg[1]
     if kind ~= "boxs" and kind ~= "boxd" and kind ~= "boxq" and kind ~= "boxlid" and kind ~= "boxnone"
-        and kind ~= "boxr" then return false end
+        and kind ~= "boxr" and kind ~= "boxpos" then return false end
     -- Questions and changes are for the host; contents and "not here" are the
     -- host's word. Anything else is dropped before the container is looked
     -- up: a guest that made a known entry for it never asked the host.
     local fromHost = msg.from == net.HOST
     if kind == "boxq" or kind == "boxd" then
         if not isHost or not msg.from then return true end
-    elseif kind == "boxs" or kind == "boxnone" or kind == "boxr" then
+    elseif kind == "boxs" or kind == "boxnone" or kind == "boxr" or kind == "boxpos" then
         if isHost or not fromHost then return true end
     end
     local id = msg[3]
@@ -568,6 +622,13 @@ function M.handle(msg)
     if kind == "boxd" and msg.boxGen == nil then msg.boxGen = gen[msg.from] or 0 end
     local stale = kind == "boxd" and msg.boxGen ~= (gen[msg.from] or 0)
     local inv, owner = inventoryOf(id)
+    if kind == "boxpos" then
+        if inv then
+            local ok, err = pcall(placeFloater, id, owner, msg)
+            if not ok then log("lådor: boj %s: %s", tostring(id), tostring(err)) end
+        end
+        return true
+    end
     -- Here but not indexed yet (P18): answered once props' next index pass
     -- is done, not with boxnone. Contents (boxs) are the newest only.
     if not inv and props.parkIfUnsure(kind ~= "boxd" and kind or nil, id, function() M.handle(msg) end) then return true end

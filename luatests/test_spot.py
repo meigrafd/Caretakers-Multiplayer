@@ -169,9 +169,13 @@ def test_falling_through_the_ground_is_put_back_a_few_times(game):
     for n in range(2, 5):
         game.run('AT.Z = 200 tick()')
         assert game.eval('#teleports') == n
-    game.run('AT.Z = 200 tick()')                      # TRIES = 3: given up
-    assert game.eval('#teleports') == 4
-    assert any("ger upp" in l for l in game.lua.globals().logs.values())
+    # TRIES = 3: no ground there (open sea where a boat lay when the host's game
+    # crashed, user 2026-12-10): back beside the host, and that place is kept.
+    game.run('AT.Z = 200 tick()')
+    assert game.eval('#teleports') == 5
+    assert game.eval('teleports[5].X') == 0 and game.eval('teleports[5].Z') == 150
+    assert any("tillbaka hos värden" in l for l in game.lua.globals().logs.values())
+    assert game.eval('place("k1")') == "0 0 100 90\n"
 
 
 def test_the_host_and_a_world_without_a_key_keep_nothing(game):

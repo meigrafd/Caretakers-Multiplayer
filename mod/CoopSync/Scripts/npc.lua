@@ -161,6 +161,26 @@ local function ownerSlot(key) return owner[key] or M.boss() end
 -- The own slot; the host is always 1, also before coopnet has said so.
 local function mySlot() return net.me or (isHost and net.HOST) or nil end
 local function iOwn(key) return ownerSlot(key) == mySlot() end
+-- The active creatures within radius cm of l, nearest first: "class distance m
+-- z m" each (boat.lua's jolt line: did a ram shark stop the boat?).
+function M.near(l, radius)
+    local rows = {}
+    for _, a in pairs(npcs) do
+        pcall(function()
+            if not a:IsValid() then return end
+            local p = a:K2_GetActorLocation()
+            local d = math.sqrt((p.X - l.X) ^ 2 + (p.Y - l.Y) ^ 2 + (p.Z - l.Z) ^ 2)
+            if d > radius then return end
+            local cls = a:GetClass():GetFName():ToString():gsub("^BP_NPC_", ""):gsub("_C$", "")
+            rows[#rows + 1] = { d = d, s = string.format("%s %.0f m (z %+.0f m)", cls, d / 100, (p.Z - l.Z) / 100) }
+        end)
+    end
+    table.sort(rows, function(x, y) return x.d < y.d end)
+    local out = {}
+    for i = 1, math.min(6, #rows) do out[#out + 1] = rows[i].s end
+    return #out > 0 and table.concat(out, ", ") or "-"
+end
+M.testSet = function(t) npcs = t end   -- tests
 M.ownerOf = function(key) return ownerSlot(key) end
 M.owners = function() return owner end
 
@@ -804,6 +824,18 @@ local function hookDamage()
             local a = damaged:get()
             local d = damage:get()
             if not (a and a:IsValid() and d and d > 0) then return end
+            -- Damage to this player, for the bug reports: whether a creature
+            -- attacked a guest at all (players' report 2026-12-10). Only the
+            -- amount: reading who dealt it (the instigator's name, without the
+            -- validity check byMe makes) is the likely cause of both guests'
+            -- games crashing inside UE4SS at their first hit taken (2026-12-10).
+            if dbg.on then
+                local pawn = localPC().Pawn
+                if pawn and pawn:IsValid() and a:GetAddress() == pawn:GetAddress() then
+                    dlog("spelare: tog skada %.1f", d)
+                    return
+                end
+            end
             local key = keyOfCopy(pathOf(a))
             if not key then return end
             if byAnotherController(instigator) then return end

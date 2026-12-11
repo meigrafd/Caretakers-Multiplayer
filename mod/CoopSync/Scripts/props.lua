@@ -963,6 +963,16 @@ function M.arm()
         if not live then return end
         pcall(function()
             local c, p = child:get(), parent:get()
+            -- A wind turbine and a power distributor built on the roof were gone in the
+            -- steering guest's game until it rejoined, with nothing in any log (user
+            -- 2026-12-10). A built module coming off the hull is logged in every game.
+            if dbg.on and c and c:IsValid() and p and p:IsValid() and p:GetFName():ToString() == "VehicleMesh" then
+                local o = c:GetOwner()
+                local cls = o and o:IsValid() and o:GetClass():GetFName():ToString() or ""
+                if cls:find("Module", 1, true) then
+                    dbg.log("modul lossnade från båten: %s (%s)", o:GetFName():ToString(), M.ownsBoat(p:GetOwner()) and "jag kör båten" or "jag följer båten")
+                end
+            end
             if c and c:IsValid() and p and p:IsValid() and p:GetFName():ToString() == "VehicleMesh"
                 and not M.ownsBoat(p:GetOwner()) then
                 detached[#detached + 1] = { child = c:GetFullName():match("%S+%s+(%S+)"), parent = p:GetFullName():match("%S+%s+(%S+)") }
@@ -1077,6 +1087,24 @@ local function boatAt(l)
         end
     end
 end
+
+-- The game turns off collision between a carried piece and the boat (per pair,
+-- in the persistent subsystem) and was seen not to turn it back on: chests the host
+-- built and pallets a guest carried fell through the hull wherever they were set
+-- down, while the floor held everything else (2026-12-10). Turning it back on for
+-- each boat made them stay. Returns how many boats it was turned on for.
+local function collideWithBoats(comp)
+    local ps = FindFirstOf("VoyagePersistentSubsystem")
+    if not (ps and ps:IsValid()) then return 0 end
+    local owner = comp:GetOwner()
+    if not (owner and owner:IsValid()) then return 0 end
+    local n = 0
+    for _, b in pairs(require("boat").list()) do
+        if pcall(function() ps:EnableCollisionsBetweenActors(owner, b, true) end) then n = n + 1 end
+    end
+    return n
+end
+M.collideWithBoats = collideWithBoats
 
 -- boatAt with what is under the place: the bounds reach 200 cm over the boat, and a
 -- battery set on a quay hanging over the deck was welded to the hull and swung with it
@@ -1608,6 +1636,7 @@ local function watchTick(id, w)
         if dbg.on then dbg.log("låda %s ligger fortfarande i luften efter bevakningen, svetsas inte: %s", id, where(comp)) end
         sendProp(id, comp, nil, true)
         net.send("rest", id)
+        M.noteRested(id, comp)
         return
     end
     if dbg.on then dbg.log("låda %s slutar bevakas efter %s: %s", id, w.still >= REST_TICKS and "stilla" or "tiden", where(comp)) end
@@ -1632,6 +1661,7 @@ local function watchTick(id, w)
     else
         sendProp(id, comp, nil, true)
         net.send("rest", id)
+        M.noteRested(id, comp)
         dbg.log("den andras låda %s ligger still %s", id, hull and "men svetsades inte" or "utanför båten")
     end
 end
@@ -1686,6 +1716,7 @@ function M.takeOver(id, asOwner)
     if not (okR and alive) then dbg.log("låda %s finns inte längre här, tas inte över", id) return end
     -- Shown RENDER_DELAY late; physics takes over from the newest pose.
     if rem.to then pcall(function() rem.buf, rem.prev, rem.placed = nil, nil, nil place(rem, now(), true) end) end
+    pcall(collideWithBoats, rem.comp)
     if asOwner then
         loosen(rem.comp)
         pcall(function() rem.comp:GetOwner():SetActorEnableCollision(true) end)
@@ -1955,6 +1986,49 @@ local function boxBusy(root)
     return false
 end
 
+-- A piece this game put to rest (it sent the rest) and that physics moved later
+-- (walked into, slid with the boat) moved only here: the guests saw recycler output
+-- stacked in the air where it lay scattered on the host's floor (user 2026-12-10).
+-- Such a piece is looked at every EVERY s for KEEP s; at rest MOVE cm or more from
+-- where it was sent, its pose and a rest go out again. Fastened or welded, or taken
+-- by another player's stream, it is no longer this game's to send.
+IX.rs = { list = {}, EVERY = 2, MOVE = 30, STILL = 2, KEEP = 600, at = -100 }
+function M.noteRested(id, comp)
+    local root = comp
+    pcall(function() root = comp:GetOwner().RootComponent end)
+    local okP, key, p = pcall(boxPlace, root)
+    if not okP or key ~= 0 then return end
+    IX.rs.list[id] = { comp = root, path = pathOf(root), p = p, untilT = now() + IX.rs.KEEP }
+end
+local function resendMoved()
+    local rs = IX.rs
+    if now() - rs.at < rs.EVERY then return end
+    rs.at = now()
+    for id, e in pairs(rs.list) do
+        if now() > e.untilT or not stillHere(e.comp, e.path) then
+            rs.list[id] = nil
+        else
+            local okP, key, p = pcall(boxPlace, e.comp)
+            if not okP or key ~= 0 then
+                rs.list[id] = nil
+            else
+                local function d(a, b) return math.sqrt((a.X - b.X) ^ 2 + (a.Y - b.Y) ^ 2 + (a.Z - b.Z) ^ 2) end
+                local moving = e.last and d(p, e.last) > rs.STILL
+                e.last = p
+                local okB, busy = pcall(boxBusy, e.comp)
+                if d(p, e.p) >= rs.MOVE and not moving and not (okB and busy) then
+                    e.p = p
+                    sendProp(id, e.comp, nil, true)
+                    net.send("rest", id)
+                    if dbg.on then dbg.log("föremål %s har flyttats efter vilan, skickas igen: %s", id, where(e.comp)) end
+                end
+            end
+        end
+    end
+end
+
+M.resendMoved = function() return resendMoved() end   -- tests
+
 local function pollBoxes()
     if now() - boxListAt > BOX_LIST then boxListAt = now() refreshBoxes() end
     if now() - boxPollAt < BOX_POLL then return end
@@ -2168,7 +2242,10 @@ local function freeStuckOnBoat()
     local last = math.min(pass.i + ST.PER_TICK - 1, #pass.list)
     for i = pass.i, last do
         local a = pass.list[i]
-        pcall(function() if a:IsValid() then ST.check(a, pass) end end)
+        local okV, valid = pcall(function() return a:IsValid() end)
+        if okV and valid then
+            pcall(ST.check, a, pass)
+        end
     end
     pass.i = last + 1
     if pass.i <= #pass.list then return end
@@ -2204,6 +2281,8 @@ function M.tick()
     if not okHk then log("props-städfel: %s", tostring(errHk)) end
     local okBx, errBx = pcall(pollBoxes)
     if not okBx then log("låd-fel: %s", tostring(errBx)) end
+    local okRs, errRs = pcall(resendMoved)
+    if not okRs then log("vilo-fel: %s", tostring(errRs)) end
     local comp, id = grabbed()
     -- The game renames a piece when it gives it a save id, often while it is
     -- held: looked up by the old path at release it counted as gone and the
@@ -2282,10 +2361,12 @@ function M.tick()
                 -- not at all (drops.announce).
                 IX.announced[id] = true
                 local drops = package.loaded.drops
+                local okN, sent = false, false
                 if drops and drops.announce then
-                    local okN, errN = pcall(drops.announce, comp:GetOwner(), id)
-                    if not okN then log("lyft-fel: %s", tostring(errN)) end
+                    okN, sent = pcall(drops.announce, comp:GetOwner(), id)
+                    if not okN then log("lyft-fel: %s", tostring(sent)) end
                 end
+                if not (okN and sent) then pcall(IX.sendSame, comp, id) end
             end
             held, heldId, weldSent = comp, id, false
             heldPath = pathOf(comp)
@@ -2324,6 +2405,7 @@ function M.tick()
             return StaticFindObject(MISC):IsPrimitiveWelded(held) or (pa ~= nil and pa:IsValid())
         end)
         if heldId and held:IsValid() and okF and fixed then
+            pcall(collideWithBoats, held)
             -- The game's weld keeps the loose collision of the hand (type 5); welded
             -- crates here are type 22, which ignores the hull (bench 2026-12-06).
             local okW, w = pcall(function() return StaticFindObject(MISC):IsPrimitiveWelded(held) end)
@@ -2333,6 +2415,7 @@ function M.tick()
             if not okS then log("svets-fel: %s", tostring(errS)) end
             if dbg.on then dbg.log("släppt id %s, fast hos mig (%s), svetsen skickas", tostring(heldId), where(held)) end
         elseif heldId and held:IsValid() then
+            pcall(collideWithBoats, held)
             local root = held:GetOwner().RootComponent
             -- A throw: the speed goes along so the host's copy flies the same.
             local okV, v = pcall(function() return held:GetPhysicsLinearVelocity(FName("None")) end)
@@ -2361,6 +2444,10 @@ function M.tick()
     elseif held then
         -- The host's own crate is streamed until it rests or the game welds
         -- it, so the guest's copy ends exactly where it lies here.
+        if held:IsValid() then
+            local okC, n = pcall(collideWithBoats, held)
+            if dbg.on and okC and n > 0 then dbg.log("släppt id %s: kollision med båten på igen (%d)", tostring(heldId), n) end
+        end
         if heldId and held:IsValid() and not weldSent then
             watching[wire(heldId)] = { comp = held, path = heldPath, untilT = now() + WATCH_SECONDS, still = 0, own = true }
         end
@@ -2435,6 +2522,43 @@ function IX.nearestByPlace(klass, x, y, z)
         end
     end
     return best, math.sqrt(bestD)
+end
+
+-- A station's single-use batteries load with a save id of their own in every
+-- game: one a guest picked up and set down was "missing here" for the others,
+-- the cable plugged into it never came across, and the guest stood on a battery
+-- nobody else saw (user 2026-12-10). A piece grabbed under a bare id that is no
+-- drop goes out with its class and place, and every game that does not know the
+-- id links its own piece of that class there (IX.SAME_RADIUS) to it.
+IX.SAME_RADIUS = 150
+function IX.sendSame(comp, id)
+    local owner = comp:GetOwner()
+    local l = owner:K2_GetActorLocation()
+    net.send("same", id, owner:GetClass():GetFName():ToString(), f1(l.X), f1(l.Y), f1(l.Z))
+end
+-- Whether pc already stands for another peer's id.
+function IX.aliasedTo(pc)
+    local addr = pc:GetAddress()
+    for _, v in pairs(aliased) do
+        if v:IsValid() and v:GetAddress() == addr then return true end
+    end
+    return false
+end
+function IX.handleSame(msg)
+    local id, klass = msg[3], msg[4]
+    local x, y, z = tonumber(msg[5]), tonumber(msg[6]), tonumber(msg[7])
+    if not (id and klass and x and y and z) or findById(id) then return end
+    local a, d = IX.nearestByPlace(klass, x, y, z)
+    if not a or d > IX.SAME_RADIUS then
+        if a then dbg.log("samma %s: ingen %s på platsen, närmaste %.0f cm bort", id, klass, d)
+        else dbg.log("samma %s: ingen %s här", id, klass) end
+        return
+    end
+    local pc = a:GetComponentByClass(IX.cls(PERSIST_CLASS))
+    local localId = pc and pc:IsValid() and idOf(pc)
+    if not localId or IX.aliasedTo(pc) then return end
+    M.alias(id, localId, pc)
+    log("samma %s: eget %s %.0f cm bort (id %s här) är samma", id, klass, d, localId)
 end
 
 -- Junk taken apart elsewhere (M.BY_PLACE): this game's piece of that class at
@@ -2539,9 +2663,33 @@ local function handleGone(id, from, again, place)
     remote[id], watching[id], hiddenOnBack[id], awaiting[id] = nil, nil, nil, nil
     HO.list[owner:GetAddress()] = nil
     if dbg.on then dbg.log("tar bort %s (id %s)", owner:GetFullName(), id) end
+    -- An egg sack another player broke goes through the game's own full
+    -- destruction: taken away with K2_DestroyActor the save never knew, and
+    -- after loading every broken sack hung there again (user 2026-12-10).
+    if IX.destroyEgg(owner) then return end
     owner:K2_DestroyActor()
 end
 IX.handleGone = handleGone
+
+-- True when root hangs on parent already, within 50 cm of where (world).
+function IX.alreadyOn(root, parent, where)
+    local pa = root:GetAttachParent()
+    if not (pa and pa:IsValid() and pa:GetAddress() == parent:GetAddress()) then return false end
+    local l = root:K2_GetComponentLocation()
+    return (l.X - where.X) ^ 2 + (l.Y - where.Y) ^ 2 + (l.Z - where.Z) ^ 2 < 50 * 50
+end
+
+-- True when owner is an egg sack and the game's DestroyEgg took it.
+function IX.destroyEgg(owner)
+    local okN, egg = pcall(function() return owner:GetClass():GetFName():ToString():find("EggSack", 1, true) ~= nil end)
+    if not (okN and egg) then return false end
+    local okD, done = pcall(function() return owner.EggSackInfo.bDestroyed end)
+    -- Already destroyed by the game: what is left goes as before.
+    if okD and done == true then return false end
+    local ok, err = pcall(function() owner:DestroyEgg(true) end)
+    log("äggsäck %s förstörd som i spelet: %s", owner:GetFName():ToString(), ok and "ok" or tostring(err))
+    return ok
+end
 
 local function componentNamed(actor, name)
     local comps = actor:K2_GetComponentsByClass(StaticFindObject("/Script/Engine.PrimitiveComponent"))
@@ -2595,6 +2743,14 @@ local function handleWeld(msg)
     remote[id], watching[id], awaiting[id] = nil, nil, nil
     local kml = StaticFindObject(KML)
     local loc = { X = tonumber(msg[6]), Y = tonumber(msg[7]), Z = tonumber(msg[8]) }
+    -- Already fastened to that part here, where the other game has it: left as it is.
+    -- Each joiner's game sent its welds of the boat's 20 player boxes, the host
+    -- welded them into the hull once more, and the boat leaned to starboard at
+    -- half its speed until the next load (user 2026-12-10, 17 instead of 32 km/h).
+    if IX.alreadyOn(root, parent, kml:TransformLocation(parent:K2_GetComponentToWorld(), loc)) then
+        dbg.log("svetsning %s: sitter redan fast på %s här, lämnas som den är", id, compName)
+        return
+    end
     local rot = Rot(tonumber(msg[9]), tonumber(msg[10]), tonumber(msg[11]))
     -- Never WeldPrimitive(crate, hull): it welded the boat into the crate and
     -- the guest fell through the whole boat.
@@ -2922,6 +3078,11 @@ function M.handle(msg)
         return true
     end
     if msg[1] == "weld" then handleWeld(msg) return true end
+    if msg[1] == "same" then
+        local okS, errS = pcall(IX.handleSame, msg)
+        if not okS then log("samma-fel: %s", tostring(errS)) end
+        return true
+    end
     if msg[1] == "ready" then
         -- A guest's world has settled (power.lua sends it, others read it too).
         if M.isHost and msg.from and msg.from ~= net.HOST then
@@ -3070,6 +3231,7 @@ function M.handle(msg)
     end
     -- Another game moves this game's resting piece now: its weld is theirs to send.
     if awaiting[id] and from then awaiting[id] = nil end
+    if from then IX.rs.list[id] = nil end
     local rem = remote[id]
     if rem and from and rem.src ~= from then
         -- Two streams for one object (see SRC_LIVE).

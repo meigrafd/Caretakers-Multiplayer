@@ -161,6 +161,10 @@ end
 local function restore(p, now)
     local at = read()
     if at == nil then dlog("plats: inget sparat, börjar hos värden") return true end
+    -- Where the game put us, beside the host: the way back when the kept place
+    -- has no ground (see watchTick).
+    local start = p:K2_GetActorLocation()
+    S.home = { X = start.X, Y = start.Y, Z = start.Z, yaw = p:K2_GetActorRotation().Yaw }
     if at.boat then
         local place = onBoatNow(at)
         if place == nil and now - S.since < BOAT_WAIT then return false end
@@ -202,8 +206,20 @@ local function watchTick(p, now)
         return
     end
     if w.tries >= TRIES then
-        log("plats: föll igenom %d gånger, ger upp", w.tries)
         S.watch = nil
+        -- Kept out at sea where a boat lay when the host's game crashed, the place was
+        -- open water after the host loaded its save: the guest swam 1 km from the boat,
+        -- and was put there again after the world was fetched anew (user 2026-12-10).
+        -- Back beside the host instead, and that place is kept from now on.
+        local home = S.home
+        if home then
+            moveTo(p, home)
+            S.last = nil
+            write(string.format("%.0f %.0f %.0f %.0f", home.X, home.Y, home.Z, home.yaw or 0))
+            log("plats: föll igenom %d gånger, tillbaka hos värden vid %.0f %.0f %.0f", w.tries, home.X, home.Y, home.Z)
+        else
+            log("plats: föll igenom %d gånger, ger upp", w.tries)
+        end
         return
     end
     w.tries = w.tries + 1
@@ -298,7 +314,7 @@ function M.flush(why)
 end
 
 function M.reset()
-    S.done, S.lastSave, S.watch, S.last, S.since, S.after = false, -100, nil, nil, nil, nil
+    S.done, S.lastSave, S.watch, S.last, S.since, S.after, S.home = false, -100, nil, nil, nil, nil, nil
 end
 
 return M

@@ -31,6 +31,12 @@
 -- the answer to a swg (swa) to the guest that asked: the key in it is that
 -- guest's own and means another particle in every other game.
 local M = {}
+-- Host: keys sent asleep (slime on a ceiling). The guests got the sleeping
+-- flag only with swn, so a copy stayed asleep there for good after the
+-- host's woke, and never went for the guest (players' report 2026-12-10).
+-- Once awake such a key's swp entry carries ",w"; the guest makes its copy
+-- again awake. An older guest's pattern reads past it.
+M.slept = {}
 -- The game that runs this game's swarms: the leader of its zone (zone.lua),
 -- the host unless this player is far from it; and whether a player is in this
 -- game's zone. Fields: the chunk is near Lua's limit of locals.
@@ -358,6 +364,7 @@ local function hostScan(h)
     for k, from in pairs(kills) do
         if known[k] and near[k] then
             known[k], readAt[k], lastPos[k], sentPos[k], near[k] = nil, nil, nil, nil, nil
+            M.slept[k] = nil
             pcall(function() h:KillParticle(k) end)
             net.send("swd", tostring(k))
             dlog("svärm: djur %d dödat av spelare %s", k, tostring(from))
@@ -383,6 +390,7 @@ local function hostScan(h)
             local fields = fieldsOf(k)
             if fields then
                 known[k] = true
+                if fields[12] == "1" then M.slept[k] = true end
                 for _, sent in pairs(joiners) do sent[k] = true end
                 net.send("swn", tostring(k), table.unpack(fields))
             end
@@ -390,7 +398,7 @@ local function hostScan(h)
     end
     for k in pairs(known) do
         if not near[k] then
-            known[k] = nil
+            known[k], M.slept[k] = nil, nil
             readAt[k], lastPos[k], sentPos[k] = nil, nil, nil
             net.send("swd", tostring(k))
         end
@@ -407,6 +415,7 @@ local function hostScan(h)
                 if fields then
                     sent[k] = true
                     count = count + 1
+                    if fields[12] == "1" then M.slept[k] = true end
                     net.sendTo(slot, "swn", tostring(k), table.unpack(fields))
                 elseif known[k] then
                     -- The others have it: this joiner is kept until it has too.
@@ -422,9 +431,12 @@ local function hostScan(h)
     local batch, bytes = {}, 0
     for _, k in ipairs(M.posTurns(areas, lists, POS_PER_SCAN, scanNo)) do
         if near[k] then pcall(function()
-            local l = h:GetParticle(k).Location
+            local q = h:GetParticle(k)
+            local l = q.Location
             lastPos[k] = { X = l.X, Y = l.Y, Z = l.Z }
             local e = string.format("%d=%.0f,%.0f,%.0f", k, l.X, l.Y, l.Z)
+            -- Sent asleep and awake now: ",w" (M.slept).
+            if M.slept[k] and not q.bSleeping then e = e .. ",w" end
             local was = sentPos[k]
             if was and was.e == e and now() - was.at < POS_REFRESH then return end
             sentPos[k] = { e = e, at = now() }
@@ -737,8 +749,15 @@ local function guestScan(h)
             end
             -- Only within reach of this game's spheres (see REACH): the
             -- particles around a player far from here are not made here.
-            if off > DRIFT and now() - (remadeAt[hk] or -100) > REMAKE_GAP and withinReach(want) then
+            -- Woken at the host while the copy here was made asleep: made
+            -- again awake (M.slept).
+            local wake = want.awake and p.sleeping and k and around[k]
+            if (wake or (off > DRIFT and now() - (remadeAt[hk] or -100) > REMAKE_GAP)) and withinReach(want) then
                 remadeAt[hk] = now()
+                if want.awake and p.sleeping then
+                    p.sleeping = false
+                    dlog("svärm: kopia %s vaknade hos värden, görs om vaken", hk)
+                end
                 if k then
                     killLocal(h, k)
                     copies[hk], hostOf[k] = nil, nil
@@ -797,6 +816,7 @@ end
 
 function M.reset()
     lastScan, startedAt, known, copies, hostOf, pending = -100, nil, {}, {}, {}, {}
+    M.slept = {}
     sentOwn, myKills, spawnersStopped, handlerPath = {}, {}, {}, nil
     eggHits = {}
     spawnerPlaces = {}
@@ -851,8 +871,8 @@ function M.handle(msg)
     elseif kind == "swp" then
         if isHost or msg.from ~= M.boss() then return true end
         -- Only noted: guestScan moves the copies (see wanted).
-        for hk, x, y, z in (msg[3] or ""):gmatch("(%d+)=([%-%d]+),([%-%d]+),([%-%d]+)") do
-            wanted[hk] = { X = tonumber(x), Y = tonumber(y), Z = tonumber(z) }
+        for hk, x, y, z, w in (msg[3] or ""):gmatch("(%d+)=([%-%d]+),([%-%d]+),([%-%d]+)(,?w?)") do
+            wanted[hk] = { X = tonumber(x), Y = tonumber(y), Z = tonumber(z), awake = w == ",w" }
         end
         return true
     elseif kind == "swg" then

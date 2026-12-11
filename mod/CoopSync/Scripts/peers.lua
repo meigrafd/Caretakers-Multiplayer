@@ -317,6 +317,9 @@ function M.setName(id, name)
     if p.marker and p.marker:IsValid() then
         pcall(function() p.marker.properties.DisplayName = FText(markerName(p)) end)
     end
+    if p.tag and p.tag:IsValid() then
+        pcall(function() p.tag:K2_SetText(FText(markerName(p))) end)
+    end
 end
 
 -- Has the host's position arrived (the guest's loading view waits for it)?
@@ -612,6 +615,71 @@ local function addMarker(p, actor)
     dlog("markör på docka %d", p.id)
 end
 
+-- The player's name above the head, turned to the own camera (M.frame). The
+-- dots (addMarker, F6) were never seen in the players' games (user
+-- 2026-12-10); this is the engine's plain text in the world, seen like the
+-- puppet itself, not through walls.
+local TEXT_CLASS = "/Script/Engine.TextRenderComponent"
+PP.TAG_Z, PP.TAG_SIZE = 215, 16
+local function addNameTag(p, actor)
+    local cls = StaticFindObject(TEXT_CLASS)
+    if not (cls and cls:IsValid()) then return end
+    local z = PP.on and PP.TAG_Z + PUPPET_Z_OFFSET or PP.TAG_Z
+    local tag = actor:AddComponentByClass(cls, false,
+        { Translation = { X = 0, Y = 0, Z = z }, Rotation = { X = 0, Y = 0, Z = 0, W = 1 }, Scale3D = { X = 1, Y = 1, Z = 1 } }, false)
+    tag:SetHorizontalAlignment(1)   -- EHorizTextAligment: centre
+    tag:SetVerticalAlignment(2)     -- EVerticalTextAligment: bottom on the anchor
+    tag:SetWorldSize(PP.TAG_SIZE)
+    p.tagSize, p.tagSizedAt = PP.TAG_SIZE, nil
+    pcall(function() tag:SetTextRenderColor({ R = 255, G = 236, B = 170, A = 255 }) end)
+    pcall(function() tag:SetCollisionEnabled(0) end)
+    pcall(function() tag:SetCastShadow(false) end)
+    tag:K2_SetText(FText(markerName(p)))
+    p.tag = tag
+    dlog("namnskylt på docka %d", p.id)
+end
+
+-- Each tag turned to face the own camera; only where the world setter's hit
+-- result does not leak (UE4SS 4, boat.noLeak). Without, it keeps the
+-- puppet's facing.
+local TAG_ROT = {}
+-- Hard to read from afar (user 2026-12-10): the text grows with the
+-- distance from the camera, so it keeps about the size it has at TAG_NEAR,
+-- up to TAG_MAX. Measured every TAG_EVERY s per tag, set only on a change
+-- of over a tenth.
+PP.TAG_NEAR, PP.TAG_MAX, PP.TAG_EVERY = 600, 600, 0.2
+function PP.tagSize(dist)
+    return math.max(PP.TAG_SIZE, math.min(PP.TAG_MAX, PP.TAG_SIZE * dist / PP.TAG_NEAR))
+end
+local function sizeTag(p, tag, cam, t)
+    if t - (p.tagSizedAt or -1e9) < PP.TAG_EVERY and t >= (p.tagSizedAt or -1e9) then return end
+    p.tagSizedAt = t
+    local l = tag:K2_GetComponentLocation()
+    local dx, dy, dz = l.X - cam.X, l.Y - cam.Y, l.Z - cam.Z
+    local size = PP.tagSize(math.sqrt(dx * dx + dy * dy + dz * dz))
+    local was = p.tagSize or PP.TAG_SIZE
+    if math.abs(size - was) > was * 0.1 then
+        tag:SetWorldSize(size)
+        p.tagSize = size
+    end
+end
+function PP.turnTags()
+    if not boat.noLeak then return end
+    local pc = localPC()
+    local cr = pc and pc:GetControlRotation()
+    if not cr then return end
+    local rot = RotInto(TAG_ROT, 0, cr.Yaw + 180, 0)
+    local okC, cam = pcall(function() return pc.PlayerCameraManager:GetCameraLocation() end)
+    local t = realTime()
+    for _, p in pairs(M.list) do
+        local tag = p.tag
+        if tag and valid(p.puppet) and tag:IsValid() then
+            tag:K2_SetWorldRotation(rot, false, {}, true)
+            if okC and cam then pcall(sizeTag, p, tag, cam, t) end
+        end
+    end
+end
+
 -- Players must not walk or spawn into each other (tested 2026-11-17): a
 -- player-sized capsule on the puppet, query only and answering nothing but
 -- Pawn, so the local player's movement is blocked and pushed out while the
@@ -731,12 +799,14 @@ local function adoptPuppet(p)
                 log("dockans kapsel: %s", tostring(errC))
                 actor:SetActorEnableCollision(false)
             end
-            p.puppet, p.animState, p.on, p.placedValid, p.velPrevValid, p.marker = actor, nil, false, false, false, nil
+            p.puppet, p.animState, p.on, p.placedValid, p.velPrevValid, p.marker, p.tag = actor, nil, false, false, false, nil, nil
             p.root, p.skc, p.attAddr, p.attRaw, p.hidden = actor.RootComponent, skc, nil, nil, false
             setAnimTickOption(p, skc)
             anim.reset(p.anim)
             local okK, errK = pcall(addMarker, p, actor)
             if not okK then log("markör-fel: %s", tostring(errK)) end
+            local okT, errT = pcall(addNameTag, p, actor)
+            if not okT then log("namnskylt-fel: %s", tostring(errT)) end
             if dbg.on then dlog("docka %d skapad: %s", p.id, actor:GetFullName()) end
             savePuppetNames()
             for _, fn in ipairs(puppetListeners) do
@@ -804,13 +874,15 @@ function PP.spawn(p)
         a.Mesh:SetCollisionEnabled(0)
     end)
     local skc = a.Mesh
-    p.puppet, p.animState, p.on, p.placedValid, p.velPrevValid, p.marker = a, nil, false, false, false, nil
+    p.puppet, p.animState, p.on, p.placedValid, p.velPrevValid, p.marker, p.tag = a, nil, false, false, false, nil, nil
     p.root, p.skc, p.attAddr, p.attRaw, p.hidden = a.RootComponent, skc, nil, nil, false
     setAnimTickOption(p, skc)
     anim.reset(p.anim)
     anim.resetPawn(p.anim)
     local okK, errK = pcall(addMarker, p, a)
     if not okK then log("markör-fel: %s", tostring(errK)) end
+    local okT, errT = pcall(addNameTag, p, a)
+    if not okT then log("namnskylt-fel: %s", tostring(errT)) end
     log("docka %d skapad som spelarkaraktär: %s", p.id, a:GetFullName())
     savePuppetNames()
     for _, fn in ipairs(puppetListeners) do
@@ -1242,6 +1314,7 @@ function M.frame()
             end
         end
     end
+    pcall(PP.turnTags)
     lastFrameAt = realTime()
 end
 
@@ -1289,7 +1362,7 @@ local function destroyPuppet(p)
     if valid(p.puppet) then
         pcall(function() p.puppet:K2_DestroyActor() end)
     end
-    p.puppet, p.marker, p.root, p.skc, p.attAddr, p.attRaw = nil, nil, nil, nil, nil, nil
+    p.puppet, p.marker, p.tag, p.root, p.skc, p.attAddr, p.attRaw = nil, nil, nil, nil, nil, nil, nil
     anim.resetPawn(p.anim)
 end
 

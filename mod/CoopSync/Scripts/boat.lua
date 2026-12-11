@@ -374,6 +374,8 @@ end
 
 local function hullSpeed(actor)
     local b = body(actor)
+    -- No body yet (taking the boat over a moment after it loaded): a logged error each time.
+    if not b then return -1 end
     local ok, v = pcall(function() return b:GetPhysicsLinearVelocity(FName("None")) end)
     if ok and v and v.X then return math.sqrt(v.X ^ 2 + v.Y ^ 2) end
     return -1
@@ -489,6 +491,12 @@ local function logJoltContext(key, actor, l, held)
     M.dlog("båt %s: ryck börjar, fäst i skrovet %d (%s), %s, hållen %s, ankare %s (moduler %s), gas %.2f", key, #attached,
         table.concat(top, ", "), okC and cables or "kablar ?", tostring(held ~= nil), okA and tostring(anch) or "?",
         okM and mods or "?", control(actor, "GetThrottleActual"))
+    -- A ram shark the players never saw was the likeliest cause of a stop at sea
+    -- (user 2026-12-10): the creatures near the hull go with it.
+    local okN, npc = pcall(require, "npc")
+    local okW, near = false, nil
+    if okN and npc.near then okW, near = pcall(npc.near, l, 4000) end
+    M.dlog("båt %s: varelser inom 40 m: %s", key, okW and near or "?")
 end
 
 -- Between pull steps the held boat glides from the last pose to the new one, one step
@@ -1843,7 +1851,7 @@ end
 -- while based on a boat so it is not counted twice where the hull does move.
 local MOVE_WALKING, MOVE_FALLING = 1, 3
 local CARRY_MAX_DIST = 3000
-local carry = { key = nil, loc = nil, rot = nil, frames = 0, dist = 0, ppos = nil, paused = nil }
+local carry = { key = nil, loc = nil, rot = nil, frames = 0, dist = 0, paused = nil, pin = nil }
 local impartFor, impartOn, carryFailed
 
 local function endCarry()
@@ -1893,34 +1901,75 @@ function own.menuOpen()
     return pm and pm.isOpen and pm.isOpen() or false
 end
 
+-- Carried only while it did not move by itself, the host's character fell behind a
+-- boat a guest steered after 3 frames and was in the sea when the menu closed
+-- (user 2026-12-10): it had still been walking along when the menu opened. It is now
+-- pinned where it stood on the boat when the menu opened, until the menu closes; no
+-- step is added to the engine's, the place is set from the boat each frame.
+-- Pinned a frame behind the hull, the character's capsule stood in the boat's way:
+-- the hull ran into it every frame and the boat stopped at full throttle whenever
+-- the host opened the menu (user 2026-12-10, 34 to 0 km/h in 10 s, half its speed
+-- lost each frame). The pinned character has no collision until the menu closes.
+function own.unpin()
+    local p = carry.noColl
+    carry.noColl, carry.pin = nil, nil
+    if p then pcall(function() if p:IsValid() then p:SetActorEnableCollision(true) end end) end
+end
+
 function own.carryPaused(pawn, mode)
-    if mode == MOVE_FALLING or not (carry.key and carry.loc) or not own.menuOpen() then
+    if not (carry.key and carry.loc) or not own.menuOpen() or (mode == MOVE_FALLING and not carry.pin) then
         if carry.paused and carry.paused > 0 then
             M.dlog("båt: menyn öppen, gubben buren med båten %d bildrutor", carry.paused)
         end
         carry.paused = nil
+        own.unpin()
         return false
     end
     local b = M.find(carry.key)
-    if not b then return false end
+    if not b then own.unpin() return false end
     local kml = UEHelpers.GetKismetMathLibrary()
     local one = { X = 1, Y = 1, Z = 1 }
     local l, r = b:K2_GetActorLocation(), b:K2_GetActorRotation()
-    local p = pawn:K2_GetActorLocation()
-    local still = carry.ppos and (p.X - carry.ppos.X) ^ 2 + (p.Y - carry.ppos.Y) ^ 2 + (p.Z - carry.ppos.Z) ^ 2 < 1
-    if still then
+    if not carry.pin then
+        local p = pawn:K2_GetActorLocation()
         local rel = kml:InverseTransformLocation(kml:MakeTransform(carry.loc, carry.rot, one), p)
-        if math.abs(rel.X) <= CARRY_MAX_DIST and math.abs(rel.Y) <= CARRY_MAX_DIST then
-            local dest = kml:TransformLocation(kml:MakeTransform(l, r, one), rel)
-            if (dest.X - p.X) ^ 2 + (dest.Y - p.Y) ^ 2 + (dest.Z - p.Z) ^ 2 > 1 then
-                pawn:K2_SetActorLocation(dest, false, {}, true)
-                carry.paused = (carry.paused or 0) + 1
-                p = dest
-            end
-        end
+        if math.abs(rel.X) > CARRY_MAX_DIST or math.abs(rel.Y) > CARRY_MAX_DIST then return false end
+        carry.pin = { X = rel.X, Y = rel.Y, Z = rel.Z }
+        if pcall(function() pawn:SetActorEnableCollision(false) end) then carry.noColl = pawn end
     end
-    carry.loc, carry.rot, carry.ppos = l, r, { X = p.X, Y = p.Y, Z = p.Z }
+    local p = pawn:K2_GetActorLocation()
+    local dest = kml:TransformLocation(kml:MakeTransform(l, r, one), carry.pin)
+    if (dest.X - p.X) ^ 2 + (dest.Y - p.Y) ^ 2 + (dest.Z - p.Z) ^ 2 > 1 then
+        own.movedBy = "meny"
+        pawn:K2_SetActorLocation(dest, false, {}, true)
+        carry.paused = (carry.paused or 0) + 1
+    end
+    carry.loc, carry.rot = l, r
     return true
+end
+
+-- A guest standing high on the boat was 17 m away and falling a second later,
+-- with nothing in any log (user 2026-12-10). A jump of the own player of more than
+-- own.JUMP_WATCH cm from one frame to the next is logged, with the movement mode and
+-- whether the mod's boat carry moved it in that frame.
+own.JUMP_WATCH, own.lastPawn = 500, {}
+function own.watchJump()
+    local lastPawn = own.lastPawn
+    local movedBy = own.movedBy
+    own.movedBy = nil
+    local pawn = localPC().Pawn
+    if not (pawn and pawn:IsValid()) then lastPawn.l = nil return end
+    local l = pawn:K2_GetActorLocation()
+    local p, t = lastPawn.l, now()
+    lastPawn.l, lastPawn.t = { X = l.X, Y = l.Y, Z = l.Z }, t
+    if not p then return end
+    local d = math.sqrt((l.X - p.X) ^ 2 + (l.Y - p.Y) ^ 2 + (l.Z - p.Z) ^ 2)
+    if d < own.JUMP_WATCH then return end
+    local okM, mode = pcall(function() return pawn.CharacterMovement.MovementMode end)
+    local okB, b = pcall(boatUnder, pawn)
+    b = okB and b or nil
+    log("spelare: flyttad %.0f cm på %.2f s (%.0f %.0f %.0f -> %.0f %.0f %.0f), rörelseläge %s, båt under %s, av moden: %s",
+        d, t - (lastPawn.prevT or t), p.X, p.Y, p.Z, l.X, l.Y, l.Z, okM and tostring(mode) or "?", b and keyOf(b) or "ingen", movedBy or "nej")
 end
 
 local function carryAirborne()
@@ -1937,8 +1986,6 @@ local function carryAirborne()
         endCarry()
         if b then
             carry.key, carry.loc, carry.rot = keyOf(b), b:K2_GetActorLocation(), b:K2_GetActorRotation()
-            local p = pawn:K2_GetActorLocation()
-            carry.ppos = { X = p.X, Y = p.Y, Z = p.Z }
         end
         return
     end
@@ -1954,6 +2001,7 @@ local function carryAirborne()
     if math.abs(rel.X) > CARRY_MAX_DIST or math.abs(rel.Y) > CARRY_MAX_DIST then endCarry() return end
     local dest = kml:TransformLocation(kml:MakeTransform(l, r, one), rel)
     carry.loc, carry.rot = l, r
+    own.movedBy = "i luften"
     pawn:K2_SetActorLocation(dest, true, {}, false)
     carry.frames = carry.frames + 1
     carry.dist = carry.dist + math.sqrt((dest.X - p.X) ^ 2 + (dest.Y - p.Y) ^ 2)
@@ -1961,6 +2009,9 @@ end
 
 -- Other modules that move things every frame (npc.lua).
 local frameCallbacks = {}
+M.watchJump = function() return own.watchJump() end   -- tests
+M.carryPaused = function(pawn, mode) return own.carryPaused(pawn, mode) end   -- tests
+M.carryState = function() return carry end   -- tests
 function M.addFrame(fn) frameCallbacks[#frameCallbacks + 1] = fn end
 
 -- Trap (2026-11-19): the boat this game moves jolted while the guest drove, never
@@ -2088,6 +2139,8 @@ local function onFrame(fromHook)
     trapMs = trapMs + os.clock() - ct
     local ca = os.clock()
     local okA, errA = pcall(carryAirborne)
+    own.lastPawn.prevT = own.lastPawn.t
+    pcall(own.watchJump)
     if not okA then
         if not carryFailed then log("båt-luftfel: %s", tostring(errA)) end
         carryFailed = true
