@@ -245,4 +245,4 @@ def test_steam_friends_with_the_mod_are_listed_until_added(game):
     assert len(got) == 1 and got[1].id == "111" and got[1].name == "Kompis" and got[1].version == "0.5.2-mp8"
     game.run('FRIENDS.addId("111", "Kompis")')
     assert len(game.eval("FRIENDS.steamWithMod()")) == 0
-    assert game.eval('FRIENDS.entries["111"].state') == "vantar"
+    assert game.eval('FRIENDS.entries["111"].state') == "requested"

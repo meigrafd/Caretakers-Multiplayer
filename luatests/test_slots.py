@@ -123,7 +123,7 @@ def test_diag_counts_and_starts_over(game):
     s.take("b")                                # waited 1 tick
     s.take("c", True)                          # ran beside b
     line = s.diag()
-    assert "3 tagna" in line and "1 uppskjutna" in line and "1 tvingade" in line and "längst 1 tick" in line
+    assert "3 taken" in line and "1 deferred" in line and "1 forced" in line and "longest 1 ticks" in line
     assert s.diag() is None
 
 
@@ -222,10 +222,10 @@ def test_all_due_at_once_spread_over_the_ticks(game):
     assert seen["census"] >= 4
     # ... and none waited more than MAX_WAIT ticks for its slot.
     line = game.eval('slots.diag()')
-    longest = int(line.split("längst ")[1].split(" ")[0])
+    longest = int(line.split("longest ")[1].split(" ")[0])
     assert longest <= game.eval('slots.MAX_WAIT')
     # Two in one tick only when one was forced.
-    forced = int(line.split(" tvingade")[0].split(", ")[-1])
+    forced = int(line.split(" forced")[0].split(", ")[-1])
     assert double <= forced
 
 
@@ -303,7 +303,7 @@ def test_the_real_tick_order_with_cables_and_shapes(game):
     assert seen["cables"] >= 8                  # the poll's walk, every ~1 s
     assert seen["census"] >= 4 and seen["npc"] >= 4 and seen["boxes"] >= 4 and seen["machines"] >= 3
     line = game.eval('slots.diag()')
-    forced = int(line.split(" tvingade")[0].split(", ")[-1])
+    forced = int(line.split(" forced")[0].split(", ")[-1])
     assert double <= forced
     g = game.lua.globals()
     for name in ("cables", "census", "npc", "boxes", "machines"):
@@ -327,7 +327,7 @@ def test_the_rotation_skips_ticks_and_no_scan_waits_past_max_wait_asks(game):
     for name in ("cables", "census", "npc", "boxes", "machines"):
         assert (g.refusedMax[name] or 0) <= game.eval('slots.MAX_WAIT'), name
     line = game.eval('slots.diag()')
-    forced = int(line.split(" tvingade")[0].split(", ")[-1])
+    forced = int(line.split(" forced")[0].split(", ")[-1])
     assert double <= forced
 
 

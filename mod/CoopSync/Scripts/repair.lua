@@ -14,9 +14,8 @@ local SCAN_EVERY = 5
 local POLL_EVERY = 0.5
 local RISE = 0.5            -- durability units counted as a repair
 
-local net, log, localPC, now, props, boxes
-local dbg = require("dbg")
-local dlog = dbg.log
+local log = require("log")
+local net, localPC, now, props, boxes
 local near = {}             -- module component path -> last durability seen
 local lastScan, lastPoll = -100, -100
 -- module component path -> { v = durability set from another game, t = when }.
@@ -135,7 +134,7 @@ local function compareOverlap(P)
     local set = overlapNear(pawn, pos)
     local ms = (os.clock() - c0) * 1000
     if not set then
-        if not abLogged["?"] then abLogged["?"] = true log("lagning-ab-fel: overlap gick inte") end
+        if not abLogged["?"] then abLogged["?"] = true log.error("repair-ab error: overlap failed") end
         return
     end
     local miss, extra = 0, 0
@@ -144,7 +143,7 @@ local function compareOverlap(P)
             miss = miss + 1
             if not abLogged[path] then
                 abLogged[path] = true
-                dlog("lagning-ab: saknas i overlap %s", path:match("[^.]+$") or path)
+                log.debug("repair-ab: missing in overlap %s", path:match("[^.]+$") or path)
             end
         end
     end
@@ -153,7 +152,7 @@ local function compareOverlap(P)
             extra = extra + 1
             if not abLogged["+" .. path] then
                 abLogged["+" .. path] = true
-                dlog("lagning-ab: bara i overlap %s", path:match("[^.]+$") or path)
+                log.debug("repair-ab: only in overlap %s", path:match("[^.]+$") or path)
             end
         end
     end
@@ -161,7 +160,7 @@ local function compareOverlap(P)
     local sig = miss .. "/" .. extra
     if abLogged["ms"] ~= sig then
         abLogged["ms"] = sig
-        dlog("lagning-ab: genomgång %d moduler på %.1f ms, overlap %.1f ms, %d saknas i overlap, %d bara där",
+        log.debug("repair-ab: scan %d modules in %.1f ms, overlap %.1f ms, %d missing in overlap, %d only there",
             P.n or 0, P.ms or 0, ms, miss, extra)
     end
 end
@@ -189,10 +188,10 @@ local function scan()
     scanPass = nil
     near = P.found
     P.n = n
-    -- The comparison is only for the debug log (dbg.lua): an extra overlap query.
-    if OVERLAP_MODE == "shadow" and require("dbg").on then
+    -- The comparison is only for the debug log (log.lua): an extra overlap query.
+    if OVERLAP_MODE == "shadow" and require("log").debugOn then
         local ok, err = pcall(compareOverlap, P)
-        if not ok then log("lagning-ab-fel: %s", tostring(err)) end
+        if not ok then log.error("repair-ab error: %s", tostring(err)) end
     end
 end
 
@@ -207,8 +206,8 @@ local function poll()
                     local id = boxes.idOfActor(c:GetOwner())
                     if id then
                         net.send("rep", props.wire(id), string.format("%.2f", d))
-                        if dbg.on then
-                            dlog("lagning: %s %.1f -> %.1f av %.1f, skickad", c:GetOwner():GetFName():ToString(), last, d,
+                        if log.debugOn then
+                            log.debug("repair: %s %.1f -> %.1f of %.1f, sent", c:GetOwner():GetFName():ToString(), last, d,
                                 c:GetMaxDurability())
                         end
                     end
@@ -226,9 +225,9 @@ local function apply(id, target, from)
     -- Here but not indexed yet: done once props' next index pass is (P18).
     if not pc and props.parkIfUnsure("rep", id, function() apply(id, target, from) end) then return end
     local owner = pc and pc:IsValid() and pc:GetOwner()
-    if not (owner and owner:IsValid()) then log("lagning: modul %s finns inte här", tostring(id)) return end
+    if not (owner and owner:IsValid()) then log.warn("repair: module %s does not exist here", tostring(id)) return end
     local c = owner:GetComponentByClass(StaticFindObject(MODULE_CLASS))
-    if not (c and c:IsValid()) then log("lagning: %s har ingen modulkomponent", tostring(id)) return end
+    if not (c and c:IsValid()) then log("repair: %s has no module component", tostring(id)) return end
     local before = c:GetDurability()
     if before >= target - 0.1 then return end
     local path = pathOf(c)
@@ -244,13 +243,13 @@ local function apply(id, target, from)
     end
     if near[path] then near[path] = after end
     -- A failed Repair is an error; a working one only debug detail.
-    local report = ok and dlog or log
-    report("lagning: %s %.1f -> %.1f (mål %.1f från spelare %s, trasig %s): %s", owner:GetFName():ToString(), before, after, target,
+    local report = ok and log.debug or log.error
+    report("repair: %s %.1f -> %.1f (target %.1f from player %s, broken %s): %s", owner:GetFName():ToString(), before, after, target,
         tostring(from), tostring(c:IsBroken()), ok and "ok" or tostring(err))
 end
 
 function M.init(netModule, logFn, localPCFn, nowFn, propsModule, boxesModule)
-    net, log, localPC, now, props, boxes = netModule, logFn, localPCFn, nowFn, propsModule, boxesModule
+    net, log, localPC, now, props, boxes = netModule, log.of(logFn), localPCFn, nowFn, propsModule, boxesModule
 end
 
 function M.reset()

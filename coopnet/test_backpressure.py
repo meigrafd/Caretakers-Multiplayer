@@ -121,7 +121,7 @@ def test_send_error_is_logged_once(capsys):
     a.send_to(("h", 1), b"one")
     a.send_to(("h", 1), b"two")
     out = capsys.readouterr().out
-    assert out.count("sändfel") == 1 and f"errno {errno.EMSGSIZE}" in out
+    assert out.count("send error") == 1 and f"errno {errno.EMSGSIZE}" in out
 
 
 def test_big_unreliable_frame_is_dropped():
@@ -528,7 +528,7 @@ def test_host_bounds_the_held_lines_of_a_slow_guest(monkeypatch, capsys):
         host.from_lua(b"door|%d|x" % i)
     host.flush()
     assert "G0" not in host.peers and not host.held
-    assert "hinner inte med" in capsys.readouterr().out
+    assert "cannot keep up" in capsys.readouterr().out
 
 
 def test_a_guest_never_drops_its_host_for_a_backlog(monkeypatch):
@@ -625,7 +625,7 @@ def test_session_failed_on_a_guest_in_the_session_leaves_it(capsys):
     assert g.out == [b"steam|0|linklost|1|session", b"steam|0|dropped"]
     g.link_lost("H")                              # a second report: no second dropped
     assert g.out.count(b"steam|0|dropped") == 1
-    assert "Steam-sessionen till värden bröts" in capsys.readouterr().out
+    assert "the Steam session to the host broke" in capsys.readouterr().out
 
 
 def test_session_failed_on_a_joining_guest_only_tells_the_game():
@@ -706,7 +706,7 @@ def _transfer(b, link, src, slots, dt=0.0025, seconds=120):
     """Runs the file pump against the fake link with a receiver per player;
     returns (simulated seconds, lua lines)."""
     for s in slots:
-        coopnet.Bridge.from_lua(b, f"@{s}|sendfile|1|{src.name}|_klient.sav".encode())
+        coopnet.Bridge.from_lua(b, f"@{s}|sendfile|1|{src.name}|_client.sav".encode())
     rx = {}
     lua = []
     t = 0.0
@@ -731,9 +731,9 @@ def test_file_never_overflows_the_send_buffer(tmp_path):
     src = tmp_path / "save" / "w.sav"    # in the host's Coop folder
     src.write_bytes(os.urandom(600_000))
     t, lua = _transfer(b, link, src, [2])
-    assert b"filesent|0|_klient.sav|2" in lua
+    assert b"filesent|0|_client.sav|2" in lua
     assert link.refused == 0 and link.peak <= coopnet.FILE_QUEUED + 2000
-    assert open(str(src) + ".100" + os.sep + "_klient.sav", "rb").read() == src.read_bytes()
+    assert open(str(src) + ".100" + os.sep + "_client.sav", "rb").read() == src.read_bytes()
     # One guest is not held to the shared budget: the link's own rate rules.
     assert t < 600_000 * 1.4 / link.rate + 1.0
 
@@ -775,7 +775,7 @@ def _transfer_while_playing(b, link, src, slots, player, dt=0.0025, seconds=60):
     """_transfer, while one more player gets a 300 B game line every 20 ms;
     returns (seconds, lua lines, worst wait of a game line)."""
     for s in slots:
-        coopnet.Bridge.from_lua(b, f"@{s}|sendfile|1|{src.name}|_klient.sav".encode())
+        coopnet.Bridge.from_lua(b, f"@{s}|sendfile|1|{src.name}|_client.sav".encode())
     rx, lua, sent_at, worst = {}, [], collections.deque(), 0.0
     t = next_line = 0.0
     while t < seconds:
@@ -810,13 +810,13 @@ def test_transfers_slow_down_while_the_uplink_is_full(tmp_path):
     src = tmp_path / "save" / "w.sav"    # in the host's Coop folder
     src.write_bytes(os.urandom(300_000))
     t, lua, worst = _transfer_while_playing(b, link, src, [3, 4], player=100)
-    assert all(b"filesent|0|_klient.sav|%d" % s in lua for s in (3, 4))
+    assert all(b"filesent|0|_client.sav|%d" % s in lua for s in (3, 4))
     assert worst < 0.15, worst
     wire_bytes = 2 * 300_000 * 4 / 3
     assert t < wire_bytes / link.rate * 1.5, t
     assert b.file_cuts > 0
     for a in (101, 102):
-        assert open(str(src) + f".{a}" + os.sep + "_klient.sav", "rb").read() == src.read_bytes()
+        assert open(str(src) + f".{a}" + os.sep + "_client.sav", "rb").read() == src.read_bytes()
 
 
 def test_fast_uplink_sends_at_full_speed(tmp_path):
@@ -827,7 +827,7 @@ def test_fast_uplink_sends_at_full_speed(tmp_path):
     src = tmp_path / "save" / "w.sav"    # in the host's Coop folder
     src.write_bytes(os.urandom(1_000_000))
     t, lua = _transfer(b, link, src, [2, 3, 4])
-    assert all(b"filesent|0|_klient.sav|%d" % s in lua for s in (2, 3, 4))
+    assert all(b"filesent|0|_client.sav|%d" % s in lua for s in (2, 3, 4))
     assert 3 * 1_000_000 * 4 / 3 / t > 1 << 20, t
 
 
@@ -838,7 +838,7 @@ def test_fixed_cap_still_holds_when_set(tmp_path):
     src = tmp_path / "save" / "w.sav"    # in the host's Coop folder
     src.write_bytes(os.urandom(100_000))
     t, lua = _transfer(b, link, src, [2, 3, 4])
-    assert all(b"filesent|0|_klient.sav|%d" % s in lua for s in (2, 3, 4))
+    assert all(b"filesent|0|_client.sav|%d" % s in lua for s in (2, 3, 4))
     wire_bytes = 3 * 100_000 * 4 / 3
     assert t >= (wire_bytes - coopnet.FILE_BURST) / b.file_rate * 0.9
     assert link.refused == 0
@@ -850,8 +850,8 @@ def test_refused_chunk_stays_due(tmp_path):
     src = tmp_path / "save" / "w.sav"    # in the host's Coop folder
     src.write_bytes(os.urandom(50_000))
     t, lua = _transfer(b, link, src, [2])
-    assert b"filesent|0|_klient.sav|2" in lua and link.refused > 0
-    assert open(str(src) + ".100" + os.sep + "_klient.sav", "rb").read() == src.read_bytes()
+    assert b"filesent|0|_client.sav|2" in lua and link.refused > 0
+    assert open(str(src) + ".100" + os.sep + "_client.sav", "rb").read() == src.read_bytes()
 
 
 def test_session_that_broke_sends_its_chunks_again(tmp_path):
@@ -859,7 +859,7 @@ def test_session_that_broke_sends_its_chunks_again(tmp_path):
     b = _host_bridge(tmp_path, link, 1)
     src = tmp_path / "save" / "w.sav"    # in the host's Coop folder
     src.write_bytes(os.urandom(50_000))
-    coopnet.Bridge.from_lua(b, f"@2|sendfile|1|{src.name}|_klient.sav".encode())
+    coopnet.Bridge.from_lua(b, f"@2|sendfile|1|{src.name}|_client.sav".encode())
     lua = []
     b.pump_files(1.0, lua)
     o = b.outgoing[0]
@@ -888,7 +888,7 @@ def test_connecting_states_do_not_resend(tmp_path):
     b = _host_bridge(tmp_path, link, 1)
     src = tmp_path / "save" / "w.sav"    # in the host's Coop folder
     src.write_bytes(os.urandom(50_000))
-    coopnet.Bridge.from_lua(b, f"@2|sendfile|1|{src.name}|_klient.sav".encode())
+    coopnet.Bridge.from_lua(b, f"@2|sendfile|1|{src.name}|_client.sav".encode())
     lua = []
     for k, state in enumerate((0, 1, 2, 3, 0, 3)):
         link.state = state
@@ -899,7 +899,7 @@ def test_connecting_states_do_not_resend(tmp_path):
 def test_late_chunk_of_a_finished_file_is_ignored(tmp_path):
     src = tmp_path / "w.sav"
     src.write_bytes(os.urandom(3000))
-    c = transfer.chunks(str(src), "_klient.sav")
+    c = transfer.chunks(str(src), "_client.sav")
     rx = transfer.Receiver(str(tmp_path / "in"))
     done = [rx.feed(line) for line in c]
     assert done[-1] and not any(done[:-1])
@@ -911,7 +911,7 @@ def test_game_lines_reopen_the_gate_while_a_file_runs(tmp_path):
     b = _host_bridge(tmp_path, link, 1)
     src = tmp_path / "save" / "w.sav"    # in the host's Coop folder
     src.write_bytes(os.urandom(3_000_000))
-    coopnet.Bridge.from_lua(b, f"@2|sendfile|1|{src.name}|_klient.sav".encode())
+    coopnet.Bridge.from_lua(b, f"@2|sendfile|1|{src.name}|_client.sav".encode())
     lua = []
     t, dt = 0.0, 0.0025
     for _ in range(40):         # the transfer gets going
@@ -953,7 +953,7 @@ def test_lines_sent_before_the_file_arrive_before_it(tmp_path):
     src.write_bytes(os.urandom(20_000))
     # As lobby.lua's hostSend: worldname, then sendfile, in the same step.
     b.session.from_lua(b"@2|worldname|1|W")
-    coopnet.Bridge.from_lua(b, f"@2|sendfile|1|{src.name}|_klient.sav".encode())
+    coopnet.Bridge.from_lua(b, f"@2|sendfile|1|{src.name}|_client.sav".encode())
     lua = []
     b.pump_files(1.0, lua)
     b.session.flush()
@@ -967,7 +967,7 @@ def test_pump_cost_does_not_grow_with_the_file(tmp_path):
     b = _host_bridge(tmp_path, link, 7)
     src = tmp_path / "save" / "w.sav"    # in the host's Coop folder
     src.write_bytes(os.urandom(5_000_000))
-    coopnet.Bridge.from_lua(b, f"sendfile|1|{src.name}|_klient.sav".encode())     # to every guest
+    coopnet.Bridge.from_lua(b, f"sendfile|1|{src.name}|_client.sav".encode())     # to every guest
     assert len(b.outgoing) == 7
     lua = []
     b.file_rate = 0
@@ -987,10 +987,10 @@ def test_lazy_chunks_match_the_old_wire_format(tmp_path):
     src = tmp_path / "w.sav"
     data = os.urandom(5000)
     src.write_bytes(data)
-    c = transfer.chunks(str(src), "_klient.sav")
+    c = transfer.chunks(str(src), "_client.sav")
     digest = hashlib.sha1(data).hexdigest()
     n = (len(data) + transfer.RAW_CHUNK - 1) // transfer.RAW_CHUNK
-    old = [f"file|{c.tid}|{i}|{n}|{digest}|_klient.sav|".encode()
+    old = [f"file|{c.tid}|{i}|{n}|{digest}|_client.sav|".encode()
            + base64.b64encode(data[i * transfer.RAW_CHUNK:(i + 1) * transfer.RAW_CHUNK]) for i in range(n)]
     assert list(c) == old and len(c) == n and c[-1] == old[-1] and c[1:3] == old[1:3]
 
@@ -998,7 +998,7 @@ def test_lazy_chunks_match_the_old_wire_format(tmp_path):
 def test_chunk_line_fits_one_lan_piece(tmp_path):
     src = tmp_path / "w.sav"
     src.write_bytes(os.urandom(20_000_000 // 10))
-    c = transfer.chunks(str(src), "_klient.sav")
+    c = transfer.chunks(str(src), "_client.sav")
     assert len(b"!" + c[0]) <= rudp.PIECE
 
 

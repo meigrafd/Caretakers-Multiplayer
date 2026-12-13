@@ -25,4 +25,4 @@ def test_a_big_jump_is_logged_and_walking_is_not(game):
     game.run("step(1720, 0, 968)")
     line = game.eval("logs[1]")
     assert "1705 cm" in line and "20 0 1100 -> 1720 0 968" in line
-    assert "av moden: nej" in line
+    assert "by the mod: no" in line

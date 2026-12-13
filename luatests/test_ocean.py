@@ -29,7 +29,13 @@ function loot(id, x)
     function it:GetFullName() return "DA_ItemLoot /Game/Items/DA_Tyre.DA_Tyre" end
     local a = obj({ addr = nextAddr, id = id, CurrentVisualizeItem = it, at = { X = x or 50000, Y = 0, Z = 0 } })
     function a:GetAddress() return self.addr end
-    function a:GetComponentByClass(c) if c == persistCls then return obj({ PersistentUniqueId = self.id }) end end
+    -- zone: the zone the save stored it in (nil: made this session, the game's "None").
+    function a:GetComponentByClass(c)
+        if c ~= persistCls then return nil end
+        local zone = self.zone or "None"
+        return obj({ PersistentUniqueId = self.id, LastStoredZoneId = { ToString = function() return zone end } })
+    end
+    function a:GetFName() return { ToString = function() return self.fname or ("Loot_" .. self.id) end } end
     function a:GetClass() return { GetFName = function() return { ToString = function() return "BP_Loot_C" end } end } end
     function a:GetFullName() return "BP_Loot_C /Game/L.L:PersistentLevel.Loot_" .. self.id end
     function a:K2_GetActorLocation() return self.at end
@@ -102,6 +108,23 @@ def test_the_host_sends_new_loot_once_it_stayed_unlinked(game):
     game.run('run(10)')
     assert game.eval('#sent') == 1
     assert table(game.eval('gone')) == []             # the host removes nothing
+
+
+def test_loot_from_the_save_streaming_in_later_is_not_new(game):
+    # Upstream 0.2.54: the save's loot streams in whenever a player comes near,
+    # long after the load grace. The host sent it as new and the guests, which
+    # streamed in the same items, got copies on top and removed their own.
+    _start(game, True)
+    game.run('loot(1) ocean.tick() run(61)')
+    game.run('loot(2).zone = "Zone_12" loot(3).fname = "BP_Loot_C_UAID_0123" loot(4) run(10)')
+    assert table(game.eval('sent')) == ["drop|w4|/Game/Items/DA_Tyre.DA_Tyre|50000.0|0.0|0.0|0.0|0.0|0.0|1|w"]
+
+
+def test_a_guest_keeps_loot_from_the_save_that_streams_in_later(game):
+    _start(game, False)
+    game.run('loot(1) ocean.tick() run(61)')
+    game.run('loot(2).zone = "Zone_12" loot(3).fname = "BP_Loot_C_UAID_0123" loot(4) run(30)')
+    assert table(game.eval('gone')) == [4]
 
 
 def test_a_guest_follows_the_hosts_sack_places_only(game):

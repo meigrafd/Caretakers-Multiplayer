@@ -42,9 +42,9 @@ def test_a_failing_vehicle_send_is_folded_and_the_other_vehicle_goes_on(game):
         game.run('clock = clock + 0.05 vehicles.sendOwned()')
         game.clock += 0.05
     lines = _log(game)
-    assert len(lines) == 1 and lines[0].startswith("fordon-sändfel: ")
-    assert game.eval('faults.repeats()') == "fordon-sändfel x49"
-    assert "fordon-sändfel x50" in game.eval('faults.describeErrors()')
+    assert len(lines) == 1 and lines[0].startswith("vehicle send error: ")
+    assert game.eval('faults.repeats()') == "vehicle send error x49"
+    assert "vehicle send error x50" in game.eval('faults.describeErrors()')
     assert game.eval('#sent') >= 1                # the cart's line still went
 
 
@@ -65,8 +65,8 @@ def test_a_failing_sack_line_at_a_guest_is_folded(game):
     for _ in range(3):
         game.run('ocean.handle({ "sackp", "1", "s1:1:2:3;s2:4:5:6", from = 1 })')
     lines = _log(game)
-    assert len(lines) == 1 and lines[0].startswith("äggsäck-fel: ")
-    assert game.eval('faults.repeats()') == "äggsäck-fel x5"
+    assert len(lines) == 1 and lines[0].startswith("egg sack error: ")
+    assert game.eval('faults.repeats()') == "egg sack error x5"
 
 
 # boat.lua cannot be loaded offline: its send paths are checked in the source.
@@ -89,16 +89,19 @@ def test_boat_send_paths_keep_their_errors():
     assert "for _, sw in ipairs" in levers
     assert re.search(r"local\s+okL\w*\s*,\s*\w+\s*=\s*pcall\(function\(\)", levers), "controlLevers' inner pcall"
     follow = _body(src, "followAll")
-    assert 'log("båt-följ-fel' not in follow and "faults\").fold" in follow
+    assert 'log("boat follow error' not in follow and "faults\").fold" in follow
 
 
-def test_the_new_labels_are_english(game):
-    game.run('ll = require("loglang") ll.init("main") if not ll.english then ll.toggle() end')
-    for sv, en in [
-        ("fordon-sändfel", "vehicle send error"),
-        ("äggsäck-fel", "egg sack error"),
-        ("båt-spakfel", "boat lever error"),
-        ("båt-följ-fel", "boat follow error"),
-        ("båt-förtöjningsfel", "boat mooring error"),
+def test_the_new_labels_are_english():
+    # The loglang translation layer is gone: the modules write the English
+    # labels themselves. Each label its send path folds under is there as a
+    # literal (checked in the source, as above: boat.lua cannot be loaded).
+    for fname, label in [
+        ("vehicles.lua", "vehicle send error"),
+        ("ocean.lua", "egg sack error"),
+        ("boat.lua", "boat lever error"),
+        ("boat.lua", "boat follow error"),
+        ("boat.lua", "boat mooring error"),
     ]:
-        assert game.eval(f'll.args("{sv}")') == en
+        src = (SCRIPTS / fname).read_text(encoding="utf-8")
+        assert f'"{label}"' in src, label

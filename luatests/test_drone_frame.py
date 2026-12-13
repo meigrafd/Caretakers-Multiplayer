@@ -19,7 +19,7 @@ function fly(slot)
 end
 function lines()
     local n = 0
-    for _, l in ipairs(logs) do if l:find("drönare-fel", 1, true) then n = n + 1 end end
+    for _, l in ipairs(logs) do if l:find("drone error", 1, true) then n = n + 1 end end
     return n
 end
 '''
@@ -39,7 +39,7 @@ def test_a_failing_drone_is_logged_once_per_window(game):
     game.clock = 100.0
     _frames(game, 30, [2])
     assert game.eval('lines()') == 1
-    assert "drönare-fel (spelare 2) x" in game.eval('faults.repeats()')
+    assert "drone error (player 2) x" in game.eval('faults.repeats()')
     game.clock = 106.0
     _frames(game, 30, [2])
     assert game.eval('lines()') == 2

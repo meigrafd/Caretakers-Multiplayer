@@ -100,12 +100,12 @@ end
 --   tagna        scans that ran
 --   uppskjutna   refusals (a scan that waits two ticks counts twice)
 --   tvingade     scans that ran beside another one (MAX_WAIT or must)
---   längst       the longest wait in ticks before a scan ran
+--   longest      the longest wait in ticks before a scan ran
 function M.diag()
     local s = stats
     stats = { taken = 0, deferred = 0, forced = 0, waitMax = 0 }
     if s.taken == 0 and s.deferred == 0 then return nil end
-    return string.format("tunga skanningar %d tagna, %d uppskjutna, %d tvingade, längst %d tick",
+    return string.format("heavy scans %d taken, %d deferred, %d forced, longest %d ticks",
         s.taken, s.deferred, s.forced, s.waitMax)
 end
 

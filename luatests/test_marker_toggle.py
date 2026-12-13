@@ -18,7 +18,7 @@ def test_f6_widens_every_marker_and_back(game):
     assert on is True
     assert game.eval("peers.list[2].marker.properties.Config.VisibilityRange.Y") >= 1e7
     assert game.eval("peers.list[3].marker.properties.Config.ShowDistanceInHud") == 0
-    assert any("markörer: alla spelare på (2 markörer)" in l for l in game.eval("logs").values())
+    assert any("markers: all players on (2 markers)" in l for l in game.eval("logs").values())
     assert game.eval("peers.toggleShowAll()") is False
     assert game.eval("peers.list[2].marker.properties.Config.VisibilityRange.Y") == 30000
 
@@ -48,4 +48,4 @@ def test_f6_reads_nothing_beyond_the_config_it_writes(game):
     assert list(game.eval("probes").values()) == []
     logs = list(game.eval("logs").values())
     assert not any("diagnos" in l for l in logs)
-    assert any("markörer: alla spelare på (7 markörer)" in l for l in logs)
+    assert any("markers: all players on (7 markers)" in l for l in logs)

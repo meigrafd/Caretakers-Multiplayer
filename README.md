@@ -18,6 +18,13 @@ Get the latest version under [Releases](https://github.com/meigrafd/Caretakers-M
 
 Start the game and click **Multiplayer**. Both players need the same version.
 
+### Uninstall
+
+- **Installer:** close the game, run the setup again and pick **Uninstall the mod** (or remove *Caretakers Multiplayer* in Windows' list of installed apps). It asks whether the mod's own data and the mod loader UE4SS should go too.
+- **Manual and Linux:** delete `ue4ss\Mods\CoopSync` in `Voyage\Binaries\Win64`. Without other UE4SS mods, also delete `dwmapi.dll` and the `ue4ss` folder there.
+
+Your multiplayer worlds stay in `%LOCALAPPDATA%\Voyage\Saved\CoopWorlds`; singleplayer saves are not touched.
+
 ## Is it safe? What is in the download
 
 It's fair to be careful with a mod that ships an exe and a DLL. Here is everything in it, and how to check it yourself.
@@ -99,7 +106,7 @@ Every other player's name stands above their head, turned toward you (seen like 
 
 In a session, open the pause menu and click **Host settings…**. The host clicks a row to change it; guests see the same page read only. The host's values are kept in `ue4ss\Mods\CoopSync\io\main\state.json` (under `hostSettings`) and sent to each guest when it joins.
 
-- **Debug messages:** off by default. On, the mod also writes its debugging lines, marked `[debug]` (hooks set up, objects found, timings, memory, positions, weather, menu and sync traces), to the UE4SS console and to `ue4ss\Mods\CoopSync\coopsync_main.log`, and does the extra work only they need. Useful when hunting a bug; with many players leave it off. Important messages (errors, warnings, players joining and leaving, worlds, saves, settings) are always written, whatever this says. Outside a session the same switch is in the **Multiplayer** menu (your own value); in a session the host's value counts for everyone.
+- **Debug messages:** off by default. On, the mod also writes its debugging lines, marked `[DEBUG]` (hooks set up, objects found, timings, memory, positions, weather, menu and sync traces), to the UE4SS console and to `ue4ss\Mods\CoopSync\coopsync_main.log`, and does the extra work only they need. Useful when hunting a bug; with many players leave it off. Important messages (errors, warnings, players joining and leaving, worlds, saves, settings) are always written, whatever this says. Outside a session the same switch is in the **Multiplayer** menu (your own value); in a session the host's value counts for everyone.
 
 UE4SS ships with its console switched off. To see it, set `ConsoleEnabled = 1` (a text window) or `GuiConsoleEnabled = 1` and `GuiConsoleVisible = 1` (UE4SS's own window) in `ue4ss\UE4SS-settings.ini`. The text window cannot show letters like å, ä, ö, so the mod writes them there as a, a, o; the log files keep them.
 - **Desync hints:** show a row in the pause menu when the worlds drift apart.
@@ -117,7 +124,7 @@ To kick a player by hand, open **Players** in the pause menu and click the playe
 
 Multiplayer worlds are kept apart from your singleplayer saves, so neither the game's load menu nor Steam Cloud mixes them up:
 
-- **Between sessions** they are in `%LOCALAPPDATA%\Voyage\Saved\CoopWorlds` (the slots as `Slot1.sav` … `Slot10.sav`, imported and other worlds under their names, autosaves as `Auto-….sav`, safety copies in `.kopior`, deleted worlds in `.borttagna`).
+- **Between sessions** they are in `%LOCALAPPDATA%\Voyage\Saved\CoopWorlds` (the slots as `Slot1.sav` … `Slot10.sav`, imported and other worlds under their names, autosaves as `Auto-….sav`, the game's backups in `.backups`, deleted worlds in `.deleted`; until 0.3.30 these two were named `.kopior` and `.borttagna`, and are renamed at the first start).
 - **During a session** coopnet moves them into `SaveGames\Coop` for the game to load and save, and back out when the session ends. So `SaveGames\Coop` disappearing when you quit is normal; nothing is lost.
 - **To play a singleplayer world with others:** Multiplayer → Host → click an empty slot → **Use a singleplayer save…** and pick it. It is copied; your singleplayer save stays as it is.
 

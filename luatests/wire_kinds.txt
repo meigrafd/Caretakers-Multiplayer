@@ -1,6 +1,6 @@
 # The wire kinds lobby.lua's M.WIRE_SIG was taken from (luatests/test_protocol.py).
 # Written by the test with COOPSYNC_UPDATE_WIRE=1; not by hand.
-# version 0.5.3-mp8
+# version 0.5.4-mp8
 recv amon
 recv anim
 recv bclaim
@@ -93,6 +93,7 @@ recv pwrlvl
 recv pwrmode
 recv pwrpull
 recv questdone
+recv queststart
 recv questtask
 recv ready
 recv recin
@@ -106,7 +107,9 @@ recv same
 recv save
 recv savecut
 recv savefile
+recv shot
 recv sockact
+recv sockst
 recv steam
 recv sum
 recv swa
@@ -161,6 +164,7 @@ send doorstate
 send dron
 send dronm
 send drop
+send fabq
 send fx
 send gear
 send give
@@ -217,6 +221,7 @@ send pwrlvl
 send pwrmode
 send pwrpull
 send questdone
+send queststart
 send questtask
 send ready
 send recin
@@ -229,7 +234,9 @@ send same
 send save
 send savecut
 send sendfile
+send shot
 send sockact
+send sockst
 send steam
 send sum
 send swa

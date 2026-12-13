@@ -10,15 +10,14 @@
 -- are asked of ONE player at a time (needmat to that player, givemat back to
 -- the asker), or every player near would give the full amount.
 local M = {}
-local dbg = require("dbg")
-local dlog = dbg.log
+local log = require("log")
 
 local FAB = "BP_Location_Fabricator_C"
 local PERSIST_CLASS = "/Script/Voyage.VoyagePersistentActorComponent"
 local POLL_SECONDS = 1
 local NEAR = 400            -- cm: a new module this close to a vanished blueprint is what it became
 
-local net, log, now, props, console, localPC
+local net, now, props, console, localPC
 local lastPoll = 0
 local fabs                  -- path -> { key, item, loc, rot, near } for blueprints in this game
 local ghosts = {}           -- key -> path of a ghost module shown for another player's blueprint
@@ -34,7 +33,7 @@ local function mySlot()
 end
 
 local function who(slot)
-    return slot and ("spelare " .. tostring(slot)) or "den andra"
+    return slot and ("player " .. tostring(slot)) or "the other"
 end
 local classOf = {}          -- item path -> module class path, learnt from finished builds
 
@@ -116,7 +115,7 @@ end
 -- module turns into, so the first blueprint of a kind shows no ghost.
 local function moduleClass(itemPath)
     if classOf[itemPath] then return classOf[itemPath] end
-    dlog("bygge: ingen modulklass känd för %s än (spöke visas efter första bygget)", itemPath)
+    log.debug("build: no module class known for %s yet (ghost shown after first build)", itemPath)
 end
 
 -- Summons a class and returns the new actor (summon only finds loaded classes).
@@ -152,10 +151,10 @@ local function runtimeSpawn(classPath, loc, rot)
             { Value = 0 }, nil, nil)
     end)
     if ok and a and a:IsValid() then
-        dlog("bygge: %s skapad som runtime-aktör", classPath)
+        log.debug("build: %s created as runtime actor", classPath)
         return a
     end
-    log("bygge: runtime-skapande av %s misslyckades (%s), summon i stället", classPath, tostring(a))
+    log.error("build: runtime creation of %s failed (%s), summon instead", classPath, tostring(a))
 end
 
 -- What an actor is fastened to (a module built on the boat sits on the boat)
@@ -212,9 +211,9 @@ local function place(actor, loc, rot, m, i)
                 Rot(n(4), n(5), n(6)), false, {}, true)
             return
         end
-        log("bygge: %s gick inte att fästa vid %s, lägger på världsposition", pathOf(actor), key)
+        log.error("build: %s could not be attached to %s, placing at world position", pathOf(actor), key)
     end
-    if key and key ~= "-" and not parent then log("bygge: hittar inte %s att fästa vid, lägger på världsposition", key) end
+    if key and key ~= "-" and not parent then log.warn("build: cannot find %s to attach to, placing at world position", key) end
     actor:K2_SetActorLocationAndRotation(loc, rot, false, {}, true)
 end
 
@@ -345,7 +344,7 @@ local function realCopy(key, itemPath, loc, rot, m, from)
     if mount and require("boat").isBoat(mount) then hull = hullOf(mount) end
     if not owner then for _, b in pairs(require("boat").list()) do owner = b break end end
     if not (item and item:IsValid() and factory and factory:IsValid() and sub and sub:IsValid() and owner) then
-        log("bygge: riktig kopia av %s går inte (föremål %s, fabrik %s, ägare %s)", key, tostring(item ~= nil), tostring(factory ~= nil), tostring(owner ~= nil))
+        log("build: real copy of %s does not work (item %s, factory %s, owner %s)", key, tostring(item ~= nil), tostring(factory ~= nil), tostring(owner ~= nil))
         return false
     end
     local wl, wp, wy, wr = loc, 0, rot.Yaw or 0, 0
@@ -367,14 +366,14 @@ local function realCopy(key, itemPath, loc, rot, m, from)
     local transform = { Translation = { X = wl.X, Y = wl.Y, Z = wl.Z }, Rotation = q, Scale3D = { X = 1, Y = 1, Z = 1 } }
     local ok, fab = pcall(function() return sub:Fabricate(owner, item, transform, hull, factory) end)
     if not (ok and fab and fab:IsValid()) then
-        log("bygge: riktig kopia av %s misslyckades: %s", key, tostring(fab))
+        log.error("build: real copy of %s failed: %s", key, tostring(fab))
         return false
     end
     local path = pathOf(fab)
     -- Fabricate leaves it without parts (invisible); placing one in the game
     -- builds them with this.
     local okV, errV = pcall(function() fab:UpdateVisualizationItem(item) end)
-    if not okV then log("bygge: kopians utseende: %s", tostring(errV)) end
+    if not okV then log.error("build: copy's appearance: %s", tostring(errV)) end
     if mount and not hull then pcall(place, fab, loc, rot, m, 9) end
     fabs = fabs or {}
     local okD, f = pcall(describe, fab)
@@ -411,7 +410,7 @@ local function realCopy(key, itemPath, loc, rot, m, from)
         end
     end
     pcall(mute)
-    dlog("bygge: riktig kopia %s av blueprint %s från %s (%s)", path, key, who(from), itemPath)
+    log.debug("build: real copy %s of blueprint %s from %s (%s)", path, key, who(from), itemPath)
     return true
 end
 
@@ -422,18 +421,18 @@ local function showGhost(key, itemPath, loc, rot, m, from)
             -- This game has it too (came with the save, or a real copy). An
             -- own blueprint under the same key is two games making one key.
             if not f.copy and not f.fromSave then
-                log("bygge: %s har en blueprint med min nyckel %s, visas inte här", who(from), key)
+                log("build: %s has a blueprint with my key %s, not shown here", who(from), key)
             end
             return
         end
     end
     local okR, made = pcall(realCopy, key, itemPath, loc, rot, m, from)
     if okR and made then return end
-    if not okR then log("bygge-fel (riktig kopia): %s", tostring(made)) end
+    if not okR then log.error("build error (real copy): %s", tostring(made)) end
     local cls = moduleClass(itemPath)
     if not cls then return end
     local a = summon(cls)
-    if not a then log("bygge: spöke för %s kunde inte skapas", key) return end
+    if not a then log.error("build: ghost for %s could not be created", key) return end
     local pc = persistOf(a)
     if pc then pcall(function() pc:K2_DestroyComponent(a) end) end
     pcall(function() a:SetActorEnableCollision(false) end)
@@ -451,10 +450,10 @@ local function showGhost(key, itemPath, loc, rot, m, from)
             end)
         end
     end)
-    if not okM then log("bygge: spökets material: %s", tostring(errM)) end
+    if not okM then log.error("build: ghost material: %s", tostring(errM)) end
     ghosts[key], ghostOwner[key] = pathOf(a), from
     claim(ghosts[key])
-    dlog("bygge: spöke %s för blueprint %s från %s (%s)", pathOf(a), key, who(from), itemPath)
+    log.debug("build: ghost %s for blueprint %s from %s (%s)", pathOf(a), key, who(from), itemPath)
 end
 
 local function removeGhost(key)
@@ -484,14 +483,14 @@ local function removeRemote(key, why)
                 -- has a blueprint of its own under the same key, and the
                 -- message is about that one: removing mine deleted work that
                 -- nobody had touched.
-                log("bygge: min blueprint %s lämnas kvar, %s har en egen med samma nyckel", key, who(placers[key]))
+                log("build: my blueprint %s is kept, %s has its own with the same key", key, who(placers[key]))
             else
                 destroyLocal(path)
                 fabs[path] = nil
             end
         end
     end
-    dlog("bygge: blueprint %s borta här (%s)", key, why)
+    log.debug("build: blueprint %s gone here (%s)", key, why)
 end
 
 -- On a boat the copy is welded into the hull like the game's own modules
@@ -559,15 +558,15 @@ end
 -- copy, or two copies) each send built, and every game ends with both modules:
 -- the same in all games, as it was with two players.
 local function buildRemote(key, classPath, loc, rot, peerModuleId, itemPath, m, from)
-    removeRemote(key, "byggd hos " .. who(from))
+    removeRemote(key, "built at " .. who(from))
     recentRemote[#recentRemote + 1] = { loc = loc, t = now() }
-    if M.notModule(classPath) then log("bygge: %s är ingen modul, skapas inte", classPath) return end
+    if M.notModule(classPath) then log("build: %s is not a module, not created", classPath) return end
     if itemPath and itemPath ~= "" then M.learn(itemPath, classPath) end
     -- A summoned module registers before it has a save id, gets address 0 and
     -- never joins the power grid: cables to the peer's modules never plugged
     -- in (no power on land, 2026-11-16). The runtime spawn gives the id at once.
     local a = runtimeSpawn(classPath, loc, rot) or summon(classPath)
-    if not a then log("bygge: modul %s kunde inte skapas", classPath) return end
+    if not a then log.error("build: module %s could not be created", classPath) return end
     -- Summon puts it in front of the player, often inside the boat; with
     -- collision on it shoved the boat before it was moved.
     pcall(function() a:SetActorEnableCollision(false) end)
@@ -575,8 +574,8 @@ local function buildRemote(key, classPath, loc, rot, peerModuleId, itemPath, m, 
     local placed = pathOf(a)
     claim(placed)
     local okB, onBoat = pcall(fastenOnBoat, a)
-    if not okB then log("bygge: fästa på båten: %s", tostring(onBoat)) end
-    dlog("bygge: %s på båten: %s", placed, tostring(okB and onBoat))
+    if not okB then log.error("build: attach to boat: %s", tostring(onBoat)) end
+    log.debug("build: %s on the boat: %s", placed, tostring(okB and onBoat))
     if okB and onBoat then placed = nil end
     if placed then ExecuteInGameThreadWithDelay(500, function()
         local m2 = StaticFindObject(placed)
@@ -592,15 +591,15 @@ local function buildRemote(key, classPath, loc, rot, peerModuleId, itemPath, m, 
         local id = idOf(m)
         if id then
             props.alias(peerModuleId, id, persistOf(m))
-            if dbg.on then
+            if log.debugOn then
                 local v = m:K2_GetActorLocation()
-                dlog("bygge: modul %s byggd här som %s (id %s = deras %s) vid %.0f %.0f %.0f, skulle vara %.0f %.0f %.0f",
+                log.debug("build: module %s built here as %s (id %s = their %s) at %.0f %.0f %.0f, should be %.0f %.0f %.0f",
                     classPath, path, id, peerModuleId, v.X, v.Y, v.Z, loc.X, loc.Y, loc.Z)
             end
         elseif tries < 20 then
             ExecuteInGameThreadWithDelay(1000, pair)
         else
-            log("bygge: modul %s fick inget id", path)
+            log("build: module %s got no id", path)
         end
     end
     ExecuteInGameThreadWithDelay(500, pair)
@@ -611,7 +610,7 @@ end
 -- What each blueprint turned into, from a pre-hook on its AttachSpawnedActor
 -- (Child = the new module). Guessing by "a new actor with a save id near the
 -- blueprint" matched a door when the module had no save id yet, and taught
--- byggklasser.txt wrong classes.
+-- build_classes.txt wrong classes.
 local SPAWN_HOOK = "/Game/Blueprints/Fabrication/BP_Location_Fabricator.BP_Location_Fabricator_C:AttachSpawnedActor"
 local spawnedBy = {}        -- blueprint path -> module path
 local waitingId = {}        -- blueprint path -> { f, since }: module known, save id not yet set
@@ -634,8 +633,8 @@ function M.arm()
     hooked = ok
     if not M.armLogged or ok then
         M.armLogged = true
-        if ok then dlog("bygge: krok på AttachSpawnedActor %s", "ok")
-        else log("bygge: krok på AttachSpawnedActor %s", tostring(err)) end
+        if ok then log.debug("build: hook on AttachSpawnedActor %s", "ok")
+        else log("build: hook on AttachSpawnedActor %s", tostring(err)) end
     end
 end
 
@@ -647,7 +646,7 @@ local function sendBuilt(f, a, id)
     net.send("built", f.key, cls, string.format("%.1f", v.X), string.format("%.1f", v.Y), string.format("%.1f", v.Z),
         string.format("%.2f", RotP(r) or 0), string.format("%.2f", r.Yaw or 0), string.format("%.2f", r.Roll or 0),
         props.wire(id), f.item or "", mountOf(a))
-    dlog("bygge: min blueprint %s byggd till %s (id %s)", f.key, cls, id)
+    log.debug("build: my blueprint %s built into %s (id %s)", f.key, cls, id)
 end
 
 -- A portable module (petrol generator, 2026-11-20) is not attached to
@@ -681,7 +680,7 @@ local function vanished(path, f)
             f.guessed = true
             spawnedBy[path] = pathOf(g)
             claim(spawnedBy[path])
-            dlog("bygge: ingen krokträff för %s, ny modul där den stod: %s", f.key, pathOf(g))
+            log.debug("build: no hook hit for %s, new module where it stood: %s", f.key, pathOf(g))
         end
     end
     local spawned = spawnedBy[path]
@@ -709,9 +708,9 @@ local function vanished(path, f)
     if not (okW and d and d <= WITNESS) then
         if f.raw then
             dormant[f.raw] = f
-            dlog("bygge: blueprint %s borta långt från spelaren, räknas som urladdning (id %s)", f.key, f.raw)
+            log.debug("build: blueprint %s gone far from the player, counted as unloaded (id %s)", f.key, f.raw)
         else
-            log("bygge: blueprint %s borta långt från spelaren och utan spar-id, inget bpgone", f.key)
+            log("build: blueprint %s gone far from the player and without a save id, no bpgone", f.key)
         end
         return
     end
@@ -719,7 +718,7 @@ local function vanished(path, f)
     -- actor with a save id where it stood" took the player standing there,
     -- and the other game summoned a second player character (2026-11-15).
     net.send("bpgone", f.key)
-    dlog("bygge: min blueprint %s borttagen", f.key)
+    log.debug("build: my blueprint %s removed", f.key)
 end
 
 -- A blueprint without a save id yet is described again only after a while.
@@ -735,14 +734,14 @@ local function wake(path, fab)
     dormant[raw] = nil
     if f.removed then
         destroyLocal(path)
-        dlog("bygge: blueprint %s laddad igen, borttagen hos de andra under tiden", f.key)
+        log.debug("build: blueprint %s loaded again, removed by the others meanwhile", f.key)
         return true
     end
     fabs[path] = f
     -- Muted before it went (a copy, a renamed one from the save): the game
     -- may have used up that mute when it unloaded it.
     if f.muted then props.suppressGone(raw) end
-    dlog("bygge: blueprint %s laddad igen", f.key)
+    log.debug("build: blueprint %s loaded again", f.key)
     return true
 end
 
@@ -766,7 +765,7 @@ local function poll()
             local ok, f = pcall(describe, fab)
             if not ok and not M.reported then
                 M.reported = true
-                log("bygge-fel (beskriv %s): %s", path, tostring(f))
+                log.error("build error (describe %s): %s", path, tostring(f))
             end
             if ok and f.key ~= "" then
                 fabs[path] = f
@@ -774,13 +773,13 @@ local function poll()
                     -- Blueprints that came with the save exist in both games.
                     f.fromSave = true
                 elseif not f.item then
-                    log("bygge: ny blueprint %s utan föremål", path)
+                    log("build: new blueprint %s without item", path)
                 else
                     local rawId = idOf(fab)
                     if rawId then props.markOwn(rawId) f.key = props.wire(rawId) end
                     net.send("bp", f.key, f.item, string.format("%.1f", f.loc.X), string.format("%.1f", f.loc.Y),
                         string.format("%.1f", f.loc.Z), string.format("%.2f", f.rot.Yaw), table.unpack(f.mount))
-                    dlog("bygge: ny blueprint %s (%s, id %s)", path, f.item, f.key)
+                    log.debug("build: new blueprint %s (%s, id %s)", path, f.item, f.key)
                 end
             end
         end
@@ -796,7 +795,7 @@ local function poll()
         if f.fromSave and f.raw then
             local key = props.wire(f.raw)
             if key ~= f.key then
-                dlog("bygge: blueprint %s från sparfilen heter %s hos de andra", f.key, key)
+                log.debug("build: blueprint %s from the save file is called %s on the others", f.key, key)
                 f.key, f.muted = key, true
                 -- Built or removed here, bpgone/built say so under the key;
                 -- a gone for it too took the placer's original over there.
@@ -813,12 +812,12 @@ local function poll()
         if id then
             waitingId[path], spawnedBy[path] = nil, nil
             local ok, err = pcall(sendBuilt, w.f, a, id)
-            if not ok then log("bygge-fel: %s", tostring(err)) end
+            if not ok then log.error("build error: %s", tostring(err)) end
         elseif not (a and a:IsValid()) or now() - w.since > WAIT_ID_SECONDS then
             waitingId[path], spawnedBy[path] = nil, nil
-            log("bygge: modulen från %s fick inget spar-id, gissar", w.f.key)
+            log("build: module from %s got no save id, guessing", w.f.key)
             local ok, err = pcall(vanished, path, w.f)
-            if not ok then log("bygge-fel: %s", tostring(err)) end
+            if not ok then log.error("build error: %s", tostring(err)) end
         end
     end
     -- A list that missed some: nothing is judged gone this poll.
@@ -831,17 +830,18 @@ local function poll()
             if f.loc then recentRemote[#recentRemote + 1] = { loc = f.loc, t = now() } end
             fabs[path] = nil
             local ok, err = pcall(vanished, path, f)
-            if not ok then log("bygge-fel: %s", tostring(err)) end
+            if not ok then log.error("build error: %s", tostring(err)) end
         end
     end
 end
 
 -- Item -> module class pairs learnt from finished builds are kept in a file,
 -- so a blueprint of a module built once before shows a ghost from then on.
-local CLASS_FILE = "ue4ss/Mods/CoopSync/byggklasser.txt"
+-- Until 0.3.30 byggklasser.txt.
+local CLASS_FILE = require("store").renamed("ue4ss/Mods/CoopSync/byggklasser.txt", "ue4ss/Mods/CoopSync/build_classes.txt")
 
 -- What a blueprint can never turn into; such a pair is ignored wherever it
--- comes from (old byggklasser.txt lines, the other game's message).
+-- comes from (old build_classes.txt lines, the other game's message).
 function notModule(classPath)
     return classPath:find("Character", 1, true) or classPath:find("Spawner", 1, true) or classPath:find("/AI/", 1, true)
 end
@@ -856,7 +856,7 @@ function M.learn(itemPath, classPath)
 end
 
 function M.init(netModule, logFn, nowFn, propsModule, consoleFn, localPCFn)
-    net, log, now, props, console, localPC = netModule, logFn, nowFn, propsModule, consoleFn, localPCFn
+    net, log, now, props, console, localPC = netModule, log.of(logFn), nowFn, propsModule, consoleFn, localPCFn
     local f = io.open(CLASS_FILE, "r")
     if f then
         for line in f:lines() do
@@ -1015,7 +1015,7 @@ local function askForMaterials()
                     net.sendTo(to, "needmat", f.key, encodeItems(parts), encodeItems(raw))
                 elseif not ok and not M.needReported then
                     M.needReported = true
-                    log("bygge-fel (behov): %s", tostring(parts))
+                    log.error("build error (needs): %s", tostring(parts))
                 end
             end
         end
@@ -1042,12 +1042,12 @@ local hand = { pending = {}, seq = 0, KEEP = 60 }
 function hand.back(list, why)
     if #list == 0 then return end
     local inv = playerInventory()
-    if not inv then log("bygge: hittar inte inventariet, %s kommer inte tillbaka (%s)", encodeItems(list), why) return end
+    if not inv then log.warn("build: inventory not found, %s does not come back (%s)", encodeItems(list), why) return end
     for _, e in ipairs(list) do
         local ok, err = pcall(function() inv:AddItems({ [e.item] = e.n }, true, true, 0) end)
-        if not ok then log("bygge: kunde inte ta tillbaka %s: %s", pathOf(e.item), tostring(err)) end
+        if not ok then log.error("build: could not take back %s: %s", pathOf(e.item), tostring(err)) end
     end
-    log("bygge: %s tillbaka (%s)", encodeItems(list), why)
+    log("build: %s back (%s)", encodeItems(list), why)
 end
 
 function hand.prune()
@@ -1072,7 +1072,7 @@ function hand.confirmed(id, rest, from)
             end
         end
     end
-    hand.back(back, string.format("spelare %d tog inte emot allt till %s", from, p.key))
+    hand.back(back, string.format("player %d did not take all for %s", from, p.key))
 end
 
 -- The receiver left before it confirmed. Not when this game ends the session
@@ -1083,7 +1083,7 @@ function hand.left(slot)
         if p.to == slot then
             hand.pending[id] = nil
             if now() - p.at <= hand.KEEP then
-                hand.back(p.items, string.format("spelare %d lämnade före kvittot för %s", slot, p.key))
+                hand.back(p.items, string.format("player %d left before the receipt for %s", slot, p.key))
             end
         end
     end
@@ -1100,8 +1100,8 @@ local function giveMaterials(key, partsText, rawText, from)
         M.skipLogged = M.skipLogged or {}
         if M.skipLogged[key] ~= why then
             M.skipLogged[key] = why
-            if bad then log("bygge: ger inget till %s: %s", key, why)
-            else dlog("bygge: ger inget till %s: %s", key, why) end
+            if bad then log("build: gives nothing to %s: %s", key, why)
+            else log.debug("build: gives nothing to %s: %s", key, why) end
         end
     end
     -- The asker's blueprint is shown here as a ghost or a copy, or, when it
@@ -1113,19 +1113,19 @@ local function giveMaterials(key, partsText, rawText, from)
             if f.key == key and (f.fromSave or f.copy) then ghost = StaticFindObject(path) end
         end
     end
-    if not (ghost and ghost:IsValid()) then return skip("inget spöke eller egen kopia här") end
+    if not (ghost and ghost:IsValid()) then return skip("no ghost or own copy here") end
     -- Asking myself: nothing for a higher slot (see lastAsk). Without a slot
     -- of my own the old rule: the host yields nothing, a guest gives.
     local me = mySlot()
     local keep = props.isHost
     if me then keep = from > me end
-    if keep and now() - lastAsk < ASKING_SECONDS then return skip("saknar själv material till en egen ritning") end
+    if keep and now() - lastAsk < ASKING_SECONDS then return skip("lacks the materials for its own blueprint") end
     local pawn = localPC().Pawn
-    if not (pawn and pawn:IsValid()) then return skip("ingen spelare") end
+    if not (pawn and pawn:IsValid()) then return skip("no player") end
     local d = dist(pawn:K2_GetActorLocation(), ghost:K2_GetActorLocation())
-    if d > GIVE_RANGE then return skip(string.format("för långt bort (%.0f cm)", d)) end
+    if d > GIVE_RANGE then return skip(string.format("too far away (%.0f cm)", d)) end
     local inv = playerInventory()
-    if not inv then return skip("hittar inte inventariet", true) end
+    if not inv then return skip("cannot find the inventory", true) end
     local function take(list)
         local given = {}
         for _, e in ipairs(list) do
@@ -1141,13 +1141,13 @@ local function giveMaterials(key, partsText, rawText, from)
     end
     local given = take(decodeItems(partsText))
     if #given == 0 then given = take(decodeItems(rawText)) end
-    if #given == 0 then return skip("har inget av det som behövs") end
+    if #given == 0 then return skip("has none of what is needed") end
     quietUntil[key] = now() + 4
     hand.seq = hand.seq + 1
     local id = tostring(hand.seq)
     hand.pending[id] = { to = from, key = key, items = given, at = now() }
     net.sendTo(from, "givemat", key, encodeItems(given), id)
-    if dbg.on then dlog("bygge: gav %s till blueprint %s hos %s", encodeItems(given), key, who(from)) end
+    if log.debugOn then log.debug("build: gave %s to blueprint %s on %s", encodeItems(given), key, who(from)) end
 end
 
 -- givemat is sent to the asker only, so what arrives is for this player. The
@@ -1157,19 +1157,19 @@ end
 -- rest goes back to the giver (gotmat, M.handle), also when this fails.
 local function receiveMaterials(key, text, from, rest)
     local inv = playerInventory()
-    if not inv then log("bygge: hittar inte mitt inventarie för givet material") return end
+    if not inv then log.warn("build: cannot find my inventory for given material") return end
     local mine = false
     for _, f in pairs(fabs or {}) do
         if f.key == key and not f.copy then mine = true end
     end
-    if not mine then log("bygge: material från %s till %s, som inte är min blueprint (tas emot ändå)", who(from), key) end
+    if not mine then log("build: material from %s to %s, which is not my blueprint (accepted anyway)", who(from), key) end
     quietUntil[key] = now() + 4
     for _, e in ipairs(rest) do
         local item = StaticFindObject(e.path)
         if item and item:IsValid() then
             local okB, before = pcall(function() return inv:GetNumItems(item) end)
             local ok, err = pcall(function() inv:AddItems({ [item] = e.n }, true, true, 0) end)
-            if not ok then log("bygge: kunde inte ta emot %s: %s", e.path, tostring(err))
+            if not ok then log.error("build: could not receive %s: %s", e.path, tostring(err))
             else
                 -- Not counted: taken as all in, rather than given twice.
                 local okA, after = pcall(function() return inv:GetNumItems(item) end)
@@ -1177,10 +1177,10 @@ local function receiveMaterials(key, text, from, rest)
                 e.n = math.max(0, e.n - math.max(0, took))
             end
         else
-            log("bygge: %s finns inte här, går tillbaka", e.path)
+            log.warn("build: %s does not exist here, goes back", e.path)
         end
     end
-    dlog("bygge: fick %s till blueprint %s från %s", text, key, who(from))
+    log.debug("build: got %s for blueprint %s from %s", text, key, who(from))
 end
 
 -- A player has left: its ghosts can be neither built nor removed here, so
@@ -1190,7 +1190,7 @@ local function peerLeft(slot)
     for key, owner in pairs(ghostOwner) do
         if owner == slot then
             pcall(removeGhost, key)
-            dlog("bygge: spöke %s borta, spelare %d har lämnat", key, slot)
+            log.debug("build: ghost %s gone, player %d has left", key, slot)
         end
     end
     for key, owner in pairs(placers) do
@@ -1215,7 +1215,7 @@ end
 function M.tick()
     listen()    -- once: tick runs again for every session
     local okL, errL = pcall(sendLooks)
-    if not okL and not M.lookReported then M.lookReported = true log("bygge-fel (färg): %s", tostring(errL)) end
+    if not okL and not M.lookReported then M.lookReported = true log.error("build error (color): %s", tostring(errL)) end
     if now() - lastPoll < POLL_SECONDS then return end
     lastPoll = now()
     fabs = fabs or {}
@@ -1256,25 +1256,25 @@ function M.handle(msg)
         if msg.from and msg[3] then placers[msg[3]] = msg.from end
         local ok, err = pcall(showGhost, msg[3], msg[4], { X = num(msg[5]), Y = num(msg[6]), Z = num(msg[7]) },
             Rot(0, num(msg[8]), 0), msg, msg.from)
-        if not ok then log("bygge-fel (spöke): %s", tostring(err)) end
+        if not ok then log.error("build error (ghost): %s", tostring(err)) end
         return true
     elseif kind == "bplook" then
         local ok, err = pcall(applyLook, msg[3], num(msg[4]), num(msg[5]), num(msg[6]), num(msg[7]))
-        if not ok then log("bygge-fel (färg): %s", tostring(err)) end
+        if not ok then log.error("build error (color): %s", tostring(err)) end
         return true
     elseif kind == "bpgone" then
-        local ok, err = pcall(removeRemote, msg[3], "borttagen hos " .. who(msg.from))
-        if not ok then log("bygge-fel: %s", tostring(err)) end
+        local ok, err = pcall(removeRemote, msg[3], "removed at " .. who(msg.from))
+        if not ok then log.error("build error: %s", tostring(err)) end
         return true
     elseif kind == "needmat" then
         local ok, err = pcall(giveMaterials, msg[3], msg[4], msg[5], msg.from)
-        if not ok then log("bygge-fel (ge): %s", tostring(err)) end
+        if not ok then log.error("build error (give): %s", tostring(err)) end
         return true
     elseif kind == "givemat" then
         -- 5: the handover's id, answered on every path (gotmat).
         local rest = decodeItems(msg[4])
         local ok, err = pcall(receiveMaterials, msg[3], msg[4], msg.from, rest)
-        if not ok then log("bygge-fel (ta emot): %s", tostring(err)) end
+        if not ok then log.error("build error (receive): %s", tostring(err)) end
         if msg[5] and msg.from then
             local back = {}
             for _, e in ipairs(rest) do
@@ -1285,12 +1285,12 @@ function M.handle(msg)
         return true
     elseif kind == "gotmat" then
         local ok, err = pcall(hand.confirmed, msg[4], msg[5], msg.from)
-        if not ok then log("bygge-fel (kvitto): %s", tostring(err)) end
+        if not ok then log.error("build error (receipt): %s", tostring(err)) end
         return true
     elseif kind == "built" then
         local ok, err = pcall(buildRemote, msg[3], msg[4], { X = num(msg[5]), Y = num(msg[6]), Z = num(msg[7]) },
             Rot(num(msg[8]), num(msg[9]), num(msg[10])), msg[11], msg[12], msg, msg.from)
-        if not ok then log("bygge-fel (modul): %s", tostring(err)) end
+        if not ok then log.error("build error (module): %s", tostring(err)) end
         return true
     end
     return false

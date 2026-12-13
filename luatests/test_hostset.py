@@ -17,15 +17,15 @@ def _hostset(game, slot, players=(1, 2, 3)):
     game.require("latency")
     game.require("hostset")
     game.run('''
-        HS_LOG = {}
         FAKE_LOBBY = { players = {}, ROLE = %s, playerLimit = 8, resent = 0 }
         function FAKE_LOBBY.role() return FAKE_LOBBY.ROLE end
         function FAKE_LOBBY.resendHost() FAKE_LOBBY.resent = FAKE_LOBBY.resent + 1 end
         function FAKE_LOBBY.nameOf(s) return ({ "Vard", "Anna", "Bo" })[s] end
         for _, s in ipairs({ %s }) do FAKE_LOBBY.players[s] = { name = "p" .. s } end
         package.loaded.latency.init(package.loaded.net, function() end)
-        package.loaded.hostset.init(package.loaded.net, function(fmt, ...) HS_LOG[#HS_LOG + 1] = string.format(fmt, ...) end,
-            FAKE_LOBBY, "main")
+        -- As main.lua does: the log module itself, so the debuglog setting
+        -- toggles its debugOn (a plain function would only be wrapped).
+        package.loaded.hostset.init(package.loaded.net, require("log"), FAKE_LOBBY, "main")
     ''' % ('"host"' if slot == 1 else '"guest"', ", ".join(str(p) for p in players)))
     return net, game.require("hostset")
 
@@ -40,7 +40,7 @@ def test_defaults_keep_todays_behaviour(game):
     assert hs.get("ping") == 0 and hs.get("silence") == 0 and hs.get("max") == 8
     assert hs.get("skills") is True                          # shared, as before the setting
     assert hs.get("autosave") == 10                          # every 10 min, as before the setting
-    assert game.eval("package.loaded.dbg.on") is False and game.eval("package.loaded.drift.hints") is True
+    assert game.eval("package.loaded.log.debugOn") is False and game.eval("package.loaded.drift.hints") is True
     assert game.eval("FAKE_LOBBY.playerLimit") == 8
     # No file is written until something is changed.
     assert "hostSettings" not in game.state()
@@ -60,7 +60,7 @@ def test_host_cycles_saves_and_sends(game):
     assert game.eval("FAKE_LOBBY.playerLimit") == 2 and net.max == 2
     assert game.eval("FAKE_LOBBY.resent") == 1               # coopnet hears the new limit
     hs.cycle("debuglog")
-    assert game.eval("package.loaded.dbg.on") is True
+    assert game.eval("package.loaded.log.debugOn") is True
     lines = _hset_lines(game)
     assert lines[-1].split("|")[2:] == ["1", "0", "0", "0", "2", "1", "10", "1", "300", "5", "300"]
     assert not hs.cycle("nonsense")
@@ -89,9 +89,9 @@ def test_guest_cannot_change_and_applies_the_hosts_values_for_the_session(game):
     for m in net.receive().values():
         hs.apply(m)
     assert hs.fromHost() and hs.get("hints") is False and hs.get("ping") == 1000 and hs.get("max") == 4
-    assert game.eval("package.loaded.dbg.on") is True and game.eval("package.loaded.drift.hints") is False
+    assert game.eval("package.loaded.log.debugOn") is True and game.eval("package.loaded.drift.hints") is False
     assert net.max == 4
-    assert "(från värden)" in hs.describe()
+    assert "(from the host)" in hs.describe()
     # A value this game cannot take: the whole line is ignored.
     game.write_in("1>hset|6|1|1|999|0|4\n")
     for m in net.receive().values():
@@ -99,7 +99,7 @@ def test_guest_cannot_change_and_applies_the_hosts_values_for_the_session(game):
     assert hs.get("hints") is False
     # The session ends: its own values are back.
     hs.reset()
-    assert hs.get("hints") is True and game.eval("package.loaded.dbg.on") is False and not hs.fromHost()
+    assert hs.get("hints") is True and game.eval("package.loaded.log.debugOn") is False and not hs.fromHost()
 
 
 def test_skills_setting_cycles_and_an_older_host_means_shared(game):
@@ -111,7 +111,7 @@ def test_skills_setting_cycles_and_an_older_host_means_shared(game):
     game.write_in("1>hset|5|0|1|0|0|8|0\n")
     for m in net2.receive().values():
         guest.apply(m)
-    assert guest.get("skills") is False and "skills egna" in guest.describe()
+    assert guest.get("skills") is False and "skills own" in guest.describe()
     # A 0.3.0 host sends five fields: shared, as that host does it.
     game.write_in("1>hset|6|0|1|0|0|8\n")
     for m in net2.receive().values():
@@ -285,7 +285,7 @@ def test_kicked_while_the_first_world_loads_never_reloads_and_leaves(game):
     lobby.join("76561190000000001")
     game.write_in("steam|0|slot|2|8\n1>welcome|1|%s||Vard|2|8\n" % lobby.VERSION)
     game.run("pump()")
-    game.write_in("savefile|0|C:/x/_klient.sav\n")
+    game.write_in("savefile|0|C:/x/_client.sav\n")
     game.run("pump() later(31) pump()")                       # the guard never answers: loads anyway
     assert game.eval("TRAVELS") == 1
     game.write_in("steam|0|kicked\n")
@@ -344,7 +344,7 @@ def test_main_and_pausemenu_wire_the_settings():
     assert main.index('msg[1] == "hset"') < main.index("if not role then return end")
     for call in ("hostset.hostTick", "hostset.worldLeft()", "hostset.reset()", "hostset.forget(id)", "hostset.init("):
         assert call in main, call
-    assert "dbg.sink = writeLine" in main and "dbg.on = cur.debuglog" in (SCRIPTS / "hostset.lua").read_text(encoding="utf-8")
+    assert "log.sink = function(level, fmt, ...)" in main and "log.debugOn = cur.debuglog" in (SCRIPTS / "hostset.lua").read_text(encoding="utf-8")
     assert "DEBUG_LINES" not in main and "isDebugLine" not in main      # no prefix guessing any more
     pm = (SCRIPTS / "pausemenu.lua").read_text(encoding="utf-8")
     assert '"mp"' in pm and "mpwindow.open(menu" in pm
@@ -359,41 +359,41 @@ def test_an_old_files_debug_line_does_not_turn_debug_output_on(game):
     # its own key, off by default (user 2026-12-03).
     (game.io / "vardinstallningar.txt").write_text("debug=1\nhints=1\nmax=6\n", encoding="utf-8")
     _, hs = _hostset(game, 1)
-    assert hs.get("debuglog") is False and game.eval("package.loaded.dbg.on") is False and hs.get("max") == 6
+    assert hs.get("debuglog") is False and game.eval("package.loaded.log.debugOn") is False and hs.get("max") == 6
     assert game.eval('table.concat(require("hostset").KEYS, ",", 1, 2)') == "debuglog,hints"
 
 
 def test_debug_logger_writes_only_when_on_and_marks_its_lines(game):
-    # dbg.lua (user 2026-12-03): log(...) always, dbg.log(...) only with debug
+    # log.lua (user 2026-12-03): log(...) always, log.debug(...) only with debug
     # output on, marked [debug]; nothing is even formatted while it is off.
     game.run("""
         SUNK = {}
-        local dbg = require("dbg")
-        dbg.sink = function(isDebug, fmt, ...) SUNK[#SUNK + 1] = (isDebug and "D " or "I ") .. string.format(fmt, ...) end
-        dbg.on = false
-        dbg.log("x %d", 1)
-        dbg.log("%d", {})            -- would raise if it were formatted
-        dbg.on = true
-        dbg.log("y %s", "z")
+        local dbg = require("log")
+        dbg.sink = function(level, fmt, ...) SUNK[#SUNK + 1] = (level == "debug" and "D " or "I ") .. string.format(fmt, ...) end
+        dbg.debugOn = false
+        dbg.debug("x %d", 1)
+        dbg.debug("%d", {})            -- would raise if it were formatted
+        dbg.debugOn = true
+        dbg.debug("y %s", "z")
     """)
     assert game.eval("#SUNK") == 1 and game.eval("SUNK[1]") == "D y z"
 
 
 def test_console_text_is_ascii_and_the_file_keeps_utf8(game):
-    dbg = game.require("dbg")
+    dbg = game.require("log")
     assert dbg.ascii("värdinställning å ö ÅÄÖ ok") == "vardinstallning a o AAO ok"
     assert dbg.ascii("Grüße … Ж") == "Grusse ... ?"
     assert dbg.ascii("plain") == "plain"
     main = (SCRIPTS / "main.lua").read_text(encoding="utf-8")
-    assert 'print("[CoopSync] " .. dbg.ascii(line)' in main
-    assert 'if isDebug then line = "[debug] " .. line end' in main
+    assert 'print("[CoopSync] " .. log.ascii(line)' in main
+    assert game.eval('require("log").line("debug", "x %d", 1)') == "[DEBUG] x 1"
 
 
 def test_own_debug_switch_outside_a_session_only(game):
     # The Multiplayer menu's row: this game's own value, saved; not in a session.
     _, hs = _hostset(game, 1)
     game.run("FAKE_LOBBY.ROLE = nil")
-    assert hs.cycleOwn("debuglog") and hs.get("debuglog") is True and game.eval("package.loaded.dbg.on") is True
+    assert hs.cycleOwn("debuglog") and hs.get("debuglog") is True and game.eval("package.loaded.log.debugOn") is True
     assert game.state()["hostSettings"]["debugOutput"] is True
     assert not hs.cycleOwn("hints")
     game.run('FAKE_LOBBY.ROLE = "host"')
@@ -407,7 +407,7 @@ def test_title_window_sets_own_values_outside_a_session(game):
     game.run("FAKE_LOBBY.ROLE = nil")
     game.run("CH = package.loaded.hostset.setOwnMany({ max = 4, zone = 500, debuglog = true, ping = 7 })")
     assert int(game.eval("#CH")) == 3                       # ping 7 is no step
-    assert hs.get("max") == 4 and hs.get("zone") == 500 and game.eval("package.loaded.dbg.on") is True
+    assert hs.get("max") == 4 and hs.get("zone") == 500 and game.eval("package.loaded.log.debugOn") is True
     saved = game.state()["hostSettings"]
     assert saved["maxPlayers"] == 4 and saved["zoneRangeMeters"] == 500 and saved["debugOutput"] is True
     game.run('FAKE_LOBBY.ROLE = "host"')
@@ -418,12 +418,16 @@ def test_title_window_sets_own_values_outside_a_session(game):
 
 
 def test_every_log_call_is_classified_by_its_call_site():
-    # No guessing from the text: a module's debug lines go through dbg.log
-    # (dlog / M.dlog), the rest through log. main.lua has no prefix list.
+    # No guessing from the text: every line says its level at the call
+    # (log.error, log.warn, log.info / log, log.debug); main.lua has no
+    # prefix list, and no module makes a log function of its own.
     import re
     users = [p.name for p in SCRIPTS.glob("*.lua")
-             if re.search(r'require\("dbg"\)', p.read_text(encoding="utf-8")) and p.name != "dbg.lua"]
-    assert len(users) >= 20, users
+             if 'local log = require("log")' in p.read_text(encoding="utf-8")]
+    assert len(users) >= 50, users
+    own = [p.name for p in SCRIPTS.glob("*.lua")
+           if p.name != "log.lua" and re.search(r"local function d?log\(|local d?log = function", p.read_text(encoding="utf-8"))]
+    assert own == []
 
 
 def test_autosave_setting_cycles_through_its_steps_and_an_older_host_means_ten(game):
@@ -440,7 +444,7 @@ def test_autosave_setting_cycles_through_its_steps_and_an_older_host_means_ten(g
     game.write_in("1>hset|5|0|1|0|0|8|1|0\n")
     for m in net2.receive().values():
         guest.apply(m)
-    assert guest.get("autosave") == 0 and "autosparning av" in guest.describe()
+    assert guest.get("autosave") == 0 and "autosave off" in guest.describe()
     # A host without the field (0.3.0, the first 0.3.1 builds): every 10 min.
     game.write_in("1>hset|6|0|1|0|0|8|1\n")
     for m in net2.receive().values():

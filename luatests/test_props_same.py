@@ -29,7 +29,7 @@ def test_own_battery_at_the_place_answers_for_the_peer_id(game):
     game.run("_, mine = battery(-900, 1000) battery(-901, 1600)")
     game.run("sameAt(-555, 1040)")
     assert game.eval("props.findById('-555') == mine") is True
-    assert any("är samma" in l for l in game.eval("logs").values())
+    assert any("is the same" in l for l in game.eval("logs").values())
 
 
 def test_nothing_is_linked_too_far_away_or_twice(game):

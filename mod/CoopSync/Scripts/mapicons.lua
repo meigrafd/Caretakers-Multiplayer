@@ -7,8 +7,8 @@ local M = {}
 
 local POLL_EVERY = 1
 
-local dlog = require("dbg").log
-local net, log, now
+local log = require("log")
+local net, now
 local subPath
 local known, lastPoll = nil, -100
 
@@ -66,12 +66,12 @@ local function applyIcon(op, id, x, y, from)
     if op == "+" then
         for _, ic in ipairs(list) do if ic.key == key then return end end
         s:AddIcon(FName(id), { X = x, Y = y })
-        dlog("karta: markering %s från spelare %s", key, tostring(from))
+        log.debug("map: marker %s from player %s", key, tostring(from))
     else
         for _, ic in ipairs(list) do
             if ic.key == key then
                 s:RemoveIcon(ic.index)
-                dlog("karta: tog bort markering %s som spelare %s", key, tostring(from))
+                log.debug("map: removed marker %s as player %s", key, tostring(from))
                 break
             end
         end
@@ -80,7 +80,7 @@ local function applyIcon(op, id, x, y, from)
 end
 
 function M.init(netModule, logFn, nowFn)
-    net, log, now = netModule, logFn, nowFn
+    net, log, now = netModule, log.of(logFn), nowFn
 end
 
 function M.reset() known, subPath, lastPoll = nil, nil, -100 end
@@ -96,7 +96,7 @@ function M.handle(msg)
     local x, y = tonumber(msg[5]), tonumber(msg[6])
     if msg[4] and x and y then
         local ok, err = pcall(applyIcon, msg[3], msg[4], x, y, msg.from)
-        if not ok then log("karta-fel: %s", tostring(err)) end
+        if not ok then log.error("map error: %s", tostring(err)) end
     end
     return true
 end

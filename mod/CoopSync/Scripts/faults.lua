@@ -1,12 +1,12 @@
 -- Error folding and parking (needle idea 2). A module that failed every tick
--- wrote up to 20 error lines a second, and main.lua flushes every line with
--- "fel" in it to disk at once: a flooded log and small hitches. Here the
+-- wrote up to 20 error lines a second, and main.lua flushes every error
+-- line to disk at once: a flooded log and small hitches. Here the
 -- first error of a key is logged; the same text again within WINDOW s is
 -- only counted, and the counts go out with the 5 s diagnosis (repeats). A
 -- new text, or the same one after WINDOW s, is logged at once.
 -- A world module that has failed PARK_AFTER runs in a row, for at least
 -- PARK_SECONDS, is parked and said so once: after a game update the log
--- reads "modul X parkerad: <error>" instead of a line every tick, and the
+-- reads that module X is parked, with its error, instead of a line every tick, and the
 -- module's cost is gone. A parked module still gets a test run every
 -- PROBE_SECONDS: many fail for a while and then recover by themselves (a
 -- puppet or widget missing, a peer still loading), and several carry shared
@@ -27,7 +27,7 @@ M.PROBE_SECONDS = 30
 -- Keys in the report's line, most failures first.
 local REPORT_MAX = 8
 
-local log = function() end
+local log = require("log")
 -- key -> { text, at }: the text last logged and when (os.clock).
 local folded = {}
 -- key -> { label, n }: repeats counted, not logged, since the last diagnosis.
@@ -41,7 +41,7 @@ local parked = {}
 
 local function now() return os.clock() end
 
-function M.init(logFn) log = logFn end
+function M.init(logFn) log = log.of(logFn) end
 
 -- An error under key (a module, "m:<kind>" for a message); label is the
 -- start of the log line ("power-fel", "fel i boxd"). True when it was logged.
@@ -66,7 +66,7 @@ local function fold(key, label, err, quiet)
         return false
     end
     folded[key] = { text = text, at = t }
-    log("%s: %s", label, text)
+    log.error("%s: %s", label, text)
     return true
 end
 
@@ -87,7 +87,7 @@ function M.fail(key, label, err)
     s.n = s.n + 1
     if parked[key] or s.n < M.PARK_AFTER or t - s.since < M.PARK_SECONDS then return false end
     parked[key] = { label = label, text = tostring(err), at = os.date("%H:%M:%S"), n = s.n, probeAt = t + M.PROBE_SECONDS }
-    log("modul %s parkerad efter %d fel i rad på %.0f s, provkörs var %d s: %s", key, s.n, t - s.since, M.PROBE_SECONDS, tostring(err))
+    log.error("module %s parked after %d errors in a row over %.0f s, trial run every %d s: %s", key, s.n, t - s.since, M.PROBE_SECONDS, tostring(err))
     return true
 end
 
@@ -98,7 +98,7 @@ function M.ok(key)
     local p = parked[key]
     if p then
         parked[key] = nil
-        log("modul %s körs igen: provkörningen gick igenom (parkerad sedan %s)", key, p.at)
+        log("module %s runs again: trial run succeeded (parked since %s)", key, p.at)
     end
 end
 
@@ -142,7 +142,7 @@ function M.reset()
     for k in pairs(parked) do names[#names + 1] = k end
     if #names > 0 then
         table.sort(names)
-        log("parkerade moduler körs igen efter världsbytet: %s", table.concat(names, ", "))
+        log("parked modules run again after world change: %s", table.concat(names, ", "))
     end
     parked, streak, folded = {}, {}, {}
 end
@@ -152,7 +152,7 @@ end
 function M.retry()
     local names = M.parkedNames()
     if #names == 0 then return false end
-    log("parkerade moduler körs igen på spelarens begäran: %s", table.concat(names, ", "))
+    log("parked modules run again at player's request: %s", table.concat(names, ", "))
     for _, k in ipairs(names) do
         parked[k], streak[k], folded[k] = nil, nil, nil
     end
@@ -165,14 +165,14 @@ local function oneLine(s) return (tostring(s):gsub("[\r\n]+", " ")) end
 function M.describeErrors()
     local list = {}
     for _, e in pairs(total) do list[#list + 1] = e end
-    if #list == 0 then return "inga" end
+    if #list == 0 then return "none" end
     table.sort(list, function(a, b) if a.n ~= b.n then return a.n > b.n end return a.label < b.label end)
     local out = {}
     for i = 1, math.min(REPORT_MAX, #list) do
         local e = list[i]
-        out[i] = string.format("%s x%d (senast %s: %s)", e.label, e.n, e.at, oneLine(e.text))
+        out[i] = string.format("%s x%d (last %s: %s)", e.label, e.n, e.at, oneLine(e.text))
     end
-    if #list > REPORT_MAX then out[#out + 1] = string.format("och %d till", #list - REPORT_MAX) end
+    if #list > REPORT_MAX then out[#out + 1] = string.format("and %d more", #list - REPORT_MAX) end
     return table.concat(out, "; ")
 end
 
@@ -187,11 +187,11 @@ end
 function M.describeParked()
     local names = {}
     for k in pairs(parked) do names[#names + 1] = k end
-    if #names == 0 then return "inga" end
+    if #names == 0 then return "none" end
     table.sort(names)
     for i, k in ipairs(names) do
         local p = parked[k]
-        names[i] = string.format("%s (%s, efter %d fel: %s)", k, p.at, p.n, oneLine(p.text))
+        names[i] = string.format("%s (%s, after %d errors: %s)", k, p.at, p.n, oneLine(p.text))
     end
     return table.concat(names, "; ")
 end

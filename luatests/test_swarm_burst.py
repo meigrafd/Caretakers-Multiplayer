@@ -69,6 +69,24 @@ def test_the_host_takes_no_swed(game):
     assert game.eval('destroyed') == 0
 
 
+def test_the_sessions_host_takes_swed_from_a_player_leading_its_own_zone(game):
+    # Upstream 0.2.54: the far player's burst sack stood whole in the world the
+    # host saves, and came back after save and load.
+    _host(game)
+    game.run('package.loaded.zone = { leader = function() return 1 end, leaderOf = function(slot) return slot == 3 and 3 or 1 end }')
+    game.run('NETS = { HOST = 1, me = 1, send = function() end, sendHost = function() end, sendTo = function() end }')
+    game.run('swarms.init(NETS, function() end,'
+             ' function() return { Pawn = { K2_GetActorLocation = function() return { X = 0, Y = 0, Z = 0 } end } } end,'
+             ' function() return clock end, true)')
+    game.run('swed(2)')          # in the host's own zone: its bursts are the host's
+    assert game.eval('destroyed') == 0
+    game.run('swed(3)')
+    assert game.eval('destroyed') == 1
+    game.run('NETS.me = 4 destroyed = 0 SACK.EggSackInfo.bDestroyed = false swed(3)')    # a zone leader that is not the host
+    assert game.eval('destroyed') == 0
+    game.run('package.loaded.zone = nil')
+
+
 EGG = '''
 EGG_FN = "/Game/Blueprints/AI/Characters/BP_EggSack01.BP_EggSack01_C:ReceiveAnyDamage"
 eggCalls, eggFails, eggHook = 0, 0, nil

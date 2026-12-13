@@ -274,7 +274,7 @@ def test_two_guests_take_the_last_item():
     assert w[2].pack(X) + w[3].pack(X) == 1
     for s in w.players:
         assert w[s].box(X) == 0
-    assert any("tillbaka" in line for line in w[1].logs())
+    assert any("gets back" in line for line in w[1].logs())
 
 
 def test_stale_contents_do_not_bring_a_taken_item_back():
@@ -308,7 +308,7 @@ def test_a_ghost_take_is_taken_back():
     w.settle()
     assert w.total(X) == 1
     assert w[3].pack(X) == 1 and w[2].pack(X) == 0
-    assert any("ångrad" in line for line in w[2].logs())
+    assert any("undo in backpack" in line for line in w[2].logs())
 
 
 def test_put_in_a_full_box_comes_back():
@@ -531,7 +531,7 @@ def test_spawned_loot_that_finds_no_room_is_not_given_to_the_backpack():
     w.settle()
     assert w[2].pack(Y) == 0 and w[2].pack(X) == 0
     assert w[1].box(Y) == 0 and w[2].box(Y) == 0
-    assert any("fick inte plats" in line for line in w[1].logs())
+    assert any("did not fit" in line for line in w[1].logs())
 
 
 def test_an_old_guests_loot_is_told_by_the_hosts_flag():

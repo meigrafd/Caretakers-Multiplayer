@@ -9,9 +9,8 @@
 -- whoever sent it (nothing here is kept per player). A guest that has just
 -- come in is sent the host's paint alone (askers), not everyone once more.
 local M = {}
-local dbg = require("dbg")
-local dlog = dbg.log
-local net, log, now, isHost
+local log = require("log")
+local net, now, isHost
 
 local CLS = "/Script/Voyage.VoyagePaintInventoryComponent"
 local POLL_SECONDS = 1
@@ -66,9 +65,9 @@ local function apply(key, inv, st)
             end
             -- A slot that could not be painted is a failure; the rest is sync detail.
             local failed = path ~= "-" and type(added) == "number" and added < 1
-            if failed or dbg.on then
-                (failed and log or dlog)("färg %s: plats %d %s -> %s%s", key, i, curPath:match("[^.]+$"), path:match("[^.]+$"),
-                    failed and " (gick inte)" or "")
+            if failed or log.debugOn then
+                (failed and log.warn or log.debug)("paint %s: slot %d %s -> %s%s", key, i, curPath:match("[^.]+$"), path:match("[^.]+$"),
+                    failed and " (failed)" or "")
             end
         end
     end
@@ -78,7 +77,7 @@ end
 local listening = false
 
 function M.init(netModule, logFn, nowFn, hostFn)
-    net, log, now, isHost = netModule, logFn, nowFn, hostFn
+    net, log, now, isHost = netModule, log.of(logFn), nowFn, hostFn
     -- init runs again for every session; the listener is added once. A slot
     -- is given to the next player: an answer still owed must not go to it.
     if not listening and M.peers then
@@ -109,7 +108,7 @@ function M.tick()
                 elseif st ~= seen[key] then
                     seen[key] = st
                     net.send("paint", key, st)
-                    if dbg.on then dlog("färg %s: ändrad här, skickad (%s)", key, (st:gsub("/Game/Data/Assets/Items/Paints/", ""))) end
+                    if log.debugOn then log.debug("color %s: changed here, sent (%s)", key, (st:gsub("/Game/Data/Assets/Items/Paints/", ""))) end
                 end
                 -- The paint as it is here, to each guest that has just come in.
                 for slot in pairs(asked) do net.sendTo(slot, "paint", key, st) end

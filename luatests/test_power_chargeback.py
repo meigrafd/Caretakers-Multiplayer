@@ -56,6 +56,52 @@ def test_a_fresh_baseline_still_sends_the_guests_change(game):
     assert game.eval('tank.level') == 10 and game.eval('#backs') == 2
 
 
+def test_a_far_level_is_the_hosts_word_and_no_baseline(game):
+    _guest(game)
+    game.run('charge(1, 100) tank.level = 40 clock = clock + 2')
+    game.run('power.handle({ "charge", "1", "iT1=1:90.0", "f", from = 1 }) power.NP.wishStep()')
+    assert game.eval('tank.level') == 90 and game.eval('#backs') == 0
+    # Back at the tank, the first near line still decides alone.
+    game.run('tank.level = 20 clock = clock + 2 charge(1, 88)')
+    assert game.eval('tank.level') == 88 and game.eval('#backs') == 0
+
+
+def _missing(game, missing):
+    game.run('idsStub.findById = function(id) looks = (looks or 0) + 1 %s end' % (
+        "" if missing else 'if id == "T1" then return { GetOwner = function() return actorT end } end'))
+
+
+def test_levels_of_a_module_not_here_yet_are_set_once_it_is(game):
+    # A drained tank over there, its module not streamed in here: the 0 is said
+    # once and must not be lost; nor may it keep the near lines out.
+    _guest(game)
+    game.run('actorT = idsStub.findById("T1"):GetOwner() tank.level = 500')
+    _missing(game, True)
+    game.run('power.handle({ "charge", "1", "iT1=1:80.0,2:5.0", "f", from = 1 }) power.NP.wishStep()')
+    game.run('clock = clock + 1 power.handle({ "charge", "1", "iT1=1:0.0", "f", from = 1 })')
+    _missing(game, False)
+    for _ in range(40):
+        game.run('clock = clock + 1 power.NP.wishStep()')
+    assert game.eval('tank.level') == 5                  # 1 -> 0, then 2 -> 5 (one mock tank for both)
+    assert game.eval('next(power.NP.wish)') is None
+    # Close to a missing one: the newest near line counts soon after it loads.
+    _missing(game, True)
+    for i in range(40):
+        game.run(f'clock = clock + 2 charge(1, {100 + i}) power.NP.wishStep()')
+    _missing(game, False)
+    for i in range(8):
+        game.run('clock = clock + 2 charge(1, 50) power.NP.wishStep()')
+    assert game.eval('tank.level') == 50
+
+
+def test_far_levels_of_missing_modules_are_looked_up_ever_less_often(game):
+    _guest(game)
+    _missing(game, True)
+    for i in range(300):
+        game.run(f'clock = clock + 1 if {i} % 10 == 0 then power.handle({{ "charge", "1", "iT1=1:{i}.0", "f", from = 1 }}) end looks = looks or 0 power.NP.wishStep()')
+    assert 3 <= game.eval('looks') <= 12
+
+
 def test_electricity_without_own_cable_is_always_the_hosts(game):
     _guest(game)
     game.run('charge(0, 100) tank.level = 40 clock = clock + 2 charge(0, 99)')

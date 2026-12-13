@@ -15,8 +15,8 @@ local CLASS = "BP_Module_Boat_Phone_C"
 local ANSWER_FN = "/Game/Blueprints/Modules/Utility/BP_Module_Boat_Phone.BP_Module_Boat_Phone_C:OnAnswerPhone"
 local POLL, FIND_EVERY, QUIET = 0.25, 5, 1
 
-local net, log, now, isHost
-local dlog = require("dbg").log
+local log = require("log")
+local net, now, isHost
 local phonePath, lastFind, lastPoll = nil, -100, -100
 local seenRinging, seenCounter
 local quietUntil, answeredAt = 0, -100
@@ -44,7 +44,7 @@ local function hook()
     if hooked then return end
     hooked = true
     local ok, err = pcall(RegisterHook, ANSWER_FN, function() answeredAt = now() end)
-    if ok then dlog("telefon: krok på svar ok") else log("telefon: krok på svar %s", tostring(err)) end
+    if ok then log.debug("phone: hook on answer ok") else log.error("phone: hook on answer %s", tostring(err)) end
 end
 
 local function poll()
@@ -55,7 +55,7 @@ local function poll()
     if not isHost() and not chanceOff then
         a.RingChance = 0
         chanceOff = true
-        dlog("telefon: gästens slumpringning av, värden ringer för alla")
+        log.debug("phone: guest random ringing off, host rings for all")
     end
     local ringing, counter = a.IsRinging, a.PlayCounter
     local wasRinging, wasCounter = seenRinging, seenCounter
@@ -63,14 +63,14 @@ local function poll()
     if wasRinging == nil or now() < quietUntil then return end
     if ringing and not wasRinging then
         net.send("phone", "ring")
-        dlog("telefon ringer här, skickas")
+        log.debug("phone rings here, sending")
     elseif wasRinging and not ringing then
         if now() - answeredAt < 3 or counter ~= wasCounter then
             net.send("phone", "answer", counter, a.LastRinged)
-            dlog("telefon: svarade här (samtal %d), tystas hos de andra", counter)
+            log.debug("phone: answered here (call %d), silenced on the others", counter)
         else
             net.send("phone", "stop")
-            dlog("telefon slutade ringa här")
+            log.debug("phone stopped ringing here")
         end
     elseif counter ~= wasCounter then
         net.send("phone", "answer", counter, a.LastRinged)
@@ -78,7 +78,7 @@ local function poll()
 end
 
 function M.init(netModule, logFn, nowFn, isHostFn)
-    net, log, now, isHost = netModule, logFn, nowFn, isHostFn
+    net, log, now, isHost = netModule, log.of(logFn), nowFn, isHostFn
 end
 
 function M.reset()
@@ -93,13 +93,13 @@ end
 function M.handle(msg)
     if msg[1] ~= "phone" then return false end
     local a = phone()
-    if not a then log("telefon: %s från spelare %s, ingen telefon här", tostring(msg[3]), tostring(msg.from)) return true end
+    if not a then log("phone: %s from player %s, no phone here", tostring(msg[3]), tostring(msg.from)) return true end
     quietUntil = now() + QUIET
     if msg[3] == "ring" then
         if not a.IsRinging then
             local ok, err = pcall(function() a:StartRinging() end)
-            if ok then dlog("telefon ringer hos spelare %s: ringer här också", tostring(msg.from))
-            else log("telefon ringer hos spelare %s: %s", tostring(msg.from), tostring(err)) end
+            if ok then log.debug("phone rings at player %s: rings here too", tostring(msg.from))
+            else log("phone rings at player %s: %s", tostring(msg.from), tostring(err)) end
         end
     else
         if a.IsRinging then pcall(function() a:StopRinging() end) end
@@ -109,7 +109,7 @@ function M.handle(msg)
                 a.LastRinged = tonumber(msg[5]) or a.LastRinged
             end)
         end
-        dlog("telefon: %s hos spelare %s, tyst här", msg[3] == "answer" and "besvarad" or "slutade ringa", tostring(msg.from))
+        log.debug("phone: %s at player %s, silent here", msg[3] == "answer" and "besvarad" or "stopped ringing", tostring(msg.from))
     end
     return true
 end

@@ -131,7 +131,7 @@ def test_host_sends_its_view_with_the_round_trip_table(game):
     lat.pong(2, 30.0)
     lat.hostTick()
     line = [l for l in game.out_lines() if l.startswith("pings|")][-1]
-    assert line.split("|")[2:] == ["2=30", "3=s", "1=120,2=120,3=20"]
+    assert line.split("|")[2:5] == ["2=30", "3=s", "1=120,2=120,3=20"]
 
 
 def test_guest_shows_the_hosts_view_and_its_own_link(game):

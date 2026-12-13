@@ -11,13 +11,13 @@ local M = {}
 local UEHelpers = require("UEHelpers")
 local anim = require("anim")
 local boat = require("boat")
-local dbg = require("dbg")
+local log = require("log")
 local json = require("json")
 local store = require("store")
+local alive = require("alive")
 local MAX_PLAYERS = require("maxplayers")
-local dlog = dbg.log
 
-local log, localPC, realTime, console
+local localPC, realTime, console
 
 -- slot -> player. Fields other modules may read: id, name, puppet (may be nil
 -- or no longer valid: use M.puppet(id)), target (last position received).
@@ -34,13 +34,14 @@ local PUPPET_Z_OFFSET, PUPPET_YAW_OFFSET = -102, -90
 
 -- Each puppet as a player character of its own (upstream 0.2.39, Not The Last
 -- Caretaker's way): the game's own anim blueprint moves its legs, upper body and
--- montages. The old mesh puppets come back with an empty file io/gammal_docka.txt
+-- montages. The old mesh puppets come back with an empty file io/old_puppet.txt
 -- in the mod folder (read once, at start), e.g. if seven characters cost too many
 -- frames. The character stands where the other player's character stood (the
 -- capsule centre), the mesh puppet's actor at the feet, facing +Y.
 local PP = {
     on = (function()
-        local f = io.open("ue4ss/Mods/CoopSync/io/gammal_docka.txt", "r")
+        -- Until 0.3.30 gammal_docka.txt.
+        local f = io.open(store.renamed("ue4ss/Mods/CoopSync/io/gammal_docka.txt", "ue4ss/Mods/CoopSync/io/old_puppet.txt"), "r")
         if f then f:close() return false end
         return true
     end)(),
@@ -73,26 +74,14 @@ local ANIMS = {
 local ANIM_SPEED = { walk = 160, run = 380, sprint = 600 }
 
 -- Positions carry the sender's time and the puppet is placed every frame,
--- interpolated PUPPET_DELAY behind (like boat.lua and npc.lua). Placed per
+-- interpolated a little behind (like boat.lua and npc.lua). Placed per
 -- tick, halfway toward the newest position, it jumped 15 times a second and
 -- trailed behind.
--- 0.12 ran out when a position arrived 0.10-0.13 s after the last one (seen
--- in the docka log line) and the guest's puppet stopped for a moment.
--- Over Steam between two homes the arrival times vary more than on one computer, and
--- players "teleported from place to place" (player report 2026-11-22): the delay grows
--- with the jitter seen in the last seconds (how much later than the quickest a position
--- arrived), from PUPPET_DELAY up to PUPPET_DELAY_MAX.
-local PUPPET_DELAY = 0.16
-local PUPPET_DELAY_MAX = 0.5
--- Per 1/30 s of the sender's clock: the peak fades over a few seconds. By time,
--- not per position: a still player sends 4 a second (gate.lua), and counted
--- per position a peak stayed seven times as long.
-local JITTER_DECAY = 0.98
+-- How far behind, and by which clock: rt.lua, one per player for everything that
+-- player moves. It grew out of this file (0.12 ran out, and over Steam between two
+-- homes players "teleported from place to place", player report 2026-11-22).
+local RT = require("rt")
 local MAX_EXTRAPOLATE = 0.2
--- How far behind the receiver's clock a puppet is shown (offset + delay),
--- eased toward its target: set at once, a grown delay put the puppet back
--- in one jump. Up at most 10 % of real time (it slows down), down 5 %.
-local LAG_UP, LAG_DOWN = 0.10, 0.05
 -- The legs follow the puppet's shown movement (sample to sample, in the frame
 -- it is placed in), smoothed over VEL_TAU; a jump (respawn, new world) is not
 -- movement.
@@ -122,8 +111,7 @@ end
 local function newPlayer(id)
     return {
         id = id, name = nil, puppet = nil, target = nil, marker = nil,
-        posBuf = {}, posOffset = nil, posRelaxedAt = nil, lastPosSeq = 0,
-        jitterPeak = 0, playLag = nil, playLagAt = nil, delay = PUPPET_DELAY,
+        posBuf = {}, seq = nil, run = nil, delay = RT.BASE,
         -- Gaps over 0.1 s, for the log: in the arrival times (transport) and in
         -- the sender's stamps (the sender itself was late).
         posGap = { at = 0, n = 0, recvMax = 0, sendMax = 0, lastRecv = nil, lastSt = nil },
@@ -152,7 +140,7 @@ local function newPlayer(id)
 end
 
 function M.init(logFn, localPCFn, realTimeFn, consoleFn, ioName)
-    log, localPC, realTime, console = logFn, localPCFn, realTimeFn, consoleFn
+    log, localPC, realTime, console = log.of(logFn), localPCFn, realTimeFn, consoleFn
     store.init(ioName, logFn)
 end
 
@@ -169,7 +157,7 @@ function M.ensure(id)
     if not p then
         p = newPlayer(id)
         M.list[id] = p
-        log("spelare %d: ny", id)
+        log("player %d: new", id)
     end
     return p
 end
@@ -366,40 +354,25 @@ local function notePosGap(p, st)
     end
     g.lastRecv, g.lastSt = r, st
     if r - g.at >= 5 then
-        if g.n > 0 then dlog("docka %d: %d luckor över 0,1 s, längsta ankomst %.0f ms, längsta avsändning %.0f ms, jitter %.0f ms", p.id, g.n, g.recvMax * 1000, g.sendMax * 1000, p.jitterPeak * 1000) end
+        if g.n > 0 then log.debug("puppet %d: %d gaps over 0.1 s, longest arrival %.0f ms, longest send %.0f ms, jitter %.0f ms", p.id, g.n, g.recvMax * 1000, g.sendMax * 1000, RT.jitter(p.id) * 1000) end
         g.at, g.n, g.recvMax, g.sendMax = r, 0, 0, 0
     end
 end
 
 local function addPosSample(p, t)
     local buf = p.posBuf
-    -- The other game loaded a world and its clock started over.
+    -- The other game started anew and its clock with it: a montage waiting for a
+    -- moment of the old clock plays as it came.
     if #buf > 0 and t.st < buf[#buf].st - 1 then
-        buf = {}
-        p.posBuf, p.posOffset, p.jitterPeak, p.playLag = buf, nil, 0, nil
         p.posGap.lastRecv = nil
-        -- A montage waiting for a moment of the old clock plays as it came.
         if p.anim then p.anim.actionSt = nil end
     end
-    local prevSt = p.posGap.lastSt
     notePosGap(p, t.st)
-    local off = realTime() - t.st
-    -- The smallest offset is the one with the least delay; a much larger one
-    -- means the other game restarted and its clock with it.
-    if not p.posOffset or off < p.posOffset or off - p.posOffset > 1 then p.posOffset = off end
-    t.off = off
-    local decay = JITTER_DECAY
-    if prevSt then decay = math.min(1, JITTER_DECAY ^ math.max(0, (t.st - prevSt) * 30)) end
-    p.jitterPeak = math.max(p.jitterPeak * decay, off - p.posOffset)
-    -- Positions go unreliable: one arriving after a newer one is dropped. Appended in
-    -- arrival order, it put the puppet back and forth.
-    if #buf > 0 and t.st <= buf[#buf].st and buf[#buf].boat == t.boat then return end
     if #buf > 0 and buf[#buf].boat ~= t.boat then
         buf = {}
         p.posBuf = buf
     end
-    buf[#buf + 1] = t
-    if #buf > 30 then table.remove(buf, 1) end
+    RT.keep(buf, t, 30)
 end
 
 local function wrapYaw(a) return (a + 180) % 360 - 180 end
@@ -456,25 +429,13 @@ local function puppetSample(p)
     -- p.renderT: the moment of the other player's clock shown this frame
     -- (anim.lua plays a stamped montage by it).
     p.renderT = nil
-    if n == 0 or not p.posOffset then return copySample(o, p.target) end
     -- The frame's time, not the clock at the call: a frame is drawn for its own
     -- time, and the sender stamps with its frame's (upstream 0.2.37).
     local t = (boat.frameNow and boat.frameNow() or realTime())
-    p.posOffset = boat.relaxOffset(p.posOffset, buf, t - (p.posRelaxedAt or t))
-    p.posRelaxedAt = t
-    local delay = math.min(PUPPET_DELAY_MAX, math.max(PUPPET_DELAY, p.jitterPeak + 0.06))
-    local want = p.posOffset + delay
-    local dt = p.playLagAt and math.max(0, t - p.playLagAt) or 0
-    p.playLagAt = t
-    if not p.playLag or math.abs(want - p.playLag) > 1 then
-        p.playLag = want
-    elseif want > p.playLag then
-        p.playLag = p.playLag + math.min(want - p.playLag, LAG_UP * dt)
-    else
-        p.playLag = p.playLag - math.min(p.playLag - want, LAG_DOWN * dt)
-    end
-    p.delay = p.playLag - p.posOffset
-    local renderT = t - p.playLag
+    local lag = n > 0 and RT.lag(p.id, t)
+    if not lag then return copySample(o, p.target) end
+    p.delay = RT.delay(p.id)
+    local renderT = t - lag
     p.renderT = renderT
     for i = n - 1, 1, -1 do
         local a, b = buf[i], buf[i + 1]
@@ -516,7 +477,7 @@ local function animatePuppet(p, dt)
     if ref then pcall(function() skc:SetPlayRate(math.max(0.6, math.min(1.6, p.speed / ref))) end) end
     if os.time() - p.lastSpeedLog >= 5 and p.speed > 40 then
         p.lastSpeedLog = os.time()
-        dlog("docka %d: fart %.0f cm/s, %s", p.id, p.speed, tostring(p.animState))
+        log.debug("puppet %d: speed %.0f cm/s, %s", p.id, p.speed, tostring(p.animState))
     end
 end
 
@@ -566,16 +527,16 @@ function M.toggleShowAll()
     for _, p in pairs(M.list) do
         if p.marker and p.marker:IsValid() then
             local ok, err = pcall(markerMode, p.marker)
-            if ok then n = n + 1 else log("markör %d: läget gick inte att byta: %s", p.id, tostring(err)) end
+            if ok then n = n + 1 else log.error("marker %d: could not switch the mode: %s", p.id, tostring(err)) end
         end
     end
-    log("markörer: alla spelare %s (%d markörer)", M.showAll and "på" or "av", n)
+    log("markers: all players %s (%d markers)", M.showAll and "on" or "off", n)
     return M.showAll
 end
 
 local function addMarker(p, actor)
     local src = markerSource()
-    if not src then log("markör: hittar ingen förlaga") return end
+    if not src then log("marker: finds no template") return end
     local comp = actor:AddComponentByClass(StaticFindObject(LOCATOR_CLASS), false,
         { Translation = { X = 0, Y = 0, Z = PP.on and 190 + PUPPET_Z_OFFSET or 190 }, Rotation = { X = 0, Y = 0, Z = 0, W = 1 }, Scale3D = { X = 1, Y = 1, Z = 1 } }, false)
     comp.properties = src.properties
@@ -590,7 +551,7 @@ local function addMarker(p, actor)
     -- name, the dot) unused. The F6 diagnosis showed bOverrideProperties=false
     -- on both, and a search for group Kompis found none (2026-12-04).
     local okO, errO = pcall(function() comp.bOverrideProperties = true end)
-    if not okO then log("markör: bOverrideProperties gick inte att sätta: %s", tostring(errO)) end
+    if not okO then log.error("marker: could not set bOverrideProperties: %s", tostring(errO)) end
     -- The game's plain dot with the friend's name, shown through walls up to
     -- 300 m, instead of the boat's own icon (user's choice 2026-11-18).
     local okI, errI = pcall(function()
@@ -608,11 +569,11 @@ local function addMarker(p, actor)
         c.ShowGroupInHud, c.ShowGroupInMap = 1, 1
         markerMode(comp)
     end)
-    if not okI then log("markör: pricken gick inte att sätta: %s", tostring(errI)) end
+    if not okI then log.error("marker: could not set the dot: %s", tostring(errI)) end
     comp:SetHashKey("CoopKompis" .. p.id)
     comp:BPRegisterLocator()
     p.marker = comp
-    dlog("markör på docka %d", p.id)
+    log.debug("marker on puppet %d", p.id)
 end
 
 -- The player's name above the head, turned to the own camera (M.frame). The
@@ -636,7 +597,7 @@ local function addNameTag(p, actor)
     pcall(function() tag:SetCastShadow(false) end)
     tag:K2_SetText(FText(markerName(p)))
     p.tag = tag
-    dlog("namnskylt på docka %d", p.id)
+    log.debug("name tag on puppet %d", p.id)
 end
 
 -- Each tag turned to face the own camera; only where the world setter's hit
@@ -693,7 +654,7 @@ local function addBlocker(actor)
     cap:SetCollisionResponseToChannel(2, 2)
     cap:SetGenerateOverlapEvents(false)
     cap:SetCollisionEnabled(1)
-    dlog("dockans kapsel: blockerar gubbar")
+    log.debug("puppet capsule: blocks NPCs")
 end
 
 -- Swarm creatures go for the nearest player (tested 2026-11-17): the puppet
@@ -718,7 +679,7 @@ local function addSwarmAttractor(actor)
     if srcVol and srcVol:IsValid() then
         pcall(function() vol.Radius = srcVol.Radius vol.bEnabled = srcVol.bEnabled end)
     end
-    dlog("dockan lockar svärmdjur")
+    log.debug("puppet lures swarm creatures")
 end
 
 -- The summoned puppet is the SkeletalMeshActor without a mesh. It is found by
@@ -773,8 +734,8 @@ local function setAnimTickOption(p, skc)
     local ok, err = pcall(function() skc.VisibilityBasedAnimTickOption = want end)
     local okR, got = pcall(function() return skc.VisibilityBasedAnimTickOption end)
     -- Set as wanted: debug; refused: an error, always logged.
-    local say = ok and dlog or log
-    say("docka %d: animering utom synhåll %s (skrivet %d, läst %s)", p.id, ok and "ok" or tostring(err), want,
+    local say = ok and log.debug or log.error
+    say("puppet %d: animation out of sync %s (written %d, read %s)", p.id, ok and "ok" or tostring(err), want,
         okR and tostring(got) or "?")
 end
 
@@ -793,10 +754,10 @@ local function adoptPuppet(p)
             skc:SetSkeletalMeshAsset(StaticFindObject(PUPPET_MESH))
             pcall(function() skc:SetCollisionEnabled(0) end)
             local okS, errS = pcall(addSwarmAttractor, actor)
-            if not okS then log("dockans svärmlockare: %s", tostring(errS)) end
+            if not okS then log.error("puppet swarm lure: %s", tostring(errS)) end
             local okC, errC = pcall(addBlocker, actor)
             if not okC then
-                log("dockans kapsel: %s", tostring(errC))
+                log("puppet capsule: %s", tostring(errC))
                 actor:SetActorEnableCollision(false)
             end
             p.puppet, p.animState, p.on, p.placedValid, p.velPrevValid, p.marker, p.tag = actor, nil, false, false, false, nil, nil
@@ -804,33 +765,19 @@ local function adoptPuppet(p)
             setAnimTickOption(p, skc)
             anim.reset(p.anim)
             local okK, errK = pcall(addMarker, p, actor)
-            if not okK then log("markör-fel: %s", tostring(errK)) end
+            if not okK then log.error("marker error: %s", tostring(errK)) end
             local okT, errT = pcall(addNameTag, p, actor)
-            if not okT then log("namnskylt-fel: %s", tostring(errT)) end
-            if dbg.on then dlog("docka %d skapad: %s", p.id, actor:GetFullName()) end
+            if not okT then log.error("name tag error: %s", tostring(errT)) end
+            if log.debugOn then log.debug("puppet %d created: %s", p.id, actor:GetFullName()) end
             savePuppetNames()
             for _, fn in ipairs(puppetListeners) do
                 local okL, errL = pcall(fn, p.id, p, actor)
-                if not okL then log("docka %d: lyssnare: %s", p.id, tostring(errL)) end
+                if not okL then log.error("puppet %d: listener: %s", p.id, tostring(errL)) end
             end
             return true
         end
     end
     return false
-end
-
--- The components taken off a spawned character: all of PP.strip, but the
--- streaming source stays on the host: switched off, and on for a guest that
--- leads a zone of its own far from the host (M.streamTick). The old test
--- switch io/streaming.txt (on for every guest, always) is gone: zones do it
--- where it is needed (user 2026-12-08).
-function M.stripList()
-    if not require("net").isHost() then return PP.strip end
-    local list = {}
-    for _, path in ipairs(PP.strip) do
-        if path ~= PP.STREAM then list[#list + 1] = path end
-    end
-    return list
 end
 
 -- The character's capsule answers only Pawn, as the mesh puppet's own capsule
@@ -843,16 +790,13 @@ function PP.spawn(p)
     if not (cls and cls:IsValid() and me and me:IsValid()) then return false end
     local l = me:K2_GetActorLocation()
     local a = me:GetWorld():SpawnActor(cls, { X = l.X, Y = l.Y, Z = l.Z + 400 }, { Pitch = 0, Yaw = 0, Roll = 0 })
-    if not valid(a) then log("docka %d: spelarkaraktären gick inte att skapa", p.id) return false end
-    local strip = M.stripList()
-    for _, path in ipairs(strip) do
+    if not valid(a) then log.error("puppet %d: the player character could not be made", p.id) return false end
+    for _, path in ipairs(PP.strip) do
         pcall(function()
             local c = a:GetComponentByClass(StaticFindObject(path))
             if c and c:IsValid() then c:K2_DestroyComponent(c) end
         end)
     end
-    p.stream, p.streamOn = nil, nil
-    if #strip < #PP.strip then pcall(PP.keepSource, p, a) end
     -- The hidden head, arm and shoe meshes still animated every frame: about
     -- 1.2 ms a frame for one character (upstream bench 2026-12-06).
     local body = a.Mesh:GetAddress()
@@ -880,14 +824,14 @@ function PP.spawn(p)
     anim.reset(p.anim)
     anim.resetPawn(p.anim)
     local okK, errK = pcall(addMarker, p, a)
-    if not okK then log("markör-fel: %s", tostring(errK)) end
+    if not okK then log.error("marker error: %s", tostring(errK)) end
     local okT, errT = pcall(addNameTag, p, a)
-    if not okT then log("namnskylt-fel: %s", tostring(errT)) end
-    log("docka %d skapad som spelarkaraktär: %s", p.id, a:GetFullName())
+    if not okT then log.error("name tag error: %s", tostring(errT)) end
+    log("puppet %d made as a player character: %s", p.id, a:GetFullName())
     savePuppetNames()
     for _, fn in ipairs(puppetListeners) do
         local okL, errL = pcall(fn, p.id, p, a)
-        if not okL then log("docka %d: lyssnare: %s", p.id, tostring(errL)) end
+        if not okL then log.error("puppet %d: listener: %s", p.id, tostring(errL)) end
     end
     return true
 end
@@ -904,23 +848,10 @@ function PP.markerRetry(t)
             p.markerTry = t
             if markerSource() then
                 local ok, err = pcall(addMarker, p, p.puppet)
-                if not ok then log("markör-fel: %s", tostring(err)) end
+                if not ok then log.error("marker error: %s", tostring(err)) end
                 if p.marker and p.marker:IsValid() and M.showAll then pcall(markerMode, p.marker) end
             end
         end
-    end
-end
-
--- Host: the puppet's streaming source, off unless wanted (M.streamTick). One
--- that cannot be switched is taken off, as before.
-function PP.keepSource(p, a)
-    local c = a:GetComponentByClass(StaticFindObject(PP.STREAM))
-    if not (c and c:IsValid()) then return end
-    local ok = pcall(function() c:DisableStreamingSource() end)
-    if ok then
-        p.stream, p.streamOn = c, false
-    else
-        pcall(function() c:K2_DestroyComponent(c) end)
     end
 end
 
@@ -930,32 +861,69 @@ end
 -- went out of the host's reach, and saved there; after a restart it stood
 -- far from where the guest had moored it (user 2026-12-08). Costs the host
 -- the memory and CPU of that place while the zone is far.
-PP.STREAM_EVERY, PP.streamAt = 1, -100
+--
+-- A helper actor with a streaming source, kept at the puppet's place, does
+-- it (upstream 0.2.51). Until 0.3.30 it was the puppet's own component,
+-- switched on and off: a save made while that one was on put the host at the
+-- guest's place when the world was loaded again (upstream bench 2026-12-09).
+-- The puppet's own is taken off in every game now (PP.strip).
+--
+-- Only while that guest is at a boat it took (drove or claimed), the one
+-- thing it was for: always loading the place around a far guest made every
+-- game stutter for half a minute when a third player joined far away, at the
+-- Lazarus complex (user 2026-12-12). A boat the guest left there stays where
+-- the host's game saw it last, which is where the guest left it. BOAT_NEAR
+-- holds while the guest is on or at the boat; BOAT_KEEP, larger, once the
+-- loading is on, so it does not flicker at the edge.
+PP.STREAM_EVERY, PP.STREAM_RETRY, PP.streamAt = 1, 30, -100
+PP.BOAT_NEAR, PP.BOAT_KEEP = 6000, 9000
+PP.HELPER = "/Script/Engine.TargetPoint"
 function M.streamWanted(id)
     local z = package.loaded.zone
     local net = require("net")
-    return z ~= nil and id ~= net.HOST and z.leaderOf(id) == id
+    if not (z ~= nil and id ~= net.HOST and z.leaderOf(id) == id) then return false end
+    local p = M.list[id]
+    local boat = package.loaded.boat
+    if not (p and valid(p.puppet) and boat and boat.takenNear) then return false end
+    local ok, near = pcall(function()
+        return boat.takenNear(id, p.puppet:K2_GetActorLocation(), alive.of(p.helper) and PP.BOAT_KEEP or PP.BOAT_NEAR)
+    end)
+    return ok and near == true
+end
+function PP.dropHelper(p)
+    local h = p.helper
+    p.helper = nil
+    if alive.of(h) then pcall(function() h:K2_DestroyActor() end) end
+end
+function PP.makeHelper(p, at)
+    local h = p.puppet:GetWorld():SpawnActor(StaticFindObject(PP.HELPER), at, { Pitch = 0, Yaw = 0, Roll = 0 })
+    p.helper = h
+    local c = h:AddComponentByClass(StaticFindObject(PP.STREAM), false,
+        { Translation = { X = 0, Y = 0, Z = 0 }, Rotation = { X = 0, Y = 0, Z = 0, W = 1 }, Scale3D = { X = 1, Y = 1, Z = 1 } }, false)
+    c:EnableStreamingSource()
 end
 function M.streamTick(t)
     if not require("net").isHost() or t - PP.streamAt < PP.STREAM_EVERY then return end
     PP.streamAt = t
     for _, id in ipairs(M.ids()) do
         local p = M.list[id]
-        local c = p.stream
-        if c and valid(p.puppet) then
-            local want = M.streamWanted(id)
-            if want ~= p.streamOn then
-                local ok = pcall(function()
-                    if want then c:EnableStreamingSource() else c:DisableStreamingSource() end
-                end)
-                if ok then
-                    p.streamOn = want
-                    log(want and "docka %d: världen runt den laddas här också (egen zon)"
-                        or "docka %d: världen runt den laddas inte längre här", id)
-                else
-                    p.stream = nil
-                end
+        local on = alive.of(p.helper)
+        local want = valid(p.puppet) and M.streamWanted(id) and t >= (p.streamRetry or 0)
+        local ok, err = pcall(function()
+            if want and not on then
+                PP.makeHelper(p, p.puppet:K2_GetActorLocation())
+                log("puppet %d: the world around it is loaded here too (own zone)", id)
+            elseif want then
+                p.helper:K2_SetActorLocation(p.puppet:K2_GetActorLocation(), false, {}, true)
+            elseif on and not (valid(p.puppet) and M.streamWanted(id)) then
+                PP.dropHelper(p)
+                log("puppet %d: the world around it is no longer loaded here", id)
             end
+        end)
+        if not ok then
+            PP.dropHelper(p)
+            p.streamRetry = t + PP.STREAM_RETRY
+            log.error("puppet %d: streaming source: %s", id, tostring(err))
         end
     end
 end
@@ -965,10 +933,10 @@ end
 function PP.broken(a)
     local bad
     pcall(function()
-        if not a:IsAlive() then bad = "död" return end
+        if not a:IsAlive() then bad = "dead" return end
         if a.Mesh:IsSimulatingPhysics(FName("None")) then bad = "ragdoll" return end
         local m, l = a.Mesh:K2_GetComponentLocation(), a:K2_GetActorLocation()
-        if (m.X - l.X) ^ 2 + (m.Y - l.Y) ^ 2 + (m.Z - l.Z) ^ 2 > 450 * 450 then bad = "kroppen långt bort" end
+        if (m.X - l.X) ^ 2 + (m.Y - l.Y) ^ 2 + (m.Z - l.Z) ^ 2 > 450 * 450 then bad = "body far away" end
     end)
     return bad
 end
@@ -982,7 +950,7 @@ function PP.update(p)
         p.brokenAt = rt
         local bad = PP.broken(p.puppet)
         if not bad or os.time() - p.spawnedAt < PP.RETRY then return true end
-        log("docka %d: %s, byggs om", p.id, bad)
+        log("puppet %d: %s, rebuilt", p.id, bad)
         pcall(function() p.puppet:K2_DestroyActor() end)
         anim.resetPawn(p.anim)
     end
@@ -991,7 +959,7 @@ function PP.update(p)
     PP.spawnsLeft = PP.spawnsLeft - 1
     p.spawnedAt = os.time()
     local ok, res = pcall(PP.spawn, p)
-    if not ok then log("docka %d: %s", p.id, tostring(res)) end
+    if not ok then log.error("puppet %d: %s", p.id, tostring(res)) end
     return ok and res == true
 end
 
@@ -1015,7 +983,7 @@ function M.removeOld()
         local old = StaticFindObject(path)
         if old and old:IsValid() then
             old:K2_DestroyActor()
-            dlog("gammal docka borttagen: %s", path)
+            log.debug("old puppet removed: %s", path)
         end
     end
 end
@@ -1108,7 +1076,7 @@ local function animateFrame(p, force, checked)
     local okA, errA = pcall(animatePuppet, p, dt)
     -- Folded (faults.lua): a lasting error here was a log line every frame
     -- per puppet, each written to disk at once.
-    if not okA then require("faults").fold("anim:" .. p.id, string.format("anim-fel (docka %d)", p.id), errA) end
+    if not okA then require("faults").fold("anim:" .. p.id, string.format("anim error (puppet %d)", p.id), errA) end
 end
 
 -- boat.find for onPos and the tick, kept FIND_MEMO s: it is 3 game calls, and
@@ -1179,11 +1147,11 @@ local function updatePuppet(p, ownLoc)
         if deck then
             if not (attachedTo and attachedTo:IsValid() and attachedTo:GetAddress() == deckAddr) then
                 p.puppet:K2_AttachToActor(deck, FName("None"), 1, 1, 1, false)
-                dlog("docka %d fäst på båten %s", p.id, p.target.boat)
+                log.debug("puppet %d attached to boat %s", p.id, p.target.boat)
             end
         elseif attachedTo and attachedTo:IsValid() then
             p.puppet:K2_DetachFromActor(1, 1, 1)
-            dlog("docka %d lossad från båten", p.id)
+            log.debug("puppet %d detached from boat", p.id)
         end
         p.attAddr, p.attCheckAt = deckAddr, t + ATTACH_RECHECK + (p.id % MAX_PLAYERS) * 0.05
         -- The boat table's entry for the deck attached to, which placePuppet
@@ -1207,7 +1175,7 @@ local function updatePuppet(p, ownLoc)
         else
             p.hidden = false
             M.lod = false
-            log("docka %d: kan inte fråga om den syns (%s), placeras varje bildruta", p.id, tostring(seen))
+            log.warn("puppet %d: cannot query visibility (%s), placed every frame", p.id, tostring(seen))
         end
     else
         p.hidden = false
@@ -1232,9 +1200,9 @@ local function benchMoves(p)
     local rel = { X = rl.X, Y = rl.Y, Z = rl.Z }
     local relRot = Rot(RotP(rr) or 0, rr.Yaw, rr.Roll)
     local tests = {
-        { "läsa", function() a:K2_GetActorLocation() end },
-        { "världen", function() a:K2_SetActorLocationAndRotation(l, r, false, {}, true) end },
-        { "relativt", function() root:K2_SetRelativeLocationAndRotation(rel, relRot, false, {}, true) end },
+        { "read", function() a:K2_GetActorLocation() end },
+        { "the world", function() a:K2_SetActorLocationAndRotation(l, r, false, {}, true) end },
+        { "relative", function() root:K2_SetRelativeLocationAndRotation(rel, relRot, false, {}, true) end },
         { "teleport", function() a:K2_TeleportTo(l, r) end },
     }
     local parts = {}
@@ -1248,9 +1216,9 @@ local function benchMoves(p)
         end
         local us = (os.clock() - c0) * 1e6 / 200
         parts[#parts + 1] = string.format("%s %s", test[1],
-            ok and string.format("%.1f µs (minne %+.1f KB)", us, collectgarbage("count") - kb0) or "fel")
+            ok and string.format("%.1f µs (memory %+.1f KB)", us, collectgarbage("count") - kb0) or "error")
     end
-    dlog("docka %d: flyttmätning %s", p.id, table.concat(parts, ", "))
+    log.debug("puppet %d: movement measurement %s", p.id, table.concat(parts, ", "))
 end
 
 local function maybeBench()
@@ -1261,7 +1229,7 @@ local function maybeBench()
             if realTime() - benchFirstAt >= 30 then
                 benchDone = true
                 local ok, err = pcall(benchMoves, p)
-                if not ok then log("docka: flyttmätning: %s", tostring(err)) end
+                if not ok then log.error("puppet: movement measurement: %s", tostring(err)) end
             end
             return
         end
@@ -1281,10 +1249,10 @@ function M.tick()
     for _, id in ipairs(M.ids()) do
         local p = M.list[id]
         local ok, err = pcall(updatePuppet, p, ownLoc)
-        if not ok then log("docka %d: %s", id, tostring(err)) end
+        if not ok then log.error("puppet %d: %s", id, tostring(err)) end
     end
     local okS, errS = pcall(M.streamTick, os.clock())
-    if not okS then log("strömning-fel: %s", tostring(errS)) end
+    if not okS then log.error("streaming error: %s", tostring(errS)) end
     pcall(PP.markerRetry, os.clock())
     maybeBench()
 end
@@ -1310,7 +1278,7 @@ function M.frame()
             local ok, err = pcall(frameOne, p, t)
             if not ok and t - (p.frameErrAt or -100) >= 5 then
                 p.frameErrAt = t
-                log("docka %d: bildrute-fel: %s", p.id, tostring(err))
+                log.error("puppet %d: frame error: %s", p.id, tostring(err))
             end
         end
     end
@@ -1325,9 +1293,8 @@ end
 function M.onPos(msg)
     local p = M.get(msg.from)
     if not p then return end
-    local s = tonumber(msg[2])
-    if not (s and (s > p.lastPosSeq or s < p.lastPosSeq - 50)) then return end
-    p.lastPosSeq = s
+    if not RT.newer(p, msg) then return end
+    p.seq, p.run = msg.seq, msg.run
     local st = tonumber(msg[3])
     local t = { x = tonumber(msg[4]), y = tonumber(msg[5]), z = tonumber(msg[6]), yaw = tonumber(msg[7]) }
     -- The world place also on a deck: the tick's far test needs no game call.
@@ -1339,6 +1306,7 @@ function M.onPos(msg)
     end
     if not (st and t.x and t.y and t.z and t.yaw) then return end
     t.st = st
+    RT.heard(p.id, st, msg.at or realTime())
     if msg[16] and msg[16] ~= "" then
         t.a = { fwd = tonumber(msg[13]) or 0, right = tonumber(msg[14]) or 0, up = tonumber(msg[15]) or 0,
             flags = msg[16], ladder = tonumber(msg[17]) or 0 }
@@ -1363,6 +1331,7 @@ local function destroyPuppet(p)
         pcall(function() p.puppet:K2_DestroyActor() end)
     end
     p.puppet, p.marker, p.tag, p.root, p.skc, p.attAddr, p.attRaw = nil, nil, nil, nil, nil, nil, nil
+    PP.dropHelper(p)
     anim.resetPawn(p.anim)
 end
 
@@ -1373,12 +1342,13 @@ function M.remove(id)
     if not p then return end
     for _, fn in ipairs(leaveListeners) do
         local ok, err = pcall(fn, id, p)
-        if not ok then log("spelare %d: lämna-lyssnare: %s", id, tostring(err)) end
+        if not ok then log.error("player %d: leave listener: %s", id, tostring(err)) end
     end
     destroyPuppet(p)
     M.list[id] = nil
+    RT.forget(id)
     if summon and summon.id == id then summon = nil end
-    log("spelare %d: borta", id)
+    log("player %d: gone", id)
     savePuppetNames()
 end
 
@@ -1394,9 +1364,10 @@ end
 function M.worldLeft()
     findMemo, markerSrcPath = {}, nil
     selfPos.x, selfPos.y, selfPos.z = nil, nil, nil
+    RT.reset()
     for _, p in pairs(M.list) do
         p.puppet, p.marker, p.target = nil, nil, nil
-        p.posBuf, p.posOffset, p.posRelaxedAt, p.jitterPeak, p.playLag, p.playLagAt = {}, nil, nil, 0, nil, nil
+        p.posBuf = {}
         p.posGap.lastRecv, p.posGap.lastSt = nil, nil
         p.lastTarget, p.lastTargetT, p.speed = nil, nil, 0
         p.on, p.placedValid, p.velPrevValid, p.vel, p.animState = false, false, false, nil, nil

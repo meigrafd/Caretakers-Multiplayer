@@ -112,6 +112,26 @@ def test_the_list_of_pieces_is_read_once_per_pass(game):
     assert game.eval('n') == 2
 
 
+def test_only_places_of_lying_pieces_are_kept_between_passes(game):
+    _drops(game)
+    game.run('''a = looseItem("A", IRON, 0) reads = 0
+        function a:K2_GetActorLocation() reads = reads + 1 return { X = self.at.X, Y = 0, Z = 0 } end
+        far = { X = 90000, Y = 0, Z = 0 }
+        function look() local n = reads drops.LOOSE.at = -100 drops.nearLoose(IRON, far, 100) return reads - n end''')
+    assert [game.eval('look()') for _ in range(4)] == [1, 1, 0, 0]     # lies since the second reading
+    game.clock += 6
+    assert game.eval('look()') == 1                                    # read again now and then
+    # Moving: its place is read in every pass.
+    game.run('a.at.X = 50')
+    game.clock += 6
+    assert game.eval('look()') == 1
+    game.run('a.at.X = 400')
+    assert game.eval('look()') == 1
+    # Found at its new place at once.
+    game.run('drops.LOOSE.at = -100 hit = drops.nearLoose(IRON, { X = 400, Y = 0, Z = 0 }, 100)')
+    assert game.eval('hit == a') is True
+
+
 def test_a_plain_drop_never_takes_an_own_piece(game):
     # Dropped from an inventory: a new piece, also beside an own one of the item.
     _drops(game)
@@ -233,4 +253,4 @@ def test_nothing_at_the_place_removes_nothing(game):
     game.run(PROPS)
     game.run('props.handle({ "gone", "1", "0", "BP_DynamicMeshActor_C", "120", "0", "0", "/Game/Items/DA_Iron.DA_Iron", from = 2 })')
     assert table(game.eval('gones()')) == []
-    assert not any("tar bort" in l for l in table(game.eval('logs')))
+    assert not any("removing" in l for l in table(game.eval('logs')))

@@ -29,7 +29,7 @@ def test_a_piece_loaded_again_elsewhere_goes_back_to_its_rest(game):
     # Unloaded (its component freed) and loaded again at its spawn point.
     game.run('pc.gone = true pc2, o2 = piece(-5, 9000) pass()')
     assert game.eval('o2.at.X') == 1000
-    assert any("flyttas tillbaka" in l for l in game.lua.globals().logs.values())
+    assert any("moved back" in l for l in game.lua.globals().logs.values())
 
 
 def test_close_by_held_or_streamed_it_stays(game):

@@ -220,6 +220,7 @@ def test_lost_host_answers_write_before_the_title(game):
                   rejoinFromTitle = function() end })
             hl.hostBye()
             hl.tick(true)
+            local c0 = os.clock() os.clock = function() return c0 + 4 end
             CLICK({ get = function() return d end }, { get = function() return { Text = { ToString = function() return require("text")("%s") end } } end })
             hl.tick(true)
         ''' % label)

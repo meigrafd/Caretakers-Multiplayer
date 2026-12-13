@@ -208,6 +208,38 @@ def test_socket_presses_are_replayed_in_order(game):
     assert game.eval('wish("sockact", "i8")') is None
 
 
+MODES = '''
+function modal(a, s, mode)          -- F steps 0 -> 1 -> 2 -> 0, as the game does
+    s.Port = { Type = mode }
+    local m = a.comps[MODULE_CLS]
+    function m:SocketInteractAction(c)
+        presses[#presses + 1] = c:GetFName():ToString()
+        c.Port.Type = (c.Port.Type + 1) % 3
+    end
+    function s:SetSocketDirectionType(d) dirsSet[#dirsSet + 1] = d self.Port.Type = d end
+end
+'''
+
+
+def test_a_socket_ends_in_the_senders_mode_whatever_it_was(game):
+    g = _setup(game)
+    game.run(MODES + 'a = addModule("Tank_8", 8, 0) s = addSocket(a, "In") load(a)')
+    for was in range(3):
+        for want in range(3):
+            game.run(f'modal(a, s, {was}) msg("sockst", "2", "i8", "In", "{want}")')
+            assert g.s.Port.Type == want
+            game.run(f'msg("sockst", "2", "i8", "In", "{want}")')       # said twice: the same
+            assert g.s.Port.Type == want
+
+
+def test_a_socket_not_loaded_yet_gets_the_last_mode_said(game):
+    g = _setup(game)
+    game.run(MODES + 'a = addModule("Tank_8", 8, 0) s = addSocket(a, "In") o = addSocket(a, "Out") modal(a, s, 0) modal(a, o, 0)')
+    game.run('msg("sockst", "2", "i8", "In", "1") msg("sockst", "2", "i8", "Out", "1") msg("sockst", "2", "i8", "In", "2")')
+    game.run('load(a) pass() step()')
+    assert (g.s.Port.Type, g.o.Port.Type) == (2, 1)
+
+
 def test_unanchored_cable_is_copied_only_into_free_sockets(game):
     g = _setup(game)
     game.run('power.pollCables() clock = clock + 61')        # past the load grace
@@ -349,3 +381,15 @@ def test_a_newer_word_for_a_missing_object_keeps_its_wait(game):
     game.run('before = tries clock = clock + 1 pass() step()')
     game.run('clock = clock + 1 pass() step()')
     assert game.eval('tries') > game.eval('before')
+
+
+def test_a_parked_older_socket_word_does_not_undo_a_newer_one(game):
+    g = _setup(game)
+    game.run(MODES + 'a = addModule("Tank_8", 8, 0) s = addSocket(a, "In") modal(a, s, 0)')
+    game.run('fakeProps.unsure = true msg("sockst", "2", "i8", "In", "1") fakeProps.unsure = false load(a)')
+    game.run('msg("sockst", "2", "i8", "In", "2") for _, f in ipairs(fakeProps.parked) do f() end')
+    assert g.s.Port.Type == 2
+    # The own press of this tick is the newest word of all.
+    game.run('power.NP.pressed["i8#In"] = { path = "x", key = "i8", name = "In", was = 2, times = 1 }')
+    game.run('msg("sockst", "2", "i8", "In", "0")')
+    assert g.s.Port.Type == 2

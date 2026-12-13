@@ -4,9 +4,9 @@
 -- character and the puppet plays the same blend spaces and sequences the
 -- blueprint uses, with the same inputs (speed in the character's frame / 2).
 local M = {}
-local dbg = require("dbg")
-local dlog = dbg.log
-local net, log
+local log = require("log")
+local assets = require("assets")
+local net
 
 local DIR = "/Game/Characters/Mannequins/Animations/"
 local ASSETS = {
@@ -39,7 +39,7 @@ local LADDER_RATE_REF = 100
 local realTime = os.clock
 
 function M.init(netModule, logFn, realTimeFn)
-    net, log = netModule, logFn
+    net, log = netModule, log.of(logFn)
     realTime = realTimeFn or os.clock
 end
 
@@ -135,7 +135,7 @@ function M.send(pawn, ai)
     end
     if ai and ai:IsValid() then
         local ok, err = pcall(sendMontage, ai)
-        if not ok then log("montage-sändfel: %s", tostring(err)) end
+        if not ok then log.error("assembly error: %s", tostring(err)) end
     end
 end
 
@@ -189,12 +189,45 @@ end
 
 local function asset(key) return find(key, ASSETS[key]) end
 
+-- The other players' montages (shots, tools) seen before, kept in state.json
+-- ("puppetMontages"): loading one the first time it is played cost the host
+-- 57 ms in one tick while a guest fired a rifle (2026-12-11). They are loaded
+-- ahead, one per mod tick, from the start of the session.
+local MONTAGES_KEPT = 48
+local warm               -- paths still to load ahead (nil: not read yet)
+
+local function remember(path)
+    local okS, store = pcall(require, "store")
+    if not okS then return end
+    local list = store.get("puppetMontages") or {}
+    for _, p in ipairs(list) do if p == path then return end end
+    list[#list + 1] = path
+    while #list > MONTAGES_KEPT do table.remove(list, 1) end
+    store.set("puppetMontages", list)
+end
+
 function M.load()
+    -- In the background (assets.lua): asked for now, taken when it is in.
     for path, cacheKey in pairs(toLoad) do
-        toLoad[path] = nil
-        local ok, loaded = pcall(LoadAsset, path)
-        if ok and loaded and loaded:IsValid() then cache[cacheKey] = loaded
-        else log("docka: kunde inte ladda %s", path) end
+        local loaded = assets.want(path)
+        if loaded then
+            toLoad[path], cache[cacheKey] = nil, loaded
+        elseif assets.failed(path) then
+            toLoad[path] = nil
+            log.error("puppet: could not load %s", path)
+        end
+    end
+    if not warm then
+        local okS, store = pcall(require, "store")
+        warm = {}
+        for _, p in ipairs((okS and store.get("puppetMontages")) or {}) do warm[#warm + 1] = p end
+    end
+    -- One ahead per tick, only when nothing was asked for now.
+    local path = table.remove(warm)
+    if path and not (cache[path] and cache[path]:IsValid()) then
+        -- Asked for only: the frame finds it once it is in (find above).
+        local a = assets.want(path)
+        if a then cache[path] = a end
     end
 end
 
@@ -212,7 +245,7 @@ function M.handle(msg)
     if msg[1] == "amon" then
         if msg[3] and msg[3]:find("^/Game/") then
             st.action, st.actionAt, st.actionSt = msg[3], os.clock(), tonumber(msg[4])
-            find(st.action, st.action)
+            if not find(st.action, st.action) then pcall(remember, st.action) end
             M.load()
         end
         return true
@@ -302,9 +335,9 @@ local function applyAction(st, skc, delay, show)
             st.actionPlaying, st.playing, st.ai = st.action, nil, nil
             -- How far from the sender's moment it started (ms, + late), so the
             -- first sessions show whether the stamps line up.
-            if dbg.on then
+            if log.debugOn then
                 local off = (st.actionSt and show) and string.format(", %+.0f ms", (show - st.actionSt) * 1000) or ""
-                dlog("docka: %s%s", st.action:match("([^/.]+)$"), off)
+                log.debug("puppet: %s%s", st.action:match("([^/.]+)$"), off)
             end
         end
         st.action, st.actionSt = nil, nil
@@ -332,7 +365,7 @@ local function learnRatio(st, moved)
     st.ratio = math.max(0.25, math.min(1, st.ratio * 0.98 + (sent / shown) * 0.02))
     if os.clock() - st.ratioLog >= 5 then
         st.ratioLog = os.clock()
-        dlog("docka: ben %.0f/%.0f sänt, %.0f/%.0f visat, kvot %.2f", want.fwd, want.right, moved.fwd * st.ratio, moved.right * st.ratio, st.ratio)
+        log.debug("puppet: legs %.0f/%.0f sent, %.0f/%.0f shown, ratio %.2f", want.fwd, want.right, moved.fwd * st.ratio, moved.right * st.ratio, st.ratio)
     end
 end
 
@@ -364,7 +397,7 @@ function M.apply(st, skc, vel, delay, dt, seated, show)
         st.playing, st.lastRate, st.lastBlendSet, st.ai = key, nil, false, nil
         if os.time() - lastLog >= 2 then
             lastLog = os.time()
-            dlog("docka: %s (%s, fram %.0f höger %.0f)", key, want.flags, want.fwd, want.right)
+            log.debug("puppet: %s (%s, front %.0f right %.0f)", key, want.flags, want.fwd, want.right)
         end
     end
     if pos and BLEND[key] then
@@ -441,7 +474,7 @@ local function hookPawn()
     if hooked then return end
     hooked = true
     local ok, err = pcall(RegisterHook, ABP_UPDATE, writeOverride, writeOverride)
-    if not ok then log("docka: kroken på animationsblueprinten gick inte: %s", tostring(err)) end
+    if not ok then log.error("puppet: the hook on the anim blueprint failed: %s", tostring(err)) end
 end
 
 local SEAT_SLOT = "DefaultSlot"
@@ -500,7 +533,7 @@ function M.applyPawn(st, puppet, vel, delay, seated, show, skc)
             else
                 ai:Montage_Play(m, 1.0, 0, 0.0, true)
             end
-            if dbg.on then dlog("docka: %s%s", st.action:match("([^/.]+)$"), q and " (utan notiser)" or "") end
+            if log.debugOn then log.debug("puppet: %s%s", st.action:match("([^/.]+)$"), q and " (without notifies)" or "") end
         end
         st.action, st.actionSt = nil, nil
     end

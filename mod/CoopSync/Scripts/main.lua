@@ -15,10 +15,9 @@ function RotInto(t, p, y, r)
     return t
 end
 
--- The mod makes 1.5-3.5 MB of short-lived garbage a second; incremental
--- collection stalled whichever module was running 30-50 ms in most 5 s
--- windows. Generational: 3-4 windows in 30 (bench 2026-11-24).
-collectgarbage("generational")
+-- The garbage collector, in small portions (heap.lua).
+local heap = require("heap")
+heap.start()
 
 -- How often each hook the mod registers fires (todo 6: what the hooks cost):
 -- the busiest are logged once a minute.
@@ -66,7 +65,9 @@ local lamp = require("lamp")
 local phone = require("phone")
 local paint = require("paint")
 local gear = require("gear")
+local shots = require("shots")
 local zap = require("zap")
+local assets = require("assets")
 local drone = require("drone")
 local anim = require("anim")
 local mapicons = require("mapicons")
@@ -127,15 +128,12 @@ crumb.init("ue4ss/Mods/CoopSync/coopsync_" .. ioName .. ".crumb.log")
 
 -- One handle with a buffer, flushed at the end of every tick (flushLog):
 -- opened and closed per line, a log line cost 120 us, a burst of 50 lines 6 ms.
--- A line about an error ("fel") is flushed at once, so it is on disk if the
--- game goes down right after it.
+-- An error line is flushed at once, so it is on disk if the game goes down
+-- right after it.
 local logFile, logDirty = nil, false
--- Debug output (dbg.lua): log(...) is always written, dbg.log(...) only with
--- the "debuglog" setting on, marked [debug].
-local dbg = require("dbg")
--- Swedish or English log lines (loglang.lua), this game's own choice.
-local loglang = require("loglang")
-loglang.init(ioName)
+-- The mod's log (log.lua): every module writes through it, this file is
+-- where its lines end up.
+local log = require("log")
 
 local function flushLog()
     if not (logDirty and logFile) then return end
@@ -146,19 +144,18 @@ local function flushLog()
     end
 end
 
--- One line to the UE4SS console (dbg.ascii: the text console cannot show
--- UTF-8) and to the log file (UTF-8). isDebug: from dbg.log, marked [debug].
-local function writeLine(isDebug, fmt, ...)
-    local line = string.format(loglang.format(fmt), loglang.args(...))
-    if isDebug then line = "[debug] " .. line end
-    print("[CoopSync] " .. dbg.ascii(line) .. "\n")
+-- One line to the UE4SS console (log.ascii: the text console cannot show
+-- UTF-8) and to the log file (UTF-8).
+log.sink = function(level, fmt, ...)
+    local line = log.line(level, fmt, ...)
+    print("[CoopSync] " .. log.ascii(line) .. "\n")
     if not logFile then
         logFile = io.open(logPath, "a")
         if logFile then logFile:setvbuf("full", 16384) end
     end
     if logFile and logFile:write(os.date("%H:%M:%S "), line, "\n") then
         logDirty = true
-        if line:find("fel", 1, true) or line:find("rror", 1, true) then flushLog() end
+        if level == "error" then flushLog() end
         return
     end
     if logFile then
@@ -172,10 +169,6 @@ local function writeLine(isDebug, fmt, ...)
         f:close()
     end
 end
-dbg.sink = writeLine
-
--- What always matters (dbg.lua says what that is); debugging goes to dbg.log.
-local function log(fmt, ...) writeLine(false, fmt, ...) end
 
 -- Since UE4SS 4 calls inside pcall failed silently for days (the hull never
 -- found, pitch always 0; 2026-11-15..18). The first error of each pcall site
@@ -189,7 +182,7 @@ local function pcallDone(ok, ...)
         if not pcallSeen[site] then
             pcallSeen[site] = true
             pcallLogged = pcallLogged + 1
-            rawPcall(log, "pcall-fel %s: %s", site, (tostring((...)):match("[^\n]*")))
+            rawPcall(log.error, "pcall error %s: %s", site, (tostring((...)):match("[^\n]*")))
         end
     end
     return ok, ...
@@ -278,7 +271,7 @@ local function measureBoat()
             if okR and r and r.X and r.X > 100 then
                 BOAT_HALF = { X = math.max(r.X, r.Y), Y = math.min(r.X, r.Y) }
                 boatHalfMeasured = true
-                dbg.log("båtens gränser %s: %.0f x %.0f x %.0f", key, r.X, r.Y, r.Z)
+                log.debug("boat bounds %s: %.0f x %.0f x %.0f", key, r.X, r.Y, r.Z)
                 return
             end
         end
@@ -302,7 +295,7 @@ local function deckPosition(pawn)
         owner = owner:GetAttachParentActor()
     end
     local l = pawn:K2_GetActorLocation()
-    local how = "underlag"
+    local how = "ground"
     -- Standing on something that is not part of a boat (ground, the quay, its
     -- mooring socket) is never on board: next to a moored boat the puppets
     -- were inside its bounds and swayed with the waves on land (2026-11-16).
@@ -318,14 +311,14 @@ local function deckPosition(pawn)
                 local ax, ay = math.abs(rel.X), math.abs(rel.Y)
                 local inside = (ax < BOAT_HALF.X and ay < BOAT_HALF.Y) or (ax < BOAT_HALF.Y and ay < BOAT_HALF.X)
                 if inside and math.min(ax, ay) < BOAT_HALF.Y and rel.Z > -300 and rel.Z < 1500 then
-                    owner, how = b, "inom båten"
+                    owner, how = b, "within the boat"
                     break
                 end
             end
         end
     end
     -- Logged when the boat (or none) changes, not every step between stairs and floors.
-    local standing = owner and (boat.keyOf(owner) .. " (" .. how .. ")") or "ingen båt"
+    local standing = owner and (boat.keyOf(owner) .. " (" .. how .. ")") or "no boat"
     if baseName ~= lastBaseName then
         lastBaseName = baseName
         -- Each kind of ground once per game run (debug): what a player can ride
@@ -333,9 +326,9 @@ local function deckPosition(pawn)
         local kind = baseName:match("^[^/]+")
         if kind and not seenBases[kind] then
             seenBases[kind] = true
-            dbg.log("nytt underlag: %s (rörlighet %s)", baseName, tostring(okB and base and base:IsValid() and base.Mobility))
+            log.debug("new ground: %s (mobility %s)", baseName, tostring(okB and base and base:IsValid() and base.Mobility))
         end
-        if standing ~= lastStanding then dbg.log("står på %s -> %s", baseName, standing) end
+        if standing ~= lastStanding then log.debug("standing on %s -> %s", baseName, standing) end
         lastStanding = standing
     end
     if not owner then onDeck = nil return nil end
@@ -353,7 +346,7 @@ local function refreshDeck()
     local pawn = localPC().Pawn
     if not (pawn and pawn:IsValid()) then return end
     local okD, d = pcall(deckPosition, pawn)
-    if not okD then log("däck-fel: %s", tostring(d)) end
+    if not okD then log.error("deck error: %s", tostring(d)) end
     deckKey = okD and d and d.key or nil
     deckDriving = boat.isBoat(pawn)
 end
@@ -375,7 +368,7 @@ local function measureDeck(old, based)
         m.noBase, m.lastBased = m.noBase + 1, nil
     end
     if realTime() - m.at >= 5 then
-        dbg.log("däck-mätning: %d prov, största hopp gammal %.1f cm, via bas %.1f cm, isär högst %.1f cm, utan bas %d",
+        log.debug("deck measurement: %d samples, largest jump old %.1f cm, via base %.1f cm, ice highest %.1f cm, without base %d",
             m.n, m.jumpOld, m.jumpBased, m.apart, m.noBase)
         deckM = { at = realTime(), n = 0, jumpOld = 0, jumpBased = 0, apart = 0, noBase = 0, lastOld = m.lastOld, lastBased = m.lastBased }
     end
@@ -473,7 +466,7 @@ local function ownBody(pawn)
             local veh = vehClass
             -- The camera drone is a vehicle pawn too, but the body stays behind.
             bodyIsPawn = not cls:find("Drone", 1, true) and (boat.isBoat(pawn) or (veh and pawn:IsA(veh)) or not ownCharPath)
-            if not bodyIsPawn then dbg.log("egen pawn %s: skickar gubbens läge i stället", cls) end
+            if not bodyIsPawn then log.debug("own pawn %s: sending character position instead", cls) end
         end
     end
     -- At the wheel the boat is the pawn and the character rides mounted on it
@@ -494,18 +487,23 @@ end
 local function sendOwnPosition()
     local pawn = localPC().Pawn
     if not (pawn and pawn:IsValid()) then return end
+    -- Where a slow call goes (pos took 465 ms once, 2026-12-12): the steps'
+    -- times, logged only when the whole took more than POS_SLOW_MS.
+    local pt = { os.clock() }
     local own = pawn
     local driver
     pawn, driver = ownBody(pawn)
     if own ~= pawn and drone.isDrone(own) then
         local okDr, errDr = pcall(drone.send, own)
-        if not okDr then log("drönare-sändfel: %s", tostring(errDr)) end
+        if not okDr then log.error("drone send error: %s", tostring(errDr)) end
     else
         drone.stopped()
     end
     local l = pawn:K2_GetActorLocation()
     local r = pawn:K2_GetActorRotation()
+    pt[2] = os.clock()
     local okD, d = pcall(onDeckNow, pawn, l, r)
+    pt[3] = os.clock()
     lastPosSent = realTime()
     -- The pawn moves in its own tick after the frame hook, so what is read here is
     -- where it was at the previous frame; stamped with the clock at the call, the
@@ -520,6 +518,7 @@ local function sendOwnPosition()
     -- the pawn): anim.lua keeps the anim instance for it (P25).
     if isChar then okF, a1, a2, a3, a4, a5, ai = pcall(anim.fields, pawn, own == pawn and bodyFor or nil) end
     if not (okF and a1) then okF, ai = false, nil end
+    pt[4] = os.clock()
     -- The line is built every frame but sent only when the pose changed
     -- (gate.lua, P14): still, one line every 0.25 s instead of 30 a second.
     local e = posPose
@@ -534,7 +533,7 @@ local function sendOwnPosition()
     else
         e.x, e.y, e.z, e.yaw, e.key = l.X, l.Y, l.Z, r.Yaw, ""
         -- Folded (faults.lua): this runs every frame.
-        if not okD then faults.fold("däck", "däck-fel", d) end
+        if not okD then faults.fold("deck", "deck error", d) end
         if okF then
             gate.put(posGate, st, f1(l.X), f1(l.Y), f1(l.Z), f1(r.Yaw), "", "", "", "", "", a1, a2, a3, a4, a5)
         else
@@ -547,23 +546,31 @@ local function sendOwnPosition()
     if okF then e.g1, e.g2, e.g3, e.g4, e.g5 = a1, a2, a3, a4, a5 else e.g1, e.g2, e.g3, e.g4, e.g5 = nil, nil, nil, nil, nil end
     local send, preroll = gate.pos(posGate, e, lastPosSent)
     gate.emit(posGate, net.send, "pos", send, preroll)
+    pt[5] = os.clock()
     -- Montages only: the gait goes with pos (P15). The anim instance read for
     -- the gait above is passed on, not looked up a second time.
     if isChar then
         local okN, errN = pcall(anim.send, pawn, ai)
-        if not okN then faults.fold("anim-sänd", "anim-sändfel", errN) end
+        if not okN then faults.fold("anim-send", "anim send error", errN) end
     end
+    pt[6] = os.clock()
     zap.frame()
+    pt[7] = os.clock()
+    if (pt[7] - pt[1]) * 1000 >= 50 then
+        local function ms(a, b) return (pt[b] - pt[a]) * 1000 end
+        log.debug("pos slow: %.0f ms (body/drone %.0f, deck %.0f, gait %.0f, send %.0f, montage %.0f, lightning %.0f)",
+            ms(1, 7), ms(1, 2), ms(2, 3), ms(3, 4), ms(4, 5), ms(5, 6), ms(6, 7))
+    end
     local now = os.time()
-    -- Only for the debug log (dbg.lua): the peers' positions are read just for it.
-    if dbg.on and now - lastPosLog >= 5 then
+    -- Only for the debug log (log.lua): the peers' positions are read just for it.
+    if log.debugOn and now - lastPosLog >= 5 then
         lastPosLog = now
         local parts = {}
         peers.each(function(id, actor)
             local q = actor:K2_GetActorLocation()
             parts[#parts + 1] = string.format("%d: %.0f %.0f %.0f", id, q.X, q.Y, q.Z)
         end)
-        dbg.log("jag %.0f %.0f %.0f | dockor %s", l.X, l.Y, l.Z, #parts > 0 and table.concat(parts, ", ") or "-")
+        log.debug("me %.0f %.0f %.0f | puppets %s", l.X, l.Y, l.Z, #parts > 0 and table.concat(parts, ", ") or "-")
     end
 end
 
@@ -595,7 +602,7 @@ local function updateSettle()
     local pawnOk = p ~= nil and p:IsValid()
     if since >= SETTLE_MAX or (since >= SETTLE_MIN and pawnOk and t - calmSince >= CALM_SECONDS) then
         settledAt = t
-        log("världen satt sig efter %.1f s (%s)", since, since >= SETTLE_MAX and "längsta väntan" or "lugnt i " .. CALM_SECONDS .. " s")
+        log("world settled after %.1f s (%s)", since, since >= SETTLE_MAX and "longest wait" or "calm for " .. CALM_SECONDS .. " s")
     end
 end
 
@@ -647,7 +654,7 @@ local function handle(msg, inWorld)
         return
     end
     if kind == "ping" then
-        if role == "guest" and msg.from == net.HOST then net.sendHost("pong", msg[3], msg[4]) end
+        if role == "guest" and msg.from == net.HOST then net.sendHost("pong", msg[3], msg[4], net.stateTop()) end
         return
     end
     if kind == "pong" then
@@ -656,11 +663,12 @@ local function handle(msg, inWorld)
             -- the others. latency.pong drops answers to a stamp of the world
             -- before (realTime starts over with each world).
             local stamp = tonumber(msg[4])
+            net.heardTop(tonumber(msg[5]))
             if stamp then latency.pong(msg.from, (realTime() - stamp) * 1000) end
         end
         return
     end
-    if doors.handle(msg) or ladders.handle(msg) or quests.handle(msg) or swarms.handle(msg) or props.handle(msg) or drops.handle(msg) or paint.handle(msg) or gear.handle(msg) or zap.handle(msg) or drone.handle(msg) or power.handle(msg) or mods.handle(msg) or prog.handle(msg) or build.handle(msg) or boat.handle(msg) or weather.handle(msg) or npc.handle(msg) or boxes.handle(msg) or machines.handle(msg) or repair.handle(msg) or vehicles.handle(msg) or lamp.handle(msg) or phone.handle(msg) or mapicons.handle(msg) or terminals.handle(msg) or peerinv.handle(msg) or peerpower.handle(msg) or anim.handle(msg) or ocean.handle(msg) or require("zone").handle(msg) then return end
+    if doors.handle(msg) or ladders.handle(msg) or quests.handle(msg) or swarms.handle(msg) or props.handle(msg) or drops.handle(msg) or paint.handle(msg) or gear.handle(msg) or shots.handle(msg) or zap.handle(msg) or drone.handle(msg) or power.handle(msg) or mods.handle(msg) or prog.handle(msg) or build.handle(msg) or boat.handle(msg) or weather.handle(msg) or npc.handle(msg) or boxes.handle(msg) or machines.handle(msg) or repair.handle(msg) or vehicles.handle(msg) or lamp.handle(msg) or phone.handle(msg) or mapicons.handle(msg) or terminals.handle(msg) or peerinv.handle(msg) or peerpower.handle(msg) or anim.handle(msg) or ocean.handle(msg) or require("zone").handle(msg) then return end
 end
 
 local sectionCost, sectionAt = {}, os.time()
@@ -669,7 +677,7 @@ local sectionCost, sectionAt = {}, os.time()
 -- these, so a quiet tick writes no crumb at all. Each is closed ("klar") when
 -- it returns: the parts after it write nothing, and a crash in one of them
 -- must not be blamed on the last crumbed part.
-local CRUMB_PARTS = { anim = "del anim", npc = "del npc", vehicles = "del fordon", build = "del bygge", drops = "del drops" }
+local CRUMB_PARTS = { anim = "part anim", npc = "part npc", vehicles = "part vehicles", build = "part build", drops = "part drops" }
 local function timed(name, fn, ...)
     local tag = CRUMB_PARTS[name]
     local crumbed = tag ~= nil and crumb.at(tag)
@@ -692,10 +700,10 @@ local NET_BUDGET = 6
 local function pumpNet(fromFrame)
     local c0 = os.clock()
     local msgs = net.receive()
-    local e = sectionCost["läsa"] or { sum = 0, max = 0 }
+    local e = sectionCost["read"] or { sum = 0, max = 0 }
     local ms0 = (os.clock() - c0) * 1000
     e.sum, e.max = e.sum + ms0, math.max(e.max, ms0)
-    sectionCost["läsa"] = e
+    sectionCost["read"] = e
     if fromFrame then msgs = inbox.split(msgs) else msgs = inbox.take(msgs) end
     -- Whether the guest is in the world, read once for the batch and only
     -- when a guest has something to handle (the host never asks): the level
@@ -729,7 +737,7 @@ local function pumpNet(fromFrame)
         inbox.handled(kind)
         if crumbed then crumb.close() end
         -- Folded (faults.lua), never parked: a dropped event would part the games.
-        if not ok then faults.fold("m:" .. tostring(kind), "fel i " .. tostring(kind), err) end
+        if not ok then faults.fold("m:" .. tostring(kind), "error in " .. tostring(kind), err) end
         local name = "m:" .. tostring(kind)
         local k = sectionCost[name] or { sum = 0, max = 0 }
         local ms = (os.clock() - c1) * 1000
@@ -740,7 +748,7 @@ local function pumpNet(fromFrame)
     -- has applied what coopnet already relayed to them (lobby.afterNet).
     if not fromFrame then
         local okC, errC = pcall(lobby.afterNet, inbox.backlogEmpty())
-        if not okC then faults.fold("savecut", "överföringsfel", errC) end
+        if not okC then faults.fold("savecut", "transfer error", errC) end
     end
 end
 
@@ -760,38 +768,39 @@ local function armFallGuard()
             local v = velocity:get()
             local onBoat = props.onBoat(c:K2_GetActorLocation())
             if onBoat then velocity:set({ X = 0, Y = 0, Z = 0 }) end
-            dbg.log("fallskada: fart %.0f %.0f %.0f, på båten %s%s", v.X or 0, v.Y or 0, v.Z or 0, tostring(onBoat), onBoat and ", nollad" or "")
+            log.debug("fall damage: speed %.0f %.0f %.0f, on boat %s%s", v.X or 0, v.Y or 0, v.Z or 0, tostring(onBoat), onBoat and ", set to zero" or "")
         end)
     end)
-    if ok then dbg.log("fallskydd på båten: %s", "ok") else log("fallskydd på båten: %s", tostring(err)) end
+    if ok then log.debug("fall protection on boat: %s", "ok") else log.error("fall protection on boat: %s", tostring(err)) end
 end
 
 -- name, function, error label, takes the time
 local worldModules = {
-    { "death", function() return death.tick() end, "död-fel" },
-    { "prog", function() return prog.tick() end, "progressions-fel" },
-    { "inv", function(t) return inv.tick(t) end, "inventarie-fel", true },
-    { "spot", function(t) return require("spot").tick(t) end, "plats-fel", true },
-    { "build", function() return build.tick() end, "bygge-fel" },
-    { "weather", function() return weather.tick() end, "väder-fel" },
-    { "zone", function(t) return require("zone").tick(t) end, "zon-fel", true },
-    { "resync", function() return require("resync").tick(os.clock()) end, "resync-fel", true },
-    { "ocean", function() return ocean.tick() end, "hav-fel" },
-    { "anim", function() return anim.load() end, "anim-fel" },
-    { "npc", function() return npc.tick() end, "npc-fel" },
-    { "swarms", function() return swarms.tick() end, "svärm-fel" },
-    { "boxes", function() return boxes.tick() end, "lådor-fel" },
-    { "machines", function() return machines.tick() end, "maskin-fel" },
-    { "repair", function() return repair.tick() end, "lagnings-fel" },
-    { "vehicles", function() return vehicles.tick() end, "fordons-fel" },
-    { "lamp", function() return lamp.tick() end, "lamp-fel" },
-    { "phone", function() return phone.tick() end, "telefon-fel" },
-    { "paint", function() return paint.tick() end, "färg-fel" },
-    { "gear", function() return gear.tick() end, "utrustning-fel" },
-    { "mapicons", function() return mapicons.tick() end, "karta-fel" },
-    { "terminals", function() return terminals.tick() end, "terminal-fel" },
-    { "peerinv", function() return peerinv.tick() end, "ryggsäck-fel" },
-    { "peerpower", function() return peerpower.tick() end, "ström-fel" },
+    { "death", function() return death.tick() end, "death error" },
+    { "prog", function() return prog.tick() end, "progression error" },
+    { "inv", function(t) return inv.tick(t) end, "inventory error", true },
+    { "spot", function(t) return require("spot").tick(t) end, "spot error", true },
+    { "build", function() return build.tick() end, "build error" },
+    { "weather", function() return weather.tick() end, "weather error" },
+    { "zone", function(t) return require("zone").tick(t) end, "zone error", true },
+    { "resync", function() return require("resync").tick(os.clock()) end, "resync error", true },
+    { "ocean", function() return ocean.tick() end, "sea error" },
+    { "anim", function() return anim.load() end, "anim error" },
+    { "npc", function() return npc.tick() end, "npc error" },
+    { "swarms", function() return swarms.tick() end, "swarm error" },
+    { "boxes", function() return boxes.tick() end, "crate error" },
+    { "machines", function() return machines.tick() end, "machine error" },
+    { "repair", function() return repair.tick() end, "repair error" },
+    { "vehicles", function() return vehicles.tick() end, "vehicle error" },
+    { "lamp", function() return lamp.tick() end, "lamp error" },
+    { "phone", function() return phone.tick() end, "phone error" },
+    { "paint", function() return paint.tick() end, "paint error" },
+    { "gear", function() return gear.tick() end, "equipment error" },
+    { "shots", function() return shots.tick() end, "shot error" },
+    { "mapicons", function() return mapicons.tick() end, "map error" },
+    { "terminals", function() return terminals.tick() end, "terminal error" },
+    { "peerinv", function() return peerinv.tick() end, "backpack error" },
+    { "peerpower", function() return peerpower.tick() end, "power error" },
 }
 local WORLD_BUDGET = 4
 local worldTurn, worldNext = 0, 0
@@ -805,41 +814,9 @@ local worldTurn, worldNext = 0, 0
 -- runs, gapMax: lane runs and the longest gap between two, per 5 s.
 local lane = { EVERY = 0.04, last = -100, runs = 0, gapMax = 0 }
 
--- Lua's own heap (P4), so a log shows whether the stalls come from a large
--- live heap or from much garbage: sampled after every tick and frame (cheap,
--- no game call), logged with the 5 s diagnosis. The lowest value seen is about
--- the heap after a full collection. A drop of over 1 MB between two samples
--- is a major collection, and when that frame or tick took over 10 ms of Lua
--- it is counted as a stall the collector probably caused.
-local heap = { low = math.huge, high = 0, last = nil, majors = 0, stalls = 0, stallMax = 0 }
-local function sampleHeap(ms)
-    local kb = collectgarbage("count")
-    local h = heap
-    if kb < h.low then h.low = kb end
-    if kb > h.high then h.high = kb end
-    if h.last and h.last - kb > 1024 then
-        h.majors = h.majors + 1
-        if ms > 10 then
-            h.stalls = h.stalls + 1
-            if ms > h.stallMax then h.stallMax = ms end
-        end
-    end
-    h.last = kb
-end
 -- The frame's crash crumbs are marked and closed in boat.lua itself
 -- (crumb.frameIn/frameOut): frameCost is skipped for a frame after a hitch.
-boat.frameCost = sampleHeap
-
--- A full collection where the game stalls anyway (P4): a world left (the
--- loading screen) and the session over (back on the title screen). Never in
--- the join snapshot's handling, which already stalls the frame (P6).
-local function collectAtSafePoint(why)
-    local c0 = os.clock()
-    local before = collectgarbage("count")
-    collectgarbage("collect")
-    dbg.log("minne: städat vid %s, %.1f -> %.1f MB på %.0f ms", why, before / 1024, collectgarbage("count") / 1024,
-        (os.clock() - c0) * 1000)
-end
+boat.frameCost = heap.step
 
 local function tick()
     -- A new tick: the heavy-scan slot (slots.lua) is free again.
@@ -849,28 +826,30 @@ local function tick()
         local c0 = os.clock()
         local okL, lv = pcall(levelName)
         curLevel = okL and lv or nil
-        local e = sectionCost["nivånamn"] or { sum = 0, max = 0 }
+        local e = sectionCost["level name"] or { sum = 0, max = 0 }
         local ms = (os.clock() - c0) * 1000
         e.sum, e.max = e.sum + ms, math.max(e.max, ms)
-        sectionCost["nivånamn"] = e
+        sectionCost["level name"] = e
     end
     timed("lobby", lobby.tick)
     -- Also on the title screen: a guest is asked about the host's mods while
     -- it joins, and the host's per-guest answer timers run in the world.
     timed("modds", require("modsync").tick)
     timed("grafik", grafik.tick)
-    timed("vänner", friends.tick)
+    timed("friends", friends.tick)
     -- No level to be had: the tick stops here, as when each check asked it.
-    if curLevel == nil then error("nivånamnet gick inte att läsa") end
+    if curLevel == nil then error("level name could not be read") end
     if curLevel == "Empty" then
         local okMenu, errMenu = pcall(menu.tick)
-        if not okMenu then log("meny-fel: %s", tostring(errMenu)) end
+        if not okMenu then log.error("menu error: %s", tostring(errMenu)) end
     else
         -- In a world: only while the Multiplayer window shows its Friends page.
         friends.setActive(mpwindow.friendsOpen())
     end
     spy.tick()
-    timed("nät", pumpNet)
+    timed("net", pumpNet)
+    timed("assets", assets.tick)
+    timed("zap", zap.tick)
     if not role then return end
     if curLevel == "Empty" then
         local leftWorld = worldSince ~= nil
@@ -878,6 +857,7 @@ local function tick()
             -- Left a world (the guest follows the host to a reload or another world):
             -- nothing of the old world carries over into the next one.
             inbox.worldLeft()
+            net.worldLeft()
             props.reset() power.reset() drops.reset() doors.reset() ladders.reset() prog.reset() quests.reset()
             faults.reset() drift.worldLeft() hostset.worldLeft() slots.reset()
         end
@@ -885,17 +865,17 @@ local function tick()
         -- GetRealTimeSeconds starts over with each world: with the old stamps kept, no own
         -- position was sent and the other's new ones were dropped as older (user 2026-11-27).
         lastPosSent = -100 posGate = gate.newPos() peers.worldLeft() lane.last = -100
-        worldSince = nil posReady = false death.reset() inv.reset() build.reset() boat.reset() weather.reset() ocean.reset() swarms.reset() npc.reset() loading.reset() boxes.reset() machines.reset() repair.reset() vehicles.reset() lamp.reset() phone.reset() paint.reset() gear.reset() zap.reset() drone.reset() mapicons.reset() terminals.reset() peerinv.reset() peerpower.reset() hostlost.reset() notice.reset() pausemenu.reset() require("spot").reset() require("zone").reset() require("resync").reset()
-        if leftWorld then collectAtSafePoint("världsbyte") end
+        worldSince = nil posReady = false death.reset() inv.reset() build.reset() boat.reset() weather.reset() ocean.reset() swarms.reset() npc.reset() loading.reset() boxes.reset() machines.reset() repair.reset() vehicles.reset() lamp.reset() phone.reset() paint.reset() gear.reset() shots.reset() zap.reset() assets.reset() drone.reset() mapicons.reset() terminals.reset() peerinv.reset() peerpower.reset() hostlost.reset() notice.reset() pausemenu.reset() require("spot").reset() require("zone").reset() require("resync").reset()
+        if leftWorld then heap.clean("world change") end
         return
     end
     worldSince = worldSince or realTime()
     updateSettle()
-    timed("notis", notice.tick, realTime(), settledAt ~= nil and curLevel == "VoyageWorld2")
+    timed("notice", notice.tick, realTime(), settledAt ~= nil and curLevel == "VoyageWorld2")
     if markerKey then
         markerKey = false
         local okM, errM = pcall(peers.toggleShowAll)
-        if not okM then log("F6-fel: %s", tostring(errM)) end
+        if not okM then log.error("F6 error: %s", tostring(errM)) end
     end
     timed("rapportnot", reportstate.tick)
     if role == "guest" and curLevel == "VoyageWorld2" then
@@ -904,8 +884,8 @@ local function tick()
         -- Six seconds after settling (was a fixed 36 s), with the host's position in.
         local ready = (settledAt ~= nil and realTime() - settledAt >= 6 and peers.hostSeen() and p ~= nil and p:IsValid()
             and require("spot").ready()) or since >= 120
-        local okL, errL = timed("laddvy", loading.tick, realTime(), ready)
-        if not okL then faults.fold("laddvy", "laddvy-fel", errL) end
+        local okL, errL = timed("loading screen", loading.tick, realTime(), ready)
+        if not okL then faults.fold("loading screen", "loading view error", errL) end
     end
     -- The Esc menu every tick and from the start of the world, not in the
     -- round of world modules once it has settled: its rows came seconds
@@ -913,21 +893,21 @@ local function tick()
     -- 2026-12-09). Parked like a world module when it keeps failing.
     if curLevel == "VoyageWorld2" and faults.due("pausemenu") then
         local okPm, errPm = timed("pausemenu", pausemenu.tick)
-        faults.result("pausemenu", "pausmeny-fel", okPm, errPm)
+        faults.result("pausemenu", "pause menu error", okPm, errPm)
     end
     if not settledAt then return end
-    timed("värdkoll", hostlost.tick, true)
+    timed("host check", hostlost.tick, true)
     local kept = inbox.release()
-    if kept > 0 then dbg.log("gäst: %d meddelanden från laddningen hanteras nu", kept) end
+    if kept > 0 then log.debug("guest: %d messages from loading are now handled", kept) end
     props.arm()
     boat.arm()
     pcall(build.arm)
     armFallGuard()
     doors.flush()
     timed("stegar", ladders.tick, realTime())
-    timed("uppdrag", quests.tick, realTime())
-    timed("moddar", mods.tick)
-    timed("däck", refreshDeck)
+    timed("quests", quests.tick, realTime())
+    timed("mods", mods.tick)
+    timed("deck", refreshDeck)
     -- A guest sends its place only once spot.lua has put it back where it
     -- last stood: before, the others saw it beside the host for some seconds
     -- and then jump away (user 2026-12-08).
@@ -942,20 +922,20 @@ local function tick()
         -- These and the parts below are folded (faults.lua) but never parked:
         -- they carry the core of the sync, and one that fails late in its
         -- run has still done its work before the error.
-        local o1, e1 = timed("npc-ström", npc.sendStreams)
-        if not o1 then faults.fold("npc-ström", "npc-fel", e1) end
-        local o2, e2 = timed("fordon-ström", vehicles.sendOwned)
-        if not o2 then faults.fold("fordon-ström", "fordons-fel", e2) end
+        local o1, e1 = timed("npc stream", npc.sendStreams)
+        if not o1 then faults.fold("npc stream", "npc error", e1) end
+        local o2, e2 = timed("vehicle stream", vehicles.sendOwned)
+        if not o2 then faults.fold("vehicle stream", "vehicle error", e2) end
     end
     local okProps, errProps = timed("props", props.tick)
-    if not okProps then faults.fold("props", "props-fel", errProps) end
+    if not okProps then faults.fold("props", "props error", errProps) end
     local okDrops, errDrops = true, nil
     if curLevel == "VoyageWorld2" then okDrops, errDrops = timed("drops", drops.tick) end
-    if not okDrops then faults.fold("drops", "drops-fel", errDrops) end
+    if not okDrops then faults.fold("drops", "drops error", errDrops) end
     local okPower, errPower = true, nil
     if curLevel == "VoyageWorld2" then okPower, errPower = timed("power", power.tick) end
-    if not okPower then faults.fold("power", "power-fel", errPower) end
-    timed("docka", peers.tick)
+    if not okPower then faults.fold("power", "power error", errPower) end
+    timed("puppet", peers.tick)
     if curLevel == "VoyageWorld2" then
         -- The world modules run in turn, as many as fit in WORLD_BUDGET ms
         -- this tick, starting where the last tick stopped. All in one tick,
@@ -963,7 +943,7 @@ local function tick()
         -- several times every 5 s (2026-11-17); now each waits a tick or two.
         -- The boat's state goes out every tick.
         local okBoat, errBoat = timed("boat", boat.tick)
-        if not okBoat then faults.fold("boat", "båt-fel", errBoat) end
+        if not okBoat then faults.fold("boat", "boat error", errBoat) end
         local t0 = os.clock()
         local n = #worldModules
         for k = 0, n - 1 do
@@ -991,9 +971,9 @@ local function tick()
             pingSent = pingSent + 1
             net.send("ping", pingSent, string.format("%.3f", now))
         end
-        timed("eko", latency.hostTick)
+        timed("echo", latency.hostTick)
         -- The host settings' kick limits (ping, silence): numbers only.
-        timed("värdval", hostset.hostTick)
+        timed("host selection", hostset.hostTick)
     end
 end
 
@@ -1004,18 +984,18 @@ peers.init(log, localPC, realTime, console, ioName)
 -- the game thread.
 if RegisterKeyBind and Key and Key.F6 then
     local okK, errK = pcall(RegisterKeyBind, Key.F6, function() markerKey = true end)
-    if not okK then log("F6 gick inte att binda: %s", tostring(errK)) end
+    if not okK then log.error("F6 could not be bound: %s", tostring(errK)) end
 end
 -- What "the other player's puppet" was while there was one: any one puppet
 -- (the lowest slot). Modules reach every player through their .peers field.
 local function anyPuppet() return (peers.any()) end
 for _, m in ipairs({ doors, ladders, props, drops, power, lobby, friends, hostlost, menu, death, pausemenu, prog, inv, build, boat,
     weather, ocean, swarms, npc, loading, boxes, machines, repair, vehicles, lamp, phone, paint, gear, zap, drone, anim, mapicons,
-    terminals, peerinv, peerpower, bugreport }) do
+    terminals, peerinv, peerpower, bugreport, shots }) do
     m.peers = peers
 end
 mods.init(net, log, props, ioName)
-log("laddad (%s), roll %s, sparplats %s, ansluter %s", ioName, tostring(cmdRole), tostring(slot), tostring(join))
+log("loaded (%s), role %s, save slot %s, connecting %s", ioName, tostring(cmdRole), tostring(slot), tostring(join))
 doors.init(net, log)
 ladders.init(net, log)
 quests.init(net, log, localPC)
@@ -1027,18 +1007,19 @@ local function setRole(r)
     grafik.enter()
     bugreport.inWorld = true
     props.isHost = r == "host"
+    props.isGuest = r == "guest"
     mods.setRole(r)
     power.init(net, log, localPC, realTime, props, console, r == "host", anyPuppet)
     boat.init(net, log, localPC, realTime, r == "host")
     vehicles.init(net, log, localPC, realTime, boat)
-    if not npcFrameAdded then npcFrameAdded = true boat.addFrame(function() timed("nät", pumpNet, true) end) boat.addFrame(function()
+    if not npcFrameAdded then npcFrameAdded = true boat.addFrame(function() timed("net", pumpNet, true) end) boat.addFrame(function()
         if posReady and realTime() - lastPosSent >= POS_INTERVAL then timed("pos", sendOwnPosition) end
         peers.frame()
     end) boat.addFrame(function()
         -- A part of its own in boat.lua's per-frame log (P19): the drone's
         -- cost shows apart from the puppets'.
         local okDf, errDf = pcall(drone.frame)
-        if not okDf then faults.fold("drönare", "drönare-fel", errDf) end
+        if not okDf then faults.fold("drone", "drone error", errDf) end
     end) boat.addFrame(npc.frame) boat.addFrame(props.frame) boat.addFrame(vehicles.frame) boat.addFrame(power.frame) end
     weather.init(net, log, localPC, realTime, props, console, r == "host")
     ocean.init(net, log, localPC, realTime, props, r == "host")
@@ -1050,7 +1031,7 @@ local function setRole(r)
     repair.init(net, log, localPC, realTime, props, boxes)
     terminals.init(net, log, realTime, boxes, props)
     -- Recording (F7) is a test bench tool: only with a role from the command line.
-    log("roll: %s", r)
+    log("role: %s", r)
 end
 grafik.init(log, cmdline)
 require("modsync").init(net, log)
@@ -1066,7 +1047,7 @@ boat.onJump = function() pcall(power.boatJump) end
 -- on would, among other things, stop the swarm spawners in a singleplayer world).
 -- Parked modules (faults.lua) run again in the next session's world: with the
 -- role gone the tick no longer reaches the world-left reset.
-lobby.onLeave = function() role = nil mods.setRole(nil) require("modsync").forget() notice.reset() peers.clear() grafik.leave() faults.reset() latency.reset() overview.reset() drift.reset() hostset.reset() boxes.forget() slots.reset() collectAtSafePoint("sessionens slut") end
+lobby.onLeave = function() role = nil mods.setRole(nil) require("modsync").forget() notice.reset() peers.clear() grafik.leave() faults.reset() latency.reset() overview.reset() drift.reset() hostset.reset() boxes.forget() slots.reset() heap.clean("end of session") end
 -- The session's players as lobby learns of them (the host from coopnet, a
 -- guest from the host's roster). The overview takes the time it first saw
 -- each one (by epoch: a new player in a freed slot starts at zero).
@@ -1093,7 +1074,7 @@ end
 -- poses too: one kept without the rest or letgo before it never ends.
 lobby.onSaveCut = function()
     local n = inbox.saveCut()
-    log("gäst: värdens sparning för oss börjar, %d sparade meddelanden kastas (de finns i världsfilen)", n)
+    log("guest: the host's save for us begins, %d kept messages dropped (they are in the world file)", n)
 end
 lobby.onDropped = function() hostlost.hostBye() end
 lobby.onLinkLost = function() hostlost.linkLost() end
@@ -1153,6 +1134,7 @@ anim.stateOf = function(id) local q = peers.find(id) return q and q.anim end
 peers.seated = function(id) return vehicles.peerSeated(id) end
 paint.init(net, log, realTime, function() return role == "host" end)
 gear.init(net, log, localPC, realTime, anyPuppet)
+shots.init(net, localPC, realTime, gear)
 -- The character even while driving: from the boat pawn the paint and gear came out
 -- empty and the list was sent anew at every turn at the helm (pcall log 2026-11-19).
 gear.body = function()
@@ -1193,22 +1175,22 @@ Coop = {
     peerpower = peerpower,
     grafik = grafik,
 }
--- Test engine: testbank2.ps1 kör drops io/<role>/cmd.lua into the running game
--- and waits for io/<role>/svar.txt. Runs in the live Lua state instead of
+-- Test engine: testbank2.ps1 drops io/<role>/cmd.lua into the running game
+-- and waits for io/<role>/reply.txt. Runs in the live Lua state instead of
 -- reloading the mod, which crashes once global hooks are registered.
 local CMD_FILE = "ue4ss/Mods/CoopSync/io/" .. ioName .. "/cmd.lua"
-local REPLY_FILE = "ue4ss/Mods/CoopSync/io/" .. ioName .. "/svar.txt"
+local REPLY_FILE = "ue4ss/Mods/CoopSync/io/" .. ioName .. "/reply.txt"
 local cmd = nil
 local cmdCheck = 0
 function Coop.say(fmt, ...)
     if not cmd then return end
     local line = select("#", ...) > 0 and string.format(fmt, ...) or tostring(fmt)
     cmd.out[#cmd.out + 1] = line
-    dbg.log("kör: %s", line)
+    log.debug("run: %s", line)
 end
 function Coop.done(err)
     if not cmd then return end
-    cmd.out[#cmd.out + 1] = err and ("KLAR fel: " .. tostring(err)) or "KLAR ok"
+    cmd.out[#cmd.out + 1] = err and ("DONE error: " .. tostring(err)) or "DONE ok"
     local tmp = REPLY_FILE .. ".tmp"
     local f = io.open(tmp, "w")
     if f then
@@ -1232,7 +1214,7 @@ function Coop.after(ms, fn)
 end
 local function pollCommand()
     if cmd then
-        if cmd.waiting and os.clock() > cmd.deadline then Coop.done("tidsgräns") end
+        if cmd.waiting and os.clock() > cmd.deadline then Coop.done("timeout") end
         return
     end
     local f = io.open(CMD_FILE, "r")
@@ -1257,7 +1239,7 @@ ExecuteInGameThreadWithDelay(3000, function()
     if not f then return end
     f:close()
     local ok, err = pcall(dofile, path)
-    if ok then dbg.log("test_%s.lua: %s", ioName, "ok") else log("test_%s.lua: %s", ioName, tostring(err)) end
+    if ok then log.debug("test_%s.lua: %s", ioName, "ok") else log.error("test_%s.lua: %s", ioName, tostring(err)) end
 end)
 
 local tickErrors = 0
@@ -1269,71 +1251,65 @@ LoopInGameThreadWithDelay(50, function()
     if cmdCheck >= 10 then
         cmdCheck = 0
         local okc, errc = pcall(pollCommand)
-        if not okc then log("kör-fel: %s", tostring(errc)) cmd = nil end
+        if not okc then log.error("run error: %s", tostring(errc)) cmd = nil end
     end
     local c0 = os.clock()
     local ok, err = pcall(tick)
     -- What the tick sent out to coopnet now (net.lua buffers the lines),
     -- and what it logged to disk.
-    pcall(net.flush)
-    pcall(flushLog)
+    timed("write", net.flush)
+    timed("log file", flushLog)
     -- The tick got through: its crumbs (crumb.lua) are closed with an "ok".
     pcall(crumb.done, "tick")
     local ms = (os.clock() - c0) * 1000
     tickCost.n, tickCost.sum = tickCost.n + 1, tickCost.sum + ms
     if ms > tickCost.max then tickCost.max = ms end
-    sampleHeap(ms)
+    heap.step()
     if os.time() - tickCost.at >= 5 then
         -- The heavy-scan slots (slots.lua): how many ran, waited and ran
         -- beside another; nil when none asked (not in a world). Asked either
         -- way: it starts its counters over.
         local slotDiag = slots.diag()
-        -- The routine lines below only with debug output on (dbg.lua): no
+        -- The routine lines below only with debug output on (log.lua): no
         -- formatting for nothing; the counters start over either way.
-        if dbg.on then
+        if log.debugOn then
             local parts = {}
             for name, e in pairs(sectionCost) do
                 if e.sum / tickCost.n > 0.3 or e.max > 5 then parts[#parts + 1] = string.format("%s %.1f/%.0f", name, e.sum / tickCost.n, e.max) end
             end
             if slotDiag then parts[#parts + 1] = slotDiag end
-            dbg.log("diagnos: modens tick %.1f ms snitt, %.1f ms max (%d tick) %s", tickCost.sum / tickCost.n, tickCost.max, tickCost.n, table.concat(parts, ", "))
+            log.debug("diagnostics: mod tick %.1f ms avg, %.1f ms max (%d ticks) %s", tickCost.sum / tickCost.n, tickCost.max, tickCost.n, table.concat(parts, ", "))
         end
         sectionCost = {}
         -- The errors counted, not logged, in these 5 s (faults.lua).
         local reps = faults.repeats()
-        if reps then log("diagnos: upprepade fel: %s", reps) end
+        if reps then log.error("diagnostics: repeated errors: %s", reps) end
         -- The stream lane (P13): how often it ran, its longest gap, the lines it sent.
-        if dbg.on and lane.runs > 0 then
+        if log.debugOn and lane.runs > 0 then
             -- glesade: steps the distance tiers (tiers.lua) skipped for far objects.
-            dbg.log("diagnos: strömmar %d körningar, längsta glapp %.0f ms, %d npc- och %d fordonsrader, glesade %d npc och %d fordon",
+            log.debug("diagnostics: streams %d runs, longest gap %.0f ms, %d npc and %d vehicle rows, thinned %d npc and %d vehicles",
                 lane.runs, lane.gapMax * 1000, npc.lines or 0, vehicles.lines or 0, npc.thinned or 0, vehicles.thinned or 0)
         end
         lane.runs, lane.gapMax = 0, 0
         npc.lines, vehicles.lines, npc.thinned, vehicles.thinned = 0, 0, 0, 0
         tickCost = { at = os.time(), n = 0, sum = 0, max = 0 }
-        -- The heap (P4) and the stream lines coalesced away after a hitch (P10):
-        -- a pos gap in peers.lua's log right after such a burst is no loss.
-        local h = heap
-        if dbg.on then dbg.log("minne: %.1f MB nu, lägst %.1f, högst %.1f, %d stora städningar, %d stopp över 10 ms (längsta %.0f ms), %d rader sammanslagna",
-            (h.last or 0) / 1024, (h.low < math.huge and h.low or 0) / 1024, h.high / 1024, h.majors, h.stalls, h.stallMax,
-            net.coalesced) end
-        heap = { low = math.huge, high = 0, last = h.last, majors = 0, stalls = 0, stallMax = 0 }
+        heap.log(net.coalesced)
         net.coalesced = 0
         if os.time() - hookLogAt >= 60 then
-            if dbg.on then
+            if log.debugOn then
                 local list = {}
                 for name, n in pairs(hookCalls) do list[#list + 1] = { name = name, n = n } end
                 table.sort(list, function(a, b) return a.n > b.n end)
                 local top = {}
                 for i = 1, math.min(8, #list) do top[i] = string.format("%s %d", list[i].name, list[i].n) end
-                if #top > 0 then dbg.log("diagnos: krokar senaste %d s: %s", os.time() - hookLogAt, table.concat(top, ", ")) end
+                if #top > 0 then log.debug("diagnostics: hooks last %d s: %s", os.time() - hookLogAt, table.concat(top, ", ")) end
             end
             hookCalls, hookLogAt = {}, os.time()
         end
     end
     if not ok then
         tickErrors = tickErrors + 1
-        if tickErrors <= 5 or tickErrors % 1000 == 0 then log("tick-fel #%d: %s", tickErrors, tostring(err)) end
+        if tickErrors <= 5 or tickErrors % 1000 == 0 then log.error("tick error #%d: %s", tickErrors, tostring(err)) end
     end
 end)
 

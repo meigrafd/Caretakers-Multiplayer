@@ -26,12 +26,13 @@
 -- (onJoin: it gets what the others there already have).
 local M = { JOIN = 2 / 3, EVERY = 1, RESEND = 3, DEFAULT_M = 300 }
 
-local log, localPC, roleFn, peers, net, rangeFn
+local log = require("log")
+local localPC, roleFn, peers, net, rangeFn
 local S = { map = {}, last = -100, sent = -100, line = nil, applied = nil, mates = {} }
 local listeners = { role = {}, join = {} }
 
 function M.init(logFn, localPCFn, roleFunction, peersModule, netModule, rangeFunction)
-    log, localPC, roleFn, peers, net, rangeFn = logFn, localPCFn, roleFunction, peersModule, netModule, rangeFunction
+    log, localPC, roleFn, peers, net, rangeFn = log.of(logFn), localPCFn, roleFunction, peersModule, netModule, rangeFunction
 end
 
 -- Added once (main.lua at load), kept over sessions.
@@ -163,7 +164,7 @@ local function hostDecide(now)
     local line = encode(map)
     if line ~= S.line then
         S.map, S.line = map, line
-        log("zoner (ledare: spelare): %s", describe(map))
+        log("zones (leader: players): %s", describe(map))
         net.send("zone", line)
         S.sent = now
     elseif now - S.sent >= M.RESEND then
@@ -180,7 +181,7 @@ local function applyRole()
         S.applied = key
         for _, fn in ipairs(listeners.role) do
             local ok, err = pcall(fn, leader == me, leader)
-            if not ok then log("zon-roll-fel: %s", tostring(err)) end
+            if not ok then log.error("zone role error: %s", tostring(err)) end
         end
     end
     if leader ~= me then S.mates = {} return end
@@ -201,7 +202,7 @@ function M.tick(now)
         if now - S.last >= M.EVERY then
             S.last = now
             local ok, err = pcall(hostDecide, now)
-            if not ok then log("zon-fel: %s", tostring(err)) end
+            if not ok then log.error("zone error: %s", tostring(err)) end
         end
     end
     applyRole()
@@ -216,7 +217,7 @@ function M.handle(msg)
     local line = msg[3] or ""
     if line ~= S.line then
         S.line = line
-        log("zoner från värden (ledare: spelare): %s", describe(map))
+        log("zones from the host (leader: players): %s", describe(map))
     end
     S.map = map
     return true

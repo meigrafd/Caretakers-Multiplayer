@@ -136,9 +136,9 @@ def test_file_over_lossy_udp(tmp_path):
     a, b = _session(tmp_path, loss=0.3)
     src = tmp_path / "save_a" / "w.sav"    # in the host's Coop folder
     src.write_bytes(os.urandom(600_000))
-    _lua(a, f"@2|sendfile|7|{src.name}|_klient.sav")
-    assert _run(a, b, lambda: "savefile|0|" in _in(b) and "filesent|0|_klient.sav|2" in _in(a), seconds=40)
-    assert (tmp_path / "save_b" / "_klient.sav").read_bytes() == src.read_bytes()
+    _lua(a, f"@2|sendfile|7|{src.name}|_client.sav")
+    assert _run(a, b, lambda: "savefile|0|" in _in(b) and "filesent|0|_client.sav|2" in _in(a), seconds=40)
+    assert (tmp_path / "save_b" / "_client.sav").read_bytes() == src.read_bytes()
     assert "fileprogress|0|" in _in(b)
     a.link.sock.close()
     b.link.sock.close()
@@ -146,7 +146,7 @@ def test_file_over_lossy_udp(tmp_path):
 
 def test_missing_file_reports_error(tmp_path):
     a, b = _session(tmp_path)
-    _lua(a, f"@2|sendfile|1|finns-inte.sav|_klient.sav")
+    _lua(a, f"@2|sendfile|1|not-there.sav|_client.sav")
     a.step()
     assert "fileerror|0|" in _in(a)
     a.link.sock.close()
@@ -157,7 +157,7 @@ def test_file_to_a_player_who_is_not_there(tmp_path):
     a, b = _session(tmp_path)
     src = tmp_path / "save_a" / "w.sav"
     src.write_bytes(b"x" * 100)
-    _lua(a, f"@5|sendfile|1|{src.name}|_klient.sav")
+    _lua(a, f"@5|sendfile|1|{src.name}|_client.sav")
     a.step()
     assert "fileerror|0|" in _in(a) and a.outgoing == []
     a.link.sock.close()
@@ -236,14 +236,14 @@ class FakeSteam(coopnet.UdpLink):
         self.invited = []
 
     def friends(self):
-        return [(111, "Kompis"), (222, "Annan|namn")]
+        return [(111, "Buddy"), (222, "Other|name")]
 
     def invite(self, fid, connect):
         self.invited.append((fid, connect))
         return True
 
     def status(self, sid):
-        return {111: ("Kompis", True), 333: ("Borta", False)}.get(sid, ("?", False))
+        return {111: ("Buddy", True), 333: ("Borta", False)}.get(sid, ("?", False))
 
     def take_events(self):
         return []
@@ -262,8 +262,8 @@ def test_steam_friends_and_invite(tmp_path):
     _lua(b, "steam|3|join|222")
     b.step()
     out = _in(b)
-    assert "steam|0|friend|111|Kompis" in out
-    assert "steam|0|friend|222|Annan/namn" in out
+    assert "steam|0|friend|111|Buddy" in out
+    assert "steam|0|friend|222|Other/name" in out
     assert "steam|0|friendsdone" in out
     assert b.link.invited == [(111, "-coopJoin=76561190000000001")]
     assert "steam|0|invited|111|1" in out
@@ -305,11 +305,11 @@ def test_join_by_steam_id(tmp_path):
     d.mkdir()
     b = coopnet.Bridge(str(d), SteamIds(), str(tmp_path / "save"))
     _lua(b, "steam|1|join|76561190000000222")
-    _lua(b, "steam|2|join|inte-ett-id")
+    _lua(b, "steam|2|join|not-an-id")
     _lua(b, "hello|3|0.5||Gast")
     b.step()
     assert b.session.role == "guest" and b.session.host_addr == 76561190000000222
-    assert "steam|0|joinfail|inte-ett-id" in _in(b)
+    assert "steam|0|joinfail|not-an-id" in _in(b)
     assert (76561190000000222, b"*0hello|3|0.5||Gast", True) in b.link.sent
 
 
@@ -318,7 +318,7 @@ def test_steam_status_of_recent_hosts(tmp_path):
     _lua(b, "steam|1|status|111,333")
     b.step()
     out = _in(b)
-    assert "steam|0|status|111|Kompis|1" in out
+    assert "steam|0|status|111|Buddy|1" in out
     assert "steam|0|status|333|Borta|0" in out
     b.link.sock.close()
 
@@ -334,7 +334,7 @@ def test_steam_clipboard_roundtrip(tmp_path):
         _lua(b, "steam|2|readclip")
         b.step()
         assert "steam|0|clipcode|76561190000000001" in _in(b)
-        clip.write("inget här")
+        clip.write("nothing here")
         _lua(b, "steam|3|readclip")
         b.step()
         assert "steam|0|clipbad" in _in(b)
@@ -367,7 +367,7 @@ def test_save_commands(tmp_path):
     _lua(b, "save|3|import|5|Slot4")
     _lua(b, "save|3|list")
     _lua(b, "save|4|guard|on")
-    _lua(b, "save|6|delete|finns-inte")
+    _lua(b, "save|6|delete|not-there")
     b.step()
     out = _in(b)
     assert "save|0|sp|5|" in out and "save|0|spdone" in out
@@ -375,7 +375,7 @@ def test_save_commands(tmp_path):
     name = out.split("save|0|imported|")[1].split("\n")[0]
     assert f"save|0|world|{name}|" in out and "save|0|listdone" in out
     assert "save|0|imported|Slot4" in out and "save|0|world|Slot4|" in out
-    (root / sid / f"{sid}_AutoSave_0.sav").write_bytes(b"autosparning i coop")
+    (root / sid / f"{sid}_AutoSave_0.sav").write_bytes(b"autosave in coop")
     b.last_guard = 0
     b.step()
     assert (root / sid / f"{sid}_AutoSave_0.sav").read_bytes() == b"spelare"
@@ -522,24 +522,24 @@ def test_file_from_a_coop_folder_with_unicode_in_its_path(tmp_path):
     home = tmp_path / "Jörg Åsa ü"
     home.mkdir()
     a, b = _session(home)
-    src = home / "save_a" / "Huset ö.sav"
+    src = home / "save_a" / "House ö.sav"
     src.write_bytes(os.urandom(50_000))
-    _lua(a, "@2|sendfile|7|Huset ö.sav|_klient.sav")
-    assert _run(a, b, lambda: "savefile|0|" in _in(b) and "filesent|0|_klient.sav|2" in _in(a))
-    assert (home / "save_b" / "_klient.sav").read_bytes() == src.read_bytes()
+    _lua(a, "@2|sendfile|7|House ö.sav|_client.sav")
+    assert _run(a, b, lambda: "savefile|0|" in _in(b) and "filesent|0|_client.sav|2" in _in(a))
+    assert (home / "save_b" / "_client.sav").read_bytes() == src.read_bytes()
     a.link.sock.close()
     b.link.sock.close()
 
 
 def test_sendfile_with_bad_bytes_reports_an_error(tmp_path):
     a, b = _session(tmp_path)
-    _lua_raw(a, b"@2|sendfile|1|J\xf6rg Huset.sav|_klient.sav")     # ANSI, not UTF-8
+    _lua_raw(a, b"@2|sendfile|1|J\xf6rg Huset.sav|_client.sav")     # ANSI, not UTF-8
     a.step()
     assert "fileerror|0|" in _in(a) and a.outgoing == []
     # A path is not followed out of the Coop folder.
     (tmp_path / "w.sav").write_bytes(b"x" * 100)
-    _lua(a, f"@2|sendfile|2|{tmp_path / 'w.sav'}|_klient.sav")
-    _lua(a, "@2|sendfile|3|../w.sav|_klient.sav")
+    _lua(a, f"@2|sendfile|2|{tmp_path / 'w.sav'}|_client.sav")
+    _lua(a, "@2|sendfile|3|../w.sav|_client.sav")
     a.step()
     assert _in(a).count("fileerror|0|") == 3 and a.outgoing == []
     a.link.sock.close()
@@ -713,7 +713,7 @@ def test_guard_on_drops_a_pending_end(tmp_path, monkeypatch):
 
 
 def test_pending_end_waits_while_in_a_session(tmp_path, monkeypatch):
-    # It would move a guest's new _klient.sav out of Coop while it arrives.
+    # It would move a guest's new _client.sav out of Coop while it arrives.
     b, _ = _guard_bridge(tmp_path, 47164, "127.0.0.1:47165")
     calls = []
     monkeypatch.setattr(b.saves, "guard_off", lambda: calls.append(1))
@@ -778,7 +778,7 @@ def test_lan_without_steam(tmp_path):
         _lua(a, "welcome|4|0.3")
         assert _run(a, b, lambda: "welcome|4|0.3" in _in(b))
         _lua(b, "steam|5|friends")
-        assert _run(a, b, lambda: "steam|0|error|friends kräver Steam" in _in(b))
+        assert _run(a, b, lambda: "steam|0|error|friends requires Steam" in _in(b))
     finally:
         for x in (a, b):
             x.lan.close()
@@ -794,7 +794,7 @@ def test_without_steam_a_steam_host_or_join_starts_no_session(tmp_path):
     _lua(a, "steam|2|join|76561190000000001")
     a.step()
     assert a.session.role is None
-    assert "steam|0|joinfail|76561190000000001" in _in(a) and "steam|0|error|join kräver Steam" in _in(a)
+    assert "steam|0|joinfail|76561190000000001" in _in(a) and "steam|0|error|join requires Steam" in _in(a)
 
 
 def test_new_session_drops_a_half_received_world(tmp_path):
@@ -802,7 +802,7 @@ def test_new_session_drops_a_half_received_world(tmp_path):
     try:
         _lua(b, "steam|1|join|udp")
         b.step()
-        half = {"n": 3, "digest": "x", "name": "_klient.sav", "parts": {0: b"a"}}
+        half = {"n": 3, "digest": "x", "name": "_client.sav", "parts": {0: b"a"}}
         b.rx.pending["t1"] = dict(half)
         # The mod repeats join while it joins: the world on its way stays.
         _lua(b, "steam|2|join|udp")
@@ -827,7 +827,7 @@ def test_modfriends_lists_and_probes_online_steam_friends(tmp_path):
     _lua(b, "steam|1|modfriends")
     b.step()
     out = _in(b)
-    assert "steam|0|sfriend|111|Kompis" in out and "steam|0|sfriend|222|Annan/namn" in out
+    assert "steam|0|sfriend|111|Buddy" in out and "steam|0|sfriend|222|Other/name" in out
     assert "steam|0|sfrienddone" in out
     assert sent == [("111", b"mod?"), ("222", b"mod?")]
     b.link.sock.close()

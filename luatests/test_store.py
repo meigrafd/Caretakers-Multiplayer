@@ -67,7 +67,7 @@ def test_a_broken_file_is_kept_aside_and_the_values_start_over(game):
     game.run('LOGS = {} S = require("store") S.init("main", function(f, ...) LOGS[#LOGS + 1] = string.format(f, ...) end)')
     assert game.eval('S.get("playerName")') is None
     assert (game.io / "state.json.bad").read_text(encoding="utf-8") == '{"playerName": "Ann",'
-    assert "state.json gick inte att läsa" in game.eval("LOGS[1]")
+    assert "state.json could not be read" in game.eval("LOGS[1]")
 
 
 def test_lobby_moves_the_name_and_the_last_address_over(game):
@@ -93,8 +93,39 @@ def test_friends_move_over_with_their_states_in_english(game):
         "1005": {"name": "Ed", "state": "removed"},
     }
     # The code keeps its own states.
-    assert game.eval('F.entries["1002"].state') == "vantar" and game.eval('F.entries["1001"].state') == "ok"
+    assert game.eval('F.entries["1002"].state') == "requested" and game.eval('F.entries["1001"].state') == "ok"
     # And reads them back from state.json on the next start.
     game.run('package.loaded.friends, package.loaded.store = nil, nil F = require("friends") '
              'F.init(require("net"), testlog, require("lobby"), "main")')
-    assert game.eval('F.entries["1003"].state') == "inkommen" and game.eval('F.entries["1003"].name') == "Cy"
+    assert game.eval('F.entries["1003"].state') == "incoming" and game.eval('F.entries["1003"].name') == "Cy"
+
+
+MOD = "ue4ss/Mods/CoopSync/"
+
+
+def test_a_file_with_an_old_name_is_moved_to_its_new_name(game):
+    # 0.3.31: the Swedish file names became English ones.
+    (game.root / MOD / "byggklasser.txt").write_text("a b\n")
+    assert game.eval(f'require("store").renamed("{MOD}byggklasser.txt", "{MOD}build_classes.txt")') == MOD + "build_classes.txt"
+    assert not (game.root / MOD / "byggklasser.txt").exists()
+    assert (game.root / MOD / "build_classes.txt").read_text() == "a b\n"
+
+
+def test_the_new_name_wins_and_the_old_file_stays(game):
+    (game.root / MOD / "byggklasser.txt").write_text("old\n")
+    (game.root / MOD / "build_classes.txt").write_text("new\n")
+    assert game.eval(f'require("store").renamed("{MOD}byggklasser.txt", "{MOD}build_classes.txt")') == MOD + "build_classes.txt"
+    assert (game.root / MOD / "build_classes.txt").read_text() == "new\n"
+    assert (game.root / MOD / "byggklasser.txt").read_text() == "old\n"
+
+
+def test_without_either_file_the_new_name_is_used(game):
+    assert game.eval(f'require("store").renamed("{MOD}spion_funktioner.txt", "{MOD}spy_functions.txt")') == MOD + "spy_functions.txt"
+    assert not (game.root / MOD / "spy_functions.txt").exists()
+
+
+def test_build_classes_learnt_under_the_old_name_are_kept(game):
+    (game.root / MOD / "byggklasser.txt").write_text("/Game/Items/DA_Lamp.DA_Lamp /Game/Modules/BP_Lamp.BP_Lamp_C\n")
+    game.run('package.preload.UEHelpers = function() return {} end build = require("build")')
+    assert (game.root / MOD / "build_classes.txt").exists()
+    assert not (game.root / MOD / "byggklasser.txt").exists()

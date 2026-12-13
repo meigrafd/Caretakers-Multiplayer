@@ -121,7 +121,7 @@ local function admit()
     inBurst = n
     if n <= M.BURST then return true end
     skipped = skipped + 1
-    if n == M.BURST + 1 and write(string.format("%.2f burst: över %d krumel, resten räknas bara\n", now(), M.BURST)) then
+    if n == M.BURST + 1 and write(string.format("%.2f burst: over %d crumbs, the rest is only counted\n", now(), M.BURST)) then
         wrote = true
     end
     return false
@@ -139,7 +139,7 @@ end
 -- True when written (close() after the handler).
 function M.rx(kind, from, n)
     if not admit() then return false end
-    if write(string.format("%.2f rx %s från %s n=%d\n", now(), tostring(kind), tostring(from or "-"), n or 0)) then
+    if write(string.format("%.2f rx %s from %s n=%d\n", now(), tostring(kind), tostring(from or "-"), n or 0)) then
         wrote = true
         return true
     end
@@ -164,7 +164,7 @@ local function summary()
     table.sort(names)
     for i, k in ipairs(names) do names[i] = k .. " " .. counts[k] end
     counts = {}
-    return string.format("-- %s räknat: %s\n", os.date("%H:%M:%S"), #names > 0 and table.concat(names, ", ") or "-")
+    return string.format("-- %s counted: %s\n", os.date("%H:%M:%S"), #names > 0 and table.concat(names, ", ") or "-")
 end
 
 -- Puts the frame line: in place while it is still the last line, else as a
@@ -202,7 +202,7 @@ function M.done(where)
     if not path then return end
     if wrote then
         wrote = false
-        write(skipped > 0 and string.format("ok %s (+%d utan krumel)\n", where, skipped) or ("ok " .. where .. "\n"))
+        write(skipped > 0 and string.format("ok %s (+%d without a crumb)\n", where, skipped) or ("ok " .. where .. "\n"))
     end
     inBurst, skipped = 0, 0
     local t = now()

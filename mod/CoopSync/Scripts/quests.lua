@@ -11,15 +11,35 @@
 -- tasks (type 18, e.g. BP_QuestLogic_LazarusRackState: true, no change; bench
 -- 2026-12-05), so each game keeps the tasks the other finished, and once every task is
 -- done in one game or the other the quest is completed in both (CompleteQuest).
+-- A quest one player got (a terminal, a find) was theirs alone: the others
+-- did not have it, and could only watch it be finished (user 2026-12-12). A
+-- quest that becomes active in one game is now sent (queststart) and begun in
+-- the others where it is not running or finished yet, with BeginQuest. Tried
+-- alone in a test world on 2026-12-12 (bench/probe_queststart.lua): BeginQuest
+-- put a quest the game lets the player accept (CanAcceptQuest) into the
+-- player's state as Starting. StartQuest with an empty state, with the state
+-- Starting or InProgress, and StartQuestByName without the prerequisite check
+-- did nothing, on quests whose prerequisites were not met. The case from the
+-- session: one player got the clearances at a terminal and with them "Seeds
+-- of the Future"; whether BeginQuest gives it to a player without them is not
+-- known, so a quest that does not show up here is said in the log.
 local M = {}
 
 local POLL_SECONDS = 3
+local CFG = {
+    START = true,    -- begin a quest another player got
+    START_WAIT = 10, -- s after which a quest begun here must show in the player's state
+}
+M.CFG = CFG
 local STATUS = { [0] = "None", "Available", "Unavailable", "Starting", "InProgress", "Ready", "Completed", "Failed", "Aborted" }
 
-local net, log, localPC
+local log = require("log")
+local net, localPC
 local applied = {}          -- quest name -> true: completed here on the other's word
 local appliedTask = {}      -- "quest#task" -> true: task completed here on the other's word
 local otherTasks = {}       -- quest name -> { [task index] = true } done in the other game
+local started = {}          -- quest name -> when it was begun here on the other's word
+local toStart = {}          -- quest name -> true: asked for before the first read
 local lastPoll = -100
 local known                 -- quest name -> "status tasks", nil until the first read
 
@@ -41,7 +61,7 @@ local function read()
 end
 
 function M.init(netModule, logFn, localPCFn)
-    net, log, localPC = netModule, logFn, localPCFn
+    net, log, localPC = netModule, log.of(logFn), localPCFn
 end
 
 local questCache = {}
@@ -96,7 +116,7 @@ local function unionDone(name)
     -- A call that throws leaves no mark: a later word tries it again.
     local okC, res = pcall(mirrored, function() return sub:CompleteQuest(localPC(), quest, false) end)
     if not okC then applied[name] = nil error(res, 0) end
-    log("uppdrag %s: alla uppgifter klara hos någon av oss, klaras här: %s", name, tostring(res))
+    log("quest %s: every task done by one of the players, completed here: %s", name, tostring(res))
     net.send("questdone", name)
 end
 
@@ -106,24 +126,59 @@ local function handleTask(name, idx)
     local key = name .. "#" .. idx
     local was = appliedTask[key]
     local ok, res = pcall(function()
-        if taskDone(name, idx) then return "redan klar" end
+        if taskDone(name, idx) then return "already done" end
         local quest = questAsset(name)
         local sub = FindFirstOf("VoyageQuestSubsystem")
-        if not (quest and sub and sub:IsValid()) then return "finns inte här" end
+        if not (quest and sub and sub:IsValid()) then return "not found here" end
         appliedTask[key] = true
         return tostring(mirrored(function() return sub:CompleteTask(localPC(), quest, idx) end))
     end)
     -- The call threw: not marked, or the poll would not send this task when
     -- the player completes it here himself.
     if not ok then appliedTask[key] = was end
-    log("uppdrag %s: uppgift %d klar hos den andra, klaras här: %s", name, idx, ok and res or tostring(res))
+    log("quest %s: task %d done by another player, completed here: %s", name, idx, ok and res or tostring(res))
     local okU, errU = pcall(unionDone, name)
-    if not okU then log("uppdrag %s: %s", name, tostring(errU)) end
+    if not okU then log.error("quest %s: %s", name, tostring(errU)) end
+end
+
+-- Running: a quest in one of these is not started again.
+local ACTIVE = { Starting = true, InProgress = true, Ready = true }
+local function statusOf(s) return s and s:match("^%S+") end
+
+-- Another player's quest became active: it is started here unless it runs
+-- here already or was finished here (a quest that starts over is each
+-- game's own matter).
+local function handleStart(name, from)
+    if not CFG.START then
+        log("quest %s: became active for player %s, not started here", name, tostring(from or "?"))
+        return
+    end
+    -- Before the first read nothing is known about it: asked again then.
+    if not known then toStart[name] = true return end
+    local status = statusOf(known[name])
+    if ACTIVE[status] or status == "Completed" or started[name] then return end
+    started[name] = os.clock()
+    local ok, res = pcall(function()
+        local quest = questAsset(name)
+        local sub = FindFirstOf("VoyageQuestSubsystem")
+        if not (quest and sub and sub:IsValid()) then error("not found here", 0) end
+        -- For the log only: the quest is begun either way.
+        local okC, can = pcall(function() return sub:CanAcceptQuest(localPC(), quest, true) end)
+        sub:BeginQuest(localPC(), quest)
+        return (okC and can == true) and "the game lets this player accept it" or "the game would not let this player accept it"
+    end)
+    -- The call threw: not marked, a later queststart tries it again.
+    if not ok then started[name] = nil end
+    log("quest %s: got by player %s, begun here: %s", name, tostring(from or "?"), ok and res or tostring(res))
 end
 
 function M.handle(msg)
     if msg[1] == "questtask" then
         handleTask(msg[3], tonumber(msg[4]))
+        return true
+    end
+    if msg[1] == "queststart" then
+        handleStart(msg[3], msg.from)
         return true
     end
     if msg[1] ~= "questdone" then return false end
@@ -137,14 +192,14 @@ function M.handle(msg)
     local ok, res = pcall(function()
         local quest = questAsset(name)
         local sub = FindFirstOf("VoyageQuestSubsystem")
-        if not (quest and sub and sub:IsValid()) then return "finns inte här" end
+        if not (quest and sub and sub:IsValid()) then return "not found here" end
         -- Not before: a quest not here yet is completed by a later questdone.
         applied[name] = true
         return tostring(mirrored(function() return sub:CompleteQuest(localPC(), quest, false) end))
     end)
     -- The call threw: not marked, a later questdone tries it again.
     if not ok then applied[name] = nil end
-    log("uppdrag %s: klart hos den andra, klaras här: %s", name, ok and res or tostring(res))
+    log("quest %s: finished by another player, completed here: %s", name, ok and res or tostring(res))
     return true
 end
 
@@ -153,7 +208,7 @@ function M.tick(t)
     lastPoll = t
     local ok, now = pcall(read)
     if not ok then
-        if known ~= false then log("uppdrag: gick inte att läsa (%s)", tostring(now)) end
+        if known ~= false then log.error("quests: could not be read (%s)", tostring(now)) end
         known = false
         return
     end
@@ -162,13 +217,22 @@ function M.tick(t)
         local list, n = {}, 0
         for name, s in pairs(now) do n = n + 1 list[#list + 1] = name .. " " .. s end
         table.sort(list)
-        log("uppdrag: %d i världen: %s", n, table.concat(list, "; "))
+        log("quests: %d in the world: %s", n, table.concat(list, "; "))
         known = now
+        for name in pairs(toStart) do
+            local okS, errS = pcall(handleStart, name)
+            if not okS then log.error("quest %s: %s", name, tostring(errS)) end
+        end
+        toStart = {}
         return
     end
     for name, s in pairs(now) do
         if known[name] ~= s then
-            log("uppdrag %s: %s -> %s", name, known[name] or "ny", s)
+            log("quest %s: %s -> %s", name, known[name] or "new", s)
+            local active, was = ACTIVE[statusOf(s)], ACTIVE[statusOf(known[name])]
+            -- Became active here, and not on another player's word.
+            if active and not was and not started[name] then net.send("queststart", name) end
+            if not active then started[name] = nil end
             if s:sub(1, 9) == "Completed" and not applied[name] then
                 net.send("questdone", name)
             elseif known[name] then
@@ -188,13 +252,22 @@ function M.tick(t)
         end
     end
     for name, s in pairs(known) do
-        if now[name] == nil then log("uppdrag %s: %s -> borta", name, s) end
+        if now[name] == nil then log("quest %s: %s -> gone", name, s) end
+    end
+    -- Begun here on another player's word and not running after a while: the
+    -- game did not take it. Forgotten, so the player's own start is sent.
+    for name, at in pairs(started) do
+        if os.clock() - at >= CFG.START_WAIT and not ACTIVE[statusOf(now[name])] then
+            started[name] = nil
+            log.warn("quest %s: begun here on another player's word, but it did not start (%s)", name, now[name] or "not in the player's state")
+        end
     end
     known = now
 end
 
 function M.reset()
     known, lastPoll, applied, appliedTask, questCache, otherTasks = nil, -100, {}, {}, {}, {}
+    started, toStart = {}, {}
 end
 
 return M

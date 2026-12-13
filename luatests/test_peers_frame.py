@@ -5,7 +5,7 @@ the relative setter and attached once, and far comes from the sender's own
 world place (no game call per puppet).
 
 The puppet mode is fixed at load (peers.lua PP.on: a player character unless
-io/gammal_docka.txt exists), so each placement test runs in both modes, and
+io/old_puppet.txt exists), so each placement test runs in both modes, and
 the fake puppet is a character too (Mesh, CharacterMovement, IsAlive) so the
 character path runs without errors here (audit #48)."""
 import pytest
@@ -164,7 +164,7 @@ MODES = ["pawn", "mesh"]
 def _setup(game, mode="pawn"):
     # PP.on is read once, when peers.lua loads: the file decides the mode.
     if mode == "mesh":
-        (game.io.parent / "gammal_docka.txt").write_text("")
+        (game.io.parent / "old_puppet.txt").write_text("")
     game.run(SETUP)
     assert game.eval("peers.pawnMode") == (mode == "pawn")
     return game.lua.globals()
@@ -172,14 +172,14 @@ def _setup(game, mode="pawn"):
 
 # What the frame and tick paths catch and only log: a test of a path that
 # should run cleanly fails on any of these (anim errors are folded, frame and
-# tick errors logged as "docka N: ...").
-ERRORS = ("anim-fel", "bildrute-fel", "attempt to", ".lua:")
+# tick errors logged as "puppet N: ...").
+ERRORS = ("anim error", "frame error", "attempt to", ".lua:")
 
 
 def _errors(game):
     logs = table(game.eval("logs"))
     return [l for l in logs if any(e in l for e in ERRORS)] + \
-        [r for r in [game.eval("faults.repeats()")] if r and "anim-fel" in r]
+        [r for r in [game.eval("faults.repeats()")] if r and "anim error" in r]
 
 
 def _walk(game, ids, t0, t1, frames=True, ticks=True, step=0.004, speed=300, deck=None):
@@ -321,7 +321,7 @@ def test_deck_without_no_leak_places_in_the_world(game, mode):
 
 
 def _anim_lines(game):
-    return game.eval('(function() local n = 0 for _, l in ipairs(logs) do if l:find("anim-fel", 1, true) then n = n + 1 end end return n end)()')
+    return game.eval('(function() local n = 0 for _, l in ipairs(logs) do if l:find("anim error", 1, true) then n = n + 1 end end return n end)()')
 
 
 def test_a_lasting_anim_error_is_logged_once_per_window(game):
@@ -334,7 +334,7 @@ def test_a_lasting_anim_error_is_logged_once_per_window(game):
     game.clock = 100.0
     _walk(game, [2], 100, 100.5, ticks=False)
     assert _anim_lines(game) == 1
-    assert "anim-fel (docka 2) x" in game.eval('faults.repeats()')
+    assert "anim error (puppet 2) x" in game.eval('faults.repeats()')
     game.clock = 106.0
     _walk(game, [2], 100.5, 101, ticks=False)
     assert _anim_lines(game) == 2

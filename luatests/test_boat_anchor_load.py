@@ -56,8 +56,11 @@ local _, fs, j = find("stowRaisedAnchors")
 debug.setupvalue(fs, j, function() end)
 actor = { AnchorsDropped = true }
 function actor:IsValid() return true end
-function actor:GetThrottleActual() return 0 end
+throttle = 0
+function actor:GetThrottleActual() return throttle end
 function lines(n) boat.mooringCables = {} for k = 1, n do boat.mooringCables[k] = "c" .. k end end
+-- One boat here: every line is its line (which line holds which boat: test_boat_lines.py).
+function boat.linesOf() return boat.mooringCables end
 function pass(s) clock = clock + (s or 0.05) anchorRules("id5", actor) end
 '''
 
@@ -70,7 +73,7 @@ def test_a_world_loaded_moored_with_the_anchor_down_keeps_it(game):
     game.run(SETUP)
     game.run('lines(2) pass() pass(1) pass(70)')
     assert game.eval('lifts') == 0
-    assert any("laddad förtöjd med ankaret nere" in l for l in _logs(game))
+    assert any("loaded moored with the anchor down" in l for l in _logs(game))
 
 
 def test_a_take_over_of_an_unmoored_boat_is_no_load(game):
@@ -80,14 +83,14 @@ def test_a_take_over_of_an_unmoored_boat_is_no_load(game):
     game.run('boat.moored = false take("id5") lines(0) pass()')
     game.run('lines(1) boat.moored = true pass(3)')
     assert game.eval('lifts') == 1
-    assert not any("ankaret ligger kvar" in l for l in _logs(game))
+    assert not any("the anchor stays down" in l for l in _logs(game))
 
 
 def test_a_boat_handed_over_moored_keeps_the_anchor_it_has_down(game):
     game.run(SETUP)
     game.run('lines(2) boat.moored = true take("id5") pass() pass(80)')
     assert game.eval('lifts') == 0
-    assert any("övertagen förtöjd med ankaret nere" in l for l in _logs(game))
+    assert any("taken over moored with the anchor down" in l for l in _logs(game))
     # Let go: the anchors follow the usual rule from then on.
     game.run('lines(0) boat.moored = false pass() lines(1) boat.moored = true pass()')
     assert game.eval('lifts') == 1
@@ -108,6 +111,34 @@ def test_a_take_over_decides_again_after_this_games_own_load(game):
     assert game.eval('lifts') == 0
     game.run('lines(0) boat.moored = false pass(5) take("id5") pass()')
     game.run('lines(1) boat.moored = true pass(5)')
+    assert game.eval('lifts') == 1
+
+
+def test_throttle_lifts_the_anchors_also_from_a_lever_already_forward(game):
+    """The game alone does it (user 2026-12-11). With the rule that the lever
+    had to be at 0 first, a boat loaded or anchored with it forward stayed."""
+    game.run(SETUP)
+    game.run('lines(0) throttle = 0.5 pass() pass(5)')
+    assert game.eval('lifts') == 0                   # loaded like that: no throttle given
+    game.run('throttle = 0.52 pass()')
+    assert game.eval('lifts') == 0
+    game.run('throttle = 0.8 pass()')
+    assert game.eval('lifts') == 1
+    # Dropped again under way: stays down until the lever is pushed on.
+    game.run('pass(5) pass(5)')
+    assert game.eval('lifts') == 1
+    game.run('throttle = 0.7 pass() throttle = 0.8 pass()')
+    assert game.eval('lifts') == 1                   # a dip is no push
+    game.run('throttle = 0.3 pass() throttle = 0.6 pass()')
+    assert game.eval('lifts') == 2
+
+
+def test_the_first_throttle_after_a_take_over_is_measured_anew(game):
+    game.run(SETUP)
+    game.run('lines(0) pass()')                      # at 0 while it was ours
+    game.run('throttle = 0.8 boat.moored = false take("id5") pass()')
+    assert game.eval('lifts') == 0                   # the last driver's lever
+    game.run('throttle = -0.1 pass() throttle = -0.4 pass()')
     assert game.eval('lifts') == 1
 
 

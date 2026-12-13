@@ -3,17 +3,16 @@
 -- adding someone sends a request, the other approves it in the menu.
 -- Status comes from asking the friend's coopnet directly (channel 1), so it
 -- works when the friend shows as offline or invisible in Steam.
--- The code's states: ok, vantar (request sent), nekad, inkommen (request
--- received), borttagen (the friend removed us). Kept in state.json
--- ("friends", store.lua) as id -> { name, state } with the states in English
--- (STATE_NAMES); until 0.3.27 in vanner.txt, one line per friend: id|name|state.
+-- The states: ok, requested (request sent), declined, incoming (request
+-- received), removed (the friend removed us). Kept in state.json ("friends",
+-- store.lua) as id -> { name, state }, ok written as "friend"; until 0.3.27
+-- in vanner.txt, one line per friend: id|name|state, in OLD_STATES' words.
 local M = {}
 local T = require("text")
 local store = require("store")
 
-local STATE_NAMES = { ok = "friend", vantar = "requested", nekad = "declined", inkommen = "incoming", borttagen = "removed" }
-local STATE_CODES = {}
-for code, name in pairs(STATE_NAMES) do STATE_CODES[name] = code end
+local STATES = { friend = "ok", requested = "requested", declined = "declined", incoming = "incoming", removed = "removed" }
+local OLD_STATES = { ok = "friend", vantar = "requested", nekad = "declined", inkommen = "incoming", borttagen = "removed" }
 
 local ASK_EVERY = 5         -- status rounds while the friend list is open
 -- Steam friends with the mod (the Multiplayer window, user 2026-12-09):
@@ -21,16 +20,22 @@ local ASK_EVERY = 5         -- status rounds while the friend list is open
 -- mod runs there (modfriend). A round every PROBE_EVERY s while asked for;
 -- one not heard from for PROBE_KEEP s drops off the list.
 local PROBE_EVERY, PROBE_KEEP = 15, 40
+-- "Refresh" on the Friends page (user 2026-12-11): everything is asked again
+-- at once. REFRESH_WAIT s later the answers are in: a Steam friend who has not
+-- answered by then goes off the list, without waiting out PROBE_KEEP.
+local REFRESH_WAIT = 5
 local ONLINE_SECONDS = 12   -- a friend who answered this recently is online
 local RESEND_EVERY = 30     -- requests and our own state go out again
 local RANK = { host = 1, full = 2, guest = 3, menu = 4 }
 
-local net, log, lobby
+local log = require("log")
+local net, lobby
 M.entries = {}              -- id -> entry
 M.message = nil             -- last error for the menu (bad id)
 M.steam = {}                -- Steam id -> { name, version, at } (modfriend)
 local steamNames = {}       -- Steam id -> name, from the last sfriend round
 local lastProbe = -100
+local refreshedAt           -- os.time() of the last M.refresh
 local active = false
 local lastAsk, lastResend = -100, -100
 local lastTick
@@ -49,7 +54,7 @@ local held                  -- { id = host, name = shown name or nil, at = os.ti
 local function save()
     local t = {}
     for id, e in pairs(M.entries) do
-        t[id] = { name = (e.name or ""):gsub("[|\r\n]", "/"), state = STATE_NAMES[e.state] or e.state }
+        t[id] = { name = (e.name or ""):gsub("[|\r\n]", "/"), state = e.state == "ok" and "friend" or e.state }
     end
     store.set("friends", t)
 end
@@ -95,13 +100,13 @@ function M.addId(id, name)
     M.message = nil
     local e = M.entries[id]
     if not e then
-        newEntry(id, name, "vantar")
+        newEntry(id, name, "requested")
         request(id)
-    elseif e.state == "inkommen" then
+    elseif e.state == "incoming" then
         e.state = "ok"
         q(id, "ok")
-    elseif e.state == "nekad" or e.state == "borttagen" then
-        e.state = "vantar"
+    elseif e.state == "declined" or e.state == "removed" then
+        e.state = "requested"
         request(id)
     end
     changed()
@@ -130,7 +135,7 @@ end
 
 function M.remove(id)
     local e = M.entries[id]
-    if e and (e.state == "ok" or e.state == "vantar") then q(id, "bye") end
+    if e and (e.state == "ok" or e.state == "requested") then q(id, "bye") end
     M.entries[id] = nil
     changed()
 end
@@ -150,9 +155,9 @@ end
 
 -- What the list shows for a friend: hosting, in the menu, waiting...
 function M.statusOf(e)
-    if e.state == "vantar" then return "waiting" end
-    if e.state == "nekad" then return "declined" end
-    if e.state == "borttagen" then return "removed" end
+    if e.state == "requested" then return "waiting" end
+    if e.state == "declined" then return "declined" end
+    if e.state == "removed" then return "removed" end
     if not M.online(e) then return "offline" end
     return e.mode or "menu"
 end
@@ -161,7 +166,7 @@ end
 function M.list()
     local out = {}
     for _, e in pairs(M.entries) do
-        if e.state ~= "inkommen" then out[#out + 1] = e end
+        if e.state ~= "incoming" then out[#out + 1] = e end
     end
     local function rank(e)
         local s = M.statusOf(e)
@@ -178,8 +183,9 @@ end
 -- state (asked, declined, removed): one to add without an invite code.
 function M.steamWithMod()
     local out, now = {}, os.time()
+    local since = refreshedAt and now - refreshedAt >= REFRESH_WAIT and refreshedAt or 0
     for id, s in pairs(M.steam) do
-        if now - s.at <= PROBE_KEEP and not M.entries[id] and id ~= lobby.me then
+        if now - s.at <= PROBE_KEEP and s.at >= since and not M.entries[id] and id ~= lobby.me then
             out[#out + 1] = { id = id, name = s.name or steamNames[id] or id, version = s.version }
         end
     end
@@ -195,9 +201,31 @@ function M.probeSteam()
     net.send("steam", "modfriends")
 end
 
+-- Asks every friend and Steam friend now instead of at the next round; the
+-- approved list, our own state and unanswered requests go out again too (the
+-- next tick). False while the last refresh still waits for its answers.
+function M.refresh()
+    if M.refreshing() then return false end
+    refreshedAt = os.time()
+    lastAsk, lastResend, lastProbe, lastTick = -100, -100, -100, nil
+    M.probeSteam()
+    return true
+end
+
+function M.refreshing()
+    return refreshedAt ~= nil and os.time() - refreshedAt < REFRESH_WAIT
+end
+
+-- How many friends are online now, for the line after a refresh.
+function M.onlineCount()
+    local n = 0
+    for _, e in pairs(M.entries) do if e.state == "ok" and M.online(e) then n = n + 1 end end
+    return n
+end
+
 function M.requests()
     local out = {}
-    for _, e in pairs(M.entries) do if e.state == "inkommen" then out[#out + 1] = e end end
+    for _, e in pairs(M.entries) do if e.state == "incoming" then out[#out + 1] = e end end
     table.sort(out, function(a, b) return a.name:lower() < b.name:lower() end)
     return out
 end
@@ -205,7 +233,7 @@ end
 -- The held invite while it is still good, else nil (and forgotten).
 function M.invite()
     if held and os.time() - held.at >= M.INVITE_SECONDS then
-        log("inbjudan från %s gick ut", tostring(held.id))
+        log("invite from %s expired", tostring(held.id))
         held = nil
     end
     return held
@@ -230,7 +258,7 @@ end
 function M.joinInvite()
     local inv = M.invite()
     if not inv then return false end
-    log("går med i %s från sparad inbjudan", tostring(inv.id))
+    log("joining %s from a saved invite", tostring(inv.id))
     -- Refused (the own world still loading, audit #24): kept to click again.
     if not lobby.join(inv.id) then return false end
     held = nil
@@ -244,7 +272,7 @@ local function keepInvite(host)
     -- A host who is not a friend yet has no name here: Steam is asked (the
     -- answer is picked up in handle's "name"). The bench's udp ids have none.
     if not M.entries[host] and not host:match("^udp") then net.send("steam", "name", host) end
-    log("inbjudan från %s sparad i %d s (inne i en värld)", host, M.INVITE_SECONDS)
+    log("invite from %s saved for %d s (inside a world)", host, M.INVITE_SECONDS)
 end
 
 -- lobby.onJoinRequest: on the title screen the join starts as before (the
@@ -303,7 +331,7 @@ function M.tick()
             if lobby.me:match("^udp:") then lobby.setPlayerName(T("player_n", lobby.me:sub(5)))
             else net.send("steam", "name", lobby.me) end
         end
-        for id, e in pairs(M.entries) do if e.state == "vantar" then request(id) end end
+        for id, e in pairs(M.entries) do if e.state == "requested" then request(id) end end
     end
     if active and now - lastAsk >= ASK_EVERY then
         lastAsk = now
@@ -329,21 +357,21 @@ function M.handle(msg)
         if e then e.mode, e.world, e.version, e.seen = msg[5], msg[6], msg[7], os.time() end
     elseif what == "request" then
         local e = M.entries[id]
-        if e and (e.state == "ok" or e.state == "vantar") then
+        if e and (e.state == "ok" or e.state == "requested") then
             e.state = "ok"
             q(id, "ok")
         elseif e then
-            e.state = "inkommen"
+            e.state = "incoming"
         else
-            newEntry(id, msg[5], "inkommen")
+            newEntry(id, msg[5], "incoming")
         end
-        log("vänförfrågan från %s", id)
+        log("friend request from %s", id)
         changed()
     elseif what == "accepted" then
         -- Only an answer to our own request counts; an "ok" nobody asked for
         -- must not make a stranger approved.
         local e = M.entries[id]
-        if e and e.state == "vantar" then
+        if e and e.state == "requested" then
             e.state = "ok"
             changed()
         elseif not e then
@@ -351,14 +379,14 @@ function M.handle(msg)
         end
     elseif what == "declined" then
         local e = M.entries[id]
-        if e and e.state == "vantar" then e.state = "nekad" changed() end
+        if e and e.state == "requested" then e.state = "declined" changed() end
     elseif what == "removed" then
         local e = M.entries[id]
-        if e and e.state == "inkommen" then
+        if e and e.state == "incoming" then
             M.entries[id] = nil
             changed()
         elseif e then
-            e.state, e.seen = "borttagen", nil
+            e.state, e.seen = "removed", nil
             changed()
         end
     elseif what == "resolved" then
@@ -383,8 +411,8 @@ function M.handle(msg)
     elseif what == "invited" then
         -- coopnet's answer to an invite into this session (mpwindow.lua).
         M.invited = { id = id, ok = msg[5] == "1" }
-        if msg[5] == "1" then log("inbjudan till %s skickad", tostring(id))
-        else log("inbjudan till %s misslyckades", tostring(id)) end
+        if msg[5] == "1" then log("invite to %s sent", tostring(id))
+        else log.warn("invite to %s failed", tostring(id)) end
     elseif what == "clippedid" then
         M.message = T("copied_id")
     else
@@ -400,7 +428,7 @@ local function migrateRecent(dir)
     if not f then return end
     for line in f:lines() do
         local id, name = line:match("^(%d+)|(.*)$")
-        if id and not M.entries[id] then newEntry(id, name, "vantar") end
+        if id and not M.entries[id] then newEntry(id, name, "requested") end
     end
     f:close()
     os.remove(old .. ".old")
@@ -409,7 +437,7 @@ local function migrateRecent(dir)
 end
 
 function M.init(netModule, logFn, lobbyModule, ioName)
-    net, log, lobby = netModule, logFn, lobbyModule
+    net, log, lobby = netModule, log.of(logFn), lobbyModule
     local dir = "ue4ss/Mods/CoopSync/io/" .. ioName .. "/"
     store.init(ioName, log)
     -- Until 0.3.27 the list had a file of its own.
@@ -417,13 +445,13 @@ function M.init(netModule, logFn, lobbyModule, ioName)
         local t = {}
         for line in s:gmatch("[^\r\n]+") do
             local id, name, state = line:match("^([^|]+)|([^|]*)|(%a+)$")
-            if id then t[id] = { name = name, state = STATE_NAMES[state] or state } end
+            if id then t[id] = { name = name, state = OLD_STATES[state] or state } end
         end
         store.set("friends", t)
     end)
     local saved = store.get("friends")
     for id, e in pairs(type(saved) == "table" and saved or {}) do
-        local state = type(e) == "table" and STATE_CODES[e.state]
+        local state = type(e) == "table" and STATES[e.state]
         if state then M.entries[tostring(id)] = { id = tostring(id), name = type(e.name) == "string" and e.name or "", state = state } end
     end
     migrateRecent(dir)

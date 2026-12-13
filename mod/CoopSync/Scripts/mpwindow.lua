@@ -35,10 +35,9 @@ local overview = require("overview")
 local latency = require("latency")
 local bugreport = require("bugreport")
 local net = require("net")
-local dbg = require("dbg")
-local dlog = dbg.log
+local log = require("log")
 
-local log, localPC, lobby
+local localPC, lobby
 
 local F = "/Game/UI/Focusable/"
 local CLS = {
@@ -72,9 +71,11 @@ local REFRESH = 1
 -- that row: coopnet's mouse line arrives a moment after the click itself.
 local CLICK_GRACE = 0.3
 -- The game's Esc while the window is open, and P and Backspace, which open
--- and close the pause menu too (IA_Action_PauseMenu, IA_Menu_Back).
+-- and close the pause menu too (IA_Action_PauseMenu, IA_Menu_Back), and Enter,
+-- which pressed the pause menu's focused Back button while a report was
+-- being written (upstream 0.2.48).
 local BLOCK_CTX = { IMC_Character_Action_Keyboard = true, IMC_Menu_Keyboard = true }
-local BLOCK_KEYS = { Escape = true, P = true, BackSpace = true }
+local BLOCK_KEYS = { Escape = true, P = true, BackSpace = true, Enter = true }
 local SLOTS = 10
 local REPORT_MAX = 500
 local INPUT_WIDTH = 560
@@ -97,7 +98,7 @@ local function cls(k)
 end
 
 -- Upper case for the details panel's heading: ASCII, and the two-byte Latin
--- letters (ä ö ü é …); ß and other scripts stay as they are.
+-- letters (accented vowels, umlauts); the sharp s and other scripts stay as they are.
 local function upper(s)
     return (s:upper():gsub("\xC3([\xA0-\xBE])", function(c)
         if c == "\xB7" then return "\xC3" .. c end
@@ -157,7 +158,7 @@ local function duration(sec)
     return T("in_session_h", m // 60, m % 60)
 end
 
--- Esc, P and Backspace ignored by the game's input while the window is open.
+-- Esc, P, Backspace and Enter ignored by the game's input while the window is open.
 local function blockKeys(on)
     local n = 0
     for _, ctx in ipairs(FindAllOf("InputMappingContext") or {}) do
@@ -223,7 +224,7 @@ local function settleSliders(S, final)
         setSlider(e, e.v)
         if final then
             local okC, c = pcall(function() return e.w:GetValue() end)
-            dlog("mp-fönster: reglage %s..%s = %s", tostring(e.lo), tostring(e.hi), tostring(okC and c))
+            log.debug("Multiplayer window: slider %s..%s = %s", tostring(e.lo), tostring(e.hi), tostring(okC and c))
         end
     end
 end
@@ -778,6 +779,9 @@ local function buildHelp(S, ui, list)
         ui.section(list, T("mp_sec_boat"))
         local unstuck = ui.button(list, T("unstuck"), "unstuck")
         ui.help(unstuck, T("unstuck"), T("mp_d_unstuck"))
+        ui.section(list, T("mp_sec_self"))
+        local respawn = ui.button(list, T("mp_respawn"), "selfrespawn")
+        ui.help(respawn, T("mp_respawn"), T("mp_d_respawn"))
     end
     ui.section(list, T("mp_sec_report"))
     local box = ui.game("multi")
@@ -840,7 +844,7 @@ local function typingTick(S)
     if okF and not has then
         S.focusLost = S.focusLost + 1
         if S.focusLost == 1 or S.focusLost % 100 == 0 then
-            log("mp-fönster: rutan tappade fokus (%d gånger), tar tillbaka", S.focusLost)
+            log("Multiplayer window: the box lost the focus (%d times), taking it back", S.focusLost)
         end
         pcall(function() inner:SetKeyboardFocus() end)
     end
@@ -964,11 +968,18 @@ local function refreshFriends(S)
     local d = selected(S, "friends")
     enable(S.btn.invite, invitable(S) ~= nil)
     enable(S.btn.accept, d ~= nil and d.kind == "req")
-    enable(S.btn.decline, d ~= nil and d.kind == "req")
     enable(S.btn.befriend, d ~= nil and d.kind == "steam")
+    -- Remove takes a friend out of the list or declines a request.
+    enable(S.btn.unfriend, d ~= nil and (d.kind == "friend" or d.kind == "req"))
+    enable(S.btn.frefresh, not fr.refreshing())
+    if S.refreshAsked and not fr.refreshing() then
+        S.refreshAsked = false
+        -- Not over the help of a row the player has pointed at since.
+        if S.btn.frefresh and S.pinnedOn == S.btn.frefresh:GetAddress() then
+            show(S, upper(T("mp_refresh")), T("mp_refreshed", fr.onlineCount()))
+        end
+    end
     if S.title then
-        -- Remove takes a friend out of the list or declines a request.
-        enable(S.btn.unfriend, d ~= nil and (d.kind == "friend" or d.kind == "req"))
         enable(S.btn.fjoin, joinableFriend(S) ~= nil)
         if S.addAsked and fr.message then
             S.addAsked = false
@@ -979,8 +990,6 @@ local function refreshFriends(S)
             S.copiedShown = copied
             pcall(function() S.btn.copy:SetText(FText(T(copied and "mp_copied" or "mp_copy")), 0) end)
         end
-    else
-        enable(S.btn.unfriend, d ~= nil and d.kind == "friend")
     end
     fr.probeSteam()
     -- coopnet's answer to an invite (friends.lua keeps the last one).
@@ -999,22 +1008,24 @@ local function buildFriends(S, ui, list)
     fillFriends(S)
     if S.title then
         ui.buttons({
-            { label = "mp_join", d = "mp_d_fjoin", action = "fjoin", keep = "fjoin", width = 170 },
-            { label = "mp_add", d = "mp_d_add", action = "add", keep = "add", width = 170 },
-            { label = "mp_copy", d = "mp_d_copy", action = "copy", keep = "copy", width = 220 },
-            { label = "mp_accept", d = "mp_d_accept", action = "accept", keep = "accept", width = 170 },
-            { label = "mp_unfriend", d = "mp_d_remove", action = "unfriend", keep = "unfriend", width = 170 },
+            { label = "mp_join", d = "mp_d_fjoin", action = "fjoin", keep = "fjoin", width = 150 },
+            { label = "mp_add", d = "mp_d_add", action = "add", keep = "add", width = 150 },
+            { label = "mp_copy", d = "mp_d_copy", action = "copy", keep = "copy", width = 190 },
+            { label = "mp_accept", d = "mp_d_accept", action = "accept", keep = "accept", width = 140 },
+            { label = "mp_unfriend", d = "mp_d_remove", action = "unfriend", keep = "unfriend", width = 140 },
+            { label = "mp_refresh", d = "mp_d_refresh", action = "frefresh", keep = "frefresh", width = 170 },
         })
         return
     end
     ui.buttons({
-        -- Five buttons and Close in one row of the 1240 wide window: about
-        -- 1000 for these (wider ones ran into Close, user 2026-12-09).
+        -- These and Close share one row of the 1240 wide window: about 1000
+        -- for these (wider ones ran into Close, user 2026-12-09). So Remove
+        -- also declines a request, as on the title screen.
         { label = "mp_invite", d = "mp_d_invite", action = "invite", keep = "invite", width = 240 },
         { label = "mp_befriend", d = "mp_d_befriend", action = "befriend", keep = "befriend", width = 220 },
         { label = "mp_accept", d = "mp_d_accept", action = "accept", keep = "accept", width = 150 },
-        { label = "mp_decline", d = "mp_d_decline", action = "decline", keep = "decline", width = 150 },
-        { label = "mp_unfriend", d = "mp_d_unfriend", action = "unfriend", keep = "unfriend", width = 150 },
+        { label = "mp_unfriend", d = "mp_d_remove", action = "unfriend", keep = "unfriend", width = 150 },
+        { label = "mp_refresh", d = "mp_d_refresh", action = "frefresh", keep = "frefresh", width = 170 },
     })
 end
 
@@ -1256,7 +1267,7 @@ end
 local function act(S, action, over)
     local p = page(S).id
     if action == "close" then
-        return M.close("stäng")
+        return M.close("close")
     elseif action == "no" then
         endQuestion(S)
         show(S, upper(S.tabText[S.tab]), page(S).default())
@@ -1309,18 +1320,18 @@ local function act(S, action, over)
         if not (d and d.name) then return end
         local label = d.kind == "slot" and T("slot_name", d.n) or lobby.displayName(d.name)
         ask(S, label, T("mp_load_q", label), "mp_load_yes", function()
-            log("mp-fönster: laddar %s", d.name)
+            log("Multiplayer window: loading %s", d.name)
             lobby.loadWorld(d.name)
         end)
     elseif action == "delete" and p == "saves" then
         -- A slot or an autosave, not the world being played (user
         -- 2026-12-09: a new world could only go into an empty slot). coopnet
-        -- moves the file to Coop/.borttagna, so it can be fetched back by hand.
+        -- moves the file to CoopWorlds/.deleted, so it can be fetched back by hand.
         local d = selected(S, "saves")
         if not (d and d.name) or isPlayed(d.name) then return end
         local label = d.kind == "slot" and T("slot_name", d.n) or lobby.displayName(d.name)
         ask(S, label, T("mp_delete_q", label), "mp_delete_yes", function()
-            log("mp-fönster: tar bort %s", d.name)
+            log("Multiplayer window: deleting %s", d.name)
             lobby.deleteWorld(d.name)
             show(S, upper(T("mp_tab_saves")), T("mp_deleted", label))
             S.pinnedOn = S.btn.delete and S.btn.delete:GetAddress()
@@ -1328,18 +1339,23 @@ local function act(S, action, over)
     elseif action == "invite" and p == "friends" then
         local e = invitable(S)
         if not e then return end
-        log("mp-fönster: bjuder in %s", e.id)
+        log("Multiplayer window: inviting %s", e.id)
         net.send("steam", "invite", e.id)
         show(S, upper(e.name), T("mp_inviting", e.name))
         S.pinnedOn = over
-    elseif (action == "accept" or action == "decline") and p == "friends" then
+    elseif action == "accept" and p == "friends" then
         local d = selected(S, "friends")
         if not (d and d.kind == "req") then return end
-        if action == "accept" then friendsMod().approve(d.id) else friendsMod().decline(d.id) end
+        friendsMod().approve(d.id)
+    elseif action == "frefresh" and p == "friends" then
+        if not friendsMod().refresh() then return end
+        S.refreshAsked = true
+        show(S, upper(T("mp_refresh")), T("mp_refreshing"))
+        S.pinnedOn = over
     elseif action == "fjoin" and p == "friends" then
         local e = joinableFriend(S)
         if not e then return end
-        log("mp-fönster: går med hos %s", e.id)
+        log("Multiplayer window: joining %s", e.id)
         M.close("start")
         lobby.join(e.id)
     elseif action == "add" and p == "friends" then
@@ -1371,7 +1387,7 @@ local function act(S, action, over)
         S.pinnedOn = over
     elseif action == "unfriend" and p == "friends" then
         local d = selected(S, "friends")
-        if S.title and d and d.kind == "req" then
+        if d and d.kind == "req" then
             friendsMod().decline(d.id)
             return
         end
@@ -1386,6 +1402,16 @@ local function act(S, action, over)
         if not (d and d.kind == "slot" and not d.name) then return end
         ask(S, T("slot_name", d.n), T("mp_new_q", d.n), "mp_new_yes", function()
             lobby.newWorldFromGame("Slot" .. d.n)
+        end)
+    elseif action == "selfrespawn" then
+        ask(S, upper(T("mp_respawn")), T("mp_respawn_q"), "mp_respawn_yes", function()
+            local res = require("death").suicide()
+            if res == "ok" then
+                M.close("respawn")
+            else
+                show(S, upper(T("mp_respawn")), T(res == "dead" and "mp_respawn_dead" or "mp_respawn_fail"))
+                S.pinnedOn = over
+            end
         end)
     elseif action == "unstuck" then
         local res = M.unstuck()
@@ -1415,7 +1441,7 @@ end
 function M.unstuck()
     local ok, res = pcall(function() return require("boat").unstuck() end)
     if not ok then
-        log("mp-fönster: lossa båten: %s", tostring(res))
+        log("Multiplayer window: free the boat: %s", tostring(res))
         return "fail"
     end
     return res
@@ -1423,11 +1449,11 @@ end
 
 -- Whether the window and the pause menu under it are still there.
 local function alive(S)
-    if not (S.uw and S.uw:IsValid() and S.uw:IsInViewport()) then return false, "fönstret borta" end
+    if not (S.uw and S.uw:IsValid() and S.uw:IsInViewport()) then return false, "window gone" end
     local m = S.menu
-    if not (m and m:IsValid()) then return false, "menyn borta" end
+    if not (m and m:IsValid()) then return false, "menu gone" end
     local p = m:GetParent()
-    if not ((p and p:IsValid()) or m:IsInViewport()) then return false, "menyn stängd" end
+    if not ((p and p:IsValid()) or m:IsInViewport()) then return false, "menu closed" end
     return true
 end
 
@@ -1465,8 +1491,8 @@ local function hoverLoop(myGen)
         if W.textFn then inputTick(W) end
     end)
     if not ok then
-        log("mp-fönster-fel: %s", tostring(err))
-        return M.close("fel")
+        log.error("Multiplayer window error: %s", tostring(err))
+        return M.close("error")
     end
     if W and W.gen == myGen then ExecuteInGameThreadWithDelay(HOVER_MS, function() hoverLoop(myGen) end) end
 end
@@ -1486,7 +1512,7 @@ function M.open(menu, tabId, mode)
     gen = gen + 1
     local okB, S = pcall(build, pc, mode)
     if not okB then
-        log("mp-fönster-fel: %s", tostring(S))
+        log.error("Multiplayer window error: %s", tostring(S))
         return
     end
     -- The title menu may still be hidden from a host start that did not go.
@@ -1497,9 +1523,9 @@ function M.open(menu, tabId, mode)
     pcall(function() menu:SetVisibility(HIDDEN) end)
     S.openedAt = os.clock()
     local okK, n = pcall(blockKeys, true)
-    if not okK then log("mp-fönster: tangentspärr: %s", tostring(n)) end
+    if not okK then log.error("Multiplayer window: key block: %s", tostring(n)) end
     setTab(S, tabIndex(S, tabId or (S.title and "join" or "players")) or 1)
-    log("mp-fönster öppnat (%s)", S.title and "titel" or tostring(lobby.role()))
+    log("Multiplayer window opened (%s)", S.title and "title" or tostring(lobby.role()))
     hoverLoop(S.gen)
 end
 
@@ -1510,13 +1536,13 @@ function M.close(why)
     M.lastClose = why
     pcall(function() S.uw:RemoveFromParent() end)
     local okK, err = pcall(blockKeys, false)
-    if not okK then log("mp-fönster: tangentspärr: %s", tostring(err)) end
+    if not okK then log.error("Multiplayer window: key block: %s", tostring(err)) end
     if S.menu and S.menu:IsValid() and why ~= "host" then
         pcall(function() S.menu:SetVisibility(S.menuVis or VISIBLE) end)
     end
     -- The title menu takes its page from why (menu.lua), at once.
     if S.title and M.onTitleClose then pcall(M.onTitleClose, why) end
-    dlog("mp-fönster stängt (%s)", tostring(why))
+    log.debug("Multiplayer window closed (%s)", tostring(why))
 end
 
 -- coopnet's mouse line (main.lua): a click on a tab, a row or a button of
@@ -1546,12 +1572,12 @@ function M.mouse(msg)
             if action and not (okE and enabled == false) then act(S, action, a) end
         end
     end)
-    if not ok then log("mp-fönster-fel: %s", tostring(err)) end
+    if not ok then log.error("Multiplayer window error: %s", tostring(err)) end
 end
 
 -- Left the world or the session: the window goes with it.
 function M.reset()
-    if W then M.close("världen lämnad") end
+    if W then M.close("world left") end
 end
 
 -- Right before this game leaves its world (lobby, hostlost, resync): the
@@ -1559,7 +1585,7 @@ end
 -- are still whole. Left open, its timer reached into the world being torn
 -- down and the game crashed (load of the current slot, 2026-12-09).
 function M.beforeTravel()
-    if W then M.close("världsbyte") end
+    if W then M.close("world change") end
 end
 
 M.upper = upper
@@ -1577,14 +1603,14 @@ function M.kit()
 end
 
 function M.init(logFn, localPCFn, lobbyModule)
-    log, localPC, lobby = logFn, localPCFn, lobbyModule
+    log, localPC, lobby = log.of(logFn), localPCFn, lobbyModule
     if RegisterKeyBind and Key and Key.ESCAPE then
         local okK, errK = pcall(RegisterKeyBind, Key.ESCAPE, function()
             ExecuteInGameThread(function()
                 if W and os.clock() - (W.openedAt or 0) > OPEN_GRACE then M.close("esc") end
             end)
         end)
-        if not okK then log("mp-fönster: Esc gick inte att binda: %s", tostring(errK)) end
+        if not okK then log.error("Multiplayer window: could not bind Esc: %s", tostring(errK)) end
     end
 end
 

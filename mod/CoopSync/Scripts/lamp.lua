@@ -14,20 +14,16 @@ local POLL_EVERY = 0.25
 local FIND_EVERY = 1
 local HEAD_UP, HEAD_AHEAD, PITCH = 160, 20, -10
 
-local dlog = require("dbg").log
+local log = require("log")
 local anim = require("anim")
-local net, log, localPC, now, console, puppetFn
+local net, localPC, now
 local lampPath, lastFind, lastPoll = nil, -100, -100
 local sentState
 -- What was last sent, to say it again to a player who comes later.
 local sentOn, sentParams = false, {}
--- slot -> { path, on, params, dirty, puppetAddr }: that player's lamp as it
--- last said, and the SpotLight actor that shows it here.
+-- slot -> { light, on, params, dirty, puppetAddr }: that player's lamp as it
+-- last said, and the SpotLightComponent on its puppet that shows it here.
 local shown = {}
--- The one summon under way: { id, before, t }. "summon" gives no handle on
--- what it made, so the new light is the SpotLight that was not there before;
--- with two asked for at once, both players would take the same one.
-local summoning
 
 local function pathOf(obj)
     return obj:GetFullName():match("%S+%s+(%S+)")
@@ -42,19 +38,41 @@ local function onPawn(c, pawn)
     return pa and pa:IsValid() and pa:GetAddress() == pawn:GetAddress()
 end
 
+-- Whether this actor's class, or a class it is made from, says "headlight"
+-- (any case): the Nebula head light is "...Nebula_HeadLight_C" (a guest
+-- wearing it never sent its lamp, user 2026-12-12); a head light whose own
+-- class is named otherwise but made from the game's headlight counts too.
+-- Not any worn thing with a spot light: the water jet has one and was sent as
+-- the lamp (2026-12-12 18:33).
+-- How far up the class chain is looked (the head lights are two or three deep).
+local CLASS_DEPTH = 10
+local function headlightClass(a)
+    local c = a:GetClass()
+    for _ = 1, CLASS_DEPTH do
+        if not c then return false end
+        local ok, name = pcall(function() return c:GetFName():ToString() end)
+        if not ok then return false end
+        if name:lower():find("headlight", 1, true) then return true end
+        local okS, super = pcall(function() return c:GetSuperStruct() end)
+        c = okS and super or nil
+        if c and c.IsValid and not c:IsValid() then return false end
+    end
+    return false
+end
+
 -- The headlight's spot light, if this attached actor is the headlight.
 local multiLogged = false
 local function headlightSpot(x, pawn)
     local a = x.get and x:get() or x
     if not (a and a:IsValid()) then return nil end
-    if not a:GetClass():GetFName():ToString():find("Headlight", 1, true) then return nil end
+    if not headlightClass(a) then return nil end
     -- The same test as before: fastened to the own pawn itself.
     local pa = a:GetAttachParentActor()
     if not (pa and pa:IsValid() and pa:GetAddress() == pawn:GetAddress()) then return nil end
     local cs = a:K2_GetComponentsByClass(StaticFindObject("/Script/Engine.SpotLightComponent")) or {}
     if #cs > 1 and not multiLogged then
         multiLogged = true
-        dlog("lampa: strålkastaren har %d spotljus, det första används", #cs)
+        log.debug("lamp: the flashlight has %d spotlights, the first is used", #cs)
     end
     for _, e in ipairs(cs) do
         local c = e.get and e:get() or e
@@ -66,6 +84,14 @@ end
 -- every spot light of the world, about 1200 calls once a second whenever the
 -- player has no lamp on, which is most of the time. A headlight on the pawn
 -- is one of the actors attached to it, so this finds the same lamp.
+-- Several headlights can hang on the pawn at once, all but one dark for good
+-- (2026-12-11 live: three, the lit one the last): the one that is on is
+-- taken, else the first, and a dark one is looked for again (poll).
+local function lit(c)
+    local ok, v = pcall(function() return c:IsVisible() and (c.Intensity or 0) > 0 end)
+    return ok and v or false
+end
+
 local function findLamp()
     lastFind = now()
     lampPath = nil
@@ -75,7 +101,10 @@ local function findLamp()
     pawn:GetAttachedActors(att, true, false)
     for _, x in ipairs(att) do
         local ok, c = pcall(headlightSpot, x, pawn)
-        if ok and c then lampPath = pathOf(c) return end
+        if ok and c then
+            lampPath = lampPath or pathOf(c)
+            if lit(c) then lampPath = pathOf(c) return end
+        end
     end
 end
 
@@ -89,12 +118,15 @@ local function poll()
         local okM, mine = pcall(function() return found and found:IsValid() and pawn and pawn:IsValid() and onPawn(found, pawn) end)
         if not (okM and mine) then lampPath = nil end
     end
-    if not lampPath and now() - lastFind >= FIND_EVERY then findLamp() end
+    -- None found, or the one found is dark: maybe another headlight is the lit one.
+    if now() - lastFind >= FIND_EVERY then
+        local cur = lampPath and StaticFindObject(lampPath)
+        if not (cur and cur:IsValid() and lit(cur)) then findLamp() end
+    end
     local c = lampPath and StaticFindObject(lampPath)
     local on, params = false, {}
     if c and c:IsValid() then
-        local okV, v = pcall(function() return c:IsVisible() and (c.Intensity or 0) > 0 end)
-        on = okV and v or false
+        on = lit(c)
         if on then
             pcall(function()
                 local col = c.LightColor
@@ -107,7 +139,7 @@ local function poll()
     if state ~= sentState then
         sentState, sentOn, sentParams = state, on, params
         if on then net.send("lamp", "1", table.unpack(params)) else net.send("lamp", "0") end
-        dlog("lampa: %s", on and "på" or "av")
+        log.debug("lamp: %s", on and "on" or "off")
     end
 end
 
@@ -121,65 +153,39 @@ end
 
 -- The other players' lamps ---------------------------------------------------
 
--- keep: the actors themselves, else only which addresses there are (the
--- set from before a summon is kept over ticks, and no UObject is).
-local function listSpots(keep)
-    local set = {}
-    local ok, found = pcall(FindObjects, 0, "SpotLight", "", 0, 0x10, false)
-    for _, a in ipairs((ok and found) or {}) do pcall(function() set[a:GetAddress()] = keep and a or true end) end
-    return set
-end
+-- A SpotLightComponent made on the puppet itself, as gear.lua puts the worn
+-- meshes there. Until 2026-12-12 a SpotLight actor was summoned through the
+-- console and looked for among every spot light of the world afterwards; no
+-- log ever showed one fastened to a puppet, and the others never saw a lamp.
+local SPOT_CLASS = "/Script/Engine.SpotLightComponent"
+local IDENTITY = { Translation = { X = 0, Y = 0, Z = 0 }, Rotation = { X = 0, Y = 0, Z = 0, W = 1 }, Scale3D = { X = 1, Y = 1, Z = 1 } }
 
--- The SpotLight that the summon under way has made, if it is there yet.
-local function summoned()
-    summoning.scanAt = now()
-    for addr, s in pairs(listSpots(true)) do
-        if not summoning.before[addr] and not s:GetFullName():find("Default__", 1, true) then return s end
-    end
+local function makeLight(puppet)
+    local cls = StaticFindObject(SPOT_CLASS)
+    if not (cls and cls:IsValid()) then error("no " .. SPOT_CLASS, 0) end
+    local l = puppet:AddComponentByClass(cls, true, IDENTITY, false)
+    if not (l and l:IsValid()) then error("AddComponentByClass gave no light", 0) end
+    pcall(function() l:SetMobility(2) end)
+    -- On the body mesh (anim.mesh): its origin is at the feet and the
+    -- character looks along its right vector, with either kind of puppet.
+    l:K2_AttachToComponent(anim.mesh(puppet), FName("None"), 0, 0, 0, false)
+    l:K2_SetRelativeLocationAndRotation({ X = 0, Y = HEAD_AHEAD, Z = HEAD_UP }, Rot(PITCH, 90, 0), false, {}, true)
+    return l
 end
-
--- Looked for right after the summon (it is made inside the console call),
--- then at most this often until SUMMON_WAIT: each look walks every spot
--- light, and it was every tick before (P6).
-local SUMMON_SCAN, SUMMON_WAIT = 1, 3
-local function scanDue() return now() - (summoning.scanAt or -100) >= SUMMON_SCAN end
 
 local function applyShown(id, s)
     local puppet = M.peers and M.peers.puppet(id)
-    if not puppet then return end
-    local a = s.path and StaticFindObject(s.path)
-    if not (a and a:IsValid()) then
-        s.path = nil
+    if not (puppet and puppet:IsValid()) then return end
+    local addr = puppet:GetAddress()
+    local l = s.light
+    if not (l and l:IsValid() and s.puppetAddr == addr) then
+        s.light = nil
+        -- Off and nothing made yet: nothing to show.
         if not s.on then s.dirty = false return end
-        if summoning and now() - summoning.t < SUMMON_WAIT then
-            -- One summon at a time: another player's light is on its way.
-            if summoning.id ~= id or not scanDue() then return end
-            a = summoned()
-            if not a then return end
-            s.path, summoning = pathOf(a), nil
-        else
-            summoning = { id = id, before = listSpots(false), t = now() }
-            console("summon SpotLight")
-            a = summoned()
-            if not a then return end
-            s.path, summoning = pathOf(a), nil
-        end
+        l = makeLight(puppet)
+        s.light, s.puppetAddr = l, addr
+        log.debug("lamp: lamp for player %d on the puppet", id)
     end
-    local l = a.LightComponent or a.SpotLightComponent
-    if not (l and l:IsValid()) then return end
-    local pa
-    pcall(function() pa = a:GetAttachParentActor() end)
-    if not (pa and pa:IsValid() and pa:GetAddress() == puppet:GetAddress()) then
-        pcall(function() l:SetMobility(2) end)
-        pcall(function() a.RootComponent:SetMobility(2) end)
-        -- On the body mesh (anim.mesh): its origin is at the feet and the
-        -- character looks along its right vector, with either kind of puppet.
-        a:K2_AttachToComponent(anim.mesh(puppet), FName("None"), 0, 0, 0, false)
-        a.RootComponent:K2_SetRelativeLocationAndRotation({ X = 0, Y = HEAD_AHEAD, Z = HEAD_UP },
-            Rot(PITCH, 90, 0), false, {}, true)
-        dlog("lampa: lampan för spelare %d fäst vid dockan", id)
-    end
-    s.puppetAddr = puppet:GetAddress()
     local p = s.params
     if p then
         pcall(function() l:SetIntensity(p[1]) end)
@@ -192,21 +198,21 @@ local function applyShown(id, s)
     s.dirty = false
 end
 
--- A player left: its light is an actor of its own and would stay hanging in
--- the air where the puppet stood, so it is destroyed here.
+-- A player left: the light goes with its puppet; one left on a puppet that
+-- stays (the slot's next player) is taken off.
 local function peerLeft(id)
     local s = shown[id]
     shown[id] = nil
-    if not s then return end
-    local a = s.path and StaticFindObject(s.path)
-    if a and a:IsValid() then pcall(function() a:K2_DestroyActor() end) end
-    -- Its light may still be on its way (summoning.id): M.tick takes it away.
+    local l = s and s.light
+    if l and l:IsValid() then pcall(function() l:K2_DestroyComponent(l) end) end
 end
 
 local listening = false
 
-function M.init(netModule, logFn, localPCFn, nowFn, consoleFn, puppetFunction)
-    net, log, localPC, now, console, puppetFn = netModule, logFn, localPCFn, nowFn, consoleFn, puppetFunction
+-- consoleFn and puppetFunction are no longer used (the summon is gone); the
+-- signature stays for main.lua.
+function M.init(netModule, logFn, localPCFn, nowFn, _consoleFn, _puppetFunction)
+    net, log, localPC, now = netModule, log.of(logFn), localPCFn, nowFn
     -- init runs again for every session; the listeners are added once.
     if not listening and M.peers then
         listening = true
@@ -218,42 +224,27 @@ end
 
 function M.reset()
     lampPath, lastFind, lastPoll, sentState = nil, -100, -100, nil
-    sentOn, sentParams, summoning = false, {}, nil
-    -- The lights went with the world. What the others said stands (they say
-    -- it again only if their world was loaded anew too); those who leave are
-    -- dropped in peerLeft.
+    sentOn, sentParams = false, {}
+    -- The lights went with the world's puppets. What the others said stands
+    -- (they say it again only if their world was loaded anew too); those who
+    -- leave are dropped in peerLeft.
     for _, s in pairs(shown) do
-        s.path, s.puppetAddr, s.dirty = nil, nil, true
+        s.light, s.puppetAddr, s.dirty = nil, nil, true
     end
 end
 
 function M.tick()
     if now() - lastPoll >= POLL_EVERY then poll() end
-    -- A light summoned for a player who then left or switched the lamp off
-    -- belongs to nobody: taken away when it shows up.
-    if summoning then
-        local s = shown[summoning.id]
-        if not (s and s.on) then
-            local ok, a = false, nil
-            if scanDue() then ok, a = pcall(summoned) end
-            if ok and a then
-                pcall(function() a:K2_DestroyActor() end)
-                summoning = nil
-            elseif now() - summoning.t >= SUMMON_WAIT then
-                summoning = nil
-            end
-        end
-    end
     for id, s in pairs(shown) do
         -- A new puppet for the same player (after a world load): the light
-        -- is fastened to it without waiting for the next lamp message.
-        if s.path and not s.dirty then
+        -- is made on it without waiting for the next lamp message.
+        if not s.dirty and s.on then
             local puppet = M.peers and M.peers.puppet(id)
-            if puppet and puppet:GetAddress() ~= s.puppetAddr then s.dirty = true end
+            if puppet and puppet:IsValid() and puppet:GetAddress() ~= s.puppetAddr then s.dirty = true end
         end
-        if s.dirty or (s.on and not s.path) then
+        if s.dirty then
             local ok, err = pcall(applyShown, id, s)
-            if not ok then log("lampa-fel: %s", tostring(err)) s.dirty = false end
+            if not ok then log.error("lamp error: %s", tostring(err)) s.dirty = false end
         end
     end
 end
@@ -269,7 +260,7 @@ function M.handle(msg)
     if not id then return true end
     local s = shown[id]
     if not s then
-        s = { path = nil, on = false, params = nil }
+        s = { light = nil, on = false, params = nil }
         shown[id] = s
     end
     s.on = msg[3] == "1"

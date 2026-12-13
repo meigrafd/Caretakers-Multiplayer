@@ -102,8 +102,8 @@ local function breeds(path) return path and path:find("Growth", 1, true) ~= nil 
 -- creature, without end (2026-11-18). Only the host's own spawner makes them.
 local function hostOnly(path) return breeds(path) or (path and path:find("Night", 1, true) ~= nil) end
 
-local net, log, localPC, now, isHost, puppetFn
-local dlog = require("dbg").log
+local log = require("log")
+local net, localPC, now, isHost, puppetFn
 local lastScan, startedAt = -100, nil
 local known = {}              -- host: key -> true (sent to every guest, or adopted from one)
 local joiners = {}            -- host: slot -> { key -> true }: a new guest and what it has been sent
@@ -150,7 +150,7 @@ local function handler()
         local ok, path = pcall(function() return x:GetFullName():match("%S+%s+(%S+)") end)
         if ok and path and path:find(":PersistentLevel.", 1, true) and not path:find("Default__", 1, true) then
             handlerPath = path
-            dlog("svärm: hanterare %s", path)
+            log.debug("swarm: handler %s", path)
             return x
         end
     end
@@ -367,7 +367,7 @@ local function hostScan(h)
             M.slept[k] = nil
             pcall(function() h:KillParticle(k) end)
             net.send("swd", tostring(k))
-            dlog("svärm: djur %d dödat av spelare %s", k, tostring(from))
+            log.debug("swarm: animal %d killed by player %s", k, tostring(from))
         end
     end
     kills = {}
@@ -483,7 +483,7 @@ local function resumeSpawners()
         end)
     end
     spawnersStopped, spawnerPlaces = {}, {}
-    if n > 0 then log("svärm: %d egna spawnare igång igen", n) end
+    if n > 0 then log("swarm: %d own spawners running again", n) end
 end
 
 -- The mod removing a copy fires the death event too; it is never a kill.
@@ -510,7 +510,7 @@ local function onDeath(ctx, key)
     end)
     if deathLogged < 20 then
         deathLogged = deathLogged + 1
-        dlog("svärm: kopia %s dog, skadad av %s%s", hk, who, mine and " (jag)" or "")
+        log.debug("swarm: copy %s died, damaged by %s%s", hk, who, mine and " (me)" or "")
     end
     if mine then myKills[#myKills + 1] = hk end
 end
@@ -520,7 +520,7 @@ local function hookDeath()
     deathHooked = true
     local ok, err = pcall(RegisterHook, "/Game/Blueprints/AI/Swarm/BP_SwarmHandler.BP_SwarmHandler_C:OnParticleDeath_Event",
         function(ctx, _, key) pcall(onDeath, ctx, key) end)
-    if ok then dlog("svärm: dödskrok ok") else log("svärm: dödskrok %s", tostring(err)) end
+    if ok then log.debug("swarm: death hook ok") else log.error("swarm: death hook %s", tostring(err)) end
 end
 
 -- Egg sacks hatch into the swarm when hit. The guest's hatchlings were taken for
@@ -586,7 +586,7 @@ local function hookEggs()
                 eggHooked[n] = true
                 eggHooked[#eggHooked + 1] = n
             end
-            if ok then dlog("svärm: äggkrok %s ok", n) else log("svärm: äggkrok %s %s", n, tostring(err)) end
+            if ok then log.debug("swarm: egg hook %s ok", n) else log.error("swarm: egg hook %s %s", n, tostring(err)) end
         elseif not eggHooked[n] and StaticFindObject(string.format("/Game/Blueprints/AI/Characters/%s.%s_C", n, n)) then
             eggHooked[n] = true
             eggHooked[#eggHooked + 1] = n
@@ -615,10 +615,10 @@ local function hookBurst()
             if not isHost then return end
             local okF, f = pcall(function() return full:get() end)
             net.send("swed", pathOf(egg), (okF and f) and "1" or "0")
-            dlog("svärm: äggsäck %s sprack, till gästen", pathOf(egg):match("[^.]+$"))
+            log.debug("swarm: egg sack %s burst, sent to the guests", pathOf(egg):match("[^.]+$"))
         end)
     end)
-    if ok then dlog("svärm: sprickkrok %s", "ok") else log("svärm: sprickkrok %s", tostring(err)) end
+    if ok then log.debug("swarm: burst hook %s", "ok") else log.error("swarm: burst hook %s", tostring(err)) end
 end
 
 local function nearSpawner(x, y, z)
@@ -647,7 +647,7 @@ local function guestScan(h)
             pending[hk], copies[hk], hostOf[k] = nil, k, hk
         elseif now() - p.t > PENDING_SECONDS then
             pending[hk] = nil
-            log("svärm: kopia av %s gick inte att skapa (mallen %s inte registrerad här)", hk, p.tpl)
+            log.error("swarm: could not create copy of %s (template %s not registered here)", hk, p.tpl)
         end
     end
     local me = myPlace()
@@ -667,7 +667,7 @@ local function guestScan(h)
     for _, e in ipairs(eggHits) do
         -- The last field: "1" this player's own hit, "0" something else hit the sack here.
         net.sendTo(M.boss(), "swe", e[1], string.format("%.1f", e[2] or 0), e[3] and "1" or "0")
-        dlog("svärm: slog äggsäck %s (%.1f), till värden", e[1]:match("[^.]+$"), e[2] or 0)
+        log.debug("swarm: hit egg sac %s (%.1f), to host", e[1]:match("[^.]+$"), e[2] or 0)
     end
     eggHits = {}
     for _, hk in ipairs(myKills) do
@@ -711,7 +711,7 @@ local function guestScan(h)
             if caused then
                 sentOwn[k] = now()
                 net.sendTo(M.boss(), "swg", tostring(k), table.unpack(fields))
-                dlog("svärm: eget djur %s (%s) till värden", tostring(k), tostring(fields[1]):match("([^/.]+)$"))
+                log.debug("swarm: own animal %s (%s) to host", tostring(k), tostring(fields[1]):match("([^/.]+)$"))
             else
                 killLocal(h, k)
             end
@@ -756,7 +756,7 @@ local function guestScan(h)
                 remadeAt[hk] = now()
                 if want.awake and p.sleeping then
                     p.sleeping = false
-                    dlog("svärm: kopia %s vaknade hos värden, görs om vaken", hk)
+                    log.debug("swarm: copy %s woke at the host, made again awake", hk)
                 end
                 if k then
                     killLocal(h, k)
@@ -774,7 +774,7 @@ local leaveHooked = false
 
 -- puppetFunction (any one puppet) is only used when main.lua has not set M.peers.
 function M.init(netModule, logFn, localPCFn, nowFn, host, puppetFunction)
-    net, log, localPC, now, isHost, puppetFn = netModule, logFn, localPCFn, nowFn, host, puppetFunction
+    net, log, localPC, now, isHost, puppetFn = netModule, log.of(logFn), localPCFn, nowFn, host, puppetFunction
     -- init runs again for every session; the listener is added once. The slot
     -- of a player that left goes to the next one to join.
     if M.peers and not leaveHooked then
@@ -806,7 +806,7 @@ function M.setRole(leader, leaderSlot)
     if leader then pcall(resumeSpawners) end
     isHost = leader
     M.reset()
-    if leader then log("svärm: leder zonen, egna djur") else log("svärm: följer spelare %s", tostring(leaderSlot)) end
+    if leader then log("swarm: leading the zone, own creatures") else log("swarm: following player %s", tostring(leaderSlot)) end
 end
 
 -- A player came into the zone this game leads: it gets the creatures here.
@@ -890,7 +890,7 @@ function M.handle(msg)
             if e.from ~= msg.from and e.tpl == p.tpl and known[e.key]
                 and (e.loc.X - p.loc.X) ^ 2 + (e.loc.Y - p.loc.Y) ^ 2 + (e.loc.Z - p.loc.Z) ^ 2 <= SAME_RADIUS ^ 2 then
                 net.sendTo(msg.from, "swa", msg[3], tostring(e.key))
-                dlog("svärm: djur %s från spelare %s är samma som %d", msg[3], tostring(msg.from), e.key)
+                log.debug("swarm: animal %s from player %s is the same as %d", msg[3], tostring(msg.from), e.key)
                 return true
             end
         end
@@ -906,7 +906,7 @@ function M.handle(msg)
             net.sendTo(msg.from, "swa", msg[3], tostring(k))
             net.send("swn", tostring(k), table.unpack(msg, 4, 15))
         else
-            log("svärm: djur %s från spelare %s gick inte att skapa här (%s)", msg[3], tostring(msg.from), tostring(msg[4]))
+            log.error("swarm: animal %s from player %s could not be created here (%s)", msg[3], tostring(msg.from), tostring(msg[4]))
         end
         return true
     elseif kind == "swa" then
@@ -943,20 +943,26 @@ function M.handle(msg)
         if egg and egg:IsValid() then
             local pc = localPC()
             local ok, err = pcall(function() egg:ReceiveAnyDamage(tonumber(msg[4]) or 1, nil, pc, pc.Pawn) end)
-            local report = ok and dlog or log
-            report("svärm: spelare %s slog äggsäck %s: %s", tostring(msg.from), msg[3]:match("[^.]+$"), ok and "ok" or tostring(err))
+            local report = ok and log.debug or log.error
+            report("swarm: player %s hit egg sac %s: %s", tostring(msg.from), msg[3]:match("[^.]+$"), ok and "ok" or tostring(err))
         else
-            log("svärm: äggsäck %s finns inte här", tostring(msg[3]))
+            log.warn("swarm: egg sac %s does not exist here", tostring(msg[3]))
         end
         return true
     elseif kind == "swed" then
-        if isHost or msg.from ~= M.boss() then return true end
+        -- From the game that runs this game's swarms. The session's host also
+        -- takes it from a player leading a zone of its own: its sack stood
+        -- whole in the world it saves and came back after save and load
+        -- (upstream 0.2.54).
+        local z = package.loaded.zone
+        local farLeader = net.me == net.HOST and msg.from ~= net.HOST and z ~= nil and z.leaderOf(msg.from) == msg.from
+        if not farLeader and (isHost or msg.from ~= M.boss()) then return true end
         local egg = StaticFindObject(msg[3])
-        if not (egg and egg:IsValid()) then dlog("svärm: sprucken äggsäck %s finns inte här", tostring(msg[3])) return true end
+        if not (egg and egg:IsValid()) then log.debug("swarm: burst egg sack %s is not here", tostring(msg[3])) return true end
         local okD, done = pcall(function() return egg.EggSackInfo.bDestroyed end)
         if okD and done then return true end
         local ok, err = pcall(function() egg:DestroyEgg(msg[4] == "1") end)
-        dlog("svärm: äggsäck %s sprack hos värden: %s", msg[3]:match("[^.]+$"), ok and "spräckt här" or tostring(err))
+        log.debug("swarm: egg sack %s burst at player %s: %s", msg[3]:match("[^.]+$"), tostring(msg.from), ok and "burst here" or tostring(err))
         return true
     elseif kind == "swk" then
         if not isHost then return true end

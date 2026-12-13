@@ -61,7 +61,7 @@ def test_the_driven_boat_is_lifted_and_set_back_level(game):
     assert math.isclose(x, 1000, abs_tol=0.01) and math.isclose(y, 1500, abs_tol=0.01) and z == 500
     assert (game.eval("moved.rot.Pitch"), game.eval("moved.rot.Yaw"), game.eval("moved.rot.Roll")) == (0, 90, 0)
     assert game.eval("vel.X") == 0 and game.eval("vel.Z") == 0
-    assert any("lossad från menyn" in l for l in game.eval("logs").values())
+    assert any("freed from the menu" in l for l in game.eval("logs").values())
 
 
 def test_a_failed_move_says_so(game):

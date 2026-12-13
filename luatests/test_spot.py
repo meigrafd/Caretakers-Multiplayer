@@ -131,7 +131,7 @@ def test_a_boat_not_there_yet_is_waited_for_then_the_host(game):
     # Never there: beside the host after the wait.
     game.run('spot.reset() BOATS = {} teleports = {} tick() tick(5) tick(6)')
     assert game.eval('#teleports') == 0
-    assert any("inte finns här" in l for l in game.eval('logs').values())
+    assert any("is not here" in l for l in game.eval('logs').values())
 
 
 def test_a_boat_not_loaded_where_the_guest_starts_is_gone_to_and_boarded(game):
@@ -174,7 +174,7 @@ def test_falling_through_the_ground_is_put_back_a_few_times(game):
     game.run('AT.Z = 200 tick()')
     assert game.eval('#teleports') == 5
     assert game.eval('teleports[5].X') == 0 and game.eval('teleports[5].Z') == 150
-    assert any("tillbaka hos värden" in l for l in game.lua.globals().logs.values())
+    assert any("back beside the host" in l for l in game.lua.globals().logs.values())
     assert game.eval('place("k1")') == "0 0 100 90\n"
 
 
@@ -235,3 +235,27 @@ def test_the_place_is_kept_in_state_json_with_english_names(game):
     assert not (game.root / "ue4ss/Mods/CoopSync/io/main/plats_k1.txt").exists()
     assert game.state()["guestPositions"]["k1"] == {"boat": "id7", "x": 200, "y": 50, "z": 300, "yaw": 10,
                                                     "world": {"x": 9200, "y": 50, "z": 300}}
+
+
+def test_a_place_kept_under_the_old_name_key_moves_to_the_new_one(game):
+    # Until 0.3.30 the key by the host's player name began with namn_.
+    game.write_state({"guestPositions": {"namn_Al_W": {"x": 5000, "y": -2000, "z": 300, "yaw": 45}}})
+    _setup(game)
+    game.run('KEY, NAMEKEY = "k9", "name_Al_W" tick()')
+    assert game.state()["guestPositions"] == {"name_Al_W": {"x": 5000, "y": -2000, "z": 300, "yaw": 45}}
+
+
+def test_the_new_name_key_wins_over_the_old_one(game):
+    game.write_state({"guestPositions": {"namn_Al_W": {"x": 1, "y": 1, "z": 1, "yaw": 0},
+                                         "name_Al_W": {"x": 5000, "y": -2000, "z": 300, "yaw": 45}}})
+    _setup(game)
+    game.run('KEY, NAMEKEY = "k9", "name_Al_W" tick()')
+    assert game.state()["guestPositions"] == {"name_Al_W": {"x": 5000, "y": -2000, "z": 300, "yaw": 45}}
+
+
+def test_an_old_place_file_under_the_old_name_key_is_read(game):
+    _setup(game)
+    game.run('KEY, NAMEKEY = "k9", "name_Al_W"')
+    game.run('writef("plats_namn_Al_W.txt", "300 0 100 0\\n") spot.reset() tick()')
+    assert not (game.root / "ue4ss/Mods/CoopSync/io/main/plats_namn_Al_W.txt").exists()
+    assert game.state()["guestPositions"]["name_Al_W"] == {"x": 300, "y": 0, "z": 100, "yaw": 0}

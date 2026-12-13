@@ -156,6 +156,61 @@ local function rotateOut()
     outFile, OUT, outIndex, outBytes, dirty = new, outName(n), n, 0, false
 end
 
+-- States with a version -------------------------------------------------------------
+-- These kinds say what one object is now: fields 3 to this one name it. Two
+-- players changing it at once each got the other's word last, and the games
+-- stayed apart. So each word carries a version, "~<number>.<slot>" as its last
+-- field: the number is one above the highest anyone was heard to use, and with
+-- equal numbers the lower slot counts. Every game ends with the same word,
+-- whatever order they come in; an older one is dropped here.
+local STATE_KEY = { switch = 3, mstate = 3, cdir = 3, sockst = 4, doorstate = 3, paint = 3, term = 3, lvl = 3, boxlid = 3 }
+local stateTop = 0
+local stateOf = {}          -- "kind|object" -> { n, slot }
+M.outdated = 0
+
+-- The highest number so far. The host's goes out with its round trip table
+-- (latency.lua), so a guest that has just come in does not start at 1.
+function M.stateTop() return stateTop end
+function M.heardTop(n)
+    if n and n > stateTop then stateTop = n end
+end
+
+-- For the fields 3.. of a line about to go out. To everyone it is a change; to
+-- one player (a snapshot) it is the word that counts already, if there is one.
+local function stateMark(dest, kind, a, b)
+    local last = STATE_KEY[kind]
+    if not last then return nil end
+    local id = kind .. "|" .. tostring(a) .. (last == 4 and "|" .. tostring(b) or "")
+    if not dest or dest == "*R" then
+        stateTop = stateTop + 1
+        stateOf[id] = { stateTop, M.me or 0 }
+    end
+    local v = stateOf[id]
+    return v and ("~" .. v[1] .. "." .. v[2])
+end
+
+-- A line that came: the mark is taken off; false when a newer word counts.
+local function stateTakes(fields, count)
+    local last = STATE_KEY[fields[1]]
+    if not last then return true end
+    local n, slot = (fields[count] or ""):match("^~(%d+)%.(%d+)$")
+    if not n then return true end
+    fields[count] = nil
+    n, slot = tonumber(n), tonumber(slot)
+    M.heardTop(n)
+    local id = fields[1] .. "|" .. (fields[3] or "") .. (last == 4 and "|" .. (fields[4] or "") or "")
+    local v = stateOf[id]
+    if v and (n < v[1] or (n == v[1] and slot > v[2])) then
+        M.outdated = M.outdated + 1
+        return false
+    end
+    stateOf[id] = { n, slot }
+    return true
+end
+
+-- The world was left: its objects are gone. The number goes on.
+function M.worldLeft() stateOf = {} end
+
 -- Reused for every line: a table and a closure per line were 1.1 KB of garbage.
 local parts = {}
 local partsN = 0
@@ -183,6 +238,11 @@ local function write(dest, kind, ...)
         end
         n = n + 1
         parts[n] = v
+    end
+    local mark = stateMark(dest, kind, ...)
+    if mark then
+        n = n + 1
+        parts[n] = mark
     end
     for i = n + 1, partsN do parts[i] = nil end
     partsN = n
@@ -267,7 +327,8 @@ local GUARD_KEY = { npc = 3, boat = 3, prop = 3, veh = 3, anim = 0, dron = 0, za
 local CLOSES = { rest = "prop", letgo = "prop", weld = "prop", gone = "prop" }
 local CARRY_ENDS = { rest = true, letgo = true }
 local HAND_FIELD = 12
--- A sender whose counter is this far back started over (a hot reload).
+-- A sender whose counter is this far back started over (a hot reload), if it is
+-- low again as well: a reliable line held up by the link can be as far behind.
 local RESTART_GAP = 1000
 -- Nothing from a sender this long: what was kept for it is forgotten (a new
 -- player in that slot, a game that started over, a world load).
@@ -278,8 +339,13 @@ local KEYS_MAX = 4096
 local guards = {}
 M.dropped = 0
 
+-- Starts of a sender's counter, counted over all senders: with the sequence
+-- number it orders lines that a module handles later than they came (rt.newer).
+local runs = 0
+
 local function newGuard(now)
-    return { top = 0, heard = now, n = 0, last = {}, closed = {}, carried = {} }
+    runs = runs + 1
+    return { run = runs, top = 0, heard = now, n = 0, last = {}, closed = {}, carried = {} }
 end
 
 local function forget(slot)
@@ -331,11 +397,12 @@ local function admit(fields, from, now)
     local s = tonumber(fields[2])
     if not s then return true end
     local g = guards[from]
-    if not g or now - g.heard > GUARD_QUIET or s < g.top - RESTART_GAP or g.n > KEYS_MAX then
+    if not g or now - g.heard > GUARD_QUIET or (s < g.top - RESTART_GAP and s < RESTART_GAP) or g.n > KEYS_MAX then
         g = newGuard(now)
         guards[from] = g
     end
     g.heard = now
+    fields.seq, fields.run, fields.at = s, g.run, now
     if s > g.top then g.top = s end
     local kind = fields[1]
     local field = GUARD_KEY[kind]
@@ -367,6 +434,7 @@ local function admit(fields, from, now)
         -- A guest's game says hello when it joins: a new player, or one
         -- that started over.
         guards[from] = newGuard(now)
+        fields.run = guards[from].run
     end
     return true
 end
@@ -620,7 +688,7 @@ function M.receive()
         if count >= 2 then
             if from then
                 if not LOCAL_ONLY[fields[1]] and fields[2] ~= "0" then
-                    if admit(fields, from, now) then
+                    if admit(fields, from, now) and stateTakes(fields, count) then
                         fields.from = from
                         msgs[#msgs + 1] = fields
                     else
@@ -652,6 +720,7 @@ end
 function M.reset()
     M.me, M.alone = nil, false
     forget()
+    M.worldLeft()
 end
 
 return M

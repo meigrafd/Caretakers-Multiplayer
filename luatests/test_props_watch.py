@@ -102,13 +102,13 @@ def test_many_welds_into_one_hull_in_a_short_time_stop_welding(game):
 def test_a_burst_is_logged_once(game):
     game.run(SETUP)
     game.run('''
-        dbgmod = require("dbg") dbgmod.on = true
+        dbgmod = require("log") dbgmod.debugOn = true
         seen = {}
-        dbgmod.log = function(fmt, ...) seen[#seen + 1] = fmt end
+        dbgmod.debug = function(fmt, ...) seen[#seen + 1] = fmt end
         for i = 1, props.WELD_BURST do props.noteWeld(7) end
         for i = 1, 5 do props.weldBurst(7) end
         n = 0
-        for _, f in ipairs(seen) do if f:find("många föremål", 1, true) then n = n + 1 end end
+        for _, f in ipairs(seen) do if f:find("many items", 1, true) then n = n + 1 end end
     ''')
     assert game.eval('n') == 1
 
@@ -248,3 +248,77 @@ def test_on_a_boat_only_the_other_players_piece_is_welded_by_the_mod(game):
     ''')
     assert game.eval('mineWelds') == 0
     assert game.eval('theirWelds') == 1
+
+
+SNAP = SETUP + '''
+comps = {}
+FindObjects = function(_, cls)
+    if cls == "VoyagePersistentActorComponent" then return comps end
+    return {}
+end
+simCalls, attachCalls, weldCalls = {}, {}, {}
+local addr = 0
+-- A crate with a save id: the first index pass puts it in the index, like
+-- the game's own persistent components are found (test_props_index).
+function addCrate(id)
+    addr = addr + 16
+    local root = { addr = addr + 1 }
+    function root:IsValid() return true end
+    function root:GetAddress() return self.addr end
+    function root:GetAttachParent() return nil end
+    function root:SetSimulatePhysics(on) simCalls[#simCalls + 1] = on end
+    function root:K2_AttachToComponent() attachCalls[#attachCalls + 1] = true end
+    function root:WeldTo() weldCalls[#weldCalls + 1] = true end
+    function root:K2_SetWorldLocationAndRotation(l) self.loc = l end
+    local owner = {}
+    function owner:IsValid() return true end
+    function owner:GetFullName() return "BP_Crate_C /Game/L.L:PersistentLevel.Crate_" .. id end
+    function owner:GetAddress() return addr end
+    function owner:SetActorHiddenInGame() end
+    function owner:SetActorEnableCollision() end
+    owner.RootComponent = root
+    local pc = { addr = addr, PersistentUniqueId = id }
+    function pc:IsValid() return true end
+    function pc:GetAddress() return self.addr end
+    function pc:GetOwner() return owner end
+    comps[#comps + 1] = pc
+    return pc, owner, root
+end
+-- The part the item is welded to: its actor holds a snap socket of its own
+-- class object, so GetComponentByClass answers it for the CFG.SNAP path.
+snapClass = {}
+snapSocket = { IsValid = function() return true end }
+podPart = { IsValid = function() return true end, GetAddress = function() return 77 end,
+    GetFName = function() return { ToString = function() return "Hull" end } end,
+    K2_GetComponentToWorld = function() return {} end,
+    K2_GetComponentRotation = function() return { Pitch = 0, Yaw = 0, Roll = 0 } end }
+podOwner = { IsValid = function() return true end,
+    GetFullName = function() return "BP_Module_Human_Pod_C /Game/L.L:Pod" end,
+    GetFName = function() return { ToString = function() return "HumanPod" end } end,
+    K2_GetComponentsByClass = function() return { podPart } end,
+    GetComponentByClass = function(_, cls) if cls == snapClass then return snapSocket end return nil end }
+kml = { TransformLocation = function() return { X = 10, Y = 20, Z = 30 } end,
+    ComposeRotators = function() return { Pitch = 0, Yaw = 0, Roll = 0 } end }
+StaticFindObject = function(path)
+    if path == "/Script/Voyage.VoyagePhysicalSnapSocketComponent" then return snapClass end
+    if path == "/Script/Engine.Default__KismetMathLibrary" then return kml end
+    if path == "/Game/L.L:Pod" then return podOwner end
+    return nil
+end
+'''
+
+
+def test_a_weld_on_a_part_with_a_snap_socket_is_left_to_the_game(game):
+    # 2026-12-12: a part with a snap socket (the human pod's seed) must take
+    # the item in itself; fastened by the mod, the two games pushed one seed
+    # out of the pod. So the item is put where the other game has it, with its
+    # physics on, attached to nothing, and the line says the socket takes it.
+    game.run(SNAP)
+    game.run('''
+        pc, owner, root = addCrate("-60")
+        props.indexStep()               -- the crate into the index
+        props.handle({ "weld", "1", "-60", "p/Game/L.L:Pod", "Hull", "10", "20", "30", "0", "0", "0", from = 2 })
+    ''')
+    assert game.eval('#simCalls') == 1 and game.eval('simCalls[1]') is True
+    assert game.eval('#attachCalls') == 0 and game.eval('#weldCalls') == 0
+    assert any("snap socket" in l for l in game.eval('logs').values())

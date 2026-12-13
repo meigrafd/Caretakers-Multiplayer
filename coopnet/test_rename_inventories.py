@@ -29,3 +29,25 @@ def test_old_inventory_files_get_their_new_names(tmp_path):
     }
     assert coopnet.rename_old_inventories(str(tmp_path)) == 0
     assert coopnet.rename_old_inventories(str(tmp_path / "missing")) == 0
+
+
+def test_files_under_the_old_name_key_get_the_new_spelling(tmp_path):
+    # Until 0.3.30 the key by the host's player name began with namn_.
+    files = {
+        "guest_inventory_namn_Al_W_1.txt": "guest",
+        "guest_inventory_namn_Al_W_1.missing.txt": "missing",
+        "inv_namn_Bo_W_2.txt": "older",
+        "inv_namn_Bo_W_2.saknas.txt": "older missing",
+        "guest_inventory_namn_Cy_W.txt": "old", "guest_inventory_name_Cy_W.txt": "new",
+    }
+    for name, text in files.items():
+        (tmp_path / name).write_text(text)
+    assert coopnet.rename_old_inventories(str(tmp_path)) == 4
+    left = {p.name: p.read_text() for p in tmp_path.iterdir()}
+    assert left == {
+        "guest_inventory_name_Al_W_1.txt": "guest",
+        "guest_inventory_name_Al_W_1.missing.txt": "missing",
+        "guest_inventory_name_Bo_W_2.txt": "older",
+        "guest_inventory_name_Bo_W_2.missing.txt": "older missing",
+        "guest_inventory_namn_Cy_W.txt": "old", "guest_inventory_name_Cy_W.txt": "new",
+    }

@@ -14,12 +14,12 @@ def _tree(tmp_path):
     store.mkdir()
     for n in (0, 1, 5):
         (sp / f"{SID}_{n}.sav").write_bytes(b"sp%d" % n)
-    (sp / f"{SID}_AutoSave_0.sav").write_bytes(b"spelarens autosave")
+    (sp / f"{SID}_AutoSave_0.sav").write_bytes(b"the player's autosave")
     backups = tmp_path / "SaveGameBackups" / SID
     backups.mkdir(parents=True)
     (backups / f"{SID}_AutoSave_0_2026-11-09_21_57_09.sav").write_bytes(b"gammal backup")
     (store / "a.sav").write_bytes(b"a")
-    (store / "_klient.sav").write_bytes(b"k")
+    (store / "_client.sav").write_bytes(b"k")
     return saves.Saves(str(root / "Coop"))
 
 
@@ -46,7 +46,7 @@ def test_delete_refuses_client_copy_and_paths(tmp_path):
     s = _tree(tmp_path)
     (tmp_path / saves.STORE / "sub").mkdir()
     (tmp_path / saves.STORE / "sub" / "b.sav").write_bytes(b"b")
-    for bad in ("_klient", "../a", "sub\\b", "sub/b", "finns-inte"):
+    for bad in ("_client", "../a", "sub\\b", "sub/b", "not-there"):
         with pytest.raises((ValueError, FileNotFoundError)):
             s.delete(bad)
     assert [n for n, _ in s.worlds()] == ["a"]
@@ -63,7 +63,7 @@ def test_rename_refuses_taken_and_bad_names(tmp_path):
     import pytest
     s = _tree(tmp_path)
     (tmp_path / saves.STORE / "b.sav").write_bytes(b"b")
-    for old, new in (("a", "b"), ("a", "../x"), ("a", ""), ("a", "_klient"), ("finns-inte", "c")):
+    for old, new in (("a", "b"), ("a", "../x"), ("a", ""), ("a", "_client"), ("not-there", "c")):
         with pytest.raises((ValueError, FileNotFoundError, FileExistsError)):
             s.rename(old, new)
     assert sorted(n for n, _ in s.worlds()) == ["a", "b"]
@@ -93,7 +93,7 @@ def test_import_into_named_slot(tmp_path):
 def test_import_into_named_slot_refuses_taken_and_bad_names(tmp_path):
     import pytest
     s = _tree(tmp_path)
-    for target in ("a", "../x", "_klient", "sub/b"):
+    for target in ("a", "../x", "_client", "sub/b"):
         with pytest.raises((ValueError, FileExistsError)):
             s.import_slot(5, target)
     assert (tmp_path / saves.STORE / "a.sav").read_bytes() == b"a"
@@ -106,14 +106,14 @@ def test_guard_restores_autosave_and_backups(tmp_path):
     sp = tmp_path / "SaveGames" / SID
     backups = tmp_path / "SaveGameBackups" / SID
     time.sleep(0.05)
-    (sp / f"{SID}_AutoSave_0.sav").write_bytes(b"coop skrev har")
-    (sp / f"{SID}_AutoSave_1.sav").write_bytes(b"ny autosave")
+    (sp / f"{SID}_AutoSave_0.sav").write_bytes(b"coop wrote here")
+    (sp / f"{SID}_AutoSave_1.sav").write_bytes(b"new autosave")
     old_backup = backups / f"{SID}_AutoSave_0_2026-11-09_21_57_09.sav"
     old_backup.unlink()
-    (backups / f"{SID}_AutoSave_0_2026-11-10_19_05_28.sav").write_bytes(b"ny backup")
+    (backups / f"{SID}_AutoSave_0_2026-11-10_19_05_28.sav").write_bytes(b"new backup")
     restored = s.guard_check()
     assert restored
-    assert (sp / f"{SID}_AutoSave_0.sav").read_bytes() == b"spelarens autosave"
+    assert (sp / f"{SID}_AutoSave_0.sav").read_bytes() == b"the player's autosave"
     assert not (sp / f"{SID}_AutoSave_1.sav").exists()
     assert old_backup.read_bytes() == b"gammal backup"
     assert sorted(os.listdir(backups)) == [old_backup.name]
@@ -125,8 +125,8 @@ def test_guard_restores_singleplayer_slots_saved_from_the_game_menu(tmp_path):
     s.guard_on()
     sp = tmp_path / "SaveGames" / SID
     time.sleep(0.05)
-    (sp / f"{SID}_1.sav").write_bytes(b"coop-varlden over spelarens plats")
-    (sp / f"{SID}_4.sav").write_bytes(b"ny plats fran coop")
+    (sp / f"{SID}_1.sav").write_bytes(b"the coop world over the player's slot")
+    (sp / f"{SID}_4.sav").write_bytes(b"new slot from coop")
     s.guard_check()
     assert (sp / f"{SID}_1.sav").read_bytes() == b"sp1"
     assert not (sp / f"{SID}_4.sav").exists()
@@ -137,12 +137,12 @@ def test_guard_sets_aside_what_it_replaces_or_removes(tmp_path):
     s.guard_on()
     sp = tmp_path / "SaveGames" / SID
     time.sleep(0.05)
-    (sp / f"{SID}_1.sav").write_bytes(b"nyare singleplayer")
-    (sp / f"{SID}_7.sav").write_bytes(b"ny singleplayer-plats")
+    (sp / f"{SID}_1.sav").write_bytes(b"newer singleplayer")
+    (sp / f"{SID}_7.sav").write_bytes(b"new singleplayer slot")
     saves.Saves(str(tmp_path / "SaveGames" / "Coop")).recover_leftover()
     aside = tmp_path / saves.STORE / saves.TRASH / "singleplayer"
     kept = sorted(p.read_bytes() for p in aside.iterdir())
-    assert kept == [b"ny singleplayer-plats", b"nyare singleplayer"]
+    assert kept == [b"new singleplayer slot", b"newer singleplayer"]
 
 
 def test_guard_leaves_account_save_alone(tmp_path):
@@ -152,11 +152,11 @@ def test_guard_leaves_account_save_alone(tmp_path):
     (sp / "Account.sav").write_bytes(b"konto fore")
     s.guard_on()
     time.sleep(0.05)
-    (sp / "Account.sav").write_bytes(b"konto efter coop")
-    (backups / "Account_2026-12-07_15_25_38.sav").write_bytes(b"spelets backup")
+    (sp / "Account.sav").write_bytes(b"account after coop")
+    (backups / "Account_2026-12-07_15_25_38.sav").write_bytes(b"the game's backup")
     assert s.guard_check() == []
     s.guard_off()
-    assert (sp / "Account.sav").read_bytes() == b"konto efter coop"
+    assert (sp / "Account.sav").read_bytes() == b"account after coop"
     assert (backups / "Account_2026-12-07_15_25_38.sav").exists()
 
 
@@ -165,9 +165,9 @@ def test_guard_keeps_account_save_created_in_session(tmp_path):
     sp = tmp_path / "SaveGames" / SID
     s.guard_on()
     time.sleep(0.05)
-    (sp / "Account.sav").write_bytes(b"nytt konto")
+    (sp / "Account.sav").write_bytes(b"new account")
     assert s.guard_check() == []
-    assert (sp / "Account.sav").read_bytes() == b"nytt konto"
+    assert (sp / "Account.sav").read_bytes() == b"new account"
 
 
 def test_guard_ignores_account_save_in_old_vault(tmp_path):
@@ -182,9 +182,9 @@ def test_guard_ignores_account_save_in_old_vault(tmp_path):
     acc = str(sp / "Account.sav")
     with open(os.path.join(s.vault, "manifest.json"), "w", encoding="utf-8") as f:
         json.dump({acc: {"copy": copy, "size": 1, "mtime": 0}, "_dirs": []}, f)
-    (sp / "Account.sav").write_bytes(b"konto efter krasch")
+    (sp / "Account.sav").write_bytes(b"account after the crash")
     s.recover_leftover()
-    assert (sp / "Account.sav").read_bytes() == b"konto efter krasch"
+    assert (sp / "Account.sav").read_bytes() == b"account after the crash"
 
 
 def test_guard_leaves_untouched_files_alone(tmp_path):
@@ -197,11 +197,11 @@ def test_guard_survives_restart_and_off_cleans_up(tmp_path):
     s = _tree(tmp_path)
     s.guard_on()
     sp = tmp_path / "SaveGames" / SID
-    (sp / f"{SID}_AutoSave_0.sav").write_bytes(b"coop skrev har")
+    (sp / f"{SID}_AutoSave_0.sav").write_bytes(b"coop wrote here")
     s2 = saves.Saves(str(tmp_path / "SaveGames" / "Coop"))
     assert s2.recover_leftover()
-    assert (sp / f"{SID}_AutoSave_0.sav").read_bytes() == b"spelarens autosave"
-    assert not (tmp_path / saves.STORE / ".vakt").exists()
+    assert (sp / f"{SID}_AutoSave_0.sav").read_bytes() == b"the player's autosave"
+    assert not (tmp_path / saves.STORE / ".guard").exists()
     assert s2.recover_leftover() == []
 
 
@@ -211,21 +211,21 @@ def test_worlds_are_outside_savegames_between_sessions(tmp_path):
     assert not coop.exists()
     # The guest receives a new client copy before the session starts.
     coop.mkdir()
-    (coop / "_klient.sav").write_bytes(b"ny kopia")
+    (coop / "_client.sav").write_bytes(b"new copy")
     s.guard_on()
     assert (coop / "a.sav").read_bytes() == b"a"
-    assert (coop / "_klient.sav").read_bytes() == b"ny kopia"
+    assert (coop / "_client.sav").read_bytes() == b"new copy"
     assert [n for n, _ in s.worlds()] == ["a"]
-    (coop / "a.sav").write_bytes(b"a sparad")
+    (coop / "a.sav").write_bytes(b"a saved")
     backups = tmp_path / "SaveGameBackups" / "Coop"
     backups.mkdir(parents=True)
-    (backups / "a_2026.sav").write_bytes(b"spelets kopia")
+    (backups / "a_2026.sav").write_bytes(b"the game's copy")
     s.guard_off()
     assert not coop.exists()
     assert not backups.exists()
     store = tmp_path / saves.STORE
-    assert (store / "a.sav").read_bytes() == b"a sparad"
-    assert (store / "_klient.sav").read_bytes() == b"ny kopia"
+    assert (store / "a.sav").read_bytes() == b"a saved"
+    assert (store / "_client.sav").read_bytes() == b"new copy"
     assert (store / saves.BACKUPS / "a_2026.sav").exists()
     assert [n for n, _ in s.worlds()] == ["a"]
 
@@ -234,7 +234,7 @@ def test_leftover_session_moves_worlds_out_and_old_vault_along(tmp_path):
     s = _tree(tmp_path)
     s.guard_on()
     sp = tmp_path / "SaveGames" / SID
-    (sp / f"{SID}_1.sav").write_bytes(b"skrivet i coop")
+    (sp / f"{SID}_1.sav").write_bytes(b"written in coop")
     s2 = saves.Saves(str(tmp_path / "SaveGames" / "Coop"))
     s2.recover_leftover()
     assert (sp / f"{SID}_1.sav").read_bytes() == b"sp1"
@@ -284,25 +284,25 @@ def test_guard_on_full_disk_leaves_no_half_vault(tmp_path, monkeypatch):
 def test_prune_keeps_newest_autosaves_of_all_worlds(tmp_path):
     s = _tree(tmp_path)
     store = tmp_path / saves.STORE
-    kopior = store / saves.BACKUPS
-    kopior.mkdir()
+    backups = store / saves.BACKUPS
+    backups.mkdir()
     names = [f"Auto-Slot{i % 2 + 1}-20261130-1800{i:02d}" for i in range(7)]
     for i, n in enumerate(names):
         p = store / f"{n}.sav"
         p.write_bytes(b"x")
         os.utime(p, (1000 + i, 1000 + i))
-        (kopior / f"{n}_2026-11-30_18_00_00.sav").write_bytes(b"b")
-    (kopior / "Slot1_2026-11-30_18_00_00.sav").write_bytes(b"b")
+        (backups / f"{n}_2026-11-30_18_00_00.sav").write_bytes(b"b")
+    (backups / "Slot1_2026-11-30_18_00_00.sav").write_bytes(b"b")
     gone = s.prune_autosaves(5)
     assert sorted(gone) == sorted(names[:2])
     left = [n for n, _ in s.worlds()]
     assert "a" in left and all(n in left for n in names[2:])
-    assert sorted(os.listdir(kopior)) == sorted([f"{n}_2026-11-30_18_00_00.sav" for n in names[2:]] + ["Slot1_2026-11-30_18_00_00.sav"])
+    assert sorted(os.listdir(backups)) == sorted([f"{n}_2026-11-30_18_00_00.sav" for n in names[2:]] + ["Slot1_2026-11-30_18_00_00.sav"])
 
 
 def _vaults_aside(tmp_path):
     trash = tmp_path / saves.STORE / saves.TRASH
-    return sorted(p.name for p in trash.iterdir() if p.name.startswith("vakt_")) if trash.exists() else []
+    return sorted(p.name for p in trash.iterdir() if p.name.startswith("guard_")) if trash.exists() else []
 
 
 def test_broken_manifest_sets_the_vault_aside(tmp_path):
@@ -330,9 +330,9 @@ def test_guard_on_builds_a_fresh_vault_after_a_broken_one(tmp_path):
     assert len(_vaults_aside(tmp_path)) == 1
     sp = tmp_path / "SaveGames" / SID
     time.sleep(0.05)
-    (sp / f"{SID}_AutoSave_0.sav").write_bytes(b"coop skrev har")
+    (sp / f"{SID}_AutoSave_0.sav").write_bytes(b"coop wrote here")
     assert s2.guard_check()
-    assert (sp / f"{SID}_AutoSave_0.sav").read_bytes() == b"spelarens autosave"
+    assert (sp / f"{SID}_AutoSave_0.sav").read_bytes() == b"the player's autosave"
 
 
 def test_manifest_cut_mid_write_is_never_left(tmp_path, monkeypatch):
@@ -376,7 +376,7 @@ def _game_writes_during_copy(monkeypatch, times):
         if left[0] > 0 and src.endswith("_AutoSave_0.sav"):
             left[0] -= 1
             with open(src, "wb") as f:
-                f.write(b"spelet skrev igen %d" % left[0])
+                f.write(b"the game wrote again %d" % left[0])
             t = os.stat(src).st_mtime + 10 + left[0]
             os.utime(src, (t, t))
         return out
@@ -393,9 +393,9 @@ def test_guard_on_copies_again_when_the_game_writes_during_the_copy(tmp_path, mo
     # The vault holds what the manifest describes: a later change is undone
     # to the state the session started with, not to a torn or older copy.
     assert s.guard_check() == []
-    auto.write_bytes(b"coop skrev har")
+    auto.write_bytes(b"coop wrote here")
     assert s.guard_check() == [str(auto)]
-    assert auto.read_bytes() == b"spelet skrev igen 0"
+    assert auto.read_bytes() == b"the game wrote again 0"
 
 
 def test_guard_on_refuses_a_file_that_never_settles(tmp_path, monkeypatch):
@@ -444,3 +444,74 @@ def test_sp_slots_skip_a_folder_removed_while_listing(tmp_path, monkeypatch):
 
     monkeypatch.setattr(saves.os, "listdir", listdir)
     assert s.sp_slots() == []
+
+
+def test_old_folder_names_are_moved_to_the_new_ones(tmp_path):
+    # Folders from before 0.3.31 keep their contents when they get the new name.
+    s = _tree(tmp_path)
+    store = tmp_path / saves.STORE
+    (store / ".borttagna").mkdir()
+    (store / ".borttagna" / "a_20261101_120000.sav").write_bytes(b"deleted world")
+    (store / ".kopior").mkdir()
+    (store / ".kopior" / "a_20261102_130000.sav").write_bytes(b"game backup")
+    saves.Saves(str(tmp_path / "SaveGames" / "Coop"))
+    assert not (store / ".borttagna").exists()
+    assert not (store / ".kopior").exists()
+    assert (store / saves.TRASH / "a_20261101_120000.sav").read_bytes() == b"deleted world"
+    assert (store / saves.BACKUPS / "a_20261102_130000.sav").read_bytes() == b"game backup"
+
+
+def test_old_and_new_folder_together_end_up_in_the_new_folder(tmp_path):
+    s = _tree(tmp_path)
+    store = tmp_path / saves.STORE
+    (store / ".borttagna").mkdir()
+    (store / ".borttagna" / "old.sav").write_bytes(b"from the old folder")
+    (store / saves.TRASH).mkdir()
+    (store / saves.TRASH / "new.sav").write_bytes(b"from the new folder")
+    saves.Saves(str(tmp_path / "SaveGames" / "Coop"))
+    assert not (store / ".borttagna").exists()
+    assert (store / saves.TRASH / "old.sav").read_bytes() == b"from the old folder"
+    assert (store / saves.TRASH / "new.sav").read_bytes() == b"from the new folder"
+
+
+def test_old_client_copy_moves_to_the_new_name_or_loses_to_it(tmp_path):
+    # "_klient.sav" becomes the new client name when that one is free...
+    base = tmp_path / "a"
+    store = base / saves.STORE
+    store.mkdir(parents=True)
+    (store / "_klient.sav").write_bytes(b"old client copy")
+    saves.Saves(str(base / "SaveGames" / "Coop"))
+    assert not (store / "_klient.sav").exists()
+    assert (store / (saves.CLIENT + ".sav")).read_bytes() == b"old client copy"
+    # ...but a copy already under the new name keeps its content.
+    base = tmp_path / "b"
+    store = base / saves.STORE
+    store.mkdir(parents=True)
+    (store / "_klient.sav").write_bytes(b"old client copy")
+    (store / (saves.CLIENT + ".sav")).write_bytes(b"new client copy")
+    saves.Saves(str(base / "SaveGames" / "Coop"))
+    assert (store / (saves.CLIENT + ".sav")).read_bytes() == b"new client copy"
+
+
+def test_vault_under_the_old_name_still_undoes_a_cut_off_session(tmp_path):
+    import json
+    s = _tree(tmp_path)
+    sp = tmp_path / "SaveGames" / SID
+    store = tmp_path / saves.STORE
+    # A vault built by hand under the old name, in the shape guard_on writes:
+    # the manifest's "copy" holds the old absolute path inside ".vakt".
+    old_vault = store / ".vakt"
+    old_vault.mkdir()
+    copy = old_vault / "0.sav"
+    copy.write_bytes(b"slot 1 before the cut off session")
+    slot = sp / f"{SID}_1.sav"
+    st = os.stat(copy)
+    manifest = {str(slot): {"copy": str(copy), "size": st.st_size, "mtime": st.st_mtime}, "_dirs": []}
+    (old_vault / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    time.sleep(0.05)
+    slot.write_bytes(b"written after the session was cut off")
+    s2 = saves.Saves(str(tmp_path / "SaveGames" / "Coop"))
+    assert s2.recover_leftover()
+    assert slot.read_bytes() == b"slot 1 before the cut off session"
+    assert not (store / ".vakt").exists()
+    assert not (store / saves.VAULT).exists()

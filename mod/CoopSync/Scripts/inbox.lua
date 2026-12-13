@@ -13,7 +13,7 @@
 local M = {}
 local net = require("net")
 
-local log = function() end
+local log = require("log")
 
 M.EARLY_MAX = 20000
 -- Only what is always sent again is not kept: with seven other players the
@@ -69,7 +69,7 @@ local backlog = {}
 -- emptied it, and was lost.
 local cutQueued = false
 
-function M.init(logFn) log = logFn end
+function M.init(logFn) log = log.of(logFn) end
 
 -- A guest whose world has not settled: the line waits (or is dropped, see above).
 function M.keepEarly(msg)
@@ -78,7 +78,7 @@ function M.keepEarly(msg)
     if #early >= M.EARLY_MAX then
         if not earlyFullLogged then
             earlyFullLogged = true
-            log("gäst: bufferten under laddningen är full (%d), senare meddelanden tappas", M.EARLY_MAX)
+            log.warn("guest: buffer during loading is full (%d), later messages are dropped", M.EARLY_MAX)
         end
         return
     end

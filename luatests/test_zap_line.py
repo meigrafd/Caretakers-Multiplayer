@@ -75,6 +75,7 @@ function recv(line, from)
     table.insert(fields, 2, "1")      -- the sequence number net.lua keeps in msg[2]
     fields.from = from or 2
     zap.handle(fields)
+    if not hold then zap.drawPending() end      -- a frame between lines
 end
 '''
 
@@ -221,7 +222,7 @@ def test_a_lasting_shot_error_is_logged_once_per_window(game):
         end
         function lines()
             local n = 0
-            for _, l in ipairs(logs) do if l:find("skott-fel", 1, true) then n = n + 1 end end
+            for _, l in ipairs(logs) do if l:find("shot error", 1, true) then n = n + 1 end end
             return n
         end
     ''')
@@ -229,8 +230,71 @@ def test_a_lasting_shot_error_is_logged_once_per_window(game):
     for i in range(30):
         game.run(f'clock = {10 + i / 30} zap.frame()')
     assert game.eval('lines()') == 1
-    assert "skott-fel x" in game.eval('faults.repeats()')
+    assert "shot error x" in game.eval('faults.repeats()')
     game.clock = 106.0
     for i in range(30):
         game.run(f'clock = {11 + i / 30} zap.frame()')
     assert game.eval('lines()') == 2
+
+
+def test_lines_of_one_tick_are_drawn_once_and_a_still_ray_is_not_rebuilt(game):
+    """2026-12-11: a guest's held beam cost the host up to 23 ms a line. The
+    lines of one tick are drawn once (the newest), and a ray where it was is
+    not given its place again (SetStartAndEnd rebuilds the spline mesh)."""
+    _setup(game)
+    game.run('recv("zap|H|/S.S|/M.M|0.5,0.5,0.25,0.25,0,1,1,1|100,200,300,1,0,0,50,10,-10,0,1,0")')
+    assert game.eval('count("SetStartAndEnd")') == 1
+    game.run('''
+        hold = true
+        recv("zap|-|110,200,300,1,0,0,50,10,-10,0,1,0")
+        recv("zap|-|120,200,300,1,0,0,50,10,-10,0,1,0")
+        hold = false
+        zap.drawPending()
+    ''')
+    assert game.eval('count("SetStartAndEnd")') == 2
+    last = game.eval('(function() for i = #calls, 1, -1 do if calls[i][1] == "SetStartAndEnd" then return calls[i] end end end)()')
+    assert last[2]["X"] == 120
+    game.run('recv("zap|-|120,200,300,1,0,0,50,10,-10,0,1,0")')    # the same place again
+    assert game.eval('count("SetStartAndEnd")') == 2
+    assert game.eval('made') == 1
+
+
+def test_a_material_that_does_not_load_is_not_loaded_again_each_line(game):
+    """2026-12-12: 739 ms in 5 s while a guest fired, none of it in the timed
+    parts: the sender's material (made at run time, no asset) was looked for
+    with LoadAsset at every line drawn."""
+    _setup(game)
+    game.run('''
+        loads = 0
+        local find = StaticFindObject
+        StaticFindObject = function(p) if p == "/Transient.MID" then return nil end return find(p) end
+        LoadAsset = function(p) loads = loads + 1 return nil end
+    ''')
+    game.run('recv("zap|H|/S.S|/Transient.MID|0.5,0.5,0.25,0.25,0,1,1,1|100,200,300,1,0,0,50,10,-10,0,1,0")')
+    for x in range(110, 160, 10):
+        game.run('recv("zap|-|%d,200,300,1,0,0,50,10,-10,0,1,0")' % x)
+    assert game.eval('loads') == 1
+    assert game.eval('count("SetStartAndEnd")') == 6
+
+
+def test_a_material_still_loading_is_waited_for_not_given_up(game):
+    """The beam's mesh and material come in the background (assets.lua): the
+    lines drawn meanwhile go without, nothing is loaded the old way and the
+    path is not marked as one that does not load."""
+    _setup(game)
+    game.run('''
+        loads, here = 0, false
+        LoadAsset = function(p) loads = loads + 1 return nil end
+        local assets = require("assets")
+        assets.want = function(p)
+            if p ~= "/New.M" or here then return { IsValid = function() return true end, path = p } end
+            return nil
+        end
+        assets.pending = function(p) return p == "/New.M" and not here end
+    ''')
+    game.run('recv("zap|H|/S.S|/New.M|0.5,0.5,0.25,0.25,0,1,1,1|100,200,300,1,0,0,50,10,-10,0,1,0")')
+    game.run('recv("zap|-|110,200,300,1,0,0,50,10,-10,0,1,0")')
+    assert game.eval('count("SetStartAndEnd")') == 2
+    assert game.eval('count("SetMaterial")') == 0 and game.eval('loads') == 0
+    game.run('here = true recv("zap|-|120,200,300,1,0,0,50,10,-10,0,1,0")')
+    assert game.eval('count("SetMaterial")') == 1 and game.eval('loads') == 0

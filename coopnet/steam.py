@@ -8,6 +8,7 @@ import time
 from ctypes import c_bool, c_char_p, c_float, c_int, c_int64, c_size_t, c_uint32, c_uint64, c_void_p
 
 from rudp import LIMIT, OK, LinkStatus
+import log
 
 APP_ID = "1783560"
 CODE_PREFIX = "TLC-"
@@ -107,7 +108,7 @@ class JoinRequested(ctypes.Structure):
 class SteamLink:
     def __init__(self, dll_path, work_dir):
         if not dll_path or not os.path.isfile(dll_path):
-            raise SteamUnavailable(f"hittar inte {dll_path}")
+            raise SteamUnavailable(f"cannot find {dll_path}")
         # SteamAPI_Init reads the app id from steam_appid.txt in the working directory.
         os.makedirs(work_dir, exist_ok=True)
         with open(os.path.join(work_dir, "steam_appid.txt"), "w") as f:
@@ -121,7 +122,7 @@ class SteamLink:
         self._prototypes()
         err = ctypes.create_string_buffer(1024)
         if dll.SteamAPI_InitFlat(err) != 0:
-            raise SteamUnavailable(err.value.decode(errors="replace") or "SteamAPI_InitFlat misslyckades")
+            raise SteamUnavailable(err.value.decode(errors="replace") or "SteamAPI_InitFlat failed")
         dll.SteamAPI_ManualDispatch_Init()
         self.pipe = dll.SteamAPI_GetHSteamPipe()
         self.user = c_void_p(dll.SteamAPI_SteamUser_v023())
@@ -140,8 +141,8 @@ class SteamLink:
         self.set_global_int(CONFIG_SEND_RATE_MAX, SEND_RATE_MAX)
         # The first real session shows whether the 512 KB send buffer (the
         # documented default) holds for the game's DLL.
-        print(f"coopnet: Steam SendBufferSize {self.send_buffer_size()}, "
-              f"SendRateMax {self.get_global_int(CONFIG_SEND_RATE_MAX)}", flush=True)
+        log.info(f"Steam SendBufferSize {self.send_buffer_size()}, "
+              f"SendRateMax {self.get_global_int(CONFIG_SEND_RATE_MAX)}")
         # One buffer for both receive calls: they run in the 2 ms loop, and a new
         # 64-pointer array each time was a thousand allocations a second.
         self.buf = (ctypes.POINTER(NetMessage) * 64)()
@@ -367,12 +368,12 @@ class SteamLink:
     def diag(self, addr):
         """One line for the coopnet log: the numbers the gates go by."""
         if not self.has_status:
-            return "ingen GetSessionConnectionInfo"
+            return "no GetSessionConnectionInfo"
         st = RealTimeStatus()
         ident = Identity.of(int(addr))
         state = self.dll.SteamAPI_ISteamNetworkingMessages_GetSessionConnectionInfo(self.msgs, ctypes.byref(ident), None, ctypes.byref(st))
-        return (f"läge {state}, ping {st.ping} ms, takt {st.send_rate} B/s, väntar {st.pending_reliable}+{st.pending_unreliable} B, "
-                f"okvitterat {st.sent_unacked_reliable} B, kötid {st.queue_time / 1000:.0f} ms, ut {st.out_bps:.0f} B/s")
+        return (f"state {state}, ping {st.ping} ms, rate {st.send_rate} B/s, waiting {st.pending_reliable}+{st.pending_unreliable} B, "
+                f"unacked {st.sent_unacked_reliable} B, queue time {st.queue_time / 1000:.0f} ms, out {st.out_bps:.0f} B/s")
 
     def take_lost(self):
         lost, self.lost = self.lost, []
@@ -407,7 +408,7 @@ class SteamLink:
                     sid = Identity.from_address(msg.param).steam_id
                     self.status_cache.pop(sid, None)
                     self.lost.append(sid)
-                    print(f"coopnet: Steam-sessionen med {sid} bröts", flush=True)
+                    log.warn(f"the Steam session with {sid} broke")
                 elif msg.callback == CB_PERSONA_CHANGE:
                     sid = PersonaChange.from_address(msg.param).steam_id
                     if sid in self.names_wanted:

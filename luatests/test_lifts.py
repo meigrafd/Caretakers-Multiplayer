@@ -186,3 +186,40 @@ def test_two_players_the_host_follows_a_guest_ride_it_did_not_see(game):
     game.run('load("Lift")')
     _run(game, 6)
     assert _d(game) == 900
+
+
+LIFT_AT = 'LIFTS["Lift"].K2_GetActorLocation = function() return { X = 0, Y = 0, Z = 0 } end'
+
+
+def test_a_moving_elevator_near_is_busy(game):
+    # doors.liftBusyNear: the ride left movedAt a moment ago, the elevator
+    # stands across from loc (height left out: a shaft is tall).
+    _start(game, 1)
+    game.run(LIFT_AT)
+    _ride(game, "Lift", 500)
+    assert game.eval('doors.liftBusyNear({ X = 100, Y = 0, Z = 9999 }, 1500, 2)') == "Lift"
+
+
+def test_it_is_free_again_after_the_settle_time(game):
+    _start(game, 1)
+    game.run(LIFT_AT)
+    _ride(game, "Lift", 500)
+    _run(game, 3)                                        # past settle = 2
+    assert game.eval('doors.liftBusyNear({ X = 100, Y = 0, Z = 9999 }, 1500, 2)') is None
+
+
+def test_an_elevator_far_across_is_not_busy(game):
+    _start(game, 1)
+    game.run(LIFT_AT)
+    _ride(game, "Lift", 500)
+    assert game.eval('doors.liftBusyNear({ X = 5000, Y = 0, Z = 0 }, 1500, 2)') is None
+
+
+def test_a_height_put_here_counts_as_moving(game):
+    # A liftpos for a stopped elevator puts it there: movedAt counts, though
+    # this game never rode.
+    _start(game, 3)
+    game.run(LIFT_AT)
+    _run(game, 1)
+    game.run('liftpos("Lift", 800, 2)')
+    assert game.eval('doors.liftBusyNear({ X = 0, Y = 0, Z = 0 }, 1500, 2)') == "Lift"

@@ -3,7 +3,7 @@
 -- host and world on the guest's computer (the start kit the first time). The
 -- vault is left alone: prog.lua handles it with the skills.
 local M = {}
-local dlog = require("dbg").log
+local log = require("log")
 
 local INV_CLASS = "/Script/Voyage.VoyageBaseInventoryComponent"
 local VAULT = 2             -- EVoyageInventoryType::PlayerVault
@@ -23,7 +23,7 @@ M.STARTER = {
 }
 M.STARTER_LINES = { [HEADLIGHT] = "EquipmentComponent|1|" .. HEADLIGHT .. "|1|1|30|" }
 
-local log, localPC, lobby, ioName, props
+local localPC, lobby, ioName, props
 local restored = false
 -- Guest: the restore broke off (restored only says it was tried). The file
 -- is the only copy of the guest's things: not written over until the next
@@ -42,10 +42,22 @@ end
 -- The files, in the game's io folder: guest_inventory_<key>.txt (a guest's
 -- things per host world, its .missing.txt beside it) and
 -- host_inventory_<world>.txt (the host's own player, its .bak beside it).
--- Until 0.3.28 they were inv_<key>.txt (.saknas.txt) and spelare_<world>.txt:
--- an old one is renamed the first time its name is asked for.
+-- Until 0.3.28 they were inv_<key>.txt (.saknas.txt) and spelare_<world>.txt,
+-- and until 0.3.30 the key by the host's name was spelled namn_
+-- (store.oldKey): an old one is renamed the first time its name is asked for.
 local OLD_PREFIX = { guest_inventory_ = "inv_", host_inventory_ = "spelare_" }
 local renamed = {}
+
+-- The names a file may still have, newest first: { name without ending,
+-- ending of the file beside it that lists what is missing }.
+local function oldNames(prefix, key)
+    local out = {}
+    local oldKey = require("store").oldKey(key)
+    if oldKey then out[#out + 1] = { prefix .. oldKey, ".missing.txt" } end
+    out[#out + 1] = { OLD_PREFIX[prefix] .. key, ".saknas.txt" }
+    if oldKey then out[#out + 1] = { OLD_PREFIX[prefix] .. oldKey, ".saknas.txt" } end
+    return out
+end
 
 local function exists(p)
     local f = io.open(p, "r")
@@ -58,13 +70,15 @@ local function invPath(prefix, key)
     local p = dir .. prefix .. key .. ".txt"
     if not renamed[p] then
         renamed[p] = true
-        local old = dir .. OLD_PREFIX[prefix] .. key
-        if not exists(p) and exists(old .. ".txt") then
-            os.rename(old .. ".txt", p)
-            -- What lies beside it.
-            if exists(old .. ".txt.bak") then os.rename(old .. ".txt.bak", p .. ".bak") end
-            if exists(old .. ".saknas.txt") then os.rename(old .. ".saknas.txt", dir .. prefix .. key .. ".missing.txt") end
-            log("inventarie: %s heter nu %s", old .. ".txt", p)
+        for _, o in ipairs(oldNames(prefix, key)) do
+            local old = dir .. o[1]
+            if not exists(p) and exists(old .. ".txt") then
+                os.rename(old .. ".txt", p)
+                -- What lies beside it.
+                if exists(old .. ".txt.bak") then os.rename(old .. ".txt.bak", p .. ".bak") end
+                if exists(old .. o[2]) then os.rename(old .. o[2], dir .. prefix .. key .. ".missing.txt") end
+                log("inventory: %s is now %s", old .. ".txt", p)
+            end
         end
     end
     return p
@@ -133,7 +147,7 @@ local function snapshot()
                             keysLogged = true
                             local keys = {}
                             for k, v in pairs(o) do keys[#keys + 1] = tostring(k) .. "=" .. type(v) end
-                            log("inventarie: GetSlot gav %s", table.concat(keys, ", "))
+                            log("inventory: GetSlot returned %s", table.concat(keys, ", "))
                         end
                     end
                     local path = s and byName[s.AssetName:ToString()]
@@ -152,7 +166,7 @@ local function snapshot()
                             table.concat(bytes, ",") }, "|")
                     else
                         unreadable = unreadable + 1
-                        log("inventarie: hittar inte föremålet %s i %s", s.AssetName:ToString(), name)
+                        log.warn("inventory: cannot find item %s in %s", s.AssetName:ToString(), name)
                     end
                 end
             end
@@ -215,7 +229,7 @@ end
 local function bodyLine(p)
     local h = {}
     survival(p):GetAttributeValue(HEALTH, h)
-    return string.format("#kropp|%.3f|%.3f", p.PlayerModuleComponent:GetResourceAmount(ELECTRICITY), h.OutValue or 0)
+    return string.format("#body|%.3f|%.3f", p.PlayerModuleComponent:GetResourceAmount(ELECTRICITY), h.OutValue or 0)
 end
 
 local function setBody(p, battery, health)
@@ -278,14 +292,14 @@ local function equipTick()
         local here = pack:IsSlotOccupied(e.packSlot) and pack:GetSlot(e.packSlot, o)
         local s = here and (o.OutItemData or o)
         if not (target and s and e.path:find(s.AssetName:ToString(), 1, true)) then
-            log("inventarie: %s ligger inte kvar i ryggsäcken plats %d, flyttas inte", short, e.packSlot)
+            log("inventory: %s is no longer in backpack slot %d, not moved", short, e.packSlot)
         elseif target:IsSlotOccupied(e.slot) then
-            log("inventarie: %s plats %d upptagen, %s blir kvar i ryggsäcken", e.comp, e.slot, short)
+            log("inventory: %s slot %d taken, %s stays in the backpack", e.comp, e.slot, short)
         else
             -- The actor it spawns on the player is not a drop for the other game.
             props.dropQuietUntil = os.time() + 5
             local ok, r = pcall(function() return target:TransferSlot(pack, e.packSlot, e.slot, e.count) end)
-            log("inventarie: %s på igen (%s plats %d): %s %s", short, e.comp, e.slot, tostring(ok), tostring(r))
+            log("inventory: %s worn again (%s slot %d): %s %s", short, e.comp, e.slot, tostring(ok), tostring(r))
         end
     end
 end
@@ -294,7 +308,7 @@ end
 -- slot next time (its own may be taken by then); any other line as it was.
 local function carryLine(line)
     local rest = line:match("^WeightInventory|%d+|(.*)$")
-    return rest and ("WeightInventory|ledig|" .. rest) or line
+    return rest and ("WeightInventory|free|" .. rest) or line
 end
 
 -- Returns how many slots were filled, the file's lines that were not put
@@ -334,15 +348,15 @@ local function clearToStarter(name, inv, kept)
             inv:RemoveSlot(i, (s and s.Data and s.Data.ItemCount) or 1, true)
         end
     end
-    dlog("inventarie: %s tömd utom startutrustningen", name)
+    log.debug("inventory: %s emptied but for the start kit", name)
 end
 
 -- A guest's file without its body line (none at all, or written before
 -- 0.3.28, when only the host's had one): full values, not the host's.
 local function giveFreshBody()
     local okB, battery, health = pcall(freshBody, localPC().Pawn)
-    if okB then log("spelare: ny gäst, batteri %.0f och liv %.0f fulla", battery, health)
-    else log("spelare: fulla värden: %s", tostring(battery)) end
+    if okB then log("player: new guest, battery %.0f and health %.0f full", battery, health)
+    else log("player: full values: %s", tostring(battery)) end
 end
 
 local function restore(path, clear)
@@ -370,7 +384,7 @@ local function restore(path, clear)
             local ok, err = pcall(function()
                 if f then inv:ClearItems(true) else clearToStarter(name, inv, kept) end
             end)
-            if not ok then log("inventarie: tömma %s: %s", name, tostring(err)) end
+            if not ok then log.error("inventory: empty %s: %s", name, tostring(err)) end
         end
     end
     -- Nothing saved: the start kit, as a file of the lines it lacks. Those
@@ -392,9 +406,9 @@ local function restore(path, clear)
         end
         if clear then giveFreshBody() end
         if #given > 0 then
-            log("inventarie: inget sparat för %s, börjar med startutrustningen, får %s", tostring(path), table.concat(given, ", "))
+            log("inventory: nothing saved for %s, starting with the start kit, given %s", tostring(path), table.concat(given, ", "))
         else
-            log("inventarie: inget sparat för %s, börjar med startutrustningen", tostring(path))
+            log("inventory: nothing saved for %s, starting with the start kit", tostring(path))
         end
         if #fileLines == 0 then return 0, {}, {} end
     end
@@ -415,7 +429,7 @@ local function restore(path, clear)
     -- Last, so their free backpack slots do not take the slots of the backpack's own lines.
     for _, line in ipairs(wornLines) do
         local comp, wslot = line:match("^([^|]*)|(%d+)|")
-        lines[#lines + 1] = (line:gsub("^[^|]*|%d+|", "WeightInventory|ledig|"))
+        lines[#lines + 1] = (line:gsub("^[^|]*|%d+|", "WeightInventory|free|"))
         packedAt[#lines] = { orig = line, comp = comp, slot = tonumber(wslot) }
     end
     local packFailed = {}
@@ -433,26 +447,29 @@ local function restore(path, clear)
         return item ~= nil
     end
     for li, line in ipairs(lines) do
-        local name, slot, itemPath, count, flags, version, bytes = line:match("^([^|]*)|([%dledig]+)|([^|]*)|(%d+)|(%d+)|(%-?%d+)|(.*)$")
+        local name, slot, itemPath, count, flags, version, bytes = line:match("^([^|]*)|([%dfrledig]+)|([^|]*)|(%d+)|(%d+)|(%-?%d+)|(.*)$")
         local inv = name and byName[name]
         local full = false
-        if inv and slot == "ledig" then
+        -- "ledig": the same word in files written until 0.3.30.
+        if inv and (slot == "free" or slot == "ledig") then
             local free = inv:GetNextEmptySlot()
             -- No free slot: not into slot -1, carried on (or laid down, worn).
             if free < 0 then full = true else slot = tostring(free) end
         end
         local item = itemPath and loadItem(itemPath)
-        local battery, health = line:match("^#kropp|([%d%.]+)|([%d%.]+)$")
+        -- "#kropp" in files written until 0.3.30.
+        local battery, health = line:match("^#body|([%d%.]+)|([%d%.]+)$")
+        if not battery then battery, health = line:match("^#kropp|([%d%.]+)|([%d%.]+)$") end
         if battery then
             hadBody = true
             local ok, err = pcall(setBody, localPC().Pawn, tonumber(battery), tonumber(health))
-            if ok then dlog("spelare: batteri %s, liv %s: %s", battery, health, "ok")
-            else log("spelare: batteri %s, liv %s: %s", battery, health, tostring(err)) end
+            if ok then log.debug("player: battery %s, health %s: %s", battery, health, "ok")
+            else log("player: battery %s, health %s: %s", battery, health, tostring(err)) end
         elseif inv and item and full then
             failed = failed + 1
             packFailed[li] = true
             missed[#missed + 1] = packedAt[li] and packedAt[li].orig or line
-            log("inventarie: ingen ledig plats i %s för %s", name, itemPath)
+            log("inventory: no free slot in %s for %s", name, itemPath)
         elseif inv and item then
             local data = { ItemCount = tonumber(count), Flags = tonumber(flags), Version = tonumber(version) }
             local list = {}
@@ -460,7 +477,7 @@ local function restore(path, clear)
             if not bytes:find("Remote", 1, true) then
                 for b in bytes:gmatch("%d+") do list[#list + 1] = tonumber(b) end
             end
-            dlog("inventarie: lägger %s i %s plats %s", itemPath:match("[^%.]+$") or itemPath, name, slot)
+            log.debug("inventory: putting %s in %s slot %s", itemPath:match("[^%.]+$") or itemPath, name, slot)
             -- A byte list in the struct crashed the game (UE4SS 4, drops.lua): the
             -- item goes in without its state, which is then written into the slot.
             local okA, added = pcall(function() return inv:AddToSlot(item, tonumber(slot), data, true) end)
@@ -472,8 +489,8 @@ local function restore(path, clear)
                         for i, b in ipairs(list) do arr[i] = b end
                     end)
                 end)
-                if okS then dlog("inventarie: tillstånd för %s (%d byte): %s", itemPath:match("[^%.]+$") or itemPath, #list, "ok")
-                else log("inventarie: tillstånd för %s (%d byte): %s", itemPath:match("[^%.]+$") or itemPath, #list, tostring(errS)) end
+                if okS then log.debug("inventory: state for %s (%d bytes): %s", itemPath:match("[^%.]+$") or itemPath, #list, "ok")
+                else log("inventory: state for %s (%d bytes): %s", itemPath:match("[^%.]+$") or itemPath, #list, tostring(errS)) end
             end
             if okA and added and added > 0 then
                 n = n + 1
@@ -481,7 +498,7 @@ local function restore(path, clear)
                 if p then toEquip[#toEquip + 1] = { comp = p.comp, slot = p.slot, packSlot = tonumber(slot), count = tonumber(count), path = itemPath } end
             else
                 failed = failed + 1
-                log("inventarie: kunde inte lägga %s i %s: %s", itemPath, name, tostring(added))
+                log.error("inventory: could not put %s in %s: %s", itemPath, name, tostring(added))
                 packFailed[li] = true
                 missed[#missed + 1] = packedAt[li] and packedAt[li].orig or line
             end
@@ -489,7 +506,7 @@ local function restore(path, clear)
             failed = failed + 1
             packFailed[li] = true
             missed[#missed + 1] = packedAt[li] and packedAt[li].orig or line
-            log("inventarie: hoppar över %s", line:sub(1, 120))
+            log("inventory: skipping %s", line:sub(1, 120))
         end
     end
     -- A full backpack: laid down as before rather than lost. What can be
@@ -501,7 +518,7 @@ local function restore(path, clear)
             if not p then
                 carry[#carry + 1] = carryLine(line)
             else
-                log("inventarie: ryggsäcken tog inte %s, läggs på marken", p.comp)
+                log("inventory: the backpack did not take %s, laid on the ground", p.comp)
                 if not addWorn(p.orig) then carry[#carry + 1] = p.orig end
             end
         end
@@ -533,20 +550,122 @@ local function restore(path, clear)
             if #withState > 0 then pendingWorn = { at = os.clock() + 1, loc = transform.Translation, items = withState, tries = 0 } end
         end)
         for _, w in ipairs(wornItems) do
-            if okD then dlog("inventarie: buren %s läggs på marken: %s", w.path:match("[^%.]+$") or w.path, "ok")
+            if okD then log.debug("inventory: backpack %s is put on the ground: %s", w.path:match("[^%.]+$") or w.path, "ok")
             else
-                log("inventarie: buren %s läggs på marken: %s", w.path:match("[^%.]+$") or w.path, tostring(errD))
+                log("inventory: backpack %s is put on the ground: %s", w.path:match("[^%.]+$") or w.path, tostring(errD))
                 carry[#carry + 1] = w.orig
             end
         end
     end
     if starter then
-        log("inventarie: startutrustning %d platser (%d misslyckades)", n, failed)
+        log("inventory: start kit %d slots (%d failed)", n, failed)
         return n, {}, {}
     end
-    log("inventarie: återställt %d platser (%d misslyckades) från %s", n, failed, path)
+    log("inventory: restored %d slots (%d failed) from %s", n, failed, path)
     if clear and not hadBody then giveFreshBody() end
     return n, missed, carry
+end
+
+-- The hotbar ---------------------------------------------------------------
+-- The action bar is an inventory on the player state (ActionBar) whose slots
+-- point at things in the player's inventories (live 2026-12-12: item type and
+-- count, no state bytes). It is in the world save, so a guest got the host's
+-- bar, order and macro slots (user 2026-12-12). A guest's own is kept in its
+-- own file beside the inventory file (.hotbar.txt) and put back after its
+-- things; with no file yet, the bar is left as it is and saved from then on.
+-- Only bar lines: a line that cannot be put back is left out, never laid down
+-- (the things themselves are in the inventory).
+local BAR_DELAY, BAR_MAX = 2, 60
+local barPending, barReady, barWritten = nil, false, nil
+
+local function barOf()
+    local ps = localPC().PlayerState
+    local bar = ps and ps.ActionBar
+    if bar and bar:IsValid() then return bar end
+end
+
+local function barPath(path) return path and (path:gsub("%.txt$", ".hotbar.txt")) end
+
+-- slot|item path|count|flags|version per occupied slot; nil when a slot could
+-- not be read (a partial bar is not written).
+local function barLines()
+    local bar = barOf()
+    if not bar then return nil end
+    local byName = {}
+    local okA, all = pcall(function() return bar:GetAllItems() end)
+    for _, e in ipairs((okA and type(all) == "table" and all) or {}) do
+        local okG, it = pcall(function() return e:get() end)
+        it = (okG and it) or e
+        if it:IsValid() then byName[it:GetFName():ToString()] = pathOf(it) end
+    end
+    local lines = {}
+    for i = 0, math.min(bar:GetLastOccupiedSlot(), BAR_MAX) do
+        if bar:IsSlotOccupied(i) then
+            local o = {}
+            if not bar:GetSlot(i, o) then return nil end
+            local st = o.OutItemData or (o.AssetName and o)
+            local path = st and byName[st.AssetName:ToString()]
+            if not path then return nil end
+            lines[#lines + 1] = table.concat({ i, path, st.Data.ItemCount, st.Data.Flags, st.Data.Version }, "|")
+        end
+    end
+    return lines
+end
+
+local function saveBar(path)
+    if not (barReady and path) then return end
+    local lines = barLines()
+    if not lines then return end
+    local text = table.concat(lines, "\n") .. "\n"
+    if text == barWritten then return end
+    local f = io.open(barPath(path), "w")
+    if not f then return end
+    f:write(text)
+    f:close()
+    barWritten = text
+    log.debug("hotbar: %d slots saved", #lines)
+end
+
+local function restoreBar(path)
+    local f = io.open(barPath(path), "r")
+    if not f then
+        log("hotbar: nothing saved, the host's stays until the player changes it")
+        return
+    end
+    local lines = {}
+    for line in f:lines() do if line ~= "" then lines[#lines + 1] = line end end
+    f:close()
+    local bar = barOf()
+    if not bar then error("no action bar") end
+    bar:ClearItems(true)
+    local n, failed = 0, 0
+    for _, line in ipairs(lines) do
+        local slot, itemPath, count, flags, version = line:match("^(%d+)|([^|]+)|(%d+)|(%d+)|(%-?%d+)$")
+        local item = itemPath and loadItem(itemPath)
+        local ok, added = false, nil
+        if item then
+            -- A count of 0 (none of it at hand right now) is still a slot.
+            local data = { ItemCount = math.max(tonumber(count), 1), Flags = tonumber(flags), Version = tonumber(version) }
+            ok, added = pcall(function() return bar:AddToSlot(item, tonumber(slot), data, true) end)
+        end
+        if ok and added and added > 0 then n = n + 1
+        else
+            failed = failed + 1
+            log.warn("hotbar: slot %s (%s) failed: %s", tostring(slot), tostring(itemPath), tostring(added))
+        end
+    end
+    log("hotbar: %d slots restored (%d failed)", n, failed)
+end
+
+local function barTick()
+    if not barPending or os.clock() < barPending.at or pendingEquip then return end
+    local path = barPending.path
+    barPending = nil
+    local ok, err = pcall(restoreBar, path)
+    if not ok then log.error("hotbar error: %s", tostring(err)) end
+    -- Saved from now on either way: the player's own changes are kept.
+    barReady = true
+    pcall(function() barWritten = table.concat(barLines() or {}, "\n") .. "\n" end)
 end
 
 local INV_COMP = "/Script/Voyage.VoyageBaseInventoryComponent"
@@ -575,7 +694,7 @@ local function wornTick()
                         done = true
                     end)
                     if done then
-                        dlog("inventarie: tillstånd för buren %s (%d byte) på marken", w.path:match("[^%.]+$") or w.path, #w.bytes)
+                        log.debug("inventory: state for backpack %s (%d bytes) on the ground", w.path:match("[^%.]+$") or w.path, #w.bytes)
                         table.remove(pw.items, i)
                         return
                     end
@@ -584,13 +703,13 @@ local function wornTick()
         end)
     end
     if #pw.items == 0 or pw.tries >= 5 then
-        for _, w in ipairs(pw.items) do log("inventarie: hittade inte buren %s på marken", w.path) end
+        for _, w in ipairs(pw.items) do log("inventory: did not find backpack %s on the ground", w.path) end
         pendingWorn = nil
     end
 end
 
 function M.init(logFn, localPCFn, lobbyModule, io, propsModule)
-    log, localPC, lobby, ioName, props = logFn, localPCFn, lobbyModule, io, propsModule
+    log, localPC, lobby, ioName, props = log.of(logFn), localPCFn, lobbyModule, io, propsModule
 end
 
 local function hasLines(path)
@@ -625,16 +744,50 @@ function M.loadedTooLittle(n, saved)
     return n == 0 and saved > 0 or (saved >= 4 and n * 4 <= saved)
 end
 
+-- Diagnosis: since 0.3.31 the host's world loaded with an empty player every
+-- time (user 2026-12-12, 18:27 and 20:13; 15 items still at 01:47 with
+-- 0.3.29), and the restore below gave everything back as new items. What the
+-- player holds is said per inventory at these seconds after the world was
+-- first seen, before and after the restore: whether the things never come,
+-- come late (then the restore made doubles) or come and go again.
+M.CHECK_AT = { 1, 5, 10, 19, 25, 40, 60 }
+local checkNext
+
+local function holdings()
+    local was = includeVault
+    includeVault = true
+    local parts = {}
+    local ok, err = pcall(function()
+        for _, inv in ipairs(inventories()) do
+            local okA, all = pcall(function() return inv:GetAllItems() end)
+            parts[#parts + 1] = string.format("%s %d", inv:GetFName():ToString(),
+                #((okA and type(all) == "table" and all) or {}))
+        end
+    end)
+    includeVault = was
+    if not ok then return "unreadable: " .. tostring(err) end
+    return #parts > 0 and table.concat(parts, ", ") or "no inventories"
+end
+M.holdings = holdings
+
+local function sayHoldings(now)
+    local at = checkNext and M.CHECK_AT[checkNext]
+    if not (at and hostSeen and now - hostSeen >= at) then return end
+    checkNext = checkNext + 1
+    log("player: %d s after the load (%s): %s", at, restored and "after the restore check" or "before the restore check", holdings())
+end
+
 -- The host: a world loaded with an empty player while the mod's copy has
 -- things is one saved after a death; the copy is put back.
 local function hostTick(now, p)
     local path = hostFilePath()
     if not path then return end
     includeVault = true
+    if not hostSeen then hostSeen, checkNext = now, 1 end
+    sayHoldings(now)
     if not restored then
         -- Adding items spawns the equipped ones; at the moment the mod
         -- registers its hooks after the load that crashed UE4SS.
-        hostSeen = hostSeen or now
         if now - hostSeen < HOST_RESTORE_DELAY then return end
         restored = true
         lastSave = now
@@ -655,16 +808,16 @@ local function hostTick(now, p)
             if keep then keep:write(data) keep:close() end
         end
         if M.loadedTooLittle(n, saved) and hasLines(path) then
-            log("spelare: världen gav %d föremål, kopian har %d, lägger tillbaka från %s", n, saved, path)
+            log("player: the world gave %d items, the copy has %d, putting back from %s", n, saved, path)
             local bak = data and io.open(path .. ".bak", "w")
             if bak then bak:write(data) bak:close() end
             local ok, err = pcall(restore, path, false)
             if not ok then
                 hostBroken = true
-                log("spelare-fel vid återställning, sparar inte över filen: %s", tostring(err))
+                log.error("player error during restore, not overwriting the file: %s", tostring(err))
             end
         else
-            dlog("spelare: %d föremål i världen (kopian %d), ingen återställning", n, saved)
+            log.debug("player: %d items in the world (copy %d), no restore", n, saved)
         end
         return
     end
@@ -673,7 +826,7 @@ local function hostTick(now, p)
     local okD, dead = pcall(function() return survival(p):IsDead() end)
     if not okD or dead then return end
     local ok, err = pcall(save, path, function() return bodyLine(p) end)
-    if not ok then log("spelare-fel vid sparning: %s", tostring(err)) end
+    if not ok then log.error("player error during save: %s", tostring(err)) end
 end
 
 -- Guest: lines of its file that the restore could not put back, added to
@@ -685,7 +838,7 @@ local function keepAside(missed)
     if not f then return end
     f:write(table.concat(missed, "\n"), "\n")
     f:close()
-    log("inventarie: %d rader gick inte att lägga tillbaka, sparade i %s", #missed, aside)
+    log.error("inventory: %d lines could not be put back, kept in %s", #missed, aside)
 end
 
 -- Guest: the file, and the copy under the host's name (namePath).
@@ -697,6 +850,8 @@ local function guestSave(force)
         local okD, dead = pcall(function() return survival(p):IsDead() end)
         if okD and not dead then return bodyLine(p) end
     end, force, carried)
+    local okB, errB = pcall(saveBar, filePath())
+    if not okB then log.error("hotbar error while saving: %s", tostring(errB)) end
     local np = namePath()
     if not np then return end
     local src = io.open(filePath(), "r")
@@ -711,9 +866,11 @@ end
 -- Called on the mod tick once the world has settled (main.lua waits 30 s).
 function M.tick(now)
     local okW, errW = pcall(wornTick)
-    if not okW then pendingWorn = nil log("inventarie: tillstånd på marken: %s", tostring(errW)) end
+    if not okW then pendingWorn = nil log("inventory: state on the ground: %s", tostring(errW)) end
     local okE, errE = pcall(equipTick)
-    if not okE then log("inventarie: ta på igen: %s", tostring(errE)) end
+    if not okE then log.error("inventory: wearing again: %s", tostring(errE)) end
+    local okB, errB = pcall(barTick)
+    if not okB then barPending = nil log.error("hotbar error: %s", tostring(errB)) end
     local p = localPC().Pawn
     if not (p and p:IsValid()) then return end
     -- In a vehicle (gyro, boat wheel, drone) the pawn is the vehicle: its empty
@@ -729,7 +886,7 @@ function M.tick(now)
         -- Joined another way than last time (LAN instead of Steam, a new address): the
         -- same host's file by its name (issue #4 point 2, 2026-12-05).
         if not hasLines(path) and hasLines(namePath()) then
-            log("inventarie: inget sparat för %s, tar %s (samma värd och värld)", tostring(path), namePath())
+            log("inventory: nothing saved for %s, taking %s (same host and world)", tostring(path), namePath())
             path = namePath()
         end
         -- Back as the guest in a copy of a world it hosted itself: its things are in
@@ -738,7 +895,7 @@ function M.tick(now)
         local own = origin and invPath("host_inventory_", origin)
         if origin and not hasLines(path) then
             if hasLines(own) then
-                log("inventarie: förra värdens egna saker från %s", own)
+                log("inventory: the former host's own things from %s", own)
                 path = own
             end
         end
@@ -748,23 +905,27 @@ function M.tick(now)
             for _, k in ipairs(lobby.copyNameKeys() or {}) do
                 local p = invPath("guest_inventory_", k)
                 if hasLines(p) then
-                    log("inventarie: inget sparat för %s, tar %s (kopia av en värld vi var gäst i)", tostring(path), p)
+                    log("inventory: nothing saved for %s, taking %s (copy of a world we were a guest in)", tostring(path), p)
                     path = p
                     break
                 end
             end
         end
         local ok, n, missed, carry = pcall(restore, path, true)
+        -- The bar after the things it points at, and after the worn ones are on (equipTick).
+        if ok then
+            barPending = { at = os.clock() + BAR_DELAY, path = filePath() }
+        end
         -- Not from the own host file (its vault lines are not the guest's).
         carried = (ok and path ~= own and carry) or {}
         if not ok then
             guestBroken = true
-            log("inventarie-fel vid återställning, sparar inte över filen: %s", tostring(n))
+            log.error("inventory error during restore, not overwriting the file: %s", tostring(n))
         elseif #missed > 0 and path ~= own then
             -- Kept aside, or they were gone with the next write. Not from the
             -- own host file: its vault lines are not put back by design.
             local ok2, err2 = pcall(keepAside, missed)
-            if not ok2 then log("inventarie: %s", tostring(err2)) end
+            if not ok2 then log.error("inventory: %s", tostring(err2)) end
         end
         lastSave = now
         return
@@ -773,7 +934,7 @@ function M.tick(now)
     if now - lastSave >= SAVE_SECONDS then
         lastSave = now
         local ok, err = pcall(guestSave)
-        if not ok then log("inventarie-fel vid sparning: %s", tostring(err)) end
+        if not ok then log.error("inventory error during save: %s", tostring(err)) end
     end
 end
 
@@ -793,14 +954,16 @@ function M.flush(why)
     if lobby.role() ~= "guest" or not lobby.guestKey() then return false end
     if not restored or guestBroken or pendingEquip then return false end
     local ok, err = pcall(guestSave, true)
-    if ok then dlog("inventarie: sparat före %s: %s", tostring(why), "ok")
-    else log("inventarie: sparat före %s: %s", tostring(why), tostring(err)) end
+    if ok then log.debug("inventory: saved before %s: %s", tostring(why), "ok")
+    else log("inventory: saved before %s: %s", tostring(why), tostring(err)) end
     return ok
 end
 
 -- A new world load starts over.
 function M.reset()
     restored, hostSeen, pendingWorn, pendingEquip, guestBroken, carried = false, nil, nil, nil, false, {}
+    checkNext = nil
+    barPending, barReady, barWritten = nil, false, nil
 end
 
 return M

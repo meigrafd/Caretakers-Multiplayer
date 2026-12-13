@@ -7,9 +7,8 @@
 -- (msg.from) and drawn on that sender's puppet.
 local M = {}
 local crumb = require("crumb")
-local dbg = require("dbg")
-local dlog = dbg.log
-local net, log, localPC, now
+local log = require("log")
+local net, localPC, now
 
 local MESH_CLASS = "/Script/Engine.MeshComponent"
 local SKEL_CLASS = "/Script/Engine.SkeletalMeshComponent"
@@ -31,7 +30,7 @@ local leaveHooked = false
 local playerLeft
 
 function M.init(netModule, logFn, localPCFn, nowFn)
-    net, log, localPC, now = netModule, logFn, localPCFn, nowFn
+    net, log, localPC, now = netModule, log.of(logFn), localPCFn, nowFn
     if not leaveHooked and M.peers then
         leaveHooked = true
         M.peers.onLeave(function(slot) playerLeft(slot) end)
@@ -75,8 +74,8 @@ function M.send(pawn)
     local addr = pawn:GetAddress()
     if listFor ~= addr then
         listFor, list = addr, meshList(pawn)
-        if dbg.on then
-            dlog("drönare: %s, delar %s", pawn:GetClass():GetFName():ToString(), list == "" and "-" or list:gsub("[^;]*/([^/.,]+)%.[^;]*", "%1"))
+        if log.debugOn then
+            log.debug("drone: %s, parts %s", pawn:GetClass():GetFName():ToString(), list == "" and "-" or list:gsub("[^;]*/([^/.,]+)%.[^;]*", "%1"))
         end
     end
     if list ~= "" and now() - listSentAt >= LIST_KEEPALIVE then
@@ -169,7 +168,7 @@ local function build(slot, d, puppet)
             local mesh = load(asset, false)
             -- Not loaded (any more): the next mesh list loads it and has
             -- the drone built again (M.handle).
-            if not mesh then d.missing = true log("drönare: hittar inte %s", asset) return end
+            if not mesh then d.missing = true log.warn("drone: cannot find %s", asset) return end
             local c = puppet:AddComponentByClass(StaticFindObject(kind == "K" and SKEL_CLASS or STATIC_CLASS), true, IDENTITY, false)
             if kind == "K" then c:SetSkeletalMeshAsset(mesh) else c:SetStaticMesh(mesh) end
             pcall(function() c:SetCollisionEnabled(0) end)
@@ -178,9 +177,9 @@ local function build(slot, d, puppet)
             shown[#shown + 1] = { comp = c, path = pathOf(c), loc = { X = tonumber(lx), Y = tonumber(ly), Z = tonumber(lz) },
                 rot = rot(tonumber(rp), tonumber(ry), tonumber(rr)) }
         end)
-        if not ok then log("drönare-fel: %s", tostring(err)) end
+        if not ok then log.error("drone error: %s", tostring(err)) end
     end
-    dlog("drönare: %d delar på dockan för spelare %d", #shown, slot)
+    log.debug("drone: %d parts on the puppet for player %d", #shown, slot)
 end
 
 function M.handle(msg)
@@ -204,7 +203,7 @@ function M.handle(msg)
                 if asset and not load(asset, true) then
                     all = false
                     -- Said once per list, not with every repeat of it.
-                    if changed then log("drönare: kan inte ladda %s", asset) end
+                    if changed then log.warn("drone: cannot load %s", asset) end
                 end
             end
             -- Built without some part: built again now that all are loaded
@@ -240,7 +239,7 @@ local function frameOne(slot, d, t)
     if d.shownFor ~= puppet:GetAddress() then
         -- A crash crumb (crumb.lua): the drone is built on the puppet from the
         -- frame hook, a few components spawned at once.
-        local crumbed = crumb.at("drönare byggs för spelare " .. tostring(slot))
+        local crumbed = crumb.at("drone is built for player " .. tostring(slot))
         -- Under pcall so an error still closes the crumb (an open one reads as
         -- a crash); the error goes on to frameOne's caller as before.
         local okB, errB = pcall(build, slot, d, puppet)
@@ -267,7 +266,7 @@ function M.frame()
     for slot, d in pairs(drones) do
         local ok, err = pcall(frameOne, slot, d, t)
         -- Folded per player (faults.lua): not a log line every frame.
-        if not ok then require("faults").fold("drönare:" .. tostring(slot), string.format("drönare-fel (spelare %s)", tostring(slot)), err) end
+        if not ok then require("faults").fold("drone:" .. tostring(slot), string.format("drone error (player %s)", tostring(slot)), err) end
     end
 end
 

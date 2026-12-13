@@ -278,7 +278,7 @@ def test_malformed_file_line_does_not_end_the_session(tmp_path):
         raise ValueError("kaputt")
 
     host.on_file = boom
-    guests[0]._queue("H", b"!file|x|notanumber|1|d|_klient.sav|AAAA", True)
+    guests[0]._queue("H", b"!file|x|notanumber|1|d|_client.sav|AAAA", True)
     guests[0].from_lua(b"door|1|after")
     pump()
     assert calls and b"2>door|1|after" in lua[id(host)]
@@ -417,9 +417,9 @@ def test_eight_bridges_over_udp(tmp_path, loss):
         src = tmp_path / "save0" / "w.sav"    # in the host's Coop folder
         src.write_bytes(os.urandom(200_000))
         target = guests[3]
-        _lua(host, f"@{target.session.slot}|sendfile|9|{src.name}|_klient.sav")
-        assert run(lambda: "savefile|0|" in _in(target) and f"filesent|0|_klient.sav|{target.session.slot}" in _in(host), seconds=40)
-        assert (tmp_path / "save4" / "_klient.sav").read_bytes() == src.read_bytes()
+        _lua(host, f"@{target.session.slot}|sendfile|9|{src.name}|_client.sav")
+        assert run(lambda: "savefile|0|" in _in(target) and f"filesent|0|_client.sav|{target.session.slot}" in _in(host), seconds=40)
+        assert (tmp_path / "save4" / "_client.sav").read_bytes() == src.read_bytes()
         assert not any("savefile|" in _in(g) for g in guests if g is not target)
     finally:
         for b in bridges:

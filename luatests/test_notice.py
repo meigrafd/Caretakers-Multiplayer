@@ -74,7 +74,7 @@ def test_a_widget_that_fails_stops_the_notes_with_one_line(game):
     n.joined("Bo")
     n.tick(2, True)
     log = table(game.eval("LOG"))
-    assert sum("notis: kan inte visas" in l for l in log) == 1
+    assert sum("notice: cannot be shown" in l for l in log) == 1
     game.run("FAIL = false")
     n.joined("Cia")
     n.tick(3, True)

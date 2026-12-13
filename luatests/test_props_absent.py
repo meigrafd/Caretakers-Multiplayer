@@ -8,8 +8,8 @@ from test_props_index import SETUP
 
 ABSENT = '''
 dlogs = {}
-local dbg = require("dbg")
-dbg.on = true
+local dbg = require("log")
+dbg.debugOn = true
 dbg.sink = function(_, fmt, ...) dlogs[#dlogs + 1] = string.format(fmt, ...) end
 wall = 1000
 os.time = function() return wall end
@@ -45,20 +45,20 @@ def _logs(game, name="logs"):
 def test_a_pose_for_something_not_here_is_a_debug_line(game):
     _setup(game)
     game.run('pose("-50")')
-    assert not any("saknas här" in l for l in _logs(game))
-    assert any("föremål -50 saknas här" in l for l in _logs(game, "dlogs"))
+    assert not any("missing here" in l for l in _logs(game))
+    assert any("prop -50 missing here" in l for l in _logs(game, "dlogs"))
 
 
 def test_old_notes_go_and_the_line_comes_again(game):
     _setup(game)
     game.run('pose("-51")')
     game.run('pose("-51")')
-    assert sum("föremål -51 saknas här" in l for l in _logs(game, "dlogs")) == 1
+    assert sum("prop -51 missing here" in l for l in _logs(game, "dlogs")) == 1
     assert game.eval('up("early")["-51"] ~= nil') is True
     game.run('clock = clock + 31 wall = wall + 31 pcall(props.tick)')
     assert game.eval('up("early")["-51"]') is None and game.eval('up("missing")["-51"]') is None
     game.run('pose("-51")')
-    assert sum("föremål -51 saknas här" in l for l in _logs(game, "dlogs")) == 2
+    assert sum("prop -51 missing here" in l for l in _logs(game, "dlogs")) == 2
 
 
 def test_a_note_is_kept_within_its_time(game):
@@ -70,8 +70,8 @@ def test_a_note_is_kept_within_its_time(game):
 def test_a_weld_for_something_not_here_is_a_debug_line(game):
     _setup(game)
     game.run('settle("-53") weld("-53", "p/Game/Hull")')
-    assert not any("svetsning -53" in l for l in _logs(game))
-    assert any("svetsning -53" in l and "föremålet" in l for l in _logs(game, "dlogs"))
+    assert not any("weld -53" in l for l in _logs(game))
+    assert any("weld -53" in l and "the item" in l for l in _logs(game, "dlogs"))
 
 
 def test_a_weld_for_a_present_crate_without_its_parent_still_logs(game):
@@ -82,14 +82,14 @@ def test_a_weld_for_a_present_crate_without_its_parent_still_logs(game):
         settle("-54")
         weld("-54", "p/Game/Hull")
     ''')
-    assert any("svetsning -54" in l and "föräldern" in l for l in _logs(game))
+    assert any("weld -54" in l and "the parent" in l for l in _logs(game))
 
 
 def test_a_level_for_something_not_here_is_a_debug_line(game):
     _setup(game)
     game.run('settle("-55") props.handle({ "lvl", "1", "-55", "0=1.0", from = 2 }) settle("-55")')
-    assert not any("nivå för -55" in l for l in _logs(game))
-    assert any("nivå för -55" in l for l in _logs(game, "dlogs"))
+    assert not any("level for -55" in l for l in _logs(game))
+    assert any("level for -55" in l for l in _logs(game, "dlogs"))
 
 
 def test_a_level_for_a_present_thing_without_a_module_still_logs(game):
@@ -100,7 +100,7 @@ def test_a_level_for_a_present_thing_without_a_module_still_logs(game):
         settle("-56")
         props.handle({ "lvl", "1", "-56", "0=1.0", from = 2 })
     ''')
-    assert any("nivå för -56: ingen modul här" in l for l in _logs(game))
+    assert any("level for -56: no module here" in l for l in _logs(game))
 
 
 def test_reset_clears_gone_from(game):

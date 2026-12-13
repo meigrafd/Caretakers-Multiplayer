@@ -64,7 +64,7 @@ class Social:
             return [(i, b"mod?") for i in filter(None, (args[1] if len(args) > 1 else "").split(","))], []
         if cmd == "qsend":
             return [(args[1], "|".join(args[2:]).encode("utf-8"))], []
-        return [], [f"steam|0|error|okänt kommando {cmd}"]
+        return [], [f"steam|0|error|unknown command {cmd}"]
 
     def _state(self, asker):
         mode = self.mode

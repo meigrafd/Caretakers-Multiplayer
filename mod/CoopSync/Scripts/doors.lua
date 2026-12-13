@@ -19,15 +19,12 @@ local QUIET = 0.6
 local POS_EPS = 0.004
 local POS_EVERY = 0.06
 local PER_TICK = 40
--- Two states for one door from different players this close together may
--- have crossed on the way (the host then repeats the outcome).
-local CROSS_SECONDS = 1
 -- A door somebody else moved this recently is theirs to move.
 local DRIVE_SECONDS = 0.5
 local MISSING_RETRY = 3
 
-local dlog = require("dbg").log
-local net, log
+local log = require("log")
+local net
 local doors, order, scanAt, cursor = {}, {}, -100, 1
 local missing = {}
 -- path -> the state last sent or received ("2" open, "0" closed): what every
@@ -36,10 +33,6 @@ local lastState = {}
 -- path -> when lastState last changed here (os.clock). drift.lua leaves out,
 -- for a guest that came later, what the host changed before it came.
 local stateAt = {}
--- Host only: path -> { from = slot, at = time } of the last state change.
-local writer = {}
--- Host only: path -> when the host last said what a door ended as ("c").
-local settledAt = {}
 -- path -> { from = slot, at = time }: whose positions are being followed.
 local driver = {}
 local ownSentAt = {}        -- path -> when this game last sent a position
@@ -127,7 +120,6 @@ local function poll(d, t)
         if t >= d.quiet and lastState[d.path] ~= text then
             lastState[d.path], stateAt[d.path] = text, t
             wanted[d.path] = nil
-            if net.isHost() then writer[d.path] = { from = net.HOST, at = t } end
             net.send("doorstate", d.path, text)
         end
     end
@@ -152,14 +144,13 @@ local function poll(d, t)
 end
 
 function M.init(netModule, logFn)
-    net, log = netModule, logFn
+    net, log = netModule, log.of(logFn)
     if not leaveHooked and M.peers then
         leaveHooked = true
         -- The slot goes to the next player to join: nothing of the one who
         -- left may count as the new one's.
         M.peers.onLeave(function(slot)
             for path, d in pairs(driver) do if d.from == slot then driver[path] = nil end end
-            for path, w in pairs(writer) do if w.from == slot then writer[path] = nil end end
         end)
     end
 end
@@ -191,7 +182,8 @@ local function liftPlace(l)
     l.a.PlatformDistance = d
     l.a.MovingPlatformComponent:UpdatePlatformLocation()
     l.d = l.a.PlatformDistance
-    dlog("hiss %s: stannade på %.0f här, %.0f hos spelare %s, flyttad", l.name, from, d, tostring(who))
+    l.movedAt = now()
+    log.debug("elevator %s: stopped at %.0f here, %.0f at player %s, moved", l.name, from, d, tostring(who))
 end
 
 -- Whose stop counts: a stop of `from` within LIFT_SECONDS of a lower slot's is not.
@@ -247,10 +239,29 @@ local function liftTick(t)
                 liftPlace(l)
                 d = l.d
             end
+            if moving then l.movedAt = t end
             l.d, l.moving = d, moving
         end)
-        if not ok then lifts[path] = nil log("hissfel %s: %s", path, tostring(err)) end
+        if not ok then lifts[path] = nil log.error("elevator error %s: %s", path, tostring(err)) end
     end
+end
+
+-- An elevator here within r cm (across, height left out: a shaft is tall)
+-- of loc that moved in the last `settle` s, or nil; its name else. Each game
+-- runs a ride itself, the heights agree only once all have stopped (liftpos):
+-- a player respawned at a friend riding one was put by the friend's height
+-- into this game's elevator floor and stuck there (user 2026-12-12).
+function M.liftBusyNear(loc, r, settle)
+    local t = now()
+    for _, l in pairs(lifts) do
+        local ok, near = pcall(function()
+            if not (l.movedAt and t - l.movedAt < settle and l.a:IsValid()) then return false end
+            local a = l.a:K2_GetActorLocation()
+            return (a.X - loc.X) ^ 2 + (a.Y - loc.Y) ^ 2 < r * r
+        end)
+        if ok and near then return l.name end
+    end
+    return nil
 end
 
 local function setState(d, text, t)
@@ -281,7 +292,7 @@ local function findDoor(path)
     end
     if not missing[path] then
         missing[path] = true
-        dlog("dörr saknas här: %s", path)
+        log.debug("door missing here: %s", path)
     end
     return nil
 end
@@ -299,7 +310,7 @@ local function retryWanted(t)
                 if w.state then setState(d, w.state, t) end
                 if w.pos then setTarget(d, w.pos, t) end
             end)
-            dlog("dörr kom till här, läget satt: %s", path)
+            log.debug("door arrived here, state set: %s", path)
         end
     end
 end
@@ -314,7 +325,7 @@ function M.flush()
     for _, d in pairs(doors) do
         if d.target then
             local ok, err = pcall(glide, d, t)
-            if not ok then d.target = nil log("dörrfel glid %s: %s", d.path, tostring(err)) end
+            if not ok then d.target = nil log.error("door error gliding %s: %s", d.path, tostring(err)) end
         end
     end
     for _ = 1, math.min(n, PER_TICK) do
@@ -349,7 +360,7 @@ local function handleLift(msg)
     local ok, err = pcall(function()
         if not l.moving then liftPlace(l) end
     end)
-    if not ok then log("hissfel %s: %s", path, tostring(err)) end
+    if not ok then log.error("elevator error %s: %s", path, tostring(err)) end
 end
 
 local function handleState(msg)
@@ -358,38 +369,15 @@ local function handleState(msg)
     -- Older versions sent the raw state; 1 and 2 both mean open.
     local state = (v == 1 or v == 2) and "2" or "0"
     local t = now()
-    local from = msg.from or 0
-    -- The host's word on two changes that crossed. Only the host may say it,
-    -- and a game that already has that state leaves its door alone.
-    local settle = msg[5] == "c" and from == net.HOST
-    local before = lastState[path]
-    if settle and before == state then return end
     lastState[path], stateAt[path] = state, t
     local d = findDoor(path)
     if d then
         local ok, err = pcall(setState, d, state, t)
-        if not ok then log("dörrfel doorstate: %s", tostring(err)) end
+        if not ok then log.error("door error doorstate: %s", tostring(err)) end
     else
         local w = wanted[path] or {}
         w.state = state
         wanted[path] = w
-    end
-    if net.isHost() then
-        -- This game handles the lines in the order the other guests get them,
-        -- so what the door is now is what it ends as for all but the two who
-        -- changed it at once. Said once more, they end the same too.
-        local w = writer[path]
-        local crossed = w ~= nil and w.from ~= from and t - w.at < CROSS_SECONDS
-        -- A state that comes right after the host's word may have been sent
-        -- before that word arrived, and the word then set its sender back:
-        -- it is said again, whoever sent this one.
-        local afterWord = t - (settledAt[path] or -100) < CROSS_SECONDS
-        if (crossed or afterWord) and before ~= nil and before ~= state then
-            net.send("doorstate", path, state, "c")
-            settledAt[path] = t
-            dlog("dörr: ändrad av spelare %d och %d tätt inpå varandra, läget %s gäller: %s", w and w.from or from, from, state, path)
-        end
-        writer[path] = { from = from, at = t }
     end
 end
 
@@ -428,8 +416,8 @@ end
 function M.reset()
     doors, order, scanAt, cursor, missing = {}, {}, -100, 1, {}
     lifts, liftScan, liftAt, liftOwn, liftWant = {}, -100, 0, {}, {}
-    lastState, writer, driver, ownSentAt, wanted, lastRetry = {}, {}, {}, {}, {}, -100
-    settledAt, stateAt = {}, {}
+    lastState, driver, ownSentAt, wanted, lastRetry = {}, {}, {}, {}, -100
+    stateAt = {}
 end
 
 -- For drift.lua: the doors' states as this game knows them and when each was

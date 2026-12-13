@@ -1,0 +1,25 @@
+LIBRARY UE4SS.dll
+EXPORTS
+    ??0CppUserModBase@RC@@QEAA@XZ
+    ??1CppUserModBase@RC@@UEAA@XZ
+    ?get_string@Lua@LuaMadeSimple@RC@@QEBA?AV?$basic_string_view@DU?$char_traits@D@std@@@std@@H@Z
+    ?is_string@Lua@LuaMadeSimple@RC@@QEBA_NH@Z
+    ?on_cpp_mods_loaded@CppUserModBase@RC@@UEAAXXZ
+    ?on_dll_load@CppUserModBase@RC@@UEAAXV?$basic_string_view@_WU?$char_traits@_W@std@@@std@@@Z
+    ?on_lua_start@CppUserModBase@RC@@UEAAXAEAVLua@LuaMadeSimple@2@00AEAV?$vector@PEAVLua@LuaMadeSimple@RC@@V?$allocator@PEAVLua@LuaMadeSimple@RC@@@std@@@std@@@Z
+    ?on_lua_start@CppUserModBase@RC@@UEAAXAEAVLua@LuaMadeSimple@2@00PEAV342@@Z
+    ?on_lua_start@CppUserModBase@RC@@UEAAXV?$basic_string_view@_WU?$char_traits@_W@std@@@std@@AEAVLua@LuaMadeSimple@2@11AEAV?$vector@PEAVLua@LuaMadeSimple@RC@@V?$allocator@PEAVLua@LuaMadeSimple@RC@@@std@@@4@@Z
+    ?on_lua_stop@CppUserModBase@RC@@UEAAXAEAVLua@LuaMadeSimple@2@00AEAV?$vector@PEAVLua@LuaMadeSimple@RC@@V?$allocator@PEAVLua@LuaMadeSimple@RC@@@std@@@std@@@Z
+    ?on_lua_stop@CppUserModBase@RC@@UEAAXAEAVLua@LuaMadeSimple@2@00PEAV342@@Z
+    ?on_lua_stop@CppUserModBase@RC@@UEAAXV?$basic_string_view@_WU?$char_traits@_W@std@@@std@@AEAVLua@LuaMadeSimple@2@11AEAV?$vector@PEAVLua@LuaMadeSimple@RC@@V?$allocator@PEAVLua@LuaMadeSimple@RC@@@std@@@4@@Z
+    ?on_lua_stop@CppUserModBase@RC@@UEAAXV?$basic_string_view@_WU?$char_traits@_W@std@@@std@@AEAVLua@LuaMadeSimple@2@11PEAV562@@Z
+    ?on_program_start@CppUserModBase@RC@@UEAAXXZ
+    ?on_ui_init@CppUserModBase@RC@@UEAAXXZ
+    ?on_unreal_init@CppUserModBase@RC@@UEAAXXZ
+    ?on_update@CppUserModBase@RC@@UEAAXXZ
+    ?register_function@Lua@LuaMadeSimple@RC@@QEBAXAEBV?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@AEBQ6AHAEBV123@@Z@Z
+    ?render_tab@CppUserModBase@RC@@UEAAXXZ
+    ?set_bool@Lua@LuaMadeSimple@RC@@QEBAX_N@Z
+    ?set_nil@Lua@LuaMadeSimple@RC@@QEBAXXZ
+    ?set_number@Lua@LuaMadeSimple@RC@@QEBAXN@Z
+    ?set_string@Lua@LuaMadeSimple@RC@@QEBAXPEBD_K@Z

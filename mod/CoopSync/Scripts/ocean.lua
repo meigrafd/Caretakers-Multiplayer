@@ -21,10 +21,10 @@ local LOAD_GRACE = 60          -- loot already there or streaming in counts as t
 local OWN_DROP_RADIUS = 500    -- drops.lua handles what a player drops
 local GUEST_GRACE = 5          -- a copy of the host's loot gets linked within this
 
-local dbg = require("dbg")
-local dlog = dbg.log
-local net, log, localPC, now, props, isHost
-local worldSince, lastScan = nil, -100
+local log = require("log")
+local net, localPC, now, props, isHost
+local worldSince, lastScan, lastAreas = nil, -100, -100
+local part = require("parts").new("ocean")   -- time per part of the tick
 local known = {}               -- save id -> true: loot seen before
 local suspects = {}            -- guest: save id -> first seen
 local stoppedAreas = {}
@@ -76,19 +76,26 @@ local function loot()
                     local pc = it and it:IsValid() and a:GetComponentByClass(persistCls)
                     local id = pc and pc:IsValid() and pc.PersistentUniqueId
                     if id and id ~= 0 then
+                        -- From the save or made this session (upstream 0.2.54): an
+                        -- item the save has stored carries the zone it was stored in,
+                        -- one made this session has none (LastStoredZoneId None). One
+                        -- placed in the level (_UAID_) is part of the map in every game.
+                        local okZ, zone = pcall(function() return pc.LastStoredZoneId:ToString() end)
+                        local placed = a:GetFName():ToString():find("_UAID_", 1, true) ~= nil
                         c = { untilT = t + RECHECK + math.random() * RECHECK_SPREAD, id = tostring(id), item = it,
-                            sack = a:GetClass():GetFName():ToString():find("Eggsack", 1, true) ~= nil }
+                            sack = a:GetClass():GetFName():ToString():find("Eggsack", 1, true) ~= nil,
+                            saved = placed or (okZ and zone ~= "None" and zone ~= "") }
                     end
                 end
             end
             cache[addr] = c
-            if not c.none then list[#list + 1] = { actor = a, id = c.id, item = c.item, sack = c.sack } end
+            if not c.none then list[#list + 1] = { actor = a, id = c.id, item = c.item, sack = c.sack, saved = c.saved } end
         end)
     end
     itemCache = cache
     local c2 = os.clock()
     if (c2 - c0) * 1000 > 15 then
-        dlog("hav: genomgång %.0f ms (sökning %.0f, %d av %d kontrollerade, minne %.0f MB)", (c2 - c0) * 1000, (c1 - c0) * 1000,
+        log.debug("ocean: pass %.0f ms (search %.0f, %d of %d checked, memory %.0f MB)", (c2 - c0) * 1000, (c1 - c0) * 1000,
             checked, #((ok and found) or {}), collectgarbage("count") / 1024)
     end
     return list
@@ -111,7 +118,7 @@ local function stopAreas()
         pcall(function()
             if a:IsValid() and a.MaxToSpawnActive ~= 0 then
                 local name = a:GetFName():ToString()
-                if not stoppedAreas[name] then dlog("hav: stoppar eget skräpområde %s (max %d)", name, a.MaxToSpawnActive) end
+                if not stoppedAreas[name] then log.debug("ocean: stopping own debris area %s (max %d)", name, a.MaxToSpawnActive) end
                 -- Its own number, for a guest alone far from the host (alone.lua).
                 stoppedAreas[name] = stoppedAreas[name] or a.MaxToSpawnActive
                 a.MaxToSpawnActive = 0
@@ -130,7 +137,7 @@ local function resumeAreas()
             if a:IsValid() and type(max) == "number" and a.MaxToSpawnActive == 0 then
                 a.MaxToSpawnActive = max
                 stoppedAreas[name] = nil
-                dlog("hav: startar eget skräpområde %s igen (max %d)", name, max)
+                log.debug("sea: starting own trash area %s again (max %d)", name, max)
             end
         end)
     end
@@ -163,20 +170,26 @@ local function zoneAreas()
                 if a.MaxToSpawnActive ~= 0 then
                     stoppedAreas[name] = stoppedAreas[name] or a.MaxToSpawnActive
                     a.MaxToSpawnActive = 0
-                    dlog("hav: skräpområde %s ligger i en annan zon, stoppas", name)
+                    log.debug("ocean: trash area %s lies in another zone, stopped", name)
                 end
             elseif type(stoppedAreas[name]) == "number" and a.MaxToSpawnActive == 0 then
                 a.MaxToSpawnActive = stoppedAreas[name]
                 stoppedAreas[name] = nil
-                dlog("hav: startar eget skräpområde %s igen (max %d)", name, a.MaxToSpawnActive)
+                log.debug("sea: starting own trash area %s again (max %d)", name, a.MaxToSpawnActive)
             end
         end)
     end
 end
 
+-- Loot from the save streams in whenever a player comes near (world
+-- partition), long after the load grace: it was sent as new (792 items on
+-- arriving at one place, upstream bench 2026-12-11), and the others, which
+-- streamed in the same items from the same save, got copies on top and
+-- removed their own. What the save has stored (x.saved) is never new.
 local function hostScan(baseline)
     local sent = 0
     for _, x in ipairs(loot()) do
+        if x.saved and not known[x.id] then known[x.id] = true suspects[x.id] = nil end
         if not known[x.id] and not baseline and not isLinked(x.id) and not props.sentDrops[x.id] then
             suspects[x.id] = suspects[x.id] or now()
         end
@@ -186,11 +199,12 @@ local function hostScan(baseline)
             if not baseline and not isLinked(x.id) and not props.sentDrops[x.id] and not nearOwnPawn(x.actor) and ownsHere(x.actor) then
                 local l, r = x.actor:K2_GetActorLocation(), x.actor:K2_GetActorRotation()
                 props.markOwn(x.id)
+                if props.worldIds then props.worldIds[x.id] = true end
                 if x.sack then sentSacks[props.wire(x.id)] = x.actor:GetFullName():match("%S+%s+(%S+)") end
                 net.send("drop", props.wire(x.id), x.item:GetFullName():match("%S+%s+(%S+)"), f1(l.X), f1(l.Y), f1(l.Z),
                     f1(RotP(r)), f1(r.Yaw), f1(r.Roll), 1, "w")
                 sent = sent + 1
-                if dbg.on then dlog("värld: nytt föremål %s (id %s) skickat", x.item:GetFName():ToString(), x.id) end
+                if log.debugOn then log.debug("world: new item %s (id %s) sent", x.item:GetFName():ToString(), x.id) end
             end
         end
     end
@@ -204,14 +218,14 @@ local sackPaths = {}           -- guest: path -> true for sacks present at load
 
 -- Errors in the sack paths are folded (faults.lua): thrown away, a sack that
 -- never followed left nothing in the log (audit #70).
-local function sackFault(key, err) require("faults").fold(key, "äggsäck-fel", err) end
+local function sackFault(key, err) require("faults").fold(key, "egg sack error", err) end
 
 local function guestSacks(baseline, items)
     for _, x in ipairs(items) do
         local okG, errG = pcall(function()
             if not x.sack then return end
             local path = x.actor:GetFullName():match("%S+%s+(%S+)")
-            if baseline then sackPaths[path] = true return end
+            if baseline or x.saved then sackPaths[path] = true return end
             if sackPaths[path] or props.claimedPaths[path] then return end
             suspects[path] = suspects[path] or now()
             if now() - suspects[path] > GUEST_GRACE then
@@ -220,21 +234,21 @@ local function guestSacks(baseline, items)
                 -- Removed here: the scan below goes through the same list.
                 known[x.id] = true
                 props.suppressGone(x.id)
-                dlog("värld: egen äggsäck (id %s) är inte värdens, tas bort", x.id)
+                log.debug("world: own egg sac (id %s) is not the host's, removed", x.id)
                 x.actor:K2_DestroyActor()
             end
         end)
-        if not okG then sackFault("äggsäck-gäst", errG) end
+        if not okG then sackFault("egg-sack-guest", errG) end
     end
 end
 
 local function guestScan(baseline)
     local items = loot()
     local okG, errG = pcall(guestSacks, baseline, items)
-    if not okG then sackFault("äggsäck-gäst", errG) end
+    if not okG then sackFault("egg-sack-guest", errG) end
     for _, x in ipairs(items) do
         if not known[x.id] then
-            if baseline or isLinked(x.id) or props.sentDrops[x.id] or nearOwnPawn(x.actor) then
+            if baseline or x.saved or isLinked(x.id) or props.sentDrops[x.id] or nearOwnPawn(x.actor) then
                 known[x.id] = true
             else
                 suspects[x.id] = suspects[x.id] or now()
@@ -242,7 +256,7 @@ local function guestScan(baseline)
                     known[x.id] = true
                     suspects[x.id] = nil
                     props.suppressGone(x.id)
-                    if dbg.on then dlog("värld: eget föremål %s (id %s) finns inte hos värden, tas bort", x.item:GetFName():ToString(), x.id) end
+                    if log.debugOn then log.debug("world: own item %s (id %s) does not exist on host, removed", x.item:GetFName():ToString(), x.id) end
                     pcall(function() x.actor:K2_DestroyActor() end)
                 end
             end
@@ -283,7 +297,7 @@ local function receiveSacks(msg)
                 root:SetSimulatePhysics(false)
                 root:K2_SetWorldLocation(to, false, {}, true)
                 sackFollow[id] = { comp = root, from = to, to = to, t0 = now(), span = SACK_SECONDS }
-                dlog("äggsäck %s följer värden", id)
+                log.debug("egg sac %s follows host", id)
                 return
             end
             local t = now()
@@ -291,7 +305,7 @@ local function receiveSacks(msg)
             f.from = { X = f.from.X + (f.to.X - f.from.X) * k, Y = f.from.Y + (f.to.Y - f.from.Y) * k, Z = f.from.Z + (f.to.Z - f.from.Z) * k }
             f.to, f.t0 = to, t
         end)
-        if not okR then sackFault("äggsäck", errR) end
+        if not okR then sackFault("egg-sack", errR) end
     end
 end
 
@@ -299,7 +313,7 @@ local function followSacks()
     local t = now()
     for id, f in pairs(sackFollow) do
         local ok = pcall(function()
-            if not f.comp:IsValid() then error("borta") end
+            if not f.comp:IsValid() then error("gone") end
             local k = math.min(1, (t - f.t0) / f.span)
             f.comp:K2_SetWorldLocation({ X = f.from.X + (f.to.X - f.from.X) * k, Y = f.from.Y + (f.to.Y - f.from.Y) * k,
                 Z = f.from.Z + (f.to.Z - f.from.Z) * k }, false, {}, true)
@@ -314,13 +328,13 @@ function M.handle(msg)
     local z = package.loaded.zone
     if not isHost and msg.from == (z and z.leader() or net.HOST) then
         local okR, errR = pcall(receiveSacks, msg)
-        if not okR then sackFault("äggsäck", errR) end
+        if not okR then sackFault("egg-sack", errR) end
     end
     return true
 end
 
 function M.init(netModule, logFn, localPCFn, nowFn, propsModule, host)
-    net, log, localPC, now, props, isHost = netModule, logFn, localPCFn, nowFn, propsModule, host
+    net, log, localPC, now, props, isHost = netModule, log.of(logFn), localPCFn, nowFn, propsModule, host
 end
 
 -- zone.lua: this game leads its zone (sends the loot made here, as the
@@ -332,28 +346,36 @@ function M.setRole(leader)
     if leader then pcall(resumeAreas) end
     isHost = leader
     M.reset()
-    if leader then log("hav: leder zonen, eget skräp") else log("hav: följer en annan spelare") end
+    if leader then log("ocean: leading the zone, own loot") else log("ocean: following another player") end
 end
 
 function M.reset()
-    worldSince, lastScan, known, suspects, stoppedAreas, sackPaths, itemCache = nil, -100, {}, {}, {}, {}, {}
+    worldSince, lastScan, lastAreas, known, suspects, stoppedAreas, sackPaths, itemCache = nil, -100, -100, {}, {}, {}, {}, {}
     sentSacks, sackSent, sackFollow, lastSacks = {}, {}, {}, -100
 end
 
 function M.tick()
+    part.log()
     worldSince = worldSince or now()
     if isHost then
         local okS, errS = pcall(sendSacks)
-        if not okS then sackFault("äggsäck-sänd", errS) end
+        if not okS then sackFault("egg-sack-send", errS) end
     else
         followSacks()
     end
+    -- The areas and the loot, each a walk of its own every SCAN_SECONDS, never in
+    -- the same tick: together they were the host's most frequent long ones.
+    if now() - lastAreas >= SCAN_SECONDS then
+        lastAreas = now()
+        local okA, errA = part("areas", isHost and zoneAreas or stopAreas)
+        if not okA then require("faults").fold("sea-areas", "sea error", errA) end
+        return
+    end
     if now() - lastScan < SCAN_SECONDS then return end
     lastScan = now()
-    local okA, errA = pcall(isHost and zoneAreas or stopAreas)
-    if not okA then require("faults").fold("hav-områden", "hav-fel", errA) end
     local baseline = now() - worldSince < LOAD_GRACE
-    if isHost then hostScan(baseline) else guestScan(baseline) end
+    local okL, errL = part("items", function() if isHost then hostScan(baseline) else guestScan(baseline) end end)
+    if not okL then error(errL, 0) end
 end
 
 return M

@@ -156,7 +156,7 @@ def test_a_guest_believes_the_host_only_over_a_silent_owner(game):
     assert _owner(game) == (3, 4)
     game.run(f'claim(1, "{KEY}", 1)')
     assert _owner(game) == (1, 1)
-    assert any("är tyst och värden styr" in l for l in table(game.eval('logs')))
+    assert any("is silent and host steers" in l for l in table(game.eval('logs')))
     # A guest that does not own the boat tells nobody.
     assert _sent(game) == []
 
@@ -175,7 +175,9 @@ function ACTOR:IsValid() return true end
 function ACTOR:GetThrottleActual() return self.thr end
 upval(boat.claim, "boats")[K] = ACTOR
 -- Moored, with a hold already: the take holds the boat without a game call.
+-- (Which line holds which boat: test_boat_lines.py.)
 boat.moored = true
+function boat.linesOf() return { "line" } end
 upval(boat.claim, "hold")[K] = { x = 0 }
 states = 0
 local _, i = upval(boat.claim, "sendState")
@@ -192,7 +194,7 @@ def _claim_setup(game, me, host):
 def test_a_claim_takes_the_boat_one_round_up_and_tells_everyone(game):
     _claim_setup(game, 5, False)
     game.run(f'claim(6, K, 2)')
-    game.run('boat.claim("förtöjning")')
+    game.run('boat.claim("mooring")')
     assert _owner(game) == (5, 3)
     assert _sent(game) == [f"all|bclaim|{KEY}|3"]
     assert game.eval('states') == 1
@@ -209,12 +211,12 @@ def test_a_claim_takes_the_boat_one_round_up_and_tells_everyone(game):
 def test_no_claim_while_another_drives_or_with_throttle_left(game):
     _claim_setup(game, 5, False)
     game.run('state(4, K, 1) remote = upval(boat.handle, "remote") remote[K].driving = true')
-    game.run('boat.claim("förtöjning")')
+    game.run('boat.claim("mooring")')
     assert _owner(game) == (4, 1)
-    game.run('clock = 101.5 ACTOR.thr = 0.3 boat.claim("förtöjning")')
+    game.run('clock = 101.5 ACTOR.thr = 0.3 boat.claim("mooring")')
     assert _owner(game) == (4, 1)
     assert _sent(game) == []
-    game.run('ACTOR.thr = 0 boat.claim("förtöjning")')
+    game.run('ACTOR.thr = 0 boat.claim("mooring")')
     assert _owner(game) == (5, 2)
 
 
@@ -278,3 +280,19 @@ def test_before_anyone_drove_a_boat_in_a_far_zone_is_its_leaders(game):
     game.run(f'AUTH = 2 claim(3, "{KEY}", 1)')
     assert _owner(game) == (3, 1)
     game.run('package.loaded.zone = nil')
+
+
+def test_taken_near_counts_only_a_boat_the_player_took_and_is_close_to(game):
+    # peers.streamWanted (user 2026-12-12): the host loads the place around a
+    # far guest only while that guest is at a boat it took.
+    _start(game)
+    game.run(f'''boats = upval(boat.find, "boats")
+        boats["{KEY}"] = {{ IsValid = function() return true end, RootComponent = {{ IsValid = function() return true end }},
+            K2_GetActorLocation = function() return {{ X = 1000, Y = 0, Z = 0 }} end }}''')
+    near, far = "{ X = 0, Y = 0, Z = 0 }", "{ X = 9000, Y = 0, Z = 0 }"
+    # Nobody drove it yet: the host's by default, not taken by player 2.
+    assert game.eval(f'boat.takenNear(2, {near}, 6000)') is False
+    game.run(f'claim(2, "{KEY}", 1)')
+    assert game.eval(f'boat.takenNear(2, {near}, 6000)') is True
+    assert game.eval(f'boat.takenNear(2, {far}, 6000)') is False
+    assert game.eval(f'boat.takenNear(3, {near}, 6000)') is False

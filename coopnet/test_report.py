@@ -258,7 +258,7 @@ def test_snapshot_and_zip_take_the_crumbs(tmp_path):
     import zipfile
     p = _game(tmp_path, "one")
     with open(p.crumb_log, "w") as f:
-        f.write("12.50 rx boxd från 3 n=6 C:\\Users\\Bemno\\x 76561198000000001\n")
+        f.write("12.50 rx boxd from 3 n=6 C:\\Users\\Bemno\\x 76561198000000001\n")
     report.snapshot(p, p.last_dir, time.time() - 60, exit_code=1)
     assert "coopsync_main.crumb.log" in os.listdir(p.last_dir)
     data, _ = report.build_zip(p.last_dir, ["Bemno"])
@@ -370,8 +370,8 @@ def test_peer_request_skips_the_gap_once_per_id(tmp_path):
 
 
 def test_scrub_ip_addresses():
-    assert report.scrub("ansluter till 192.168.1.20:47020", []) == "ansluter till <ip>:47020"
-    assert report.scrub("lyssnar 0.0.0.0 och 127.0.0.1", []) == "lyssnar 0.0.0.0 och 127.0.0.1"
+    assert report.scrub("connecting to 192.168.1.20:47020", []) == "connecting to <ip>:47020"
+    assert report.scrub("listening on 0.0.0.0 and 127.0.0.1", []) == "listening on 0.0.0.0 and 127.0.0.1"
     assert report.scrub("version 0.2.14", []) == "version 0.2.14"
 
 

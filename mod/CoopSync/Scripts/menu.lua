@@ -12,14 +12,14 @@ local net = require("net")
 local latency = require("latency")
 local modsync = require("modsync")
 local UEHelpers = require("UEHelpers")
-local dlog = require("dbg").log
+local log = require("log")
 
 local BTN_CLASS = "/Game/UI/Focusable/BP_FocusableButton.BP_FocusableButton_C"
 local WBL = "/Script/UMG.Default__WidgetBlueprintLibrary"
 local RF_CLASS_DEFAULT = 0x10
 local VISIBLE, COLLAPSED = 0, 1
 
-local lobby, log, localPC, friends
+local lobby, localPC, friends
 local page = "main"
 -- The window was open at the last tick; it failed to open on this visit to
 -- the "mp" page (not tried again until the page changes).
@@ -68,10 +68,10 @@ local MENU_STALE = 2
 local function addClick(a, how)
     local t = os.clock()
     if t - menuSeenAt > MENU_STALE then return end
-    if lastClickAt[a] and t - lastClickAt[a] < 0.6 then dlog("menyklick via %s (redan taget)", how) return end
+    if lastClickAt[a] and t - lastClickAt[a] < 0.6 then log.debug("menu click via %s (already taken)", how) return end
     lastClickAt[a] = t
     clicked[#clicked + 1] = a
-    dlog("menyklick via %s", how)
+    log.debug("menu click via %s", how)
 end
 local lastCheck = 0
 
@@ -161,7 +161,7 @@ function M.getUpdate()
 end
 function M.installUpdate()
     if not upd.ready then return end
-    log("uppdatering: avslutar för installation av %s", upd.version)
+    log("update: exiting for installation of %s", upd.version)
     -- net.lua buffers its lines: out before the game goes.
     pcall(net.flush)
     UEHelpers.GetKismetSystemLibrary():QuitGame(localPC(), localPC(), 0, false)
@@ -283,7 +283,7 @@ local TRANSFORM_NONE = 0
 local function copyLook(from, to)
     for _, k in ipairs(LOOK) do
         local ok, err = pcall(function() to[k] = from[k] end)
-        if not ok then log("meny: kan inte kopiera %s: %s", k, tostring(err)) end
+        if not ok then log.warn("menu: cannot copy %s: %s", k, tostring(err)) end
     end
 end
 
@@ -382,7 +382,7 @@ local function updateLive(menu, list)
             end
         end
     end)
-    if not ok then log("meny-ritfel: %s", tostring(err)) end
+    if not ok then log.error("menu draw error: %s", tostring(err)) end
 end
 
 local function onActivated(widget)
@@ -390,7 +390,7 @@ local function onActivated(widget)
         local w = widget:get()
         return w and w:IsValid() and w:GetAddress()
     end)
-    if ok and a and ours[a] ~= nil then addClick(a, "händelse") end
+    if ok and a and ours[a] ~= nil then addClick(a, "event") end
 end
 
 local function hook()
@@ -399,7 +399,7 @@ local function hook()
     local okL, l = pcall(function()
         return StaticFindObject("/Script/Engine.Default__KismetInternationalizationLibrary"):GetCurrentLanguage():ToString()
     end)
-    log("spelets språk: %s", okL and l or ("okänt: " .. tostring(l)))
+    log("game language: %s", okL and l or ("unknown: " .. tostring(l)))
     local paths = {
         "/Script/Voyage.VoyageBaseMenuUserWidget:OnMenuButtonActivation",
         "/Script/Voyage.VoyageFocusableButtonWidget:Click",
@@ -411,7 +411,7 @@ local function hook()
         local ok, err = pcall(RegisterHook, path,
             function(ctx, widget) if widget then pcall(onActivated, widget) else pcall(onActivated, ctx) end end,
             function(ctx, widget) if widget then pcall(onActivated, widget) else pcall(onActivated, ctx) end end)
-        if ok then dlog("menyhook %s: %s", path, "ok") else log("menyhook %s: %s", path, tostring(err)) end
+        if ok then log.debug("menu hook %s: %s", path, "ok") else log.error("menu hook %s: %s", path, tostring(err)) end
     end
 end
 
@@ -446,14 +446,14 @@ local function pollMouse(menu)
         end
     end
     if hovered ~= hoverWas then
-        dlog("meny: hover %s, mus %s", tostring(hovered), tostring(down))
+        log.debug("menu: hover %s, mouse %s", tostring(hovered), tostring(down))
         hoverWas = hovered
     end
-    if down ~= mouseWas then dlog("meny: musknapp %s", tostring(down)) end
+    if down ~= mouseWas then log.debug("menu: mouse button %s", tostring(down)) end
     if down and not mouseWas then
         for _, w in ipairs(children(buttonPanel(menu))) do
             local a = w:GetAddress()
-            if ours[a] and w:IsHovered() then addClick(a, "mus") end
+            if ours[a] and w:IsHovered() then addClick(a, "mouse") end
         end
     end
     mouseWas = down
@@ -468,9 +468,9 @@ function M.handle(msg)
         local what = msg[3]
         -- Download progress comes many times a minute; the rest is rare.
         if what == "progress" then
-            dlog("uppdatering: %s %s", tostring(what), tostring(msg[4]))
+            log.debug("update: %s %s", tostring(what), tostring(msg[4]))
         else
-            log("uppdatering: %s %s", tostring(what), tostring(msg[4]))
+            log("update: %s %s", tostring(what), tostring(msg[4]))
         end
         if what == "available" then upd.version = msg[4]
         elseif what == "progress" then upd.pct = tonumber(msg[4]) or upd.pct
@@ -485,7 +485,7 @@ function M.handle(msg)
     -- hoverWas and renderedFor keep their last values there and every left
     -- click of a whole session wrote a line, in each of up to eight games.
     if msg[3] ~= "1" or os.clock() - menuSeenAt > MENU_STALE then return true end
-    if msg[3] == "1" and (hoverWas or renderedFor) then dlog("meny: mus %s, hover %s", tostring(msg[3]), tostring(hoverWas)) end
+    if msg[3] == "1" and (hoverWas or renderedFor) then log.debug("menu: mouse %s, hover %s", tostring(msg[3]), tostring(hoverWas)) end
     if msg[3] == "1" and hoverWas and ours[hoverWas] then addClick(hoverWas, "coopnet") end
     return true
 end
@@ -496,14 +496,14 @@ M.entries = function() return entries() end
 M.signature = function(list) return signature(list) end
 
 function M.init(lobbyModule, logFn, localPCFn, friendsModule)
-    lobby, log, localPC, friends = lobbyModule, logFn, localPCFn, friendsModule
+    lobby, log, localPC, friends = lobbyModule, log.of(logFn), localPCFn, friendsModule
     -- The window closed: by the player (Close, Esc) back to the main page;
     -- to join, host or load the page stays, so a join that ends (timeout,
     -- full) opens it again, its status on the Join page. Drawn on the next
     -- tick, not after the next check (the fallback row showed for a moment
     -- before the main page, user 2026-12-09).
     require("mpwindow").onTitleClose = function(why)
-        if why == "stäng" or why == "esc" then page = "main" end
+        if why == "close" or why == "esc" then page = "main" end
         windowStarted = why == "start" or why == "host"
         renderedSig, lastCheck = nil, 0
     end
@@ -554,7 +554,7 @@ function M.tick()
         if not seen[a] and ours[a] then
             seen[a] = true
             local ok, err = pcall(ours[a])
-            if not ok then log("menyfel: %s", tostring(err)) end
+            if not ok then log.error("menu error: %s", tostring(err)) end
         end
     end
     pollMouse(menu)
@@ -565,7 +565,7 @@ function M.tick()
     local addr = menu:GetAddress()
     if addr ~= renderedFor or sig ~= renderedSig then
         local ok, err = pcall(render, menu, list)
-        if not ok then log("meny-ritfel: %s", tostring(err)) end
+        if not ok then log.error("menu draw error: %s", tostring(err)) end
         renderedFor, renderedSig = addr, sig
     else
         updateLive(menu, list)

@@ -7,10 +7,12 @@
 -- Up to eight players: the list goes to every other player, and each sender's
 -- list is kept and shown on its own puppet (worn[msg.from]).
 local M = {}
-local dbg = require("dbg")
-local dlog = dbg.log
+local log = require("log")
+local assets = require("assets")
 local anim = require("anim")
-local net, log, localPC, now, puppetFn
+-- Dead objects answer false without a line in the report log (see alive.lua).
+local alive = require("alive")
+local net, localPC, now, puppetFn
 
 -- The list is said again to a player whose puppet has just been made here (it
 -- joined, or a new world) and to one that says "ready", so the keepalive is
@@ -81,18 +83,25 @@ end
 local EQUIP_CLASS = "/Script/Voyage.VoyageEquipmentActor"
 
 local function anchorSocket(a, body)
+    -- The attached actor itself can be gone by now: every call on it threw.
+    if not alive.of(a) then return nil end
     local c = a.RootComponent
     for _ = 1, 12 do
+        -- A piece whose actor is gone keeps a null root, on which the call below
+        -- threw into the log (0.2.44); it hangs on nothing.
+        if not alive.of(c) then return nil end
         local parent = c:GetAttachParent()
-        if not (parent and parent:IsValid()) then return nil end
+        if not alive.of(parent) then return nil end
         if parent:GetAddress() == body:GetAddress() then return c:GetAttachSocketName():ToString() end
         c = parent
     end
 end
 
 M.weaponInHand = false
+-- The equipment in a hand socket (shots.lua reads its ammunition), or nil.
+M.handPath = nil
 local function weaponEntries(pawn, out)
-    local inHand = false
+    local inHand, handPath = false, nil
     local body = pawn.Mesh
     local kml = StaticFindObject(KML)
     local equipCls = StaticFindObject(EQUIP_CLASS)
@@ -110,7 +119,7 @@ local function weaponEntries(pawn, out)
             if not socket then return end
             local isEquip = equipCls and a:IsA(equipCls)
             if isEquip then weaponPaths[#weaponPaths + 1] = pathOf(a) end
-            if isEquip and socket:find("hand", 1, true) then inHand = true end
+            if isEquip and socket:find("hand", 1, true) then inHand, handPath = true, handPath or pathOf(a) end
             local st = body:GetSocketTransform(FName(socket), 0)
             for _, e in ipairs(a:K2_GetComponentsByClass(StaticFindObject(MESH_CLASS)) or {}) do
                 pcall(function()
@@ -138,7 +147,7 @@ local function weaponEntries(pawn, out)
         end)
     end
     M.weaponPaths = weaponPaths
-    M.weaponInHand = inHand
+    M.weaponInHand, M.handPath = inHand, handPath
 end
 
 -- The body to read: main.lua sets it (the character, also while a drone is flown).
@@ -154,7 +163,7 @@ local function ownList()
         if ok and entry then out[#out + 1] = entry end
     end
     local okW, errW = pcall(weaponEntries, pawn, out)
-    if not okW then log("utrustning: vapen-fel %s", tostring(errW)) end
+    if not okW then log.error("equipment: weapon error %s", tostring(errW)) end
     -- The body's paint: the materials on the character mesh.
     pcall(function()
         local body = pawn.Mesh
@@ -175,14 +184,21 @@ end
 
 local IDENTITY = { Translation = { X = 0, Y = 0, Z = 0 }, Rotation = { X = 0, Y = 0, Z = 0, W = 1 }, Scale3D = { X = 1, Y = 1, Z = 1 } }
 
+-- An asset for a piece, loaded in the background (assets.lua). The second
+-- value is true while it is on its way: the piece waits for the next poll.
+local function asset(path)
+    local a = assets.want(path)
+    if a and a:IsValid() then return a end
+    return nil, assets.pending(path)
+end
+
+local WAIT = "wait"   -- addOne: an asset is still loading, try the piece again
+
 local function setMaterial(puppet, entry)
     local i, path = entry:match("^M,(%d+),(.+)$")
     if not i then return false end
-    local m = StaticFindObject(path)
-    if not (m and m:IsValid()) then
-        local ok, loaded = pcall(LoadAsset, path)
-        m = ok and loaded or nil
-    end
+    local m, coming = asset(path)
+    if coming then return WAIT end
     -- A material made at run time (a painted copy) is not an asset; the
     -- puppet keeps the default for that slot.
     if m and m:IsValid() then anim.mesh(puppet):SetMaterial(tonumber(i), m) end
@@ -192,16 +208,23 @@ end
 local function addOne(puppet, entry)
     -- A body material counts as done (true): left as not added, every one of
     -- them was set again each time anything in the list changed.
-    if setMaterial(puppet, entry) then return true end
-    local kind, asset, socket, lx, ly, lz, rp, ry, rr, sx, sy, sz, mats = entry:match(
+    local set = setMaterial(puppet, entry)
+    if set then return set end
+    local kind, meshPath, socket, lx, ly, lz, rp, ry, rr, sx, sy, sz, mats = entry:match(
         "^(%a),([^,]+),([^,]*),([^,]+),([^,]+),([^,]+),([^,]+),([^,]+),([^,]+),([^,]+),([^,]+),([^,]+),?([^,]*)$")
     if not kind then return end
-    local mesh = StaticFindObject(asset)
-    if not (mesh and mesh:IsValid()) then
-        local ok, loaded = pcall(LoadAsset, asset)
-        mesh = ok and loaded or nil
+    -- The mesh and its materials first, all asked for at once: the component
+    -- is made only when everything it shows is in.
+    local mesh, coming = asset(meshPath)
+    local materials = {}
+    for mp in (mats or ""):gmatch("[^+]+") do
+        local m, onItsWay = false, false
+        if mp ~= "-" then m, onItsWay = asset(mp) end
+        materials[#materials + 1] = m or false
+        coming = coming or onItsWay
     end
-    if not (mesh and mesh:IsValid()) then log("utrustning: hittar inte %s", asset) return end
+    if coming then return WAIT end
+    if not mesh then log.warn("equipment: cannot find %s", meshPath) return end
     local body = anim.mesh(puppet)
     local c = puppet:AddComponentByClass(StaticFindObject(kind == "K" and SKEL_CLASS or STATIC_CLASS), true, IDENTITY, false)
     if kind == "K" then c:SetSkeletalMeshAsset(mesh) else c:SetStaticMesh(mesh) end
@@ -210,21 +233,12 @@ local function addOne(puppet, entry)
         Rot(tonumber(rp), tonumber(ry), tonumber(rr)), false, {}, true)
     c:SetRelativeScale3D({ X = tonumber(sx), Y = tonumber(sy), Z = tonumber(sz) })
     pcall(function() c:SetCollisionEnabled(0) end)
-    local slot = 0
-    for mp in (mats or ""):gmatch("[^+]+") do
-        if mp ~= "-" then
-            local m = StaticFindObject(mp)
-            if not (m and m:IsValid()) then
-                local ok, loaded = pcall(LoadAsset, mp)
-                m = ok and loaded or nil
-            end
-            if m and m:IsValid() then pcall(function() c:SetMaterial(slot, m) end) end
-        end
-        slot = slot + 1
+    for slot, m in ipairs(materials) do
+        if m then pcall(function() c:SetMaterial(slot - 1, m) end) end
     end
     -- Worn meshes share the body's skeleton; a weapon at a bone has its own.
     if kind == "K" and socket == "None" then pcall(function() c:SetLeaderPoseComponent(body, false, false) end) end
-    dlog("utrustning: %s på dockan", asset:match("[^.]+$"))
+    log.debug("equipment: %s on the puppet", meshPath:match("[^.]+$"))
     return pathOf(c)
 end
 
@@ -268,8 +282,15 @@ local function showOnPuppet(w, puppet)
             end
             n = n + 1
             local ok, res = pcall(addOne, puppet, entry)
-            if not ok then log("utrustning-fel: %s", tostring(res)) end
-            added[entry] = (ok and res) or false
+            if not ok then log.error("equipment error: %s", tostring(res)) end
+            if ok and res == WAIT then
+                -- Still loading: the list is not shown yet, the next poll goes on.
+                -- Asking cost nothing, so it does not count as a piece put on.
+                w.shownList, w.resume = nil, wanted
+                n = n - 1
+            else
+                added[entry] = (ok and res) or false
+            end
         end
     end
 end
@@ -280,7 +301,7 @@ function M.tick()
     local list = ownList()
     if list and (list ~= sent or now() - lastSent >= KEEPALIVE) then
         -- Only what changed: the whole list each time was the biggest part of a report's log.
-        if list ~= sent and dbg.on then
+        if list ~= sent and log.debugOn then
             local function names(l)
                 local set = {}
                 for e in (l or ""):gmatch("[^;]+") do set[(e:gsub("^.*/([^/.,]+)%..*$", "%1"))] = true end
@@ -290,7 +311,7 @@ function M.tick()
             for n in pairs(new) do if not old[n] then diff[#diff + 1] = "+" .. n end end
             for n in pairs(old) do if not new[n] then diff[#diff + 1] = "-" .. n end end
             table.sort(diff)
-            dlog("utrustning: %s", #diff > 0 and table.concat(diff, " ") or "samma, ny ordning")
+            log.debug("equipment: %s", #diff > 0 and table.concat(diff, " ") or "same, new order")
         end
         sent, lastSent = list, now()
         net.send("gear", list == "" and "-" or list)
@@ -304,7 +325,7 @@ function M.tick()
             local w = worn[id]
             if not w then return end
             local ok, err = pcall(showOnPuppet, w, puppet)
-            if not ok then log("utrustning-fel: %s", tostring(err)) end
+            if not ok then log.error("equipment error: %s", tostring(err)) end
         end)
     end
 end
@@ -350,7 +371,7 @@ end
 local listening = false
 
 function M.init(netModule, logFn, localPCFn, nowFn, puppetFunction)
-    net, log, localPC, now, puppetFn = netModule, logFn, localPCFn, nowFn, puppetFunction
+    net, log, localPC, now, puppetFn = netModule, log.of(logFn), localPCFn, nowFn, puppetFunction
     -- init runs again for every session; the listeners are added once.
     if not listening and M.peers then
         listening = true

@@ -68,4 +68,4 @@ def test_a_place_too_far_away_takes_nothing(game):
     game.run(SETUP + JUNK)
     game.run("junk(-810, 0) goneAt(-558, 3, 80)")
     assert _destroyed(game) == []
-    assert any("ingen BP_Actor_Recycler_C" in l for l in game.eval("logs").values())
+    assert any("no BP_Actor_Recycler_C" in l for l in game.eval("logs").values())

@@ -208,6 +208,13 @@ def test_restarted_sender_is_heard_again(game):
     assert len(_msgs(net)) == 2
 
 
+def test_a_reliable_line_held_up_for_long_is_no_restart(game):
+    # An old boat line right after it was shown as the newest.
+    net = _net(game)
+    game.write_in("2>veh|5000|v1|1\n2>switch|3900|k|1\n2>veh|4999|v1|2\n")
+    assert [m[1][0] for m in _msgs(net)] == ["veh", "switch"]
+
+
 def test_new_player_in_a_slot_starts_fresh(game):
     net = _net(game)
     game.write_in("3>veh|500|v1|1\n")
@@ -314,7 +321,7 @@ def test_batched_state_lines_stay_under_the_unreliable_limit():
     power = (scripts / "power.lua").read_text(encoding="utf-8")
     caps = [
         int(re.search(r"^local POS_BATCH_BYTES = (\d+)", swarms, re.M).group(1)),
-        int(re.search(r"^local CHARGE_BYTES = (\d+)", power, re.M).group(1)),
+        int(re.search(r"^CFG\.CHARGE_BYTES = (\d+)", power, re.M).group(1)),
         int(re.search(r"PART = (\d+)", power).group(1)),
     ]
     # Room for the kind, the sequence and the batch's own header fields.

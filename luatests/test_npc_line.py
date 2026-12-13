@@ -237,7 +237,9 @@ def test_a_renamed_copy_is_followed_not_summoned_again(game):
         copy = makeShark(9)
         found = { copy }
         clock = 102.1 npc.tick() npc.sendStreams()
+        hiddenFresh = copy.hiddenInGame
         for i = 1, 10 do clock = 102.2 + i / 60 npc.frame() end
+        shownPlaced = copy.hiddenInGame
         -- Renamed by the game: the old path finds nothing any more.
         function copy:GetFullName() return "BP_NPC_Shark_C /Game/Map.Map:PersistentLevel.Shark-584548759" end
         npc.handle({ "npc", "8", "id7", "/Game/NPC/BP_NPC_Shark.BP_NPC_Shark_C", "90", "0", "0", "0.0", "0", "103.000", "100", "0", from = 1 })
@@ -250,6 +252,8 @@ def test_a_renamed_copy_is_followed_not_summoned_again(game):
     ''')
     assert g.consoled[1] == "summon BP_NPC_Shark_C" and g.consoled[2] is None
     assert game.eval('#moved') >= 1 and game.eval('moved[#moved] == copy')
+    # Hidden where the summon put it until first placed (user 2026-12-12).
+    assert game.eval('hiddenFresh') is True and game.eval('shownPlaced') is False
 
 
 ADOPT = '''
@@ -261,6 +265,7 @@ ADOPT = '''
     copy = makeShark(9)
     found = { copy }
     clock = 102.1 npc.tick()
+    copy.hiddenInGame = false   -- placed (no frames here; placeCopy shows it)
 '''
 
 
@@ -309,3 +314,68 @@ def test_an_own_untamed_npc_the_host_does_not_have_is_hidden_at_once(game):
     game.run('npc.handle({ "npcs", "5", "id7", from = 1 })')
     game.run('clock = 101 npc.tick()')
     assert game.eval('shark.hiddenInGame') is True
+
+
+def test_a_fresh_copy_whose_ai_and_physics_come_later_is_calmed_again(game):
+    """A summoned ram shark got its controller and simulating parts a few
+    frames after it was tamed: they stayed on, it sank away from where it was
+    placed and was gone after 20-25 s (user 2026-12-12)."""
+    g = _guest(game)
+    game.run('''
+        package.loaded.boat = { moveActor = function() end }
+        StaticFindObject = function(path) if copy and copy:GetFullName():match("%S+%s+(%S+)") == path then return copy end end
+        npc.handle({ "npcs", "5", "id7", from = 1 })
+        npc.handle({ "npc", "7", "id7", "/Game/NPC/BP_NPC_Shark.BP_NPC_Shark_C", "20", "0", "0", "0.0", "0", "100.000", "100", "0", from = 1 })
+        clock = 101 npc.tick()
+        copy = makeShark(9)
+        copy.Controller = nil
+        found = { copy }
+        clock = 102.1 npc.tick()
+        -- Later: a controller that ticks, a body that simulates.
+        ctl = { tick = true, IsValid = function() return true end }
+        function ctl:IsActorTickEnabled() return self.tick end
+        function ctl:SetActorTickEnabled(v) self.tick = v end
+        function ctl:StopMovement() end
+        copy.Controller = ctl
+        body = { sim = true }
+        function body:IsSimulatingPhysics() return self.sim end
+        function body:SetSimulatePhysics(v) self.sim = v end
+        function body:GetFName() return { ToString = function() return "Mesh" end } end
+        function copy:K2_GetComponentsByClass() return { body } end
+        FName = FName or function(s) return s end
+        npc.handle({ "npcs", "6", "id7", from = 1 })
+        clock = 103.2 npc.tick()
+        early = { ctl.tick, body.sim }
+        -- After the settle time nothing is touched any more.
+        ctl.tick, body.sim = true, true
+        npc.handle({ "npcs", "7", "id7", from = 1 })
+        clock = 110 npc.tick()
+    ''')
+    assert g.consoled[1] == "summon BP_NPC_Shark_C"
+    assert game.eval('early[1]') is False and game.eval('early[2]') is False
+    assert game.eval('ctl.tick') is True and game.eval('body.sim') is True
+
+
+def test_a_copy_the_game_is_destroying_is_not_moved(game):
+    """The game removed a summoned angel a minute after it appeared; moved in
+    that frame, the guest's game crashed (user 2026-12-13)."""
+    g = _guest(game)
+    game.run('''
+        moved = {}
+        package.loaded.boat = { moveActor = function(a) moved[#moved + 1] = a end }
+        StaticFindObject = function(path) if copy and copy:GetFullName():match("%S+%s+(%S+)") == path then return copy end end
+        npc.handle({ "npcs", "5", "id7", from = 1 })
+        npc.handle({ "npc", "7", "id7", "/Game/NPC/BP_NPC_Shark.BP_NPC_Shark_C", "20", "0", "0", "0.0", "0", "100.000", "100", "0", from = 1 })
+        clock = 101 npc.tick() npc.sendStreams()
+        copy = makeShark(9)
+        found = { copy }
+        clock = 102.1 npc.tick() npc.sendStreams()
+        for i = 1, 10 do clock = 102.2 + i / 60 npc.frame() end
+        before = #moved
+        function copy:IsActorBeingDestroyed() return true end
+        npc.handle({ "npc", "8", "id7", "/Game/NPC/BP_NPC_Shark.BP_NPC_Shark_C", "90", "0", "0", "0.0", "0", "103.000", "100", "0", from = 1 })
+        for i = 1, 30 do clock = 103.2 + i / 60 npc.frame() end
+    ''')
+    assert g.consoled[1] == "summon BP_NPC_Shark_C"
+    assert game.eval('before') >= 1
+    assert game.eval('#moved') == game.eval('before')

@@ -4,11 +4,16 @@
 -- the receiver tries to reproduce it with TryEstablishConnection.
 local M = {}
 
-local SWITCH_FN = "/Game/Blueprints/Modules/Utility/Switches/BP_Module_Generic_Switch.BP_Module_Generic_Switch_C:StateUpdated"
-local PERSIST_CLASS = "/Script/Voyage.VoyagePersistentActorComponent"
-local SOCKET_CLASS = "/Script/Voyage.ModuleSocketComponent"
+-- This file's settings, in one table: each one a local, the chunk would
+-- pass Lua's limit of 200 locals.
+local CFG = {}
+CFG.SWITCH_FN = "/Game/Blueprints/Modules/Utility/Switches/BP_Module_Generic_Switch.BP_Module_Generic_Switch_C:StateUpdated"
+CFG.PERSIST_CLASS = "/Script/Voyage.VoyagePersistentActorComponent"
+CFG.SOCKET_CLASS = "/Script/Voyage.ModuleSocketComponent"
 
-local net, log, localPC, now, props, console
+local log = require("log")
+local assets = require("assets")
+local net, localPC, now, props, console
 local isHost = false
 local puppetOf
 local switchHooked = false
@@ -32,7 +37,7 @@ local function keyOf(actor)
     -- be shared (three quay solar panels had one id, 2026-11-16).
     local path = pathOf(actor)
     if path and path:find("_UAID_", 1, true) then return "p" .. stablePath(path) end
-    local pc = actor:GetComponentByClass(StaticFindObject(PERSIST_CLASS))
+    local pc = actor:GetComponentByClass(StaticFindObject(CFG.PERSIST_CLASS))
     if pc and pc:IsValid() then
         local id = pc.PersistentUniqueId
         if id and id ~= 0 then return "i" .. props.wire(tostring(id)) end
@@ -76,8 +81,8 @@ end
 -- into its own form (NP.fromWire); here they resolve to the local actors.
 -- With one other player "@jag"/"@du" were simply swapped by the receiver; a
 -- third player would have taken "@du" for its own body.
-local BODY_SOCKET = "ElectricSocket"
-local PUPPET_SOCKET = "VoyageModuleSocketView"
+CFG.BODY_SOCKET = "ElectricSocket"
+CFG.PUPPET_SOCKET = "VoyageModuleSocketView"
 -- fn(slot) -> path of the socket actor on that player's puppet, or nil.
 local puppetSocketPath = function() return nil end
 -- While the pause menu is open the game hands out no save ids: the guest's copies got id 0,
@@ -128,10 +133,6 @@ NP.keptReal, NP.present = {}, {}
 -- slices, the cable poll's walk and a cable shape round that must walk ask
 -- for it. In NP: the local limit.
 NP.slots = require("slots")
--- Debug lines (dbg.lua): NP.dlog for traces and measurements, NP.dbg.on before
--- work done only for them; log stays for what always matters. In NP: the local limit.
-NP.dbg = require("dbg")
-NP.dlog = NP.dbg.log
 
 -- A player's puppet; without a slot any one of them.
 function NP.puppet(slot)
@@ -178,12 +179,12 @@ end
 
 -- A socket key of this game as it goes out: body ends by slot.
 function NP.toWire(sockKey)
-    if sockKey == "@jag#" .. BODY_SOCKET then
+    if sockKey == "@jag#" .. CFG.BODY_SOCKET then
         -- Without a slot yet it stays "@jag", which the receiver reads as the sender.
-        return net.me and ("@b" .. net.me .. "#" .. BODY_SOCKET) or sockKey
+        return net.me and ("@b" .. net.me .. "#" .. CFG.BODY_SOCKET) or sockKey
     end
     local slot = sockKey:match("^@du(%d+)#")
-    if slot then return "@b" .. slot .. "#" .. BODY_SOCKET end
+    if slot then return "@b" .. slot .. "#" .. CFG.BODY_SOCKET end
     return sockKey
 end
 
@@ -193,8 +194,8 @@ function NP.fromWire(sockKey, from)
     local slot = tonumber(sockKey:match("^@b(%d+)#"))
     if not slot and sockKey:sub(1, 5) == "@jag#" then slot = from end
     if not slot then return sockKey end
-    if slot == net.me then return "@jag#" .. BODY_SOCKET end
-    return "@du" .. slot .. "#" .. PUPPET_SOCKET
+    if slot == net.me then return "@jag#" .. CFG.BODY_SOCKET end
+    return "@du" .. slot .. "#" .. CFG.PUPPET_SOCKET
 end
 
 -- The one other player when there is exactly one: who "the other" is for a
@@ -232,16 +233,16 @@ end
 -- Switches ----------------------------------------------------------------
 
 -- A switch inside a built module (a standing light's button) is a child actor
--- with its own save id, different in the two games ("brytare … finns inte
--- här", user 2026-11-30); it is keyed by the module's shared key and the
+-- with its own save id, different in the two games (the switch was reported as
+-- not found here, user 2026-11-30); it is keyed by the module's shared key and the
 -- child component's name instead: c<module key>/<component>.
-local CHILD_CLASS = "/Script/Engine.ChildActorComponent"
+CFG.CHILD_CLASS = "/Script/Engine.ChildActorComponent"
 
 local function switchKey(sw)
     local key = keyOf(sw)
     if key:sub(1, 1) ~= "i" then return key end
     local comp = sw.RootComponent:GetAttachParent()
-    if not (comp and comp:IsValid() and comp:IsA(StaticFindObject(CHILD_CLASS))) then return key end
+    if not (comp and comp:IsValid() and comp:IsA(StaticFindObject(CFG.CHILD_CLASS))) then return key end
     local parent = comp:GetOwner()
     if not (parent and parent:IsValid()) then return key end
     return "c" .. keyOf(parent) .. "/" .. comp:GetFName():ToString()
@@ -252,7 +253,7 @@ local function resolveSwitch(key)
     local pkey, name = key:sub(2):match("^(.*)/([^/]+)$")
     local parent = pkey and resolve(pkey)
     if not parent then return nil end
-    for _, e in ipairs(parent:K2_GetComponentsByClass(StaticFindObject(CHILD_CLASS)) or {}) do
+    for _, e in ipairs(parent:K2_GetComponentsByClass(StaticFindObject(CFG.CHILD_CLASS)) or {}) do
         local c = e
         pcall(function() c = e:get() end)
         if c:GetFName():ToString() == name then
@@ -317,7 +318,7 @@ local function processSwitch(path)
     quietSwitch["want " .. key] = on
     NP.wishDrop("switch", key)
     net.send("switch", key, on and 1 or 0)
-    NP.dlog("brytare %s -> %s", key, on and "på" or "av")
+    log.debug("switch %s -> %s", key, on and "on" or "off")
 end
 
 -- The switches the hook queued, and those that changed inside their quiet
@@ -328,7 +329,7 @@ function NP.switchTick()
     switchQueue = {}
     for _, sw in ipairs(q) do
         local okS, errS = pcall(processSwitch, sw)
-        if not okS then log("brytar-fel: %s", tostring(errS)) end
+        if not okS then log.error("switch error: %s", tostring(errS)) end
     end
     for key, path in pairs(NP.switchRecheck) do
         if (quietSwitch[key] or 0) <= now() then
@@ -337,7 +338,7 @@ function NP.switchTick()
             local s = StaticFindObject(path)
             if want ~= nil and s and s:IsValid() and s:IsOn() ~= want then
                 local okS, errS = pcall(processSwitch, path)
-                if not okS then log("brytar-fel: %s", tostring(errS)) end
+                if not okS then log.error("switch error: %s", tostring(errS)) end
             end
         end
     end
@@ -345,15 +346,15 @@ end
 
 local function tryHookSwitch()
     if switchHooked then return end
-    local fn = StaticFindObject(SWITCH_FN)
+    local fn = StaticFindObject(CFG.SWITCH_FN)
     if not (fn and fn:IsValid()) then return end
     -- Post hooks never fire for blueprint functions in UE4SS 3.0.1; the state
     -- is read on the next tick instead, after the switch has changed.
-    local ok, err = pcall(RegisterHook, SWITCH_FN, function(ctx)
+    local ok, err = pcall(RegisterHook, CFG.SWITCH_FN, function(ctx)
         pcall(onSwitch, ctx)
     end)
     switchHooked = true
-    if ok then NP.dlog("brytarsynk: %s", "ok") else log("brytarsynk: %s", tostring(err)) end
+    if ok then log.debug("switch sync: %s", "ok") else log.error("switch sync: %s", tostring(err)) end
 end
 
 -- Once per world: after the host changed world the guest never asked again, so the
@@ -381,7 +382,7 @@ local function handleSwitch(msg)
     if not sw and not NP.wishing and props.parkIfUnsure
         and props.parkIfUnsure("switch", lookedUp:sub(2), function() handleSwitch(msg) end) then return end
     if not sw then
-        if not NP.wishing then log("brytare %s finns inte här", key) end
+        if not NP.wishing then log.warn("switch %s does not exist here", key) end
         NP.wishMiss("switch", key, msg)
         return
     end
@@ -406,29 +407,29 @@ local function handleSwitch(msg)
     -- other until both players flipped them (issue #3, bench 2026-12-05).
     local got = g and quietSwitch["got " .. g]
     if got and got.untilT > now() and got.on == on then
-        NP.dlog("brytare %s: knappen bredvid har redan satt %s", key, on and "på" or "av")
+        log.debug("switch %s: the button beside it already set %s", key, on and "on" or "off")
     else
         if g then quietSwitch["got " .. g] = { untilT = now() + 1.5, on = on } end
         -- TurnON/TurnOFF alone left the lever unchanged; ToggleSwitch is what the
         -- player's interaction calls.
         local ok, err = pcall(function() sw:ToggleSwitch() end)
         if not ok then
-            log("brytare %s: ToggleSwitch %s, provar TurnON/OFF", key, tostring(err))
+            log("switch %s: ToggleSwitch %s, trying TurnON/OFF", key, tostring(err))
             if on then sw:TurnON() else sw:TurnOFF() end
         end
-        NP.dlog("brytare %s satt %s (direkt %s)", key, on and "på" or "av", tostring(sw:IsOn()))
+        log.debug("switch %s set %s (direct %s)", key, on and "on" or "off", tostring(sw:IsOn()))
     end
     ExecuteInGameThreadWithDelay(3000, function()
         local s = StaticFindObject(path)
         if not (s and s:IsValid()) then return end
         local isOn = s:IsOn()
         local want = quietSwitch["want " .. key]
-        NP.dlog("brytare %s efter 3 s: %s", key, tostring(isOn))
+        log.debug("switch %s after 3 s: %s", key, tostring(isOn))
         if isOn and want == false then
             quietSwitch[key] = now() + 1.5
             -- TurnOFF, not ToggleSwitch: toggling a push button presses it again.
             pcall(function() s:TurnOFF() end)
-            NP.dlog("brytare %s satt kvar på fast den andra släppt, slås av: %s", key, tostring(s:IsOn()))
+            log.debug("switch %s stayed on although the other let go, switched off: %s", key, tostring(s:IsOn()))
         elseif g and want ~= nil and isOn ~= want and (quietSwitch["healed " .. g] or 0) < now()
             and quietSwitch["members " .. g] and next(quietSwitch["members " .. g], next(quietSwitch["members " .. g])) then
             -- Only buttons that come in pairs: a lone push button springs back by design.
@@ -436,7 +437,7 @@ local function handleSwitch(msg)
             quietSwitch[key] = now() + 1.5
             quietSwitch["got " .. g] = { untilT = now() + 1.5, on = want }
             pcall(function() s:ToggleSwitch() end)
-            NP.dlog("brytare %s blev %s fast den andra har %s, växlas igen", key, isOn and "på" or "av", want and "på" or "av")
+            log.debug("switch %s became %s although the other has %s, toggled again", key, isOn and "on" or "off", want and "on" or "off")
         end
     end)
 end
@@ -450,7 +451,7 @@ end
 -- class if it has none with that key, maps the ids (props.alias), moves the
 -- end spheres to the sockets and calls TryEstablishConnection.
 
-local CABLE_POLL_SECONDS = 1
+CFG.CABLE_POLL_SECONDS = 1
 local copies = {}           -- local save ids of cables summoned as copies -> slot of the player whose cable it is (true if unknown)
 local shapeLast = {}        -- key -> the other game's last cable shape, given again to a remade copy
 local lastPoll = 0
@@ -478,7 +479,7 @@ local function socketKey(cable, connector)
         if pawn and pawn:IsValid() then pawnAddr = pawn:GetAddress() else pawn = nil end
     end
     local ownerAddr = owner:GetAddress()
-    if name == BODY_SOCKET and pawnAddr and ownerAddr == pawnAddr then return "@jag#" .. BODY_SOCKET end
+    if name == CFG.BODY_SOCKET and pawnAddr and ownerAddr == pawnAddr then return "@jag#" .. CFG.BODY_SOCKET end
     local e = memo and memo[ownerAddr]
     if not e then
         e = {}
@@ -504,7 +505,7 @@ local function socketKey(cable, connector)
         if not e.du and not e.rygg then e.key = keyOf(owner) end
         if memo then memo[ownerAddr] = e end
     end
-    if e.du then return "@du" .. e.du .. "#" .. PUPPET_SOCKET end
+    if e.du then return "@du" .. e.du .. "#" .. CFG.PUPPET_SOCKET end
     if e.rygg then return "@rygg#" .. name end
     return e.key .. "#" .. name
 end
@@ -592,7 +593,7 @@ end
 
 -- A loose end is only in the player's hand when it is close to them; a cable
 -- pulled out by the boat sailing off lies where it fell.
-local HELD_RADIUS = 400
+CFG.HELD_RADIUS = 400
 -- HELD_AFTER: seconds in the world before proximity counts as held (see looseEnd).
 -- FOLLOW_MAX: cm between a followed end's puppet and the plugged end (see FZ.followEnds).
 NP.HELD_AFTER, NP.FOLLOW_MAX = 30, 15000
@@ -627,7 +628,7 @@ local function looseEnd(c, a, b)
         -- and the host's copies followed its puppet out to sea (user 2026-12-10).
         pcall(function()
             local p = localPC().Pawn:K2_GetActorLocation()
-            if (p.X - l.X) ^ 2 + (p.Y - l.Y) ^ 2 + (p.Z - l.Z) ^ 2 < HELD_RADIUS ^ 2 then held = "1" end
+            if (p.X - l.X) ^ 2 + (p.Y - l.Y) ^ 2 + (p.Z - l.Z) ^ 2 < CFG.HELD_RADIUS ^ 2 then held = "1" end
         end)
     end
     return held, string.format("%.0f", l.X), string.format("%.0f", l.Y), string.format("%.0f", l.Z)
@@ -692,7 +693,7 @@ end
 -- bounced at the quay for whoever had not moored (14-28 cm per frame,
 -- 2026-11-16). There the copy hangs slack; in the game that moves the boat it
 -- has the owner's length.
-local MOORING_SLACK = 100
+CFG.MOORING_SLACK = 100
 local mooringCopies = {}    -- cable path -> the owner's length
 local mooringPlugged = {}   -- cable path -> true once seen in at both ends here
 -- When the mod removes a mooring line, the boat brings back its own built-in
@@ -701,7 +702,7 @@ local mooringPlugged = {}   -- cable path -> true once seen in at both ends here
 -- removed, and the lines went round in a loop (2026-11-18). A line appearing
 -- where the mod just emptied a socket is the game's own and is never sent.
 local emptiedAt = {}        -- socket key -> time the mod emptied it
-local RETURN_SECONDS = 5
+CFG.RETURN_SECONDS = 5
 local returned = {}         -- cable key -> time until its changes are not sent
 local function noteEmptied(a, b)
     if a and a ~= "-" then emptiedAt[a] = now() end
@@ -722,10 +723,10 @@ local function mooringLength(c, len)
     if weMoveBoat() then c.Cable.CableLength = len return end
     local a, b = c.SphereA:K2_GetComponentLocation(), c.SphereB:K2_GetComponentLocation()
     local span = math.sqrt((a.X - b.X) ^ 2 + (a.Y - b.Y) ^ 2 + (a.Z - b.Z) ^ 2)
-    c.Cable.CableLength = math.max(len, span + MOORING_SLACK)
+    c.Cable.CableLength = math.max(len, span + CFG.MOORING_SLACK)
 end
 
-local SEGMENT_CM = 12
+CFG.SEGMENT_CM = 12
 local function setLength(c, maxLen, len)
     local ok, err = pcall(function()
         c.bCanSnapFromStretching = false
@@ -738,11 +739,11 @@ local function setLength(c, maxLen, len)
             -- The game saves the segments, not CableLength: copies given only
             -- the length came back 96 cm long after loading (2026-11-17).
             -- One segment is 12 cm; a negative count removes.
-            local steps = math.floor((len - (c.Cable.CableLength or 0)) / SEGMENT_CM + 0.5)
+            local steps = math.floor((len - (c.Cable.CableLength or 0)) / CFG.SEGMENT_CM + 0.5)
             if steps ~= 0 then c:AddSegments(0, steps) end
         end
     end)
-    if not ok then log("kabellängd: %s", tostring(err)) end
+    if not ok then log.error("cable length: %s", tostring(err)) end
 end
 
 local lastMooringCheck = 0
@@ -768,17 +769,17 @@ local function keepMooringCopies()
         if okP and (a == "-" or b == "-") and not mooringPlugged[path] and now() - since > NP.MOOR_HALF then
             mooringCopies[path], NP.moorSince[path] = nil, nil
             pcall(function()
-                local pc = c:GetComponentByClass(StaticFindObject(PERSIST_CLASS))
+                local pc = c:GetComponentByClass(StaticFindObject(CFG.PERSIST_CLASS))
                 local id = pc and pc:IsValid() and pc.PersistentUniqueId
                 if id and id ~= 0 then props.suppressGone(tostring(id)) end
             end)
             c:K2_DestroyActor()
-            log("förtöjning %s: kopian kom aldrig in i båda uttagen (%s|%s), borttagen", path:match("[^.]+$"), tostring(a), tostring(b))
+            log("mooring %s: the copy never got into both sockets (%s|%s), removed", path:match("[^.]+$"), tostring(a), tostring(b))
         elseif okP and (a == "-" or b == "-") and mooringPlugged[path] then
             mooringCopies[path], mooringPlugged[path], NP.moorSince[path] = nil, nil, nil
             noteEmptied(a, b)
             c:K2_DestroyActor()
-            NP.dlog("förtöjning %s: urkopplad här, kopian borttagen", path:match("[^.]+$"))
+            log.debug("mooring %s: unplugged here, copy removed", path:match("[^.]+$"))
         elseif c and c:IsValid() then
             pcall(mooringLength, c, len)
         else
@@ -794,8 +795,8 @@ end
 local function claimBoatForMooring(c, key)
     local ok, moor = pcall(function() return c.bMooringCable end)
     if not (ok and moor) then return end
-    local okB, err = pcall(function() require("boat").claim("förtöjning " .. key) end)
-    if not okB then log("kabel %s: båten kunde inte tas över: %s", key, tostring(err)) end
+    local okB, err = pcall(function() require("boat").claim("mooring " .. key) end)
+    if not okB then log.error("cable %s: boat could not be taken over: %s", key, tostring(err)) end
 end
 
 -- Cables also appear when a part of the world streams in (the boat is its own
@@ -803,21 +804,21 @@ end
 -- player just laid out: it is taken as it is, and given a few seconds to plug
 -- into its sockets before changes count. Only a cable that appears close to
 -- the local player once the world has settled is sent as new.
-local SETTLE_SECONDS, NEW_CABLE_RADIUS, LOAD_GRACE = 5, 1500, 60
+CFG.SETTLE_SECONDS, CFG.NEW_CABLE_RADIUS, CFG.LOAD_GRACE = 5, 1500, 60
 local baselineAt, settling = nil, {}
 
 local function nearPlayer(c)
     local pawn = localPC().Pawn
     if not (pawn and pawn:IsValid()) then return false end
     local p, l = pawn:K2_GetActorLocation(), c:K2_GetActorLocation()
-    return (p.X - l.X) ^ 2 + (p.Y - l.Y) ^ 2 + (p.Z - l.Z) ^ 2 < NEW_CABLE_RADIUS ^ 2
+    return (p.X - l.X) ^ 2 + (p.Y - l.Y) ^ 2 + (p.Z - l.Z) ^ 2 < CFG.NEW_CABLE_RADIUS ^ 2
 end
 
 -- A cable end plugged in by the local player is within reach of them. Loaded
 -- cables also plug themselves in when a module streams in (the guest's two
 -- cables, 15.6 m, went into a guest-only module and stood up through the
 -- host's deck, 2026-11-16); those are not sent.
-local PLUG_REACH = 600
+CFG.PLUG_REACH = 600
 
 local function endNearPlayer(c)
     local pawn = localPC().Pawn
@@ -825,7 +826,7 @@ local function endNearPlayer(c)
     local p = pawn:K2_GetActorLocation()
     for _, sphere in ipairs({ c.SphereA, c.SphereB }) do
         local l = sphere:K2_GetComponentLocation()
-        if (p.X - l.X) ^ 2 + (p.Y - l.Y) ^ 2 + (p.Z - l.Z) ^ 2 < PLUG_REACH ^ 2 then return true end
+        if (p.X - l.X) ^ 2 + (p.Y - l.Y) ^ 2 + (p.Z - l.Z) ^ 2 < CFG.PLUG_REACH ^ 2 then return true end
     end
     return false
 end
@@ -842,26 +843,28 @@ end
 -- and the other game's copy could not be plugged in and was made again every
 -- second (user 2026-11-22). A line plugged at both ends farther apart than it can
 -- reach (2000 cm at most) is let go at the quay end, as when a player lets go of it.
-local MOOR_MAX_SPAN = 2100
+CFG.MOOR_MAX_SPAN = 2100
 local function stretchedOff(c, key, a, b)
     local pa, pb = c.SphereA:K2_GetComponentLocation(), c.SphereB:K2_GetComponentLocation()
     local span = math.sqrt((pa.X - pb.X) ^ 2 + (pa.Y - pb.Y) ^ 2 + (pa.Z - pb.Z) ^ 2)
-    if span <= MOOR_MAX_SPAN then return false end
+    if span <= CFG.MOOR_MAX_SPAN then return false end
     local quay = a:find("Socket_Female", 1, true) and a or b:find("Socket_Female", 1, true) and b
     local sock = quay and M.findSocket(quay)
     if not (sock and sock:IsValid()) then return false end
     local ok = pcall(function() sock:ReleaseSocketCable(localPC().Pawn) end)
-    log("kabel %s: förtöjningslina sträckt %.0f cm, släpps vid kajen: %s", tostring(key), span, ok and "ok" or "fel")
+    log("cable %s: mooring line stretched %.0f cm, dropped at the quay: %s", tostring(key), span, ok and "ok" or "error")
     return ok
 end
 
 -- F on a socket (a tank's in/out/balance) is VoyageModuleComponent:
 -- SocketInteractAction, and the mode lives inside the module, not in the
--- cable: each game pumped diesel its own way (2026-11-23). The press is
--- repeated in the other game; both load the same world, so the modes start
--- equal and step alike.
-local SOCKET_ACT_FN = "/Script/Voyage.VoyageModuleComponent:SocketInteractAction"
-local MODULE_CLASS = "/Script/Voyage.VoyageModuleComponent"
+-- cable: each game pumped diesel its own way (2026-11-23). What goes out is
+-- the mode the socket has after the press (sockst: ModuleSocketComponent.Port.Type,
+-- 0 both ways, 1 in, 2 out), never "switch": one press lost or crossed left the
+-- games apart for good. Only a press that does not show there is repeated in
+-- the other game as before (sockact).
+CFG.SOCKET_ACT_FN = "/Script/Voyage.VoyageModuleComponent:SocketInteractAction"
+CFG.MODULE_CLASS = "/Script/Voyage.VoyageModuleComponent"
 local socketActHooked, applyingSocketAct = false, false
 
 -- F on a fuel or power cable sets its DirectionA/DirectionB (0 balance, 1 in,
@@ -887,7 +890,7 @@ local function pollDir(c, key, a, b, first)
     if first or not prev or prev == d then return end
     -- The game sets some cables itself in the first seconds after loading;
     -- sent, that overwrote the other game's own state.
-    if not baselineAt or now() - baselineAt < LOAD_GRACE then return end
+    if not baselineAt or now() - baselineAt < CFG.LOAD_GRACE then return end
     -- A wish just applied: the game setting its own over it (see processSwitch).
     local w = NP.wishOf("cdir", key)
     if w and w.applied then return end
@@ -895,7 +898,7 @@ local function pollDir(c, key, a, b, first)
     if not da then return end
     NP.wishDrop("cdir", key)
     net.send("cdir", key, a, da, db)
-    NP.dlog("kabel %s: riktning %s -> %s, skickas", key, prev, d)
+    log.debug("cable %s: direction %s -> %s, sending", key, prev, d)
 end
 
 -- For the host's snapshot: to the one player that asked.
@@ -914,26 +917,66 @@ local function sendDir(c, key, a, b, to)
     end
 end
 
+function NP.socketMode(sock)
+    local ok, t = pcall(function() return sock.Port.Type end)
+    return ok and tonumber(t) or nil
+end
+
+-- The hook runs before the game has switched: read again on the next tick.
+NP.pressed = {}         -- "key#socket" -> { path, key, name, was }
+NP.sockLast = {}        -- "key#socket" -> the newest sockst line
 local function onSocketAct(ctx, sockParam, charParam)
     if applyingSocketAct then return end
     local char = charParam:get()
     local pawn = localPC().Pawn
     if not (char and char:IsValid() and pawn and pawn:IsValid() and char:GetAddress() == pawn:GetAddress()) then return end
     local sock = sockParam:get()
-    local key = keyOf(ctx:get():GetOwner())
-    NP.wishDrop("sockact", key)
-    net.send("sockact", key, sock:GetFName():ToString())
-    NP.dlog("uttag %s#%s: läge bytt med F", key, sock:GetFName():ToString())
+    local key, name = keyOf(ctx:get():GetOwner()), sock:GetFName():ToString()
+    local id = key .. "#" .. name
+    local p = NP.pressed[id]
+    if p then
+        p.times = p.times + 1
+    else
+        NP.pressed[id] = { path = pathOf(sock), key = key, name = name, was = NP.socketMode(sock), times = 1 }
+    end
+end
+
+function NP.pressedTick()
+    if not next(NP.pressed) then return end
+    local list = NP.pressed
+    NP.pressed = {}
+    for id, p in pairs(list) do
+        local sock = StaticFindObject(p.path)
+        local mode = sock and sock:IsValid() and NP.socketMode(sock)
+        NP.sockLast[id] = nil           -- older than this press, if one is still parked
+        if mode and (mode ~= p.was or p.times > 1) then
+            NP.wishDrop("sockst", id)
+            net.send("sockst", p.key, p.name, mode)
+            log.debug("socket %s: mode %d after F, sent", id, mode)
+        else
+            NP.wishDrop("sockact", p.key)
+            for _ = 1, p.times do net.send("sockact", p.key, p.name) end
+            log.debug("socket %s: mode switched with F", id)
+        end
+    end
 end
 
 local function hookSocketAct()
     if socketActHooked then return end
     socketActHooked = true
-    local ok, err = pcall(RegisterHook, SOCKET_ACT_FN, function(ctx, s, c)
+    local ok, err = pcall(RegisterHook, CFG.SOCKET_ACT_FN, function(ctx, s, c)
         local okA, errA = pcall(onSocketAct, ctx, s, c)
-        if not okA then log("uttagsläge-fel: %s", tostring(errA)) end
+        if not okA then log.error("socket mode error: %s", tostring(errA)) end
     end)
-    if ok then NP.dlog("uttagsläge (F): %s", "ok") else log("uttagsläge (F): %s", tostring(err)) end
+    if ok then log.debug("socket mode (F): %s", "ok") else log.error("socket mode (F): %s", tostring(err)) end
+end
+
+function NP.socketNamed(actor, name)
+    for _, e in ipairs(actor:K2_GetComponentsByClass(StaticFindObject(CFG.SOCKET_CLASS)) or {}) do
+        local c = e
+        pcall(function() c = e:get() end)
+        if c:GetFName():ToString() == name then return c end
+    end
 end
 
 local function handleSocketAct(msg)
@@ -949,26 +992,65 @@ local function handleSocketAct(msg)
     -- Here but not indexed yet: pressed once props' next index pass is done (P18).
     if not actor and not NP.wishing and props.parkIfUnsure
         and props.parkIfUnsure(nil, key:sub(2), function() handleSocketAct(msg) end) then return end
-    local m = actor and actor:GetComponentByClass(StaticFindObject(MODULE_CLASS))
+    local m = actor and actor:GetComponentByClass(StaticFindObject(CFG.MODULE_CLASS))
     local pawn = localPC().Pawn
     if not (m and m:IsValid() and pawn and pawn:IsValid()) then
-        if not NP.wishing then log("uttag %s: finns inte här", tostring(key)) end
+        if not NP.wishing then log.warn("socket %s: does not exist here", tostring(key)) end
         NP.wishMiss("sockact", key, msg)
         return
     end
-    for _, e in ipairs(actor:K2_GetComponentsByClass(StaticFindObject(SOCKET_CLASS)) or {}) do
-        local c = e
-        pcall(function() c = e:get() end)
-        if c:GetFName():ToString() == name then
-            applyingSocketAct = true
-            local ok, err = pcall(function() m:SocketInteractAction(c, pawn) end)
-            applyingSocketAct = false
-            if ok then NP.dlog("uttag %s#%s: läge bytt av den andra: %s", key, name, "ok")
-            else log("uttag %s#%s: läge bytt av den andra: %s", key, name, tostring(err)) end
-            return
+    local c = NP.socketNamed(actor, name)
+    if c then
+        applyingSocketAct = true
+        local ok, err = pcall(function() m:SocketInteractAction(c, pawn) end)
+        applyingSocketAct = false
+        if ok then log.debug("socket %s#%s: mode switched by the other: %s", key, name, "ok")
+        else log("socket %s#%s: mode switched by the other: %s", key, name, tostring(err)) end
+        return
+    end
+    log.warn("socket %s#%s: socket does not exist here", key, name)
+end
+
+-- The mode a socket has now in the other game. Through the game's own press as
+-- long as that brings it nearer (sound and arrows with it), else set outright.
+function NP.handleSocketState(msg)
+    local key, name, want = msg[3], msg[4], tonumber(msg[5])
+    if not (key and name and want and want >= 0 and want <= 2) then return end
+    local id = key .. "#" .. name
+    -- This player's own press of this tick goes out next, as the newer word.
+    if NP.pressed[id] then return end
+    NP.sockLast[id] = msg
+    NP.wishDrop("sockst", id)
+    local actor = resolve(key)
+    if not actor and not NP.wishing and props.parkIfUnsure
+        and props.parkIfUnsure("sockst#" .. name, key:sub(2), function()
+            -- Parked until the index pass is done: a newer word may have come since.
+            if NP.sockLast[id] == msg then NP.handleSocketState(msg) end
+        end) then return end
+    local m = actor and actor:GetComponentByClass(StaticFindObject(CFG.MODULE_CLASS))
+    if not (m and m:IsValid()) then
+        if not NP.wishing then log.warn("socket %s: does not exist here", tostring(key)) end
+        NP.wishMiss("sockst", id, msg)
+        return
+    end
+    local c = NP.socketNamed(actor, name)
+    if not c then log.warn("socket %s#%s: socket does not exist here", key, name) return end
+    local pawn = localPC().Pawn
+    local was = NP.socketMode(c)
+    local mode = was
+    applyingSocketAct = true
+    if pawn and pawn:IsValid() then
+        for _ = 1, 2 do
+            if mode == want then break end
+            local before = mode
+            pcall(function() m:SocketInteractAction(c, pawn) end)
+            mode = NP.socketMode(c)
+            if mode == before then break end
         end
     end
-    log("uttag %s#%s: uttaget finns inte här", key, name)
+    if mode ~= want then pcall(function() c:SetSocketDirectionType(want) end) end
+    applyingSocketAct = false
+    log.debug("socket %s: mode %s -> %s as at player %s", id, tostring(was), tostring(NP.socketMode(c)), tostring(msg.from))
 end
 
 -- One poll pass takes one walk over the cables (CS.snapshot) and reads them
@@ -1056,7 +1138,7 @@ end
 function CS.cableKey(c)
     local path = pathOf(c)
     if path and path:find("_UAID_", 1, true) then return "p" .. stablePath(path), nil end
-    local pc = c:GetComponentByClass(StaticFindObject(PERSIST_CLASS))
+    local pc = c:GetComponentByClass(StaticFindObject(CFG.PERSIST_CLASS))
     if pc and pc:IsValid() then
         local id = pc.PersistentUniqueId
         if id and id ~= 0 then
@@ -1105,7 +1187,7 @@ function CS.readCable(c, path, p, last)
             pcall(function()
                 if not c.bIntegratedCable then
                     c.bIntegratedCable = true
-                    NP.dlog("kabel %s: förtöjningslina gjord inbyggd (rullar in när den släpps)", tostring(key))
+                    log.debug("cable %s: mooring line made built-in (reels in when dropped)", tostring(key))
                 end
             end)
             p.moored = true
@@ -1124,10 +1206,10 @@ function CS.readCable(c, path, p, last)
     states[key] = st
     pollDir(c, key, a, b, first)
     local prev = not first and cableStates[key]
-    if not first and not prev and ((emptiedAt[a] and now() - emptiedAt[a] < RETURN_SECONDS)
-        or (emptiedAt[b] and now() - emptiedAt[b] < RETURN_SECONDS)) then
-        returned[key] = now() + RETURN_SECONDS
-        NP.dlog("kabel %s: båtens egen lina tillbaka i tömt uttag, skickas inte", key)
+    if not first and not prev and ((emptiedAt[a] and now() - emptiedAt[a] < CFG.RETURN_SECONDS)
+        or (emptiedAt[b] and now() - emptiedAt[b] < CFG.RETURN_SECONDS)) then
+        returned[key] = now() + CFG.RETURN_SECONDS
+        log.debug("cable %s: boat's own line back in empty socket, not sending", key)
     end
     if returned[key] then
         if returned[key] > now() then prev = st else returned[key] = nil prev = prev or st end
@@ -1145,9 +1227,9 @@ function CS.readCable(c, path, p, last)
         -- only finds it there.
         local okE, nearEnd = pcall(endNearPlayer, c)
         local laidByUs = plugCount(st) == 2 and okE and nearEnd
-        if not inBody and not laidByUs and (now() - baselineAt < LOAD_GRACE or not (okN and near)) then
-            settling[key] = { untilT = now() + SETTLE_SECONDS, from = st }
-            NP.dlog("kabel %s: inladdad (%s), skickas inte", key, st)
+        if not inBody and not laidByUs and (now() - baselineAt < CFG.LOAD_GRACE or not (okN and near)) then
+            settling[key] = { untilT = now() + CFG.SETTLE_SECONDS, from = st }
+            log.debug("cable %s: loaded in (%s), not sending", key, st)
         else
             -- Laid by us: sent as ours ("h"/"g" + id, props.markOwn).
             if rawId and not copies[rawId] then
@@ -1172,7 +1254,7 @@ function CS.readCable(c, path, p, last)
         if plugCount(st) > plugCount(s.from) and okE and near then
             settling[key] = nil
             prev = s.from
-            NP.dlog("kabel %s: inladdad men inkopplad av mig (%s -> %s)", key, s.from, st)
+            log.debug("cable %s: loaded in but plugged in by me (%s -> %s)", key, s.from, st)
         else
             prev = st
         end
@@ -1186,14 +1268,14 @@ function CS.readCable(c, path, p, last)
         and (applyingCable[key] or 0) <= now() then
         local okE, near = pcall(endNearPlayer, c)
         if okE and not near then
-            NP.dlog("kabel %s: kopplades in långt från spelaren (%s -> %s), skickas inte", key, prev, st)
+            log.debug("cable %s: plugged in far from the player (%s -> %s), not sending", key, prev, st)
             prev = st
             plugsChanged = false
         end
     end
     if not first and prev ~= st and (applyingCable[key] or 0) <= now() and (plugsChanged or not isCopy) then
         if plugsChanged then
-            if NP.dbg.on then NP.dlog("kabel %s (%s): %s -> %s", key, className(c), tostring(prev), st) end
+            if log.debugOn then log.debug("cable %s (%s): %s -> %s", key, className(c), tostring(prev), st) end
             if not isCopy then
                 claimBoatForMooring(c, key)
                 pcall(NP.keepReal, c, key, rawId, prev, a, b)
@@ -1205,7 +1287,7 @@ function CS.readCable(c, path, p, last)
         -- Let go or picked up without a plug change.
         local okH, held = pcall(looseEnd, c, a, b)
         if okH and held ~= heldSent[key] then
-            NP.dlog("kabel %s: lösa änden %s", key, held == "1" and "upplockad" or "släppt")
+            log.debug("cable %s: loose end %s", key, held == "1" and "upplockad" or "released")
             sendCable(key, c, a, b)
         end
     end
@@ -1245,7 +1327,7 @@ local function pollCables()
     if #pendingCables > 0 then return end
     if not pass then
         if cableStates == nil and props.idsReady and not props.idsReady() then return end
-        if now() - lastPoll < CABLE_POLL_SECONDS then return end
+        if now() - lastPoll < CFG.CABLE_POLL_SECONDS then return end
         -- The pass's start walks every cable (CS.snapshot: a FindObjects and
         -- a name read per cable), the heaviest walk of this module: it asks
         -- for the tick's heavy-scan slot (slots.lua). The pass's slices after
@@ -1291,7 +1373,7 @@ local function pollCables()
     if pass.i <= #list then return end
     local done = pass
     pass = nil
-    if done.errors > 0 then log("kabel-fel: %d kablar, första: %s", done.errors, done.err) end
+    if done.errors > 0 then log.error("cable error: %d cables, first: %s", done.errors, done.err) end
     -- Gone from the world: what was kept for their paths goes too.
     for path, e in pairs(NP.bodyIdx) do
         if e.pass ~= done.no then NP.bodyIdx[path] = nil end
@@ -1304,13 +1386,13 @@ local function pollCables()
     end
     local st = CS.stats
     if now() - st.at >= 60 then
-        NP.dlog("kabelsvep: %d lästa i sin helhet, %d oförändrade på %.0f s", st.full, st.gated, now() - st.at)
+        log.debug("cable sweep: %d read in full, %d unchanged in %.0f s", st.full, st.gated, now() - st.at)
         st.full, st.gated, st.at = 0, 0, now()
     end
-    if done.first and NP.dbg.on then
+    if done.first and log.debugOn then
         local n = 0
         for _ in pairs(done.states) do n = n + 1 end
-        NP.dlog("kablar: %d", n)
+        log.debug("cables: %d", n)
     end
     cableStates = done.states
     table.sort(done.moorLines)
@@ -1327,7 +1409,7 @@ local function findSocket(sockKey)
     local ownerKey, name = sockKey:match("^(.*)#([^#]+)$")
     local owner = ownerKey and resolve(ownerKey)
     if not owner then return nil end
-    local comps = owner:K2_GetComponentsByClass(StaticFindObject(SOCKET_CLASS))
+    local comps = owner:K2_GetComponentsByClass(StaticFindObject(CFG.SOCKET_CLASS))
     for _, elem in ipairs(comps) do
         local okG, obj = pcall(function() return elem:get() end)
         if not okG or obj == nil then obj = elem end
@@ -1340,7 +1422,7 @@ end
 -- every socket it finds (disassembly 2026-11-16); it is the main reason only
 -- 8 of 35 copies plugged in. Taken from a cable of the same class in the world.
 local cableItems = {}       -- class name -> item path
-local CABLE_ITEM_FALLBACK = {
+CFG.CABLE_ITEM_FALLBACK = {
     BP_ModuleCable_Electric_C = "/Game/Data/Assets/Cable/DA_Cable_Electricity.DA_Cable_Electricity",
 }
 local function giveCableItem(cable)
@@ -1357,9 +1439,9 @@ local function giveCableItem(cable)
             end)
             if ok and p then path = p break end
         end
-        path = path or CABLE_ITEM_FALLBACK[name]
+        path = path or CFG.CABLE_ITEM_FALLBACK[name]
         cableItems[name] = path
-        NP.dlog("kabel: CableItem för %s = %s", name, tostring(path))
+        log.debug("cable: CableItem for %s = %s", name, tostring(path))
     end
     local item = path and StaticFindObject(path)
     if item and item:IsValid() then cable.CableItem = item end
@@ -1374,7 +1456,7 @@ local follow = NP.follow
 
 local givenAway = {}        -- key -> until time; late messages about it are ignored
 
-local INV_CLASS = "/Script/Voyage.VoyageBaseInventoryComponent"
+CFG.INV_CLASS = "/Script/Voyage.VoyageBaseInventoryComponent"
 
 -- Stored resources: each game ran its own power, and the guest's boat
 -- battery stood empty while the host's had 272 (2026-11-15), so nothing on the
@@ -1385,8 +1467,8 @@ local INV_CLASS = "/Script/Voyage.VoyageBaseInventoryComponent"
 -- Both games burn fuel alike (bench: 22 diesel in 30 s in both), so for the
 -- other types the side that changed a tank more since the last agreed level
 -- (pumping, filling) wins; the guest sends its level back to the host then.
-local MODULE_CLASS = "/Script/Voyage.VoyageModuleComponent"
-local CHARGE_SECONDS, CHARGE_RADIUS = 2, 6000
+CFG.MODULE_CLASS = "/Script/Voyage.VoyageModuleComponent"
+CFG.CHARGE_SECONDS, CFG.CHARGE_RADIUS = 2, 6000
 local lastCharge, chargeSent = -100, {}
 local typesOf = {}   -- module key -> resource types with a capacity (fixed per module)
 local agreed = {}    -- guest: "key|type" -> level both games last had
@@ -1401,7 +1483,7 @@ NP.agreedAt, NP.AGREED_SECONDS = {}, 10
 -- Custom1-3 are a machine's own working state, not a store: the recycler's
 -- Custom2 ran to 0 in the guest's copy and stayed 30 at the host, and the two
 -- were set back and forth every 4 s for an hour (player report 29/11).
-local CUSTOM_TYPES = { [7] = true, [8] = true, [9] = true }
+CFG.CUSTOM_TYPES = { [7] = true, [8] = true, [9] = true }
 
 local function resourceTypes(key, m)
     local t = typesOf[key]
@@ -1409,7 +1491,7 @@ local function resourceTypes(key, m)
     t = {}
     for i = 0, 31 do
         local okM, max = pcall(function() return m:GetMaxResourceAmount(i) end)
-        if okM and max and max > 0 and not CUSTOM_TYPES[i] then t[#t + 1] = i end
+        if okM and max and max > 0 and not CFG.CUSTOM_TYPES[i] then t[#t + 1] = i end
     end
     typesOf[key] = t
     return t
@@ -1446,6 +1528,8 @@ NP.REG = { CENSUS_EVERY = 10, SLICES = 5, LAZY_PER_TICK = 20, FULL_EVERY = 6 }
 -- Host: slot -> { "key|type" -> level last sent to that guest } (the drop to
 -- 0 goes once to each guest that had a level above it or was never sent one).
 NP.chargeTo = {}
+-- Host: the same for what goes to a guest further than CHARGE_RADIUS away.
+NP.farTo = {}
 
 function NP.REG.reset()
     local R = NP.REG
@@ -1529,8 +1613,8 @@ end
 -- A mobile module's place now (it rides on a boat); false when it is gone.
 function NP.REG.place(e)
     if not e.mobile then return true end
-    local a = StaticFindObject(e.owner)
-    if not (a and a:IsValid()) then return false end
+    local a = NP.objOf(e.owner)
+    if not a then return false end
     local l = a:K2_GetActorLocation()
     e.x, e.y, e.z = l.X, l.Y, l.Z
     return true
@@ -1566,27 +1650,59 @@ function NP.REG.info(e, types)
 end
 
 -- Spread like the cable poll: 757 modules in one tick were 29 ms every 2 s.
-local CHARGE_SLICES = 5
+CFG.CHARGE_SLICES = 5
 -- A charge line stays under this (a line over coopnet's MAX_FRAME goes as
 -- one large datagram; 25 entries with level paths were 2.5 KB).
-local CHARGE_BYTES = 900
+CFG.CHARGE_BYTES = 900
 local chargeSlice
 
--- Every guest gets the levels of the modules within CHARGE_RADIUS of its own
--- puppet only (P17): sent near any player, every guest got every area's
--- modules. One near every guest goes in one line to all (net.send), the
--- rest to each guest that wants it (net.sendTo). Every level is sent again
--- each round (no delta): a lost line costs one round, and receiveCharges
--- corrects drift and finds a guest's own changes only when a line comes.
+-- Within CHARGE_RADIUS of its own puppet a guest gets every level each round
+-- (P17): a lost line costs one round, and receiveCharges corrects drift and
+-- finds the guest's own changes only when a line comes. One near every guest
+-- goes in one line to all (net.send), else to each (net.sendTo).
+-- Everything farther away it gets too, but looked at only every FAR_EVERY-th
+-- round, only what changed since, and reliably, since it is not repeated. With
+-- nothing sent from there, a base 200 m up or down the same station ran on the
+-- guest's own levels: a battery empty in one game fed a machine in the other.
+-- A far line (third field "f") is the host's word alone: nobody has changed the
+-- tank by hand from there.
+NP.FAR_EVERY, NP.chargeRound = 5, 0
+
+-- A module's object by path, kept while it is valid: charging and machine
+-- states looked each one up by path every round. In a storm at sea both
+-- took the host's game up to 160 ms a tick (user 2026-12-12), one machine
+-- read up to 26 ms; which call is slow the machine-state line now says.
+-- One not found is not looked for again for MISS_SECONDS: at sea, with the
+-- world streaming in, a lookup took 20-25 ms, and modules not loaded were
+-- looked for on every round (charging and machine states 300 ms a second,
+-- user 2026-12-13).
+NP.objs, NP.MISS_SECONDS = {}, 10
+function NP.objOf(path)
+    local m = NP.objs[path]
+    if type(m) == "number" then
+        if now() < m then return nil end
+        m = nil
+    end
+    if m and m:IsValid() then return m end
+    m = StaticFindObject(path)
+    if not (m and m:IsValid()) then NP.objs[path] = now() + NP.MISS_SECONDS return nil end
+    NP.objs[path] = m
+    return m
+end
+
+-- A slice of the charge round looks at modules for at most CH.BUDGET ms and
+-- goes on where it stopped in the next tick (CH.resume), as machine states do.
+local CH = { BUDGET = 3, resume = nil }
+NP.CH = CH
 local function sendCharges()
     local R = NP.REG
     if not chargeSlice then
-        if now() - lastCharge < CHARGE_SECONDS then return end
+        if now() - lastCharge < CFG.CHARGE_SECONDS then return end
         lastCharge = now()
         chargeSlice = 0
+        NP.chargeRound = NP.chargeRound + 1
     end
     local slice = chargeSlice
-    chargeSlice = slice + 1 < CHARGE_SLICES and slice + 1 or nil
     NP.heavy = NP.tickNo
     -- The guests where they stand; the host's own pawn is no centre (its own
     -- modules are its own). A guest without a puppet (respawning) gets nothing
@@ -1598,10 +1714,10 @@ local function sendCharges()
             if okL and l then guests[#guests + 1] = { slot = slot, x = l.X, y = l.Y, z = l.Z } end
         end)
     end
-    if #guests == 0 then return end
+    if #guests == 0 then chargeSlice, CH.resume = nil, nil return end
     local bodies, bodyN = NP.sockets()
-    local r2 = CHARGE_RADIUS ^ 2
-    -- dest ("*" or a slot) -> { parts, size, sure }. A batch with a level of 0
+    local r2 = CFG.CHARGE_RADIUS ^ 2
+    -- dest ("*", a slot, or "f" and a slot: far) -> { parts, size, sure }. A batch with a level of 0
     -- goes reliably: charge goes unreliable and repeats while a level is above
     -- 0, but the drop to 0 is sent once, and a lost one left a guest's
     -- battery charged for good.
@@ -1610,7 +1726,10 @@ local function sendCharges()
     local function flush(dest, b)
         if #b.parts == 0 then return end
         local line = table.concat(b.parts, ";")
-        if dest == "*" then
+        local far = type(dest) == "string" and dest:match("^f(%d+)$")
+        if far then
+            net.sendToSure(tonumber(far), "charge", line, "f")
+        elseif dest == "*" then
             (b.sure and net.sendSure or net.send)("charge", line)
         else
             (b.sure and net.sendToSure or net.sendTo)(dest, "charge", line)
@@ -1624,32 +1743,55 @@ local function sendCharges()
             b = { parts = {}, size = 0, sure = false }
             batches[dest] = b
         end
-        if b.size > 0 and b.size + #entry + 1 > CHARGE_BYTES then flush(dest, b) end
+        if b.size > 0 and b.size + #entry + 1 > CFG.CHARGE_BYTES then flush(dest, b) end
         b.parts[#b.parts + 1] = entry
         b.size = b.size + #entry + 1
         b.sure = b.sure or sure
     end
     local cand = 0
-    for i = slice + 1, #R.list, CHARGE_SLICES do
+    local t0, cutAt = os.clock(), nil
+    for i = CH.resume or (slice + 1), #R.list, CFG.CHARGE_SLICES do
+        if (os.clock() - t0) * 1000 >= CH.BUDGET then cutAt = i break end
         local e = R.list[i]
         -- The battery on a puppet (peerpower's body socket) is no module of
         -- the world: each game has its own, one per player, made in its own
         -- order, and its name here can be another player's there.
         if not e.char and not e.noStore and not (bodyN > 0 and bodies[e.owner]) then pcall(function()
             if not R.place(e) then return end
-            local wanted = {}
+            local wanted, far = {}, {}
+            local farTurn = (i // CFG.CHARGE_SLICES + NP.chargeRound) % NP.FAR_EVERY == 0
             for _, g in ipairs(guests) do
-                if (g.x - e.x) ^ 2 + (g.y - e.y) ^ 2 + (g.z - e.z) ^ 2 < r2 then wanted[#wanted + 1] = g.slot end
+                if (g.x - e.x) ^ 2 + (g.y - e.y) ^ 2 + (g.z - e.z) ^ 2 < r2 then
+                    wanted[#wanted + 1] = g.slot
+                elseif farTurn then
+                    far[#far + 1] = g.slot
+                end
             end
-            if #wanted == 0 then return end
+            if #wanted == 0 and #far == 0 then return end
+            -- What is near goes first when keys are still to be read.
+            if #wanted == 0 and not (e.key and e.types) and R.lazyLeft <= R.LAZY_PER_TICK / 2 then return end
             if not R.info(e, true) or e.noStore then return end
-            local m = StaticFindObject(e.path)
-            if not (m and m:IsValid()) then return end
+            local m = NP.objOf(e.path)
+            if not m then return end
             cand = cand + 1
             local parts, sure = {}, false
+            local farParts = {}
             for _, t in ipairs(e.types) do
                 local amount = m:GetTotalResourcesAmountForType(t)
                 local k = e.key .. "|" .. t
+                for _, s in ipairs(far) do
+                    local to = NP.farTo[s] or {}
+                    NP.farTo[s] = to
+                    local last = to[k]
+                    -- 2 % as in setLevel: less is not put in over there either.
+                    if not last or (amount <= 0 and last > 0) or math.abs(amount - last) >= math.max(1, amount * 0.02) then
+                        to[k], chargeSent[k] = amount, amount
+                        -- Once close, that guest hears it again, a 0 too.
+                        if NP.chargeTo[s] then NP.chargeTo[s][k] = nil end
+                        farParts[s] = farParts[s] or {}
+                        table.insert(farParts[s], string.format("%d:%.1f", t, amount))
+                    end
+                end
                 -- A level never sent to that guest counts as had: it may have
                 -- fallen to 0 while the guest was away (the host draining a
                 -- battery 60 m from it), and the guest still shows the old one.
@@ -1659,7 +1801,7 @@ local function sendCharges()
                     local to = NP.chargeTo[s]
                     if not to or to[k] == nil or to[k] > 0 then had = true break end
                 end
-                if amount > 0 or had then
+                if #wanted > 0 and (amount > 0 or had) then
                     if amount <= 0 then sure = true end
                     chargeSent[k] = amount
                     parts[#parts + 1] = string.format("%d:%.1f", t, amount)
@@ -1670,9 +1812,11 @@ local function sendCharges()
                             NP.chargeTo[s] = to
                         end
                         to[k] = amount
+                        if NP.farTo[s] then NP.farTo[s][k] = nil end
                     end
                 end
             end
+            for s, fp in pairs(farParts) do add("f" .. s, e.key .. "=" .. table.concat(fp, ","), true) end
             if #parts == 0 then return end
             local entry = e.key .. "=" .. table.concat(parts, ",")
             if #wanted == #guests then
@@ -1683,12 +1827,18 @@ local function sendCharges()
         end) end
     end
     for dest, b in pairs(batches) do flush(dest, b) end
+    if cutAt then
+        CH.resume = cutAt
+    else
+        CH.resume = nil
+        chargeSlice = slice + 1 < CFG.CHARGE_SLICES and slice + 1 or nil
+    end
     -- What a round costs, for the in-game sessions (with "laddning" in power-delar).
     local st = R.stats
     st.cand, st.lines = st.cand + cand, st.lines + lines
     if not chargeSlice then st.rounds = st.rounds + 1 end
     if now() - st.at >= 60 then
-        NP.dlog("laddning: %d moduler i registret, %d kandidater och %d rader på %d varv", #R.list, st.cand, st.lines, st.rounds)
+        log.debug("loading: %d modules in registry, %d candidates and %d rows in %d passes", #R.list, st.cand, st.lines, st.rounds)
         st.at, st.cand, st.lines, st.rounds = now(), 0, 0, 0
     end
 end
@@ -1706,72 +1856,90 @@ end
 -- ticks, a full pass once a second.
 -- seen: module key -> desired state last seen or set here
 -- wire: module key -> desired state last sent or received
-local MS = { RADIUS = 6000, SECONDS = 1, LIST_SECONDS = 10, SLICES = 5 }
+-- Both walks have a time budget per tick (BUDGET ms) and go on where they
+-- stopped: sliced by count, a station with hundreds of modules cost both games
+-- up to a second per tick for half a minute (user 2026-12-12, "massive lags").
+local MS = { RADIUS = 6000, SECONDS = 1, LIST_SECONDS = 10, BUDGET = 2, SLOW_MS = 5, LOG_EVERY = 10 }
 local function resetModuleStates()
-    MS.list, MS.building, MS.slice, MS.lastList, MS.lastPoll, MS.seen, MS.pollSlice = {}, nil, nil, -100, -100, {}, nil
-    MS.wire = {}
+    MS.list, MS.building, MS.li, MS.lastList, MS.lastPoll, MS.seen, MS.pi = {}, nil, nil, -100, -100, {}, nil
+    MS.wire, MS.inBuild = {}, {}
+    MS.stat = { n = 0, ticks = 0, slow = 0, slowWhat = nil, at = -100 }
 end
 resetModuleStates()
 
 local function listModuleStates()
     local R = NP.REG
-    if not MS.slice then
+    if not MS.li then
         -- A module the census found moved (carried here) is listed now, not
         -- up to LIST_SECONDS later.
         if now() - MS.lastList < MS.LIST_SECONDS and not R.moved then return end
         R.moved = false
         MS.lastList = now()
-        MS.slice, MS.building, MS.short = 0, {}, false
+        MS.li, MS.building, MS.inBuild, MS.short = 1, {}, {}, false
     end
-    local slice = MS.slice
-    MS.slice = slice + 1 < MS.SLICES and slice + 1 or nil
     NP.heavy = NP.tickNo
     local me
     pcall(function()
         local pawn = localPC().Pawn
         if pawn and pawn:IsValid() then me = pawn:K2_GetActorLocation() end
     end)
+    local t0 = os.clock()
     if me then
         local bodies, bodyN = NP.sockets()
         local r2 = MS.RADIUS ^ 2
-        for i = slice + 1, #R.list, MS.SLICES do
-            local e = R.list[i]
+        while MS.li <= #R.list do
+            local e = R.list[MS.li]
+            MS.li = MS.li + 1
             if not e.char and not (bodyN > 0 and bodies[e.owner]) then pcall(function()   -- a puppet's body battery (see sendCharges)
                 if not R.place(e) then return end
                 if (me.X - e.x) ^ 2 + (me.Y - e.y) ^ 2 + (me.Z - e.z) ^ 2 >= r2 then return end
+                -- Levers, throttle and wheel have their own sync (switch, boat.lua);
+                -- known from an earlier pass, they are not looked up again.
+                local function skipped(cls)
+                    return cls:find("Generic_Switch", 1, true) or cls:find("BP_Throttle", 1, true) or cls:find("BP_Steering", 1, true)
+                end
+                if e.cls and skipped(e.cls) then return end
                 if not R.info(e, false) then
                     MS.short = true
                     return
                 end
-                -- Levers, throttle and wheel have their own sync (switch, boat.lua).
-                local cls = e.cls or ""
-                if cls:find("Generic_Switch", 1, true) or cls:find("BP_Throttle", 1, true) or cls:find("BP_Steering", 1, true) then return end
+                if skipped(e.cls or "") or MS.inBuild[e.key] then return end
+                MS.inBuild[e.key] = true
                 MS.building[#MS.building + 1] = { path = e.path, key = e.key }
             end) end
+            if (os.clock() - t0) * 1000 >= MS.BUDGET then break end
         end
+    else
+        MS.li = #R.list + 1
     end
-    if not MS.slice then
-        MS.list, MS.building = MS.building, nil
+    if MS.li > #R.list then
+        MS.list, MS.building, MS.li = MS.building, nil, nil
         -- Some were left for the next tick's budget (a fresh census): again in a second.
         if MS.short then MS.lastList = now() - MS.LIST_SECONDS + 1 end
     end
 end
 
 local function pollModuleStates()
-    if not MS.pollSlice then
+    local S = MS.stat
+    if not MS.pi then
         if now() - MS.lastPoll < MS.SECONDS then return end
         MS.lastPoll = now()
-        MS.pollSlice = 0
+        MS.pi = 1
+        S.n, S.ticks = 0, 0
     end
-    local slice = MS.pollSlice
-    MS.pollSlice = slice + 1 < MS.SLICES and slice + 1 or nil
     NP.heavy = NP.tickNo
+    S.ticks = S.ticks + 1
     local list = MS.list
-    for i = slice + 1, #list, MS.SLICES do
-        local e = list[i]
+    local t0 = os.clock()
+    while MS.pi <= #list do
+        local e = list[MS.pi]
+        MS.pi = MS.pi + 1
+        local c0 = os.clock()
+        local findMs
         pcall(function()
-            local m = StaticFindObject(e.path)
-            if not (m and m:IsValid()) then return end
+            local m = NP.objOf(e.path)
+            findMs = (os.clock() - c0) * 1000
+            if not m then return end
             local st = m:GetDesiredModuleState()
             local was = MS.seen[e.key]
             MS.seen[e.key] = st
@@ -1788,8 +1956,22 @@ local function pollModuleStates()
             MS.wire[e.key] = st
             NP.wishDrop("mstate", e.key)
             net.send("mstate", e.key, st)
-            NP.dlog("maskin %s -> läge %d", e.key, st)
+            log.debug("machine %s -> mode %d", e.key, st)
         end)
+        local ms = (os.clock() - c0) * 1000
+        S.n = S.n + 1
+        if ms > S.slow then S.slow, S.slowWhat, S.slowFind = ms, e.path, findMs end
+        if (os.clock() - t0) * 1000 >= MS.BUDGET then break end
+    end
+    if MS.pi > #list then
+        MS.pi = nil
+        -- What one pass cost: how many, in how many ticks, the slowest single read.
+        if S.slow >= MS.SLOW_MS and now() - S.at >= MS.LOG_EVERY then
+            log.debug("machine states: %d modules in %d ticks, slowest %.1f ms, %.1f of it finding the object (%s)", S.n, S.ticks, S.slow,
+                S.slowFind or 0, tostring(S.slowWhat))
+            S.at = now()
+        end
+        S.slow, S.slowWhat = 0, nil
     end
 end
 
@@ -1798,26 +1980,20 @@ local function handleModuleState(msg)
     if not st then return end
     NP.wishDrop("mstate", key)
     local a = resolve(key)
-    local m = a and a:GetComponentByClass(StaticFindObject(MODULE_CLASS))
+    local m = a and a:GetComponentByClass(StaticFindObject(CFG.MODULE_CLASS))
     -- Here but not indexed yet: set once props' next index pass is done (P18).
     if not a and not NP.wishing and props.parkIfUnsure
         and props.parkIfUnsure("mstate", key:sub(2), function() handleModuleState(msg) end) then return end
     if not (m and m:IsValid()) then
-        if not NP.wishing then log("maskin %s finns inte här", key) end
+        if not NP.wishing then log.warn("machine %s does not exist here", key) end
         NP.wishMiss("mstate", key, msg)
         return
     end
     MS.seen[key], MS.wire[key] = st, st
     if m:GetDesiredModuleState() == st then return end
     m:SetDesiredModuleState(st)
-    NP.dlog("maskin %s satt till läge %d (nu %s)", key, st, tostring(m:GetDesiredModuleState()))
+    log.debug("machine %s set to mode %d (now %s)", key, st, tostring(m:GetDesiredModuleState()))
 end
-
--- A module the host has and this game has not (not streamed in here) sent
--- every 2 s made a scan of every saved object each time (75 ms, 2026-11-24);
--- one not found is left alone for a while.
-local MISS_SECONDS = 30
-local chargeMiss = {}  -- key -> time it was not found
 
 -- A module with a cable to this player's own body. The guest charging itself
 -- from a battery drained only its copy; the host's cable goes to the puppet's
@@ -1832,54 +2008,76 @@ local function feedsMe(key)
     return false
 end
 
-local function receiveCharges(msg)
-    local cls = StaticFindObject(MODULE_CLASS)
+-- One module's levels from the host. msg: { "charge", _, key, levels = { type ->
+-- amount }, far = true }. A module not here (not streamed in) leaves them as a
+-- wish: looked up again every 2 s it made a scan of every saved object each
+-- time (75 ms, 2026-11-24).
+function NP.levels(msg)
+    local key, far = msg[3], msg.far
+    local a = resolve(key)
+    local m = a and a:GetComponentByClass(StaticFindObject(CFG.MODULE_CLASS))
+    if not (m and m:IsValid()) then
+        NP.wishMiss("charge", key, msg)
+        return
+    end
+    NP.wishDrop("charge", key)
     local back = {}
-    for key, list in (msg[3] or ""):gmatch("([^;=]+)=([^;]+)") do
-        pcall(function()
-            if chargeMiss[key] and now() - chargeMiss[key] < MISS_SECONDS then return end
-            local a = resolve(key)
-            local m = a and a:GetComponentByClass(cls)
-            -- Not yet indexed is no miss: asked again with the next line (P18).
-            if not (m and m:IsValid()) then
-                if not (props.missUnsure and props.missUnsure(key:sub(2))) then chargeMiss[key] = now() end
-                return
-            end
-            chargeMiss[key] = nil
-            for ts, v in list:gmatch("(%d+):([%d%.%-]+)") do
-                local t, host = tonumber(ts), tonumber(v)
-                if not CUSTOM_TYPES[t] then
-                    local k = key .. "|" .. t
-                    local mine, was = m:GetTotalResourcesAmountForType(t), agreed[k]
-                    local tol = math.max(1, host * 0.02)
-                    local age = now() - (NP.agreedAt[k] or now())
-                    if was and age > NP.AGREED_SECONDS then
-                        if math.abs(mine - host) > tol then
-                            NP.dlog("nivå %s typ %d: senaste gemensamma nivån är %.0f s gammal, värdens %.1f gäller (här %.1f)", key, t, age, host, mine)
-                        end
-                        was = nil
-                    end
-                    NP.agreedAt[k] = now()
-                    if (t ~= 0 or feedsMe(key)) and was and math.abs(mine - was) > math.abs(host - was) + tol then
-                        agreed[k] = mine
-                        back[#back + 1] = string.format("%s=%d:%.1f", key, t, mine)
-                        NP.dlog("nivå %s typ %d ändrad här: %.1f -> %.1f (värden %.1f), skickas", key, t, was, mine, host)
-                    else
-                        setLevel(m, t, host)
-                        agreed[k] = host
-                    end
+    for t, host in pairs(msg.levels) do
+        if not CFG.CUSTOM_TYPES[t] then
+            local k = key .. "|" .. t
+            local mine, was = m:GetTotalResourcesAmountForType(t), not far and agreed[k] or nil
+            local tol = math.max(1, host * 0.02)
+            local age = now() - (NP.agreedAt[k] or now())
+            if was and age > NP.AGREED_SECONDS then
+                if math.abs(mine - host) > tol then
+                    log.debug("level %s type %d: last shared level is %.0f s old, the host's %.1f counts (here %.1f)", key, t, age, host, mine)
                 end
+                was = nil
             end
-        end)
+            -- A far level is no baseline for what this player does here later.
+            NP.agreedAt[k] = far and -100 or now()
+            if (t ~= 0 or feedsMe(key)) and was and math.abs(mine - was) > math.abs(host - was) + tol then
+                agreed[k] = mine
+                back[#back + 1] = string.format("%d:%.1f", t, mine)
+                log.debug("level %s type %d changed here: %.1f -> %.1f (host %.1f), sending", key, t, was, mine, host)
+            else
+                setLevel(m, t, host)
+                agreed[k] = host
+            end
+        end
     end
     -- For the host alone: its next charge round spreads the level to everyone.
-    if #back > 0 then net.sendHost("chargeback", table.concat(back, ";")) end
+    if #back > 0 then net.sendHost("chargeback", key .. "=" .. table.concat(back, ",")) end
+end
+
+-- Near levels are set at once. Far ones, and those of a module that is missing
+-- here so far, wait in the wish list, the newest of each type: it looks up a
+-- few a tick, and one that is missing less and less often. A far line names
+-- 10-20 modules, and a lookup of one that is not there takes about 8 ms.
+local function receiveCharges(msg)
+    local far = msg[4] == "f"
+    for key, list in (msg[3] or ""):gmatch("([^;=]+)=([^;]+)") do
+        local open = NP.wishOf("charge", key)
+        local levels = open and open.msgs[1].levels or {}
+        for ts, v in list:gmatch("(%d+):([%d%.%-]+)") do levels[tonumber(ts)] = tonumber(v) end
+        local one = { "charge", msg[2], key, levels = levels, far = far, from = msg.from }
+        if far or open then
+            NP.wishMiss("charge", key, one)
+            local e = NP.wishOf("charge", key)
+            if open then e.tryAt = open.tryAt elseif e.misses == 0 then e.tryAt = -100 end
+            -- This player is close to it: no longer than 16 s between two looks.
+            if not far then e.misses = math.min(e.misses, 4) end
+        else
+            local ok, err = pcall(NP.levels, one)
+            if not ok then log.error("level %s: %s", key, tostring(err)) end
+        end
+    end
 end
 
 -- Host: levels a guest changed itself. Two guests changing the same tank in
 -- one round are applied in the order they arrive: the last one counts.
 local function receiveChargeBack(msg)
-    local cls = StaticFindObject(MODULE_CLASS)
+    local cls = StaticFindObject(CFG.MODULE_CLASS)
     for key, list in (msg[3] or ""):gmatch("([^;=]+)=([^;]+)") do
         pcall(function()
             local a = resolve(key)
@@ -1889,8 +2087,8 @@ local function receiveChargeBack(msg)
                 local t, want = tonumber(ts), tonumber(v)
                 local cur = m:GetTotalResourcesAmountForType(t)
                 setLevel(m, t, want)
-                if NP.dbg.on then
-                    NP.dlog("nivå %s typ %d från spelare %s: %.1f -> %.1f", key, t, tostring(msg.from), cur, m:GetTotalResourcesAmountForType(t))
+                if log.debugOn then
+                    log.debug("level %s type %d from player %s: %.1f -> %.1f", key, t, tostring(msg.from), cur, m:GetTotalResourcesAmountForType(t))
                 end
             end
         end)
@@ -1902,7 +2100,7 @@ local function inventories()
     -- The controller first: a nil pawn ends ipairs, and the controller's
     -- inventories were left out with it.
     for _, owner in ipairs({ localPC(), localPC().Pawn }) do
-        local ok, comps = pcall(function() return owner:K2_GetComponentsByClass(StaticFindObject(INV_CLASS)) end)
+        local ok, comps = pcall(function() return owner:K2_GetComponentsByClass(StaticFindObject(CFG.INV_CLASS)) end)
         for _, c in ipairs((ok and comps) or {}) do
             local okG, obj = pcall(function() return c:get() end)
             local inv = (okG and obj) or c
@@ -1956,7 +2154,7 @@ local function giveAway(cable, key, to)
         local n = math.floor(consumed)
         if cable:IsValid() then cable:K2_DestroyActor() end
         net.sendTo(to, "give", itemPath, n)
-        NP.dlog("kabel %s: borttagen av spelare %d, %d st %s skickas", key, to, n, itemPath)
+        log.debug("cable %s: removed by player %d, %d of %s sent", key, to, n, itemPath)
         return
     end
     local before = itemPath and counts(item) or {}
@@ -1977,8 +2175,8 @@ local function giveAway(cable, key, to)
         if sk ~= "-" and cable:IsValid() then
             local sock = findSocket(sk)
             local ok, err = pcall(function() sock:ReleaseSocketCable(pawn) end)
-            if ok then NP.dlog("kabel %s: borttagen av den andra, släpper %s: %s", key, sk, "ok")
-            else log("kabel %s: borttagen av den andra, släpper %s: %s", key, sk, tostring(err)) end
+            if ok then log.debug("cable %s: removed by the other, dropping %s: %s", key, sk, "ok")
+            else log("cable %s: removed by the other, dropping %s: %s", key, sk, tostring(err)) end
         end
     end
     -- A mooring line belongs to the boat, not the inventory: unplugged it
@@ -1987,25 +2185,25 @@ local function giveAway(cable, key, to)
     if okM and moor then
         noteEmptied(a, b)
         if cable:IsValid() then cable:K2_DestroyActor() end
-        NP.dlog("kabel %s: förtöjningslina borttagen av den andra, båtens egen lina tillbaka", key)
+        log.debug("cable %s: mooring line removed by the other, boat's own line back", key)
         return
     end
     if cable:IsValid() then
         local ok, res = pcall(function() return cable:StartCableReelIn() end)
-        if ok then NP.dlog("kabel %s: kvar efter urkoppling, StartCableReelIn -> %s", key, tostring(res))
-        else log("kabel %s: kvar efter urkoppling, StartCableReelIn -> %s", key, tostring(res)) end
+        if ok then log.debug("cable %s: remains after unplugging, StartCableReelIn -> %s", key, tostring(res))
+        else log("cable %s: remains after unplugging, StartCableReelIn -> %s", key, tostring(res)) end
     end
-    if not itemPath then log("kabel %s: hittar inte kabelns föremål, stannar här", key) return end
+    if not itemPath then log.warn("cable %s: cannot find the cable's item, stays here", key) return end
     ExecuteInGameThreadWithDelay(3000, function()
         local it = StaticFindObject(itemPath)
         local after = counts(it)
         -- With ItemsConsumed: whether it matches what came into the inventory
         -- (the amount sent when it can be read, see above).
-        if NP.dbg.on then NP.dlog("kabel %s: före %s | efter %s (ItemsConsumed %s)", key, describe(before), describe(after), tostring(consumed)) end
+        if log.debugOn then log.debug("cable %s: before %s | after %s (ItemsConsumed %s)", key, describe(before), describe(after), tostring(consumed)) end
         -- Nobody to give it to (that player has left, or it is not known who
         -- of several it was): the cable stays in this inventory.
         if not (to and M.peers and M.peers.find(to)) then
-            log("kabel %s: ingen mottagare (spelare %s), kabeln stannar här", key, tostring(to))
+            log("cable %s: no receiver (player %s), cable stays here", key, tostring(to))
             return
         end
         local sent = 0
@@ -2014,10 +2212,10 @@ local function giveAway(cable, key, to)
             if grew > 0 then
                 local ok, removed = pcall(function() return e.inv:RemoveItem(it, grew, -1, true) end)
                 if not ok then
-                    log("kabel %s: tar %d från %s -> %s, nu %s", key, grew, e.inv:GetFName():ToString(),
+                    log("cable %s: takes %d from %s -> %s, now %s", key, grew, e.inv:GetFName():ToString(),
                         tostring(removed), tostring(e.inv:GetNumItems(it)))
-                elseif NP.dbg.on then
-                    NP.dlog("kabel %s: tar %d från %s -> %s, nu %s", key, grew, e.inv:GetFName():ToString(),
+                elseif log.debugOn then
+                    log.debug("cable %s: takes %d from %s -> %s, now %s", key, grew, e.inv:GetFName():ToString(),
                         tostring(removed), tostring(e.inv:GetNumItems(it)))
                 end
                 if ok and removed and removed > 0 then sent = sent + removed end
@@ -2029,7 +2227,7 @@ local function giveAway(cable, key, to)
         local missing = math.floor(expected - sent + 0.5)
         if missing > 0 then
             net.sendTo(to, "give", itemPath, missing)
-            log("kabel %s: gav %d av %d till spelare %d (spelet gav %d, resten ersätts)", key, sent + missing,
+            log("cable %s: gave %d of %d to player %d (the game gave %d, the rest is refunded)", key, sent + missing,
                 math.floor(expected + 0.5), to, sent)
         end
     end)
@@ -2078,21 +2276,21 @@ function NP.refunds(laid, from)
     return true
 end
 
-local PLAYER_INVENTORY = 1   -- EVoyageInventoryType::PlayerInventory
+CFG.PLAYER_INVENTORY = 1   -- EVoyageInventoryType::PlayerInventory
 
 local function receiveGive(msg)
     local path, n = msg[3], tonumber(msg[4])
     local item = StaticFindObject(path)
-    if not (item and item:IsValid()) or not n or n <= 0 then log("ge: okänt föremål %s", tostring(path)) return end
-    local okP, inv = pcall(function() return localPC():GetInventoryComponent(PLAYER_INVENTORY) end)
-    if not (okP and inv and inv:IsValid()) then log("ge: hittar inte spelarens inventarie") return end
+    if not (item and item:IsValid()) or not n or n <= 0 then log.warn("give: unknown item %s", tostring(path)) return end
+    local okP, inv = pcall(function() return localPC():GetInventoryComponent(CFG.PLAYER_INVENTORY) end)
+    if not (okP and inv and inv:IsValid()) then log.warn("give: cannot find the player's inventory") return end
     local before = inv:GetNumItems(item)
     local ok, err = pcall(function() inv:AddItems({ [item] = n }, true, true, 0) end)
     if not ok then
-        log("ge: %d st %s till %s: %s (%s -> %s)", n, path, inv:GetFName():ToString(), tostring(err),
+        log("give: %d pcs %s to %s: %s (%s -> %s)", n, path, inv:GetFName():ToString(), tostring(err),
             tostring(before), tostring(inv:GetNumItems(item)))
-    elseif NP.dbg.on then
-        NP.dlog("ge: %d st %s till %s: %s (%s -> %s)", n, path, inv:GetFName():ToString(), "ok",
+    elseif log.debugOn then
+        log.debug("give: %d pcs %s to %s: %s (%s -> %s)", n, path, inv:GetFName():ToString(), "ok",
             tostring(before), tostring(inv:GetNumItems(item)))
     end
 end
@@ -2106,7 +2304,7 @@ props_goneHook = function(owner, id, from)
     NP.wishGone("i" .. id)
     local cableClass = StaticFindObject("/Script/Voyage.ModulesConnectCable")
     if not (cableClass and cableClass:IsValid() and owner:IsA(cableClass)) then return false end
-    local pc = owner:GetComponentByClass(StaticFindObject(PERSIST_CLASS))
+    local pc = owner:GetComponentByClass(StaticFindObject(CFG.PERSIST_CLASS))
     local localId = pc and pc:IsValid() and tostring(pc.PersistentUniqueId)
     if localId and copies[localId] then return false end
     from = tonumber(from) or NP.soleOther()
@@ -2134,13 +2332,13 @@ local goneEarly = {}         -- key -> time a gone message came for a cable we h
 local consumedOf = {}        -- key -> the sender's ItemsConsumed
 local looseInfo = {}         -- key -> { held, back, pos, from } for the loose end; from: slot of the player holding it
 local retries = {}           -- key -> { n, at, path, args }: copies not yet plugged in as sent
-local RETRY_COUNT, RETRY_SECONDS = 3, 1.5
+CFG.RETRY_COUNT, CFG.RETRY_SECONDS = 3, 1.5
 
 -- from: slot of the player whose message this is (nil when it is our own
 -- doing: a copy plugged in again after its shape was built).
 local function applyCable(cable, key, sockA, sockB, class, maxLen, len, from)
     applyingCable[key] = now() + 3
-    local pc = cable:GetComponentByClass(StaticFindObject(PERSIST_CLASS))
+    local pc = cable:GetComponentByClass(StaticFindObject(CFG.PERSIST_CLASS))
     local localId = pc and pc:IsValid() and pc.PersistentUniqueId
     -- Only copies take the sender's length; an original keeps its own, which
     -- decides how much cable is refunded when it is removed.
@@ -2197,7 +2395,7 @@ local function applyCable(cable, key, sockA, sockB, class, maxLen, len, from)
                 end
             end
             if freed then
-                NP.dlog("kabel %s: förtöjningslina släppt hos den andra, släppt här också", key)
+                log.debug("cable %s: mooring line dropped at the other, dropped here too", key)
                 return
             end
         end
@@ -2206,7 +2404,7 @@ local function applyCable(cable, key, sockA, sockB, class, maxLen, len, from)
             -- Our copy of their cable: they unplugged an end and hold it, so
             -- the copy is re-created with only the end that is still in.
             cable:K2_DestroyActor()
-            NP.dlog("kabel %s: urkopplad hos den andra, %s borttagen", key, copies[tostring(localId)] and "kopian" or "vår kabel")
+            log.debug("cable %s: unplugged at the other, %s removed", key, copies[tostring(localId)] and "the copy" or "our cable")
             if sockA ~= "-" or sockB ~= "-" then spawnCopy(key, class or pathOf(cable:GetClass()), sockA, sockB, maxLen, len, from) end
         elseif (okM and moor) or (not props.isCopy(tostring(localId))
                 and NP.refunds(weLaid, from or NP.soleOther())) then
@@ -2221,7 +2419,7 @@ local function applyCable(cable, key, sockA, sockB, class, maxLen, len, from)
             givenAway[key] = now() + 5
             if localId and localId ~= 0 then props.suppressGone(tostring(localId)) end
             cable:K2_DestroyActor()
-            NP.dlog("kabel %s: borttagen av spelare %s, vår kabel borttagen (en annan spelare lämnar över den)", key, tostring(from))
+            log.debug("cable %s: removed by player %s, our cable removed (another player is handing it over)", key, tostring(from))
         end
         return
     end
@@ -2232,7 +2430,7 @@ local function applyCable(cable, key, sockA, sockB, class, maxLen, len, from)
         if localId and localId ~= 0 then props.suppressGone(tostring(localId)) end
         local cls = class or pathOf(cable:GetClass())
         cable:K2_DestroyActor()
-        NP.dlog("kabel %s: andra änden kom, kopian görs om med båda", key)
+        log.debug("cable %s: other end arrived, copy rebuilt with both", key)
         spawnCopy(key, cls, sockA, sockB, maxLen, len, from)
         return
     end
@@ -2258,7 +2456,7 @@ local function applyCable(cable, key, sockA, sockB, class, maxLen, len, from)
             if sock then
                 sphere:K2_SetWorldLocation(sock:K2_GetComponentLocation(), false, {}, true)
             else
-                log("kabel %s: uttag %s saknas här", key, want)
+                log.warn("cable %s: socket %s missing here", key, want)
             end
         elseif want == "-" and hand then
             -- Out of reach while plugging in: at the hand it lay within 40 cm
@@ -2282,11 +2480,11 @@ local function applyCable(cable, key, sockA, sockB, class, maxLen, len, from)
         local sa, sb = findSocket(sockA), findSocket(sockB)
         if sa and sb then
             local okE = pcall(function() sa:EstablishConnection(sb, 1) end)
-            linked = okE and string.format(", uttagen ihopkopplade direkt: %s", tostring(sa:IsSocketConnected())) or ", direktkoppling misslyckades"
+            linked = okE and string.format(", sockets connected directly: %s", tostring(sa:IsSocketConnected())) or ", direct connection failed"
         end
     end
-    if NP.dbg.on then
-        NP.dlog("kabel %s: ska vara %s|%s, TryEstablishConnection %s, nu %s%s", key, sockA, sockB,
+    if log.debugOn then
+        log.debug("cable %s: should be %s|%s, TryEstablishConnection %s, now %s%s", key, sockA, sockB,
             tostring(res), stateOf(cable), linked)
     end
     -- TryEstablishConnection often misses on the first try; a few more tries.
@@ -2294,8 +2492,8 @@ local function applyCable(cable, key, sockA, sockB, class, maxLen, len, from)
     local r = retries[key]
     if nowA == sockA and nowB == sockB then
         retries[key] = nil
-    elseif not r or r.n < RETRY_COUNT then
-        retries[key] = { n = (r and r.n or 0) + 1, at = now() + RETRY_SECONDS, path = pathOf(cable),
+    elseif not r or r.n < CFG.RETRY_COUNT then
+        retries[key] = { n = (r and r.n or 0) + 1, at = now() + CFG.RETRY_SECONDS, path = pathOf(cable),
             args = { sockA, sockB, class, maxLen, len, from } }
     else
         retries[key] = nil
@@ -2308,9 +2506,9 @@ local function applyCable(cable, key, sockA, sockB, class, maxLen, len, from)
             follow[key] = nil
             if localId and localId ~= 0 then props.suppressGone(tostring(localId)) end
             pcall(function() cable:K2_DestroyActor() end)
-            gone = ", lös kopia borttagen"
+            gone = ", loose copy removed"
         end
-        log("kabel %s: kopplas inte in efter %d försök%s", key, RETRY_COUNT + 1, gone)
+        log("cable %s: not plugged in after %d attempts%s", key, CFG.RETRY_COUNT + 1, gone)
     end
 end
 
@@ -2335,7 +2533,8 @@ end
 -- one player to the other takes four (one end, both, unplugged, the other body), and
 -- with 3 the last one waited 20 s: the cable was missing for the one watching (2026-11-30).
 local spawnLog = {}
-local SPAWN_LIMIT, SPAWN_WINDOW = 6, 30
+CFG.SPAWN_LIMIT, CFG.SPAWN_WINDOW = 6, 30
+CFG.CLASS_WAIT = 0.2   -- s until a copy whose class is loading is tried again
 
 local skippedMooring = {}
 NP.busyLogged, NP.moorSince, NP.MOOR_HALF = {}, {}, 5
@@ -2359,8 +2558,9 @@ function NP.busyFor(key, class, sockA, sockB)
     if not (class and class:find("Mooring", 1, true)) then return nil end
     return NP.heldElsewhere(key, sockA, sockB)
 end
--- from: slot of the player whose cable it is a copy of.
-spawnCopy = function(key, class, sockA, sockB, maxLen, len, from)
+-- from: slot of the player whose cable it is a copy of. mayWait: the caller
+-- comes again at the time returned (a class still loading, too many copies).
+spawnCopy = function(key, class, sockA, sockB, maxLen, len, from, mayWait)
     -- A copy with one end never plugs in, and a mooring line's loose end is
     -- reeled in at the owner anyway: made, removed and made again, it stood
     -- 15 m straight up (2026-11-18). Such a line is not copied until both
@@ -2368,7 +2568,7 @@ spawnCopy = function(key, class, sockA, sockB, maxLen, len, from)
     if class and class:find("Mooring", 1, true) and (sockA == "-") ~= (sockB == "-") then
         if not skippedMooring[key] then
             skippedMooring[key] = true
-            NP.dlog("kabel %s: förtöjningslina med en lös ände, ingen kopia", key)
+            log.debug("cable %s: mooring line with a loose end, no copy", key)
         end
         return
     end
@@ -2382,39 +2582,43 @@ spawnCopy = function(key, class, sockA, sockB, maxLen, len, from)
     if busy then
         if NP.busyLogged[key] ~= busy then
             NP.busyLogged[key] = busy
-            log("kabel %s: uttaget har redan kabel %s här, ingen kopia", key, busy)
+            log("cable %s: the socket already has cable %s here, no copy", key, busy)
         end
         return
     end
     NP.busyLogged[key] = nil
     local recent = {}
-    for _, t in ipairs(spawnLog[key] or {}) do if now() - t < SPAWN_WINDOW then recent[#recent + 1] = t end end
-    if #recent >= SPAWN_LIMIT then
-        if #recent == SPAWN_LIMIT then
-            log("kabel %s: %d kopior på %d s, väntar med nästa", key, SPAWN_LIMIT, SPAWN_WINDOW)
+    for _, t in ipairs(spawnLog[key] or {}) do if now() - t < CFG.SPAWN_WINDOW then recent[#recent + 1] = t end end
+    if #recent >= CFG.SPAWN_LIMIT then
+        if #recent == CFG.SPAWN_LIMIT then
+            log("cable %s: %d copies in %d s, waiting with the next", key, CFG.SPAWN_LIMIT, CFG.SPAWN_WINDOW)
         end
         spawnLog[key] = recent
-        return recent[1] + SPAWN_WINDOW
+        return recent[1] + CFG.SPAWN_WINDOW
     end
+    -- class is the full class path; a cable type nobody has nearby is not
+    -- loaded yet. It is loaded in the background (assets.lua), and the copy is
+    -- made when it is in: the caller comes again at the time returned.
+    if mayWait and assets.want(class) == nil and assets.pending(class) then return now() + CFG.CLASS_WAIT, true end
     recent[#recent + 1] = now()
     spawnLog[key] = recent
     local before = {}
     for _, c in ipairs(allCables()) do before[c:GetAddress()] = true end
     local entry = { key = key, class = class, sockA = sockA, sockB = sockB, maxLen = maxLen, len = len, before = before, t = now(), from = from }
     pendingCables[#pendingCables + 1] = entry
-    -- class is the full class path; a cable type nobody has nearby is not
-    -- loaded yet, and summon only finds loaded classes.
+    -- Summon only finds loaded classes. What the background load did not
+    -- bring (or a caller that does not come again) is loaded the old way.
     local cls = StaticFindObject(class)
     if not (cls and cls:IsValid()) then
         local err
         for _, asset in ipairs({ (class:gsub("_C$", "")), class:match("^(.-)%.") or class }) do
             local ok, e = pcall(LoadAsset, asset)
-            err = ok and "ingen klass" or tostring(e)
+            err = ok and "no class" or tostring(e)
             cls = StaticFindObject(class)
             if cls and cls:IsValid() then break end
         end
-        if cls and cls:IsValid() then NP.dlog("kabel %s: laddar klassen %s: %s", key, class, "ok")
-        else log("kabel %s: laddar klassen %s: %s", key, class, tostring(err)) end
+        if cls and cls:IsValid() then log.debug("cable %s: loading class %s: %s", key, class, "ok")
+        else log("cable %s: loading class %s: %s", key, class, tostring(err)) end
     end
     -- Host: a summoned cable got save id 0 and no RuntimeActorClass, so the
     -- guest's cables were not saved in the host's world. The game's own
@@ -2432,17 +2636,17 @@ spawnCopy = function(key, class, sockA, sockB, maxLen, len, from)
             -- path, adopted from it in adoptPending.
             local okP, path = pcall(pathOf, made)
             if okP and path then entry.path, entry.before = path, nil end
-            NP.dlog("kabel %s: skapar %s som runtime-aktör", key, class)
+            log.debug("cable %s: creating %s as runtime actor", key, class)
             return
         end
-        log("kabel %s: runtime-skapande misslyckades (%s), summon i stället", key, tostring(made))
+        log.error("cable %s: runtime creation failed (%s), summon instead", key, tostring(made))
     end
     console("summon " .. (class:match("%.([^%.]+)$") or class))
     -- summon makes the actor within the call: the new cable of this class
     -- is the copy, taken now, before any other cable can come.
     local okN, path = pcall(NP.newCablePath, before, class)
     if okN and path then entry.path, entry.before = path, nil end
-    NP.dlog("kabel %s: skapar %s", key, class)
+    log.debug("cable %s: creating %s", key, class)
 end
 
 -- A cable of the class (nil: any) that is not one of our copies already
@@ -2450,7 +2654,7 @@ end
 function NP.copyCandidate(c, class)
     local okC, cpath = pcall(function() return pathOf(c:GetClass()) end)
     if class and not (okC and cpath == class) then return false end
-    local pc = c:GetComponentByClass(StaticFindObject(PERSIST_CLASS))
+    local pc = c:GetComponentByClass(StaticFindObject(CFG.PERSIST_CLASS))
     local id = pc and pc:IsValid() and pc.PersistentUniqueId
     if id and id ~= 0 and copies[tostring(id)] then return false end
     local path = pathOf(c)
@@ -2477,11 +2681,11 @@ function NP.pendingCable(p)
         local okC, cpath = pcall(function() return pathOf(c:GetClass()) end)
         if not p.class or (okC and cpath == p.class) then return c end
         -- Left alone it would be taken for a cable laid here and sent.
-        local pc = c:GetComponentByClass(StaticFindObject(PERSIST_CLASS))
+        local pc = c:GetComponentByClass(StaticFindObject(CFG.PERSIST_CLASS))
         local id = pc and pc:IsValid() and pc.PersistentUniqueId
         if id and id ~= 0 then props.suppressGone(tostring(id)) end
         pcall(function() c:K2_DestroyActor() end)
-        log("kabel %s: skapad kabel %s är av klassen %s, inte %s, borttagen", p.key, p.path, tostring(cpath), tostring(p.class))
+        log("cable %s: spawned cable %s is of class %s, not %s, removed", p.key, p.path, tostring(cpath), tostring(p.class))
         return false
     end
     for _, c in ipairs(allCables()) do
@@ -2489,19 +2693,22 @@ function NP.pendingCable(p)
     end
 end
 
--- The guest's copies stay out of the save room and the Lazarus modules:
--- powering them there brought up the backup dialog in the guest's game, and
--- the backup belongs to the host's world. A room outlet has no link to its
+-- The guest's copies stay out of the save room: powering it there brought
+-- up the backup dialog in the guest's game, and the backup belongs to the
+-- host's world. The Lazarus modules were kept out as well (upstream,
+-- 2026-11-19), and the human growth rack (BP_Module_Lazarus_Rack_C) said
+-- "no water" in a guest's game while it grew at the host (user 2026-12-13):
+-- its cables are copied like any other now. A room outlet has no link to its
 -- room, so the save room's is the one with a save room light close by.
 -- 15 m took the outlet of the next room, 12 m from the save room's four
 -- ceiling lights (2 m apart): the guest's lights there stayed off and its
 -- copy of the host's cable was removed (user 2026-12-04). 7 m is the save
 -- room itself.
-local SAVE_LIGHT = "LightBP_Scifi_Ceiling_SaveRoom_C"
-local SAVE_ROOM_RADIUS = 700
+CFG.SAVE_LIGHT = "LightBP_Scifi_Ceiling_SaveRoom_C"
+CFG.SAVE_ROOM_RADIUS = 700
 
 local function nearestSaveLight(actor)
-    local ok, found = pcall(FindObjects, 0, SAVE_LIGHT, "", 0, 0, false)
+    local ok, found = pcall(FindObjects, 0, CFG.SAVE_LIGHT, "", 0, 0, false)
     local here = actor:K2_GetActorLocation()
     local best
     for _, l in ipairs((ok and found) or {}) do
@@ -2523,16 +2730,16 @@ local function blockedForGuest(key, sockKey)
         local owner = ownerKey and resolve(ownerKey)
         if not owner then return false end
         local cls = className(owner)
-        local block = cls:find("Lazarus", 1, true) ~= nil
+        local block = false
         local dist
         if cls == "BP_Module_RoomOutlet_C" then
             dist = nearestSaveLight(owner)
-            block = dist ~= nil and dist < SAVE_ROOM_RADIUS
+            block = dist ~= nil and dist < CFG.SAVE_ROOM_RADIUS
         end
         blockedEnds[sockKey] = block
-        if NP.dbg.on then
-            NP.dlog("kabel %s: ände i %s (%s%s)%s", key, sockKey, cls,
-                dist and string.format(", sparrumslampa %.0f cm bort", dist) or "", block and " kopplas inte här" or "")
+        if log.debugOn then
+            log.debug("cable %s: end in %s (%s%s)%s", key, sockKey, cls,
+                dist and string.format(", save room lamp %.0f cm away", dist) or "", block and " does not connect here" or "")
         end
     end
     return blockedEnds[sockKey]
@@ -2544,11 +2751,11 @@ end
 local function dropForGuest(key)
     local cable = resolve(key)
     if not cable then return end
-    local pc = cable:GetComponentByClass(StaticFindObject(PERSIST_CLASS))
+    local pc = cable:GetComponentByClass(StaticFindObject(CFG.PERSIST_CLASS))
     local id = pc and pc:IsValid() and pc.PersistentUniqueId
     if id and id ~= 0 then props.suppressGone(tostring(id)) end
     cable:K2_DestroyActor()
-    NP.dlog("kabel %s: går till sparrummet, borttagen här", key)
+    log.debug("cable %s: goes to the storage room, removed here", key)
 end
 
 -- Both games load the same save, so the player character has the same save
@@ -2614,7 +2821,7 @@ local function handleDir(msg)
     if okP and onBody(a, b) then dirWaiting[key] = nil return end
     if okP and theirA ~= "-" and b == theirA and a ~= theirA then da, db = db, da end
     setDir(c, key, a, b, da, db)
-    NP.dlog("kabel %s: riktning %d,%d från den andra", key, da, db)
+    log.debug("cable %s: direction %d,%d from the other", key, da, db)
 end
 
 local deferred = {}          -- key -> cable message held until the world has loaded
@@ -2623,7 +2830,7 @@ local deferred = {}          -- key -> cable message held until the world has lo
 -- reached the host and the recycler ran only for the guest (2026-11-17).
 local limited = {}
 local missingSince = {}      -- key -> when a cable message first named a socket not here yet
-local MISSING_WAIT = 6
+CFG.MISSING_WAIT = 6
 
 local function handleCable(msg)
     local key, class = msg[3], msg[4]
@@ -2654,7 +2861,7 @@ local function handleCable(msg)
     for _, sk in ipairs(wishing and {} or { sockA, sockB }) do
         if sk ~= "-" and sk:sub(1, 1) == "i" and not findSocket(sk) then
             if not missingSince[key] or now() - missingSince[key] > 30 then missingSince[key] = now() end
-            if now() - missingSince[key] < MISSING_WAIT then
+            if now() - missingSince[key] < CFG.MISSING_WAIT then
                 limited[key] = { msg = msg, at = now() + 0.5, quiet = true }
                 return
             end
@@ -2664,7 +2871,7 @@ local function handleCable(msg)
     local cable = resolve(key)
     if cable then deferred[key] = nil applyCable(cable, key, sockA, sockB, class, maxLen, len, from) return end
     if key:sub(1, 1) ~= "i" then
-        if not wishing then log("kabel %s finns inte här", key) end
+        if not wishing then log.warn("cable %s does not exist here", key) end
         NP.wishMiss("cable", key, msg)
         return
     end
@@ -2694,15 +2901,15 @@ local function handleCable(msg)
     -- A cable that was not here: copied only into sockets that are here and
     -- free, or it would sit next to this game's own cable streamed in with them.
     if wishing and not ready then NP.wishMiss("cable", key, msg) return end
-    if (not baselineAt or now() - baselineAt < LOAD_GRACE) and not ready then
-        if not deferred[key] then NP.dlog("kabel %s: inte inladdad än, väntar", key) end
+    if (not baselineAt or now() - baselineAt < CFG.LOAD_GRACE) and not ready then
+        if not deferred[key] then log.debug("cable %s: not loaded in yet, waiting", key) end
         deferred[key] = msg
         return
     end
     -- A copy needs a socket here to hang from; without one it floats loose.
     local anchored = (sockA ~= "-" and findSocket(sockA)) or (sockB ~= "-" and findSocket(sockB))
     if not anchored then
-        log("kabel %s: inget av uttagen %s|%s finns här, ingen kopia", key, sockA, sockB)
+        log("cable %s: neither of the sockets %s|%s exists here, no copy", key, sockA, sockB)
         NP.wishMiss("cable", key, msg)
         return
     end
@@ -2716,9 +2923,9 @@ local function handleCable(msg)
             return
         end
     end
-    NP.dlog("kabel %s: längd max %s, kabel %s", key, tostring(maxLen), tostring(len))
-    local waitUntil = spawnCopy(key, class, sockA, sockB, maxLen, len, from)
-    if waitUntil then limited[key] = { msg = msg, at = waitUntil } end
+    log.debug("cable %s: length max %s, cable %s", key, tostring(maxLen), tostring(len))
+    local waitUntil, quiet = spawnCopy(key, class, sockA, sockB, maxLen, len, from, true)
+    if waitUntil then limited[key] = { msg = msg, at = waitUntil, quiet = quiet } end
 end
 
 local function adoptPending()
@@ -2729,7 +2936,7 @@ local function adoptPending()
     if c == false then table.remove(pendingCables, 1) return end
     if c then
         table.remove(pendingCables, 1)
-        local pc = c:GetComponentByClass(StaticFindObject(PERSIST_CLASS))
+        local pc = c:GetComponentByClass(StaticFindObject(CFG.PERSIST_CLASS))
         local id = pc and pc:IsValid() and pc.PersistentUniqueId
         if id and id ~= 0 then
             props.alias(p.key:sub(2), tostring(id), pc)
@@ -2737,12 +2944,12 @@ local function adoptPending()
         else
             M.unsaved[p.key] = pathOf(c)
         end
-        if NP.dbg.on then NP.dlog("kabel %s: skapad som %s (id %s)", p.key, pathOf(c), tostring(id)) end
+        if log.debugOn then log.debug("cable %s: created as %s (id %s)", p.key, pathOf(c), tostring(id)) end
         if goneEarly[p.key] and now() - goneEarly[p.key] < 30 then
             goneEarly[p.key] = nil
             if id and id ~= 0 then props.suppressGone(tostring(id)) end
             pcall(function() c:K2_DestroyActor() end)
-            NP.dlog("kabel %s: redan borta hos den andra, kopian borttagen", p.key)
+            log.debug("cable %s: already gone at the other, copy removed", p.key)
             return
         end
         -- With the length field the sweep stores (its value does not matter
@@ -2751,14 +2958,14 @@ local function adoptPending()
         local st = p.sockA .. "|" .. p.sockB .. "|" .. math.floor((p.len or 0) / 50)
         if cableStates then cableStates[p.key] = st end
         if pass and pass.states[p.key] then pass.states[p.key] = st end
-        if NP.dbg.on then NP.dlog("kabel %s: standardlängd max %s, kabel %s", p.key, lengthOf(c)) end
+        if log.debugOn then log.debug("cable %s: default length max %s, cable %s", p.key, lengthOf(c)) end
         applyCable(c, p.key, p.sockA, p.sockB, p.class, p.maxLen, p.len, p.from)
         if shapeLast[p.key] then M.wantShape(p.key, shapeLast[p.key]) end
         return
     end
     if now() - p.t > 5 then
         table.remove(pendingCables, 1)
-        log("kabel %s: summon gav ingen kabel", p.key)
+        log("cable %s: summon gave no cable", p.key)
     end
 end
 
@@ -2779,10 +2986,10 @@ local snapshotWanted = {}
 -- before, only over about a second. A slice runs only in a tick where no
 -- other heavy part of this module ran (NP.heavy), or after SNAP.WAIT ticks.
 -- Odd slice counts: see the module registry.
-local SNAP = { CABLE_SLICES = 9, MODULE_SLICES = 7, WAIT = 3 }
+CFG.SNAP = { CABLE_SLICES = 9, MODULE_SLICES = 7, WAIT = 3 }
 
 local function snapCables(P)
-    for i = P.slice + 1, #P.cables, SNAP.CABLE_SLICES do
+    for i = P.slice + 1, #P.cables, CFG.SNAP.CABLE_SLICES do
         local c = StaticFindObject(P.cables[i])
         if c and c:IsValid() then
             local okK, key = pcall(keyOf, c)
@@ -2839,7 +3046,7 @@ local function snapModules(P)
         for _, slot in ipairs(P.slots) do net.sendTo(slot, "mstates", line) end
         batch = {}
     end
-    for i = P.slice + 1, #P.modules, SNAP.MODULE_SLICES do
+    for i = P.slice + 1, #P.modules, CFG.SNAP.MODULE_SLICES do
         local path = P.modules[i]
         pcall(function()
             local m = StaticFindObject(path)
@@ -2873,9 +3080,9 @@ function NP.snapStep()
         P = { slots = slots, phase = "cable", slice = 0, cables = CS.paths(1), nCables = 0, nSwitches = 0, nMachines = 0,
             waited = 0, steps = 0, maxMs = 0, t0 = now() }
         NP.snap = P
-        if NP.dbg.on then NP.dlog("läge till spelare %s: %d kablar att gå igenom", table.concat(slots, ","), #P.cables) end
+        if log.debugOn then log.debug("state to player %s: %d cables to go through", table.concat(slots, ","), #P.cables) end
     end
-    if NP.heavy == NP.tickNo and P.waited < SNAP.WAIT then
+    if NP.heavy == NP.tickNo and P.waited < CFG.SNAP.WAIT then
         P.waited = P.waited + 1
         return
     end
@@ -2884,7 +3091,7 @@ function NP.snapStep()
     if P.phase == "cable" then
         snapCables(P)
         P.slice = P.slice + 1
-        if P.slice >= SNAP.CABLE_SLICES then P.phase = "switch" end
+        if P.slice >= CFG.SNAP.CABLE_SLICES then P.phase = "switch" end
     elseif P.phase == "switch" then
         snapSwitches(P)
         P.phase = "paths"
@@ -2894,7 +3101,7 @@ function NP.snapStep()
     else
         snapModules(P)
         P.slice = P.slice + 1
-        if P.slice >= SNAP.MODULE_SLICES then P.phase = "done" end
+        if P.slice >= CFG.SNAP.MODULE_SLICES then P.phase = "done" end
     end
     NP.heavy = NP.tickNo
     local ms = (os.clock() - c0) * 1000
@@ -2902,7 +3109,7 @@ function NP.snapStep()
     if ms > P.maxMs then P.maxMs = ms end
     if P.phase ~= "done" then return end
     NP.snap = nil
-    log("läge skickat till spelare %s: %d kablar, %d brytare, %d maskinlägen (%d steg på %.1f s, längsta %.1f ms)",
+    log("state sent to player %s: %d cables, %d switches, %d machine states (%d steps in %.1f s, longest %.1f ms)",
         table.concat(P.slots, ","), P.nCables, P.nSwitches, P.nMachines, P.steps, now() - P.t0, P.maxMs)
 end
 
@@ -2915,7 +3122,7 @@ function NP.snapDrop(slot)
     end
     if #P.slots == 0 then
         NP.snap = nil
-        log("läge: ingen väntar längre, avbrutet")
+        log.warn("state: nobody is waiting any longer, aborted")
     end
 end
 
@@ -2940,7 +3147,7 @@ end
 --   wishing   the wish being tried: its handler reports a miss to it
 NP.wish = {}
 NP.W = { AGE = 1200, PER_TICK = 4, I_EVERY = 15, P_EVERY = 3, CHECK = 12, CHECK_EVERY = 4, REAPPLY = 3, PRESSES = 30,
-    BACKOFF_MAX = 60, BUDGET = 0.004, MOVED = 20000 }
+    BACKOFF_MAX = 60, CHARGE_MAX = 120, BUDGET = 0.004, MOVED = 20000 }
 -- A wish that keeps missing is tried less often: after n misses in a row at
 -- the earliest every min(BACKOFF_MAX, 2^n) s, an indexed one too (else every
 -- index pass). A miss costs a lookup of a path that is not there, about 8 ms,
@@ -2948,7 +3155,8 @@ NP.W = { AGE = 1200, PER_TICK = 4, I_EVERY = 15, P_EVERY = 3, CHECK = 12, CHECK_
 -- them (report 20261208-200447).
 function NP.wishWait(e)
     local n = e.misses or 0
-    return n == 0 and 0 or math.min(NP.W.BACKOFF_MAX, 2 ^ n)
+    -- Levels of every module of a far base can be waiting.
+    return n == 0 and 0 or math.min(e.kind == "charge" and NP.W.CHARGE_MAX or NP.W.BACKOFF_MAX, 2 ^ n)
 end
 
 function NP.passNo() return props.passNo and props.passNo() or 0 end
@@ -2988,7 +3196,8 @@ function NP.wishMoved()
     if not m then NP.wishFrom = l return end
     if (l.X - m.X) ^ 2 + (l.Y - m.Y) ^ 2 < NP.W.MOVED ^ 2 then return end
     NP.wishFrom = l
-    for _, e in pairs(NP.wish) do e.misses = 0 end
+    -- Not the levels: the host names those close by again every 2 s.
+    for _, e in pairs(NP.wish) do if e.kind ~= "charge" then e.misses = 0 end end
 end
 
 -- Newer word about the key (a message, a change made here). Not the wish
@@ -3009,11 +3218,11 @@ end
 function NP.wishGone(key)
     local inside = "c" .. key .. "/"
     for id, e in pairs(NP.wish) do
-        if e.key == key or e.key:sub(1, #inside) == inside then NP.wish[id] = nil end
+        if e.key == key or e.key:sub(1, #inside) == inside or e.key:sub(1, #key + 1) == key .. "#" then NP.wish[id] = nil end
     end
 end
 
-NP.WISH_FN = { switch = handleSwitch, mstate = handleModuleState, sockact = handleSocketAct, cable = handleCable, cdir = handleDir }
+NP.WISH_FN = { switch = handleSwitch, mstate = handleModuleState, sockact = handleSocketAct, sockst = NP.handleSocketState, cable = handleCable, cdir = handleDir, charge = NP.levels }
 
 -- Is the applied state still there? nil: the object is not (any more).
 NP.WISH_CHECK = {
@@ -3024,7 +3233,7 @@ NP.WISH_CHECK = {
     end,
     mstate = function(e)
         local a = resolve(e.key)
-        local m = a and a:GetComponentByClass(StaticFindObject(MODULE_CLASS))
+        local m = a and a:GetComponentByClass(StaticFindObject(CFG.MODULE_CLASS))
         if not (m and m:IsValid()) then return nil end
         return m:GetDesiredModuleState() == tonumber(e.msgs[1][4])
     end,
@@ -3043,7 +3252,7 @@ function NP.wishRun(e)
     while e.msgs[1] do
         e.miss = false
         local ok, err = pcall(fn, e.msgs[1])
-        if not ok then log("önskan %s: %s", id, tostring(err)) end
+        if not ok then log.error("wish %s: %s", id, tostring(err)) end
         if e.miss or e.kind ~= "sockact" then break end
         table.remove(e.msgs, 1)
     end
@@ -3058,10 +3267,10 @@ function NP.wishRun(e)
     e.misses = 0
     if not NP.WISH_CHECK[e.kind] then
         NP.wish[id] = nil
-        NP.dlog("önskan %s: satt", id)
+        log.debug("wish %s: applied", id)
         return
     end
-    if not e.applied then NP.dlog("önskan %s: satt, kontrolleras %d s", id, NP.W.CHECK) end
+    if not e.applied then log.debug("wish %s: applied, checked for %d s", id, NP.W.CHECK) end
     e.applied = e.applied or now()
     e.checkAt = now() + NP.W.CHECK_EVERY
     if e.kind == "cdir" then e.dir = dirStates[e.key] end
@@ -3074,9 +3283,9 @@ function NP.wishStep()
     local W, t, passNo = NP.W, now(), NP.passNo()
     local due = {}
     for id, e in pairs(NP.wish) do
-        if t - e.at > W.AGE then
+        if t - e.at > W.AGE and e.kind ~= "charge" then
             NP.wish[id] = nil
-            log("önskan %s: kom inte på %d s, släpps", id, W.AGE)
+            log("wish %s: object did not come in %d s, dropped", id, W.AGE)
         elseif e.applied and t - e.applied > W.CHECK then
             NP.wish[id] = nil
         elseif #due < W.PER_TICK then
@@ -3100,7 +3309,7 @@ function NP.wishStep()
                 e.applied, e.tryAt = nil, t
             elseif ok and same == false and e.re < W.REAPPLY then
                 e.re = e.re + 1
-                NP.dlog("önskan %s: ändrad av spelet efter den sattes, sätts igen", e.kind .. " " .. e.key)
+                log.debug("wish %s: changed by the game after it was applied, applied again", e.kind .. " " .. e.key)
                 NP.wishRun(e)
             end
         else
@@ -3126,19 +3335,19 @@ function M.bodyCables() return NP.bodyIdx, NP.bodyAt end
 local function heldOver(actor)
     local cableClass = StaticFindObject("/Script/Voyage.ModulesConnectCable")
     if not (cableClass and cableClass:IsValid() and actor:IsA(cableClass)) then return false end
-    local pc = actor:GetComponentByClass(StaticFindObject(PERSIST_CLASS))
+    local pc = actor:GetComponentByClass(StaticFindObject(CFG.PERSIST_CLASS))
     local id = pc and pc:IsValid() and tostring(pc.PersistentUniqueId)
     if id and copies[id] then
         copies[id] = nil
         local key = keyOf(actor)
         NP.shapeKeys[key] = true
-        NP.dlog("kabel %s: tagen över här, inte längre kopia", key)
+        log.debug("cable %s: taken over here, no longer a copy", key)
     end
     return true
 end
 
 function M.init(netModule, logFn, localPCFn, nowFn, propsModule, consoleFn, hostRole, puppetFn)
-    net, log, localPC, now, props = netModule, logFn, localPCFn, nowFn, propsModule
+    net, log, localPC, now, props = netModule, log.of(logFn), localPCFn, nowFn, propsModule
     puppetOf = puppetFn
     props.goneHook = props_goneHook
     props.heldGoneHook = heldOver
@@ -3155,7 +3364,7 @@ function M.init(netModule, logFn, localPCFn, nowFn, propsModule, consoleFn, host
         if c and c:IsValid() then
             follow[key] = nil
             pcall(function() c:K2_DestroyActor() end)
-            log("kabel %s: borta hos den andra, kopian utan save-id borttagen", key)
+            log("cable %s: gone for the other player, the copy without a save id removed", key)
         else
             goneEarly[key] = now()
         end
@@ -3174,33 +3383,7 @@ function M.init(netModule, logFn, localPCFn, nowFn, propsModule, consoleFn, host
 end
 
 local worldSince
--- Time per part of the tick, logged every 5 s as "power-delar" when a part
--- reaches 5 ms (the whole module is only one entry in the diagnos line).
-local partCost, partAt = {}, os.clock()
-local function part(name, fn)
-    local c0 = os.clock()
-    local ok, err = pcall(fn)
-    local ms = (os.clock() - c0) * 1000
-    local e = partCost[name] or { sum = 0, max = 0, n = 0 }
-    e.sum, e.n = e.sum + ms, e.n + 1
-    if ms > e.max then e.max = ms end
-    partCost[name] = e
-    return ok, err
-end
-local function logParts()
-    if os.clock() - partAt < 5 then return end
-    partAt = os.clock()
-    -- A debug measurement: the line is built only with debug on.
-    if NP.dbg.on then
-        local out, slow = {}, false
-        for name, e in pairs(partCost) do
-            out[#out + 1] = string.format("%s %.1f/%.0f", name, e.sum / 5, e.max)
-            if e.max >= 5 then slow = true end
-        end
-        if slow then NP.dlog("power-delar (ms per s/max): %s", table.concat(out, ", ")) end
-    end
-    partCost = {}
-end
+local part = require("parts").new("power")   -- time per part of the tick
 -- Cable shape. A laid cable is simulated by the engine's cable component with collision, so
 -- it rests where it was dragged round corners. A copy started as a straight line between
 -- its ends, through the walls, with the slack in loops (user 2026-11-25). Whoever has the
@@ -3208,14 +3391,14 @@ end
 -- only filled when the game saves); the other game rebuilds its copy along them with
 -- BuildFromSpline, which unplugs both ends, so they are plugged in again at once
 -- (applyCable). Bench 2026-11-25.
-local SHAPE_EVERY, SHAPE_MOVE, SHAPE_PER_TICK, SHAPE_AGAIN = 3, 20, 4, 30
+CFG.SHAPE_EVERY, CFG.SHAPE_MOVE, CFG.SHAPE_PER_TICK, CFG.SHAPE_AGAIN = 3, 20, 4, 30
 local lastShapeRound, shapeQueue, shapeSent = -100, {}, {}   -- key -> { pts, at } last sent
 local shapeWanted = {}       -- key -> { pts, t }: received, built once the copy is plugged in
 local shapeBuilt = {}        -- key -> the points the copy was last built along
 local shapeLogged = {}
 local shapeErrLogged = false
-local SPLINE = "/Script/Engine.SplineComponent"
-local IDENTITY = { Translation = { X = 0, Y = 0, Z = 0 }, Rotation = { X = 0, Y = 0, Z = 0, W = 1 }, Scale3D = { X = 1, Y = 1, Z = 1 } }
+CFG.SPLINE = "/Script/Engine.SplineComponent"
+CFG.IDENTITY = { Translation = { X = 0, Y = 0, Z = 0 }, Rotation = { X = 0, Y = 0, Z = 0, W = 1 }, Scale3D = { X = 1, Y = 1, Z = 1 } }
 
 -- The out parameter comes back as a table of FVectors under number keys.
 local function pointsOf(c)
@@ -3249,19 +3432,19 @@ local function sendsShape(isCopy, key) return not isCopy and NP.shapeKeys[key] =
 local function moved(a, b)
     if not b or #a ~= #b then return true end
     for i = 1, #a do
-        if math.abs(a[i].X - b[i].X) + math.abs(a[i].Y - b[i].Y) + math.abs(a[i].Z - b[i].Z) > SHAPE_MOVE then return true end
+        if math.abs(a[i].X - b[i].X) + math.abs(a[i].Y - b[i].Y) + math.abs(a[i].Z - b[i].Z) > CFG.SHAPE_MOVE then return true end
     end
     return false
 end
 
 local function isCopyOf(c)
-    local pc = c:GetComponentByClass(StaticFindObject(PERSIST_CLASS))
+    local pc = c:GetComponentByClass(StaticFindObject(CFG.PERSIST_CLASS))
     return pc and pc:IsValid() and copies[tostring(pc.PersistentUniqueId)] or false
 end
 
 local function sendShapes()
     if #shapeQueue == 0 then
-        if now() - lastShapeRound < SHAPE_EVERY then return end
+        if now() - lastShapeRound < CFG.SHAPE_EVERY then return end
         -- The round's start walks every cable only when the poll's list is
         -- older than 3 s (the poll refreshes it every second, so mostly it is
         -- a table copy): only then is it a heavy scan that asks for the slot
@@ -3271,7 +3454,7 @@ local function sendShapes()
         -- The poll's walk (P7): its own walk every 3 s read every cable's name again.
         for _, path in ipairs(CS.paths(3)) do shapeQueue[#shapeQueue + 1] = path end
     end
-    for _ = 1, SHAPE_PER_TICK do
+    for _ = 1, CFG.SHAPE_PER_TICK do
         local path = table.remove(shapeQueue)
         if not path then return end
         local okS, errS = pcall(function()
@@ -3284,8 +3467,8 @@ local function sendShapes()
             local pts = NP.toBoat(c, pointsOf(c))
             if #pts < 2 then return end
             local last = shapeSent[key]
-            if last and not moved(pts, last.pts) and now() - last.at < SHAPE_AGAIN then return end
-            if not last then NP.dlog("kabel %s: form skickad, %d punkter", key, #pts) end
+            if last and not moved(pts, last.pts) and now() - last.at < CFG.SHAPE_AGAIN then return end
+            if not last then log.debug("cable %s: shape sent, %d points", key, #pts) end
             shapeSent[key] = { pts = pts, at = now() }
             local parts = {}
             for i, p in ipairs(pts) do parts[i] = string.format("%.0f,%.0f,%.0f", p.X, p.Y, p.Z) end
@@ -3293,27 +3476,27 @@ local function sendShapes()
         end)
         if not okS and not shapeErrLogged then
             shapeErrLogged = true
-            log("kabelform-fel %s: %s", path, tostring(errS))
+            log.error("cable shape error %s: %s", path, tostring(errS))
         end
     end
 end
 
 local function splineOf(c)
-    local list = c:K2_GetComponentsByClass(StaticFindObject(SPLINE)) or {}
+    local list = c:K2_GetComponentsByClass(StaticFindObject(CFG.SPLINE)) or {}
     local s = list[1]
     if s then
         local okG, g = pcall(function() return s:get() end)
         if okG and g then s = g end
         if s:IsValid() then return s end
     end
-    return c:AddComponentByClass(StaticFindObject(SPLINE), true, IDENTITY, false)
+    return c:AddComponentByClass(StaticFindObject(CFG.SPLINE), true, CFG.IDENTITY, false)
 end
 
 -- Returns true when done (built, or nothing to do), false to try again later. Each copy
 -- is built once: built again whenever the other's cable settled a little, a copy came
 -- unplugged and was removed after its retries (bench 2026-11-25). A copy that does not
 -- stay plugged in after the build is made again without a shape: straight beats gone.
-local SHAPE_CHECK = 1.5
+CFG.SHAPE_CHECK = 1.5
 local shapeSkip = {}         -- key -> until time: copies made again after a failed build
 
 -- The shape is written straight into the cable component's particles, as Not The Last
@@ -3498,11 +3681,11 @@ local function applyShape(key, pts)
         shapeBuilt[key] = sent
         if not shapeLogged[key] then
             shapeLogged[key] = true
-            NP.dlog("kabel %s: formen skriven (%d punkter, %s), nu %s", key, #pts, (okB and boat) and "på båten" or "fryst", stateOf(c))
+            log.debug("cable %s: shape written (%d points, %s), now %s", key, #pts, (okB and boat) and "on the boat" or "frozen", stateOf(c))
         end
         return true
     end
-    if not okW then log("kabel %s: punkterna gick inte att skriva (%s), bygger efter spline", key, tostring(wrote)) end
+    if not okW then log.error("cable %s: the points could not be written (%s), building along the spline", key, tostring(wrote)) end
     local path = pathOf(c)
     if shapeBuilt[key] == path then return true end
     local spl = splineOf(c)
@@ -3531,34 +3714,34 @@ local function applyShape(key, pts)
     if tonumber(da) and tonumber(db) then pcall(setDir, c, key, a, b, tonumber(da), tonumber(db)) end
     if not shapeLogged[key] then
         shapeLogged[key] = true
-        if NP.dbg.on then NP.dlog("kabel %s: byggd efter den andras form (%d punkter), nu %s", key, #pts, stateOf(c)) end
+        if log.debugOn then log.debug("cable %s: built from the other's shape (%d points), now %s", key, #pts, stateOf(c)) end
     end
-    ExecuteInGameThreadWithDelay(math.floor(SHAPE_CHECK * 1000), function()
+    ExecuteInGameThreadWithDelay(math.floor(CFG.SHAPE_CHECK * 1000), function()
         pcall(function()
             local c2 = StaticFindObject(path)
             if not (c2 and c2:IsValid()) then return end
             local ca, cb = plugsOf(c2)
             if ca == a and cb == b and c2:IsConnected() then return end
-            log("kabel %s: efter formen %s, ska vara %s|%s", key, stateOf(c2), a, b)
-            local pc = c2:GetComponentByClass(StaticFindObject(PERSIST_CLASS))
+            log("cable %s: after the shape %s, should be %s|%s", key, stateOf(c2), a, b)
+            local pc = c2:GetComponentByClass(StaticFindObject(CFG.PERSIST_CLASS))
             local id = pc and pc:IsValid() and pc.PersistentUniqueId
             if id and id ~= 0 then props.suppressGone(tostring(id)) end
             retries[key] = nil
             c2:K2_DestroyActor()
             shapeSkip[key] = now() + 60
-            log("kabel %s: urkopplad efter formen, kopian görs om utan form", key)
+            log("cable %s: unplugged after the shape, copy rebuilt without shape", key)
             spawnCopy(key, cls, a, b, tonumber(maxLen), tonumber(len))
         end)
     end)
     return true
 end
 
-local SHAPE_WAIT = 30
+CFG.SHAPE_WAIT = 30
 local function applyWantedShapes()
     for key, w in pairs(shapeWanted) do
         local ok, done = pcall(applyShape, key, w.pts)
-        if not ok and not shapeErrLogged then shapeErrLogged = true log("kabelform-fel %s: %s", key, tostring(done)) end
-        if not ok or done or now() - w.t > SHAPE_WAIT then shapeWanted[key] = nil end
+        if not ok and not shapeErrLogged then shapeErrLogged = true log.error("cable shape error %s: %s", key, tostring(done)) end
+        if not ok or done or now() - w.t > CFG.SHAPE_WAIT then shapeWanted[key] = nil end
     end
 end
 
@@ -3600,7 +3783,7 @@ end
 -- went out of a set stops with the next whole snapshot, the empty set goes
 -- reliably and NP.left clears a leaver, so the long HOLD only covers losses
 -- and a sender that crashed.
-local FLOW = { SECONDS = 1, HOLD = 11, MIN = 0.02, last = -100, forced = {}, hooked = false, miss = {},
+local FLOW = { SECONDS = 1, MISS_SECONDS = 30, HOLD = 11, MIN = 0.02, last = -100, forced = {}, hooked = false, miss = {},
     STEP = 0.05, REFRESH = 5, PART = 900, sentStr = nil, sentAt = -100, snap = 0, parts = {}, top = {} }
 
 -- Each forced cable's object is kept (f.obj, P20) and looked up by path
@@ -3710,7 +3893,7 @@ function FLOW.receive(msg)
             -- for as long as it keeps sending.
             if f and f.from ~= msg.from and t <= f.untilT then return end
             if not f then
-                if FLOW.miss[key] and t - FLOW.miss[key] < MISS_SECONDS then return end
+                if FLOW.miss[key] and t - FLOW.miss[key] < FLOW.MISS_SECONDS then return end
                 local c = resolve(key)
                 if not (c and c:IsValid()) then
                     -- Not yet indexed is no miss (P18): looked up again with the next line.
@@ -3752,7 +3935,7 @@ function NP.left(slot)
         if f.from == slot then FLOW.forced[key] = nil end
     end
     FLOW.parts[slot], FLOW.top[slot] = nil, nil
-    NP.chargeTo[slot] = nil
+    NP.chargeTo[slot], NP.farTo[slot] = nil, nil
     NP.sockAt = -100
     NP.present[slot] = nil
 end
@@ -3772,9 +3955,9 @@ end
 -- The join snapshot's step, last in the tick so it can see whether a heavy
 -- part ran in it (NP.snapStep).
 local function snapPart()
-    local okSn, errSn = part("läge", NP.snapStep)
+    local okSn, errSn = part("state", NP.snapStep)
     if not okSn then
-        log("läges-fel: %s", tostring(errSn))
+        log.error("state error: %s", tostring(errSn))
         NP.snap = nil
     end
 end
@@ -3805,7 +3988,7 @@ function FZ.followEnds()
             if anchor and NP.tooFar(anchor, pp) then
                 follow[key] = nil
                 c[f.side]:K2_SetWorldLocation({ X = anchor.X, Y = anchor.Y, Z = anchor.Z - 100 }, false, {}, true)
-                log("kabel %s: lösa änden %.0f m från uttaget, följer inte längre spelare %s", key,
+                log("cable %s: loose end %.0f m from its socket, no longer follows player %s", key,
                     math.sqrt((anchor.X - pp.X) ^ 2 + (anchor.Y - pp.Y) ^ 2 + (anchor.Z - pp.Z) ^ 2) / 100, tostring(f.from))
                 return
             end
@@ -3845,7 +4028,7 @@ function M.tick()
             -- Not here after a minute: kept as a wish for when it comes (audit #5).
             dirWaiting[key] = nil
             NP.wishMiss("cdir", key, w.msg)
-            NP.dlog("kabel %s: riktning, kabeln inte här på en minut, väntar", key)
+            log.debug("cable %s: direction, cable not here for a minute, waiting", key)
         elseif now() >= (w.at or 0) then
             -- Once a second: looking a missing cable up every tick, for each of
             -- several players' messages, is a scan of the saved objects each.
@@ -3853,9 +4036,10 @@ function M.tick()
             pcall(handleDir, w.msg)
         end
     end
-    local okR, errR = part("omförsök", runRetries)
-    if not okR then log("kabel-omförsök fel: %s", tostring(errR)) end
+    local okR, errR = part("retry", runRetries)
+    if not okR then log.error("cable retry error: %s", tostring(errR)) end
     NP.switchTick()
+    NP.pressedTick()
     if now() - worldSince < 3 then
         snapPart()
         return
@@ -3866,52 +4050,52 @@ function M.tick()
     end
     for _, d in ipairs(due) do
         limited[d.key] = nil
-        if not d.quiet then NP.dlog("kabel %s: väntan slut, senaste läget används", d.key) end
+        if not d.quiet then log.debug("cable %s: wait over, latest state used", d.key) end
         local okL, errL = pcall(handleCable, d.msg)
-        if not okL then log("kabel-fel: %s", tostring(errL)) end
+        if not okL then log.error("cable error: %s", tostring(errL)) end
     end
-    if baselineAt and now() - baselineAt >= LOAD_GRACE and next(deferred) then
+    if baselineAt and now() - baselineAt >= CFG.LOAD_GRACE and next(deferred) then
         local held = deferred
         deferred = {}
         for _, msg in pairs(held) do
             local okD, errD = pcall(handleCable, msg)
-            if not okD then log("kabel-fel: %s", tostring(errD)) end
+            if not okD then log.error("cable error: %s", tostring(errD)) end
         end
     end
-    local okW, errW = part("önskningar", NP.wishStep)
+    local okW, errW = part("wishes", NP.wishStep)
     if not okW then
         NP.wishing = nil
-        log("önske-fel: %s", tostring(errW))
+        log.error("wish error: %s", tostring(errW))
     end
     if now() - FZ.followAt > 0.2 then FZ.followEnds() end
-    local okM, errM = part("förtöjningskopior", keepMooringCopies)
-    if not okM then log("kabel-fel: %s", tostring(errM)) end
-    local okA, errA = part("adoptera", adoptPending)
-    if not okA then log("kabel-fel: %s", tostring(errA)) end
-    local ok, err = part("kabelsvep", pollCables)
-    if not ok then log("kabel-fel: %s", tostring(err)) end
+    local okM, errM = part("mooring copies", keepMooringCopies)
+    if not okM then log.error("cable error: %s", tostring(errM)) end
+    local okA, errA = part("adopting", adoptPending)
+    if not okA then log.error("cable error: %s", tostring(errA)) end
+    local ok, err = part("cable sweep", pollCables)
+    if not ok then log.error("cable error: %s", tostring(err)) end
     -- Shapes and charges are only for the other player: alone, the host spent
     -- 15-20 ms a second on them (bench log 2026-11-26).
     -- Any other player in the world: looking at one puppet only, all of this
     -- stopped for everyone while that one player was respawning.
     local together = NP.together()
-    local okF, errF = part("form", function() if together then sendShapes() end applyWantedShapes() FZ.thawMoved() end)
-    if not okF then log("kabelform-fel: %s", tostring(errF)) end
+    local okF, errF = part("shape", function() if together then sendShapes() end applyWantedShapes() FZ.thawMoved() end)
+    if not okF then log.error("cable shape error: %s", tostring(errF)) end
     if together then
-        local okFl, errFl = part("kabelflöde", FLOW.send)
-        if not okFl then log("kabelflödes-fel: %s", tostring(errFl)) end
+        local okFl, errFl = part("cable flow", FLOW.send)
+        if not okFl then log.error("cable flow error: %s", tostring(errFl)) end
         NP.REG.lazyLeft = NP.REG.LAZY_PER_TICK
-        local okR, errR = part("modulregister", NP.REG.step)
-        if not okR then log("modulregister-fel: %s", tostring(errR)) end
-        local okMs, errMs = part("maskinlägen", function() listModuleStates() pollModuleStates() end)
-        if not okMs then log("maskinläges-fel: %s", tostring(errMs)) end
+        local okR, errR = part("module register", NP.REG.step)
+        if not okR then log.error("module registry error: %s", tostring(errR)) end
+        local okMs, errMs = part("machine states", function() listModuleStates() pollModuleStates() end)
+        if not okMs then log.error("machine state error: %s", tostring(errMs)) end
     end
     if isHost and together then
-        local okC, errC = part("laddning", sendCharges)
-        if not okC then log("el-fel: %s", tostring(errC)) end
+        local okC, errC = part("charging", sendCharges)
+        if not okC then log.error("electric error: %s", tostring(errC)) end
     end
     snapPart()
-    logParts()
+    part.log()
 end
 
 M.findSocket, M.stateOf, M.keyOf, M.resolve = findSocket, stateOf, keyOf, resolve
@@ -3944,7 +4128,7 @@ function M.cablesNear(loc, radius)
             if (shapeSkip[keyOf(c)] or 0) > now() then straight = straight + 1 end
         end)
     end)
-    return string.format("kablar %d (kopior %d, lös ände %d, ej kopplade %d, raka utan form %d)", n, copy, loose, off, straight)
+    return string.format("cables %d (copies %d, loose end %d, unconnected %d, straight without shape %d)", n, copy, loose, off, straight)
 end
 
 function M.handle(msg)
@@ -3957,7 +4141,7 @@ function M.handle(msg)
         for key, st in (msg[3] or ""):gmatch("([^;=]+)=([%d%-]+)") do
             pcall(function()
                 local a = resolve(key)
-                local m = a and a:GetComponentByClass(StaticFindObject(MODULE_CLASS))
+                local m = a and a:GetComponentByClass(StaticFindObject(CFG.MODULE_CLASS))
                 -- Not loaded here: set when it comes (audit #5).
                 if not (m and m:IsValid()) then
                     NP.wishMiss("mstate", key, { "mstate", msg[2], key, st, from = msg.from })
@@ -3971,16 +4155,17 @@ function M.handle(msg)
                 end
             end)
         end
-        if changed > 0 then log("maskinlägen från värden: %d ändrade", changed) end
+        if changed > 0 then log("machine states from host: %d changed", changed) end
         return true
     end
     if msg[1] == "mstate" then
         local ok, err = pcall(handleModuleState, msg)
-        if not ok then log("maskinläges-fel: %s", tostring(err)) end
+        if not ok then log.error("machine state error: %s", tostring(err)) end
         return true
     end
     if msg[1] == "cable" then handleCable(msg) return true end
     if msg[1] == "sockact" then handleSocketAct(msg) return true end
+    if msg[1] == "sockst" then NP.handleSocketState(msg) return true end
     if msg[1] == "cdir" then handleDir(msg) return true end
     if msg[1] == "cshape" then pcall(handleShape, msg) return true end
     if msg[1] == "give" then receiveGive(msg) return true end
@@ -4002,8 +4187,8 @@ function M.handle(msg)
             for k, v in pairs(chargeSent) do
                 if v <= 0 then to[k] = 1 end
             end
-            NP.chargeTo[msg.from] = to
-            log("spelare %d redo", msg.from)
+            NP.chargeTo[msg.from], NP.farTo[msg.from] = to, nil
+            log("player %d ready", msg.from)
         end
         -- Not consumed: handlers later in main.lua's chain (lamp.lua) answer it too.
         return false
@@ -4015,19 +4200,20 @@ end
 -- baseline, or every cable of the new world looked changed and was sent.
 function M.reset()
     quietSwitch, switchQueue, copies, applyingCable, pendingCables = {}, {}, {}, {}, {}
-    NP.switchRecheck = {}
+    NP.switchRecheck, NP.pressed, NP.sockLast = {}, {}, {}
     cableStates, lastPoll, baselineAt, settling = nil, 0, nil, {}
     mooringCopies, mooringPlugged, emptiedAt, returned, lastMooringCheck = {}, {}, {}, {}, 0
     follow, givenAway, lastCharge, chargeSent, typesOf, agreed = {}, {}, -100, {}, {}, {}
     NP.agreedAt = {}
     NP.follow, NP.shapeKeys, NP.sockAt, NP.sockByPath, NP.sockN = follow, {}, -100, {}, 0
     FZ.list = {}
-    goneEarly, consumedOf, looseInfo, retries, dirStates, chargeMiss = {}, {}, {}, {}, {}, {}
+    goneEarly, consumedOf, looseInfo, retries, dirStates = {}, {}, {}, {}, {}
     spawnLog, skippedMooring, blockedEnds, deferred, limited, missingSince = {}, {}, {}, {}, {}, {}
     lastShapeRound, shapeQueue, shapeSent, shapeWanted, shapeLast, shapeLogged, shapeBuilt, shapeSkip = -100, {}, {}, {}, {}, {}, {}, {}
     snapshotWanted, worldSince, readySent = {}, nil, false
     dirWaiting, heldSent = {}, {}
     pass, chargeSlice = nil, nil
+    NP.CH.resume, NP.objs = nil, {}
     -- The old world's cable paths, fingerprints and addresses mean nothing in
     -- the next one; a snapshot under way is for a world that is gone.
     CS.list, CS.at, CS.ownerKey, CS.fp, CS.last, CS.scratch = {}, -100, {}, {}, {}, {}
@@ -4040,7 +4226,7 @@ function M.reset()
     FLOW.forced, FLOW.last, FLOW.miss = {}, -100, {}
     FLOW.sentStr, FLOW.sentAt, FLOW.parts, FLOW.top = nil, -100, {}, {}
     NP.REG.reset()
-    NP.chargeTo = {}
+    NP.chargeTo, NP.farTo = {}, {}
     NP.keptReal, NP.present = {}, {}
     NP.wish, NP.wishing, NP.wishFrom, NP.wishKept = {}, nil, nil, {}
 end

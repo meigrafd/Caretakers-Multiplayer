@@ -59,7 +59,7 @@ def test_request_flow():
     assert s.incoming("A", b"ok")[1] == ["steam|0|accepted|A"]
     assert s.incoming("A", b"no")[1] == ["steam|0|declined|A"]
     assert s.incoming("A", b"bye")[1] == ["steam|0|removed|A"]
-    assert s.incoming("A", "skräp".encode()) == ([], [])
+    assert s.incoming("A", "rubbish ö".encode()) == ([], [])
 
 
 def test_ask_sends_who():

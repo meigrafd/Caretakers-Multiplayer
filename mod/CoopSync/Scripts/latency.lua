@@ -28,9 +28,9 @@ M.STALE = 10
 -- From here the list marks the player as lagging.
 M.WARN_MS = 250
 
-local net, log
--- The per-guest line is debug output (dbg.lua).
-local dbg = require("dbg")
+local log = require("log")
+local net
+-- The per-guest line is debug output (log.lua).
 -- Host: slot -> { ms (smoothed), max, n (answers since the last log), at }
 local est = {}
 -- Guest: slot -> ms from the host's last table, and when it came.
@@ -38,7 +38,7 @@ local heard, heardAt = {}, -100
 local sentAt, loggedAt = -100, nil
 
 function M.init(netModule, logFn)
-    net, log = netModule, logFn
+    net, log = netModule, log.of(logFn)
 end
 
 -- Host: a guest's answer, rtt in ms.
@@ -113,27 +113,29 @@ function M.hostTick()
             local ok, s, a = pcall(M.extra)
             if ok then states, ages = s or "-", a or "-" end
         end
-        net.send("pings", M.line(), states, ages)
+        -- The last field: net.lua's state number, for a guest just come in.
+        net.send("pings", M.line(), states, ages, net.stateTop())
     end
     loggedAt = loggedAt or now
     if now - loggedAt < M.LOG_EVERY and now >= loggedAt then return end
     loggedAt = now
     -- The counters start over either way; the line is built only for debug.
-    local parts = dbg.on and {} or nil
+    local parts = log.debugOn and {} or nil
     for slot = 2, MAX_PLAYERS do
         local e = est[slot]
         if e and e.n > 0 then
-            if parts then parts[#parts + 1] = string.format("%d: %.0f ms (max %.0f, %d svar)", slot, e.ms, e.max, e.n) end
+            if parts then parts[#parts + 1] = string.format("%d: %.0f ms (max %.0f, %d replies)", slot, e.ms, e.max, e.n) end
             e.n, e.max = 0, e.ms
         end
     end
-    if parts and #parts > 0 then dbg.log("eko: %s", table.concat(parts, ", ")) end
+    if parts and #parts > 0 then log.debug("echo: %s", table.concat(parts, ", ")) end
 end
 
 -- Guest: the host's table. It replaces the last one whole, so a player who
 -- left goes from the list with the next table.
 function M.apply(msg)
     if msg.from ~= net.HOST or net.isHost() then return end
+    net.heardTop(tonumber(msg[6]))
     local t = {}
     for slot, ms in (msg[3] or ""):gmatch("(%d+)=(%d+)") do
         slot, ms = tonumber(slot), tonumber(ms)

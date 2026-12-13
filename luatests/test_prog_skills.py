@@ -126,7 +126,7 @@ def test_separate_guest_replaces_the_hosts_skills_with_its_own_and_keeps_them(ga
     _poll(game, 6)
     # No file yet: the guest starts with none of the host's skills, all its points free.
     assert _held(game) == [] and game.eval("next(PS.enh) == nil") and game.eval("PS.PlayerGameProgress.PlayerData.LevelCapExp") == 0
-    assert any("inga ännu" in l for l in game.eval("LOGS").values())
+    assert any("none yet" in l for l in game.eval("LOGS").values())
     game.run('PS:AddSkill(BY_PATH["/Game/S/C.C"])')
     _poll(game)
     assert "/Game/S/C.C" in _own(game)["skills"]

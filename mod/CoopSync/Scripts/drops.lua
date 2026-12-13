@@ -10,8 +10,8 @@
 -- boat streams the copy back under that same id. Which game that is, is
 -- props.ownsPhysicsAt's answer and must be yes in exactly one game.
 local M = {}
-local dbg = require("dbg")
-local dlog = dbg.log
+local log = require("log")
+local alive = require("alive")
 
 local DYN_CLASS = "/Script/Voyage.VoyageDynamicMeshActor"
 local PERSIST_CLASS = "/Script/Voyage.VoyagePersistentActorComponent"
@@ -64,7 +64,7 @@ local function onFloor(actor, l)
     return { X = l.X, Y = l.Y, Z = l.Z - hi + bottomBelowOrigin + 1 }
 end
 
-local net, log, localPC, now, props
+local net, localPC, now, props
 local worldSince
 local queue = {}            -- actors that began play, checked on the next tick
 local pendingPeer = {}      -- spawns requested by other players (from = slot), waiting for their actor
@@ -182,13 +182,17 @@ local function onBeginPlay(ctx)
     -- find what it missed (P18). No game call. (This hook is registered
     -- once, arm(): twice, every count would double.)
     pcall(props.noteBegin)
-    local entry = { path = pathOf(actor), module = module }
+    local entry = { path = pathOf(actor), module = module, actor = actor }
     if spawning then
         -- The copy of another player's drop: never crafted, never an own drop,
         -- and ocean.lua must not take it for new loot before it is linked.
         entry.pending = spawning
         spawning.bound = true
         props.claimedPaths[entry.path] = true
+        -- On a boat: held to it at once, not a fixed block in the hull's way.
+        if spawning.boat then
+            pcall(function() spawning.held = props.holdOnBoat(actor.RootComponent, spawning.boat) end)
+        end
         queue[#queue + 1] = entry
         return
     end
@@ -341,6 +345,7 @@ local function releaseMachineOutput()
     local root = a and a:IsValid() and a.RootComponent
     if not (root and root:IsValid()) then return end
     lastMachineDrop = now()
+    if m.held then props.unfasten(root) end
     root:SetSimulatePhysics(true)
     root:WakeAllRigidBodies()
     local l = root:K2_GetComponentLocation()
@@ -371,7 +376,7 @@ function M.nudgeOutput(f, l)
         f.comp:SetPhysicsLinearVelocity({ X = dx * NUDGE_SPEED, Y = dy * NUDGE_SPEED, Z = -NUDGE_SPEED }, false, FName("None"))
         f.comp:WakeAllRigidBodies()
     end)
-    dlog("maskinutmatning %s står still i utkastet, knuffas ut (%d)", tostring(f.id), f.nudges)
+    log.debug("machine output %s stands still in the outlet, pushed out (%d)", tostring(f.id), f.nudges)
     return true
 end
 
@@ -392,7 +397,7 @@ local function putDownOrphans()
                     local l = root:K2_GetComponentLocation()
                     if props.onBoat(l) then props.weldOnBoat(root, l)
                     else root:SetSimulatePhysics(true) end
-                    log("släpp från andra: %s fick aldrig vila, läggs ner här", w.path:match("[^.]+$"))
+                    log("drop from others: %s never came to rest, put down here", w.path:match("[^.]+$"))
                 end
             end
         end
@@ -429,6 +434,7 @@ local function claimForPeer(actor, item, loc, bound)
             actor:K2_SetActorLocationAndRotation(p.loc, p.rot, false, {}, true)
             if id then props.alias(p.peerId, id, pc) end
             props.claimedPaths[pathOf(actor)] = true
+            if p.world and props.worldLoot then props.worldLoot[pathOf(actor)] = true end
             -- This game moves the boat: the dropper froze its drop; this copy
             -- falls and is streamed back until it rests, then welded there.
             -- With more than two players the games that neither dropped it nor
@@ -438,7 +444,10 @@ local function claimForPeer(actor, item, loc, bound)
             -- Ocean trash the host found is never the boat's: floating under the hull
             -- it was welded into it and threw the boat over (2026-11-19).
             local root = actor.RootComponent
+            -- Held on the boat since the spawn: let go before it gets physics.
+            local function free() if p.held then props.unfasten(root) end end
             if p.world then
+                free()
                 pcall(function() root:SetSimulatePhysics(true) end)
             elseif p.machineOut and boatMoving(p.boat) and props.fastenOnBoat(root, p.boat) then
                 -- The other game shows its copy only once told where this one lies.
@@ -449,13 +458,14 @@ local function claimForPeer(actor, item, loc, bound)
                 -- One at a time: arriving in a burst, five copies at the outlet at once
                 -- got physics together and flew apart (2026-11-19).
                 pcall(function() root:SetSimulatePhysics(false) end)
-                machineQueue[#machineQueue + 1] = { path = pathOf(actor), id = p.peerId }
+                machineQueue[#machineQueue + 1] = { path = pathOf(actor), id = p.peerId, held = p.held }
             elseif p.frozen and props.onBoat(p.loc) then
                 -- The game freezes a drop on a boat and welds it where it lies; spawned
                 -- with physics on the boat this game drives, several dropped at one spot
                 -- burst apart and rolled the boat (2026-11-19, also 0.2.6). Welded here too.
                 props.weldOnBoat(actor.RootComponent, p.loc)
             elseif props.onBoat(p.loc) and props.ownsPhysicsAt(p.loc) then
+                free()
                 pcall(function() root:SetSimulatePhysics(true) end)
                 props.watch(p.peerId, root)
             else
@@ -467,19 +477,19 @@ local function claimForPeer(actor, item, loc, bound)
             end
             if p.state ~= "" or p.map ~= "" then
                 local okA, n = pcall(applyState, actor, p.state, p.flags, p.map)
-                if okA then dlog("släpp från andra: tillstånd %s", n .. " byte")
-                else log("släpp från andra: tillstånd %s", tostring(n)) end
+                if okA then log.debug("drop from others: state %s", n .. " bytes")
+                else log("drop from others: state %s", tostring(n)) end
             end
             -- Read once (P27): topped up, it holds p.count.
             local have = item and countOf(actor, item) or p.count
             if p.count > have then
                 local ok, err = pcall(function() inventoryOf(actor):AddItems({ [item] = p.count - have }, true, true, 0) end)
-                if not ok then log("släpp från andra: kunde inte fylla på antal: %s", tostring(err)) end
+                if not ok then log.error("drop from others: could not top up count: %s", tostring(err)) end
                 if ok then have = p.count end
             end
-            if dbg.on then
-                dlog("släpp från spelare %s: %s som %s (id %s = deras %s), antal %d av %d%s", tostring(p.from), p.item, actor:GetFullName(),
-                    tostring(id), p.peerId, have, p.count, p.machineOut and ", maskinutmatning" or "")
+            if log.debugOn then
+                log.debug("drop from player %s: %s as %s (id %s = their %s), count %d of %d%s", tostring(p.from), p.item, actor:GetFullName(),
+                    tostring(id), p.peerId, have, p.count, p.machineOut and ", machine output" or "")
             end
             pcall(props.claimed, p.peerId)
             return true
@@ -524,7 +534,11 @@ local function examine(entry)
         entry.crafted = nil
         entry.t = now()
     end
-    local actor = StaticFindObject(entry.path)
+    -- The actor itself, not a lookup by name: a name that no longer exists
+    -- took about 40 ms to fail, and a world loaded around a far player
+    -- (peers.streamTick) queues thousands of loose pieces (upstream 0.2.51).
+    local actor = entry.actor
+    if not alive.of(actor) then return end
     entry.t = entry.t or now()
     if not (actor and actor:IsValid() and (entry.module or isDynamic(actor))) then return end
     if not entry.frozen and not entry.pending and farFromEverything(actor:K2_GetActorLocation()) then return end
@@ -535,11 +549,11 @@ local function examine(entry)
     if not item then
         if now() - entry.t < 1 then return "retry" end
         if not claimForPeer(actor, nil, actor:K2_GetActorLocation(), entry.pending) then
-            log("släpp utan föremål: %s", actor:GetFullName())
+            log("drop without item: %s", actor:GetFullName())
             -- Never sent, so nothing answers: fastened here like any frozen drop.
             if entry.frozen then
                 props.weldOnBoat(actor.RootComponent, actor:K2_GetActorLocation())
-                props.revealOutput(actor, "utan föremål")
+                props.revealOutput(actor, "without an item")
             end
         end
         return
@@ -553,7 +567,7 @@ local function examine(entry)
         -- (its pending lasts BOUND_TIMEOUT).
         if not saveId(actor) and now() - entry.t < 2 then return "retry" end
         if not claimForPeer(actor, item, actor:K2_GetActorLocation(), entry.pending) then
-            log("släpp från andra: kopian %s hör inte till något väntande släpp längre", actor:GetFullName())
+            log("drop from others: copy %s no longer belongs to any pending drop", actor:GetFullName())
         end
         return
     end
@@ -576,7 +590,7 @@ local function examine(entry)
             if actor.bHidden or not M.build then return end
             -- Logged: a module put down from the inventory near a blueprint is taken for a build
             -- and never sent (player report 7/12, placed things sometimes missing for the other).
-            if M.build.claimedNear(loc) then log("modul vid ett bygge, tas som bygge och skickas inte härifrån: %s", actor:GetFullName()) return end
+            if M.build.claimedNear(loc) then log("module at a build, taken as a build and not sent from here: %s", actor:GetFullName()) return end
             local pawn = localPC().Pawn
             if not (pawn and pawn:IsValid()) or dist(loc, pawn:K2_GetActorLocation()) > PLACED_RADIUS then return end
             entry.placed = true
@@ -585,7 +599,7 @@ local function examine(entry)
     -- (A pending whose copy is tied to it needs no guard: that copy never comes here.)
     for _, p in ipairs(pendingPeer) do
         if not p.bound and dist(loc, p.loc) < MATCH_RADIUS then
-            log("okänd aktör vid väntande släpp, skickas inte: %s (%s)", actor:GetFullName(), pathOf(item))
+            log.warn("unknown actor at pending drop, not sent: %s (%s)", actor:GetFullName(), pathOf(item))
             return
         end
     end
@@ -621,7 +635,7 @@ local function examine(entry)
     if not id then
         -- The save id may be assigned a moment after BeginPlay.
         if now() - entry.t < 2 then return "retry" end
-        log("släpp utan save-id: %s", actor:GetFullName())
+        log("drop without save id: %s", actor:GetFullName())
         return
     end
     local r = actor:K2_GetActorRotation()
@@ -645,7 +659,7 @@ local function examine(entry)
     local rawId = id
     id = props.wire(id)
     local okS, hex, flags = pcall(stateOf, actor)
-    if not okS then log("släpp: kunde inte läsa föremålets tillstånd: %s", tostring(hex)) hex, flags = "", "" end
+    if not okS then log.error("drop: could not read item state: %s", tostring(hex)) hex, flags = "", "" end
     local okM, map = pcall(mapOf, actor)
     map = okM and map or ""
     net.send("drop", id, pathOf(item), f1(loc.X), f1(loc.Y), f1(loc.Z), f1(RotP(r)), f1(r.Yaw), f1(r.Roll), countOf(actor, item),
@@ -664,7 +678,7 @@ local function examine(entry)
         if entry.hide and kind == "m" then
             pcall(function() actor:SetActorEnableCollision(false) end)
         elseif entry.hide then
-            props.revealOutput(actor, "inte maskinens")
+            props.revealOutput(actor, "not the machine's")
         end
     elseif entry.adopted then
         -- In the player's hand: props.lua streams it from here on.
@@ -673,8 +687,8 @@ local function examine(entry)
     else
         following[#following + 1] = { comp = actor.RootComponent, id = id, untilT = now() + FOLLOW_SECONDS, still = 0 }
     end
-    if dbg.on then
-        dlog("släppte %s (id %s = %s, %.0f cm från mig, antal %d%s)", pathOf(item), rawId, id, d, countOf(actor, item), entry.frozen and ", fryst på båten" or "")
+    if log.debugOn then
+        log.debug("dropped %s (id %s = %s, %.0f cm from me, count %d%s)", pathOf(item), rawId, id, d, countOf(actor, item), entry.frozen and ", frozen on the boat" or "")
     end
 end
 
@@ -693,18 +707,32 @@ end
 -- comes in bursts as an area loads, and reading every place of 1700 pieces
 -- for each one stalled the frame (ocean.lua's numbers). Never kept longer: a
 -- call through an actor the game freed meanwhile crashed it (props.lua).
-M.LOOSE = { A = 200, W = 100, GONE = 100, CACHE = 0.03, at = -100, list = {} }
+-- Only the place of a piece that lay still between two readings is kept, at most
+-- STILL seconds, by its address (a number, no call through it): nearly all of
+-- them lie, and a burst read every place anew in every pass. A piece carried off
+-- within that second, or a new one at a freed address, can be missed; one that is
+-- found has its place read again in any case.
+M.LOOSE = { A = 200, W = 100, GONE = 100, CACHE = 0.03, STILL = 1, at = -100, list = {}, places = {} }
 local function looseList()
     local L = M.LOOSE
     local t = os.clock()
     if t - L.at < L.CACHE and t >= L.at then return L.list end
     L.at, L.list = t, {}
     local ok, found = pcall(FindObjects, 0, "VoyageDynamicMeshActor", "", 0, 0x10, false)
-    for _, a in ipairs((ok and found) or {}) do
-        pcall(function()
-            if a:IsValid() then L.list[#L.list + 1] = { a = a, loc = a:K2_GetActorLocation() } end
-        end)
+    local old, places = L.places, {}
+    local function read(a)
+        if not a:IsValid() then return end
+        local addr = a:GetAddress()
+        local p = old[addr]
+        if not (p and p.still and t - p.at < L.STILL and t >= p.at) then
+            local l = a:K2_GetActorLocation()
+            p = { X = l.X, Y = l.Y, Z = l.Z, at = t - math.random() * L.STILL / 2, still = p ~= nil and dist(p, l) < 1 }
+        end
+        places[addr] = p
+        L.list[#L.list + 1] = { a = a, loc = p }
     end
+    for _, a in ipairs((ok and found) or {}) do pcall(read, a) end
+    L.places = places
     return L.list
 end
 function M.nearLoose(itemPath, loc, radius)
@@ -737,7 +765,7 @@ end
 local function linkLoose(rec)
     if rec.mode ~= "a" and rec.mode ~= "w" then return false end
     if rec.mode == "a" and props.findByIdNow and props.findByIdNow(rec.peerId) then
-        dlog("släpp från spelare %s: %s finns redan här, ingen kopia", tostring(rec.from), rec.peerId)
+        log.debug("drop from player %s: %s is already here, no copy", tostring(rec.from), rec.peerId)
         return true
     end
     if not (rec.loc.X and rec.loc.Y and rec.loc.Z) then return false end
@@ -754,7 +782,7 @@ local function linkLoose(rec)
         end
         return false
     end
-    log("släpp från spelare %s: eget %s %.0f cm bort taget för %s, ingen kopia", tostring(rec.from), pathOf(a), d, rec.peerId)
+    log("drop from player %s: own %s %.0f cm away taken for %s, no copy", tostring(rec.from), pathOf(a), d, rec.peerId)
     return true
 end
 M.linkLoose = linkLoose
@@ -779,7 +807,7 @@ function M.announce(actor, id)
     local okM, map = pcall(mapOf, actor)
     net.send("drop", id, pathOf(item), f1(loc.X), f1(loc.Y), f1(loc.Z), f1(RotP(r)), f1(r.Yaw), f1(r.Roll), countOf(actor, item),
         "a", bkey, rel and f1(rel.X) or "", rel and f1(rel.Y) or "", rel and f1(rel.Z) or "", hex, flags, okM and map or "")
-    dlog("lyft %s (id %s) meddelat de andra", pathOf(item), id)
+    log.debug("lifted %s (id %s), told the others", pathOf(item), id)
     return true
 end
 
@@ -789,7 +817,7 @@ end
 function M.adopt(actor)
     local path = actor:GetFullName():match("%S+%s+(%S+)")
     if not path then return false end
-    examine({ path = path, t = now(), adopted = true })
+    examine({ path = path, actor = actor, t = now(), adopted = true })
     return props.sentDrops[saveId(actor) or ""] == true
 end
 
@@ -805,11 +833,11 @@ function M.replaceFrozen(actor)
     local count = countOf(actor, item)
     local okS, hex = pcall(stateOf, actor)
     if count ~= 1 or not okS or (hex or "") ~= "" then
-        dlog("frusen bit %s lämnas: antal %d eller eget tillstånd", tostring(pathOf(actor)), count)
+        log.debug("frozen piece %s left: count %d or its own state", tostring(pathOf(actor)), count)
         return false
     end
     local l = actor:K2_GetActorLocation()
-    log("frusen bit från sparningen ersätts: %s (id %s)", pathOf(item), tostring(saveId(actor)))
+    log("frozen piece from the save replaced: %s (id %s)", pathOf(item), tostring(saveId(actor)))
     actor:K2_DestroyActor()
     local okP, err = pcall(function()
         local items = {}
@@ -819,12 +847,12 @@ function M.replaceFrozen(actor)
             Rotation = { X = 0, Y = 0, Z = 0, W = 1 }, Scale3D = { X = 1, Y = 1, Z = 1 },
         }, items, { bSimulatePhysics = true, bAwake = true }, 0)
     end)
-    if not okP then log("frusen bit: ny %s kunde inte skapas: %s", pathOf(item), tostring(err)) end
+    if not okP then log.error("frozen piece: new %s could not be made: %s", pathOf(item), tostring(err)) end
     return true
 end
 
 function M.init(netModule, logFn, localPCFn, nowFn, propsModule)
-    net, log, localPC, now, props = netModule, logFn, localPCFn, nowFn, propsModule
+    net, log, localPC, now, props = netModule, log.of(logFn), localPCFn, nowFn, propsModule
 end
 
 -- Registered only once the world has settled: during loading BeginPlay runs
@@ -845,7 +873,7 @@ local function moveToPlayer(actor, item, pawn)
     local name = item:GetFName():ToString()
     local hex, flags = stateOf(actor)
     local src = inventoryOf(actor)
-    if not src then log("skrotning av %s: aktören har inget inventarie", name) return false end
+    if not src then log("scrapping %s: actor has no inventory", name) return false end
     local n = countOf(actor, item)
     for _, owner in ipairs({ pawn, localPC() }) do
         for _, e in ipairs(owner:K2_GetComponentsByClass(StaticFindObject(INV_CLASS)) or {}) do
@@ -870,14 +898,14 @@ local function moveToPlayer(actor, item, pawn)
                         end)
                     end)
                 end
-                if dbg.on then
-                    dlog("%s x%d flyttat till %s i stället för att skrotas, tillstånd %d byte", name, got, inv:GetFName():ToString(), applied)
+                if log.debugOn then
+                    log.debug("%s x%d moved to %s instead of being scrapped, state %d bytes", name, got, inv:GetFName():ToString(), applied)
                 end
                 return true
             end
         end
     end
-    log("%s: fick inte plats", name)
+    log("%s: did not fit", name)
     return false
 end
 
@@ -892,31 +920,53 @@ local function scrapOk(name)
     return false
 end
 
+-- Only what the mod syncs is kept from the scrapping: a copy made here, or a
+-- piece this game dropped or announced. A sea mine from the world went into
+-- the host's backpack, 2000 kg, instead of breaking into scrap (user 2026-12-12).
+-- A piece of the world itself (ocean trash, a sea mine), sent by the host as
+-- "w" or the copy of one, is the game's to scrap like any world piece: broken
+-- with E, a sea mine went into the backpack, 1000 kg (user 2026-12-12, again
+-- after the first fix: the host's own world pieces count as its own new ids).
+local function synced(actor)
+    local path = pathOf(actor)
+    if props.worldLoot and props.worldLoot[path] then return false end
+    if props.claimedPaths[path] then return true end
+    local id = saveId(actor)
+    if not id then return false end
+    if props.worldIds and props.worldIds[id] then return false end
+    return props.sentDrops[id] == true or (props.isCopy ~= nil and props.isCopy(id))
+        or (props.isOwnNew ~= nil and props.isOwnNew(id))
+end
+
 local function pickUpInstead(ctx)
     local actor = ctx:get():GetOwner()
     if not (actor and actor:IsValid() and isDynamic(actor)) then return end
     local item = itemOf(actor)
     local name = item and item:GetFName():ToString() or "?"
-    if dbg.on then dlog("skrotas: %s (%s)", actor:GetFName():ToString(), name) end
+    if log.debugOn then log.debug("scrapped: %s (%s)", actor:GetFName():ToString(), name) end
     if not item then return end
     local weapon = name:find("DA_Weapon_", 1, true) ~= nil
     -- Loose copies were broken too (the host's crafted parts arrived loose at
     -- the guest, 2026-11-30), so only rubbish and loot are left to the game.
     if not weapon and scrapOk(name) then return end
+    if not weapon and not synced(actor) then
+        log.debug("scrapped by the game: %s is not synced", name)
+        return
+    end
     local pawn = localPC().Pawn
     if not (pawn and pawn:IsValid()) or dist(pawn:K2_GetActorLocation(), actor:K2_GetActorLocation()) > PICKUP_RADIUS then return end
     if weapon then
         local ok = pawn:CollectActor(actor)
         -- Not picked up is a failure; picked up is the expected detour.
-        if ok then dlog("vapen %s: E skulle skrota det, plockat upp i stället: %s", name, tostring(ok))
-        else log("vapen %s: E skulle skrota det, plockat upp i stället: %s", name, tostring(ok)) end
+        if ok then log.debug("weapon %s: E would scrap it, picked up instead: %s", name, tostring(ok))
+        else log("weapon %s: E would scrap it, picked up instead: %s", name, tostring(ok)) end
         if ok then return end
     end
     if not moveToPlayer(actor, item, pawn) and not weapon then
         -- CollectActor runs whatever the debug setting; only the line depends on it.
         local collected = pawn:CollectActor(actor)
-        if collected then dlog("%s: E skulle skrota det, plockat upp i stället: %s", name, tostring(collected))
-        else log("%s: E skulle skrota det, plockat upp i stället: %s", name, tostring(collected)) end
+        if collected then log.debug("%s: E would scrap it, picked up instead: %s", name, tostring(collected))
+        else log("%s: E would scrap it, picked up instead: %s", name, tostring(collected)) end
     end
 end
 
@@ -925,15 +975,18 @@ local function arm()
     hooked = true
     local ok, err = pcall(RegisterBeginPlayPostHook, function(ctx) pcall(onBeginPlay, ctx) end)
     armed = ok
-    if ok then dlog("släppsynk: %s", "ok") else log("släppsynk: %s", tostring(err)) end
+    if ok then log.debug("drop sync: %s", "ok") else log.error("drop sync: %s", tostring(err)) end
     local okW, errW = pcall(RegisterHook, DESTROY_FN, function(ctx)
         local okP, errP = pcall(pickUpInstead, ctx)
-        if not okP then log("vapenupplockning: %s", tostring(errP)) end
+        if not okP then log.error("weapon pickup: %s", tostring(errP)) end
     end)
-    if okW then dlog("vapen på E: %s", "ok") else log("vapen på E: %s", tostring(errW)) end
+    if okW then log.debug("weapon on E: %s", "ok") else log.error("weapon on E: %s", tostring(errW)) end
 end
 
+local part = require("parts").new("drops")   -- time per part of the tick
+
 function M.tick()
+    part.log()
     worldSince = worldSince or now()
     if now() - worldSince < ARM_AFTER then return end
     arm()
@@ -947,8 +1000,8 @@ function M.tick()
             for j = i, #q do queue[#queue + 1] = q[j] end
             break
         end
-        local ok, res = pcall(examine, entry)
-        if not ok then log("släpp-fel: %s", tostring(res))
+        local ok, res = part("examining", function() return examine(entry) end)
+        if not ok then log.error("drop error: %s", tostring(res))
         elseif res == "retry" then queue[#queue + 1] = entry end
     end
     -- With more than one other player every pose is passed on by the host to
@@ -984,19 +1037,19 @@ function M.tick()
             end
         end
     end
-    local okQ, errQ = pcall(spawnQueued)
-    if not okQ then log("släpp-fel (kö): %s", tostring(errQ)) end
-    local okM, errM = pcall(releaseMachineOutput)
-    if not okM then log("släpp-fel (maskin): %s", tostring(errM)) end
-    local okO, errO = pcall(putDownOrphans)
-    if not okO then log("släpp-fel (väntande): %s", tostring(errO)) end
+    local okQ, errQ = part("queue", spawnQueued)
+    if not okQ then log.error("drop error (queue): %s", tostring(errQ)) end
+    local okM, errM = part("machine", releaseMachineOutput)
+    if not okM then log.error("drop error (machine): %s", tostring(errM)) end
+    local okO, errO = part("waiting", putDownOrphans)
+    if not okO then log.error("drop error (pending): %s", tostring(errO)) end
     for i = #pendingPeer, 1, -1 do
         local p = pendingPeer[i]
         -- One whose copy is tied to it waits until that copy has been examined
         -- (the queue has a budget, and seven players' bursts fill it): given up
         -- after 5 s, the copy came up unlinked. It stands in nobody's way.
         if now() - p.t > (p.bound and BOUND_TIMEOUT or PENDING_TIMEOUT) then
-            log("släpp från spelare %s kom aldrig fram: %s (deras id %s)", tostring(p.from), p.item, p.peerId)
+            log("drop from player %s never arrived: %s (their id %s)", tostring(p.from), p.item, p.peerId)
             table.remove(pendingPeer, i)
         end
     end
@@ -1025,7 +1078,7 @@ local function findItem(path)
     -- A crash crumb (crumb.lua): a load that takes the game down names its
     -- asset; closed when the load returns.
     local crumb = require("crumb")
-    local crumbed = crumb.at("drops laddar " .. tostring(path))
+    local crumbed = crumb.at("drops loading " .. tostring(path))
     local ok, loaded = pcall(LoadAsset, path)
     if crumbed then crumb.close() end
     if ok and loaded and loaded:IsValid() then return nil, "loaded" end
@@ -1057,7 +1110,7 @@ local function spawnNow(rec)
         b = nil
     end
     local item = StaticFindObject(rec.path)
-    if not (item and item:IsValid()) then log("släpp från spelare %s: hittar inte föremålet %s", tostring(rec.from), rec.path) return end
+    if not (item and item:IsValid()) then log.warn("drop from player %s: cannot find item %s", tostring(rec.from), rec.path) return end
     -- from: who dropped it (for the log; the copy is found by the spawn itself
     -- or by item and place, and peerId is that player's id for it, kept as sent).
     -- t is the spawn, not the receipt: PENDING_TIMEOUT counts from here.
@@ -1090,9 +1143,9 @@ local function spawnNow(rec)
         end
     end
     -- A failed spawn always shows; a made copy is sync detail.
-    if not ok or dbg.on then
-        (ok and dlog or log)("släpp från spelare %s: SpawnActorsForItems(%s) -> %s%s", tostring(rec.from), rec.path, ok and "ok" or tostring(err),
-            now() - rec.tq >= 0.5 and string.format(" (väntade %.1f s)", now() - rec.tq) or "")
+    if not ok or log.debugOn then
+        (ok and log.debug or log.error)("drop from player %s: SpawnActorsForItems(%s) -> %s%s", tostring(rec.from), rec.path, ok and "ok" or tostring(err),
+            now() - rec.tq >= 0.5 and string.format(" (waited %.1f s)", now() - rec.tq) or "")
     end
 end
 
@@ -1112,7 +1165,7 @@ spawnQueued = function()
             local gone = props.goneSince and props.goneSince(r.peerId)
             if gone and gone >= r.tq then
                 table.remove(spawnQueue, i)
-                dlog("släpp från spelare %s: %s borta före kopian, skapas inte", tostring(r.from), r.peerId)
+                log.debug("drop from player %s: %s gone before the copy, not created", tostring(r.from), r.peerId)
             end
         end
         if #spawnQueue == 0 then break end
@@ -1128,7 +1181,7 @@ spawnQueued = function()
         end
         local rec = spawnQueue[pick]
         local okL, linked = pcall(linkLoose, rec)
-        if not okL then log("släpp-fel (eget föremål): %s", tostring(linked)) end
+        if not okL then log.error("drop error (own item): %s", tostring(linked)) end
         local item, why
         if okL and linked then
             table.remove(spawnQueue, pick)
@@ -1140,14 +1193,14 @@ spawnQueued = function()
             spawned = spawned + 1
         elseif not item and why == "missing" then
             table.remove(spawnQueue, pick)
-            log("släpp från spelare %s: hittar inte föremålet %s", tostring(rec.from), rec.path)
+            log.warn("drop from player %s: cannot find item %s", tostring(rec.from), rec.path)
         elseif not item then
             -- Loaded now: spawned from the next tick, this one has had its load.
             break
         else
             table.remove(spawnQueue, pick)
             local ok, err = pcall(spawnNow, rec)
-            if not ok then log("släpp-fel (kopia): %s", tostring(err)) end
+            if not ok then log.error("drop error (copy): %s", tostring(err)) end
             spawned = spawned + 1
         end
     end
@@ -1165,6 +1218,7 @@ M.spawnQueue = function() return spawnQueue end
 function M.reset()
     loaded, held = false, false
     worldSince, lastCrafting, lastMachineDrop = nil, -100, -100
+    M.LOOSE.list, M.LOOSE.places = {}, {}
     queue, pendingPeer, following, waiting, machineQueue = {}, {}, {}, {}, {}
     spawning = nil
     -- Drops of the old world are not made in the next; nothing of it is kept.

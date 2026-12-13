@@ -87,7 +87,7 @@ def test_a_quest_not_here_is_completed_when_it_comes(game):
     _setup(game)
     game.run('msg("questdone", 2, "Later")')
     assert game.eval('nQuest()') == 0
-    assert any("finns inte här" in l for l in game.eval('logs').values())
+    assert any("not found here" in l for l in game.eval('logs').values())
     game.run('addQuest("Later") msg("questdone", 3, "Later")')
     assert game.eval('nQuest()') == 1
 
@@ -188,3 +188,166 @@ def test_a_task_whose_call_threw_is_sent_when_done_here(game):
     # The player does it himself: the others hear of it.
     game.run('STATE.R.tasks[0] = 1 DONE.R = { [0] = true } poll(20)')
     assert game.eval('nSent("questtask")') == 1
+
+
+# Queststart: a quest that becomes active in one game is sent and started in
+# the others, where it is not running or finished yet.
+
+START = '''
+-- Quest starts here (handleStart calls BeginQuest): record each call.
+started = {}
+function SUB:CanAcceptQuest() return true end
+function SUB:BeginQuest(_, quest, state) started[#started + 1] = quest.name return nil end
+function nStart() return #started end
+'''
+
+STARTTHROWS = '''
+THROW = {}
+local sq = SUB.BeginQuest
+function SUB:BeginQuest(...) if THROW.start then THROW.start = nil error("not now") end return sq(self, ...) end
+'''
+
+
+def test_a_quest_that_becomes_active_here_is_sent(game):
+    game.run(SETUP)
+    game.run(POLL)
+    game.run(START)
+    game.run('addQuest("Q") STATE.Q = { status = 1, tasks = {} } poll(10)')
+    assert game.eval('nSent("queststart")') == 0          # Available is not active
+    game.run('STATE.Q.status = 4 poll(20)')               # Available -> InProgress
+    assert list(game.eval('sent').values()) == ["queststart|Q"]
+    game.run('poll(30)')                                  # same state: nothing more
+    assert game.eval('nSent("queststart")') == 1
+
+
+def test_a_new_quest_seen_active_is_sent(game):
+    game.run(SETUP)
+    game.run(POLL)
+    game.run(START)
+    game.run('addQuest("Q") poll(10)')                    # first read without Q
+    game.run('STATE.Q = { status = 3, tasks = {} } poll(20)')   # new here, Starting
+    assert game.eval('nSent("queststart")') == 1
+
+
+def test_a_quest_started_by_another_player_is_started_here_once(game):
+    game.run(SETUP)
+    game.run(POLL)
+    game.run(START)
+    game.run('addQuest("Q") STATE.Q = { status = 1, tasks = {} } poll(10)')
+    game.run('msg("queststart", 2, "Q")')
+    assert list(game.eval('started').values()) == ["Q"]
+    game.run('msg("queststart", 3, "Q")')                # started on another's word already
+    assert game.eval('nStart()') == 1
+    game.run('STATE.Q.status = 4 poll(20)')               # now active here: not sent back
+    assert game.eval('nSent("queststart")') == 0
+
+
+def test_a_quest_running_or_finished_here_is_not_started_again(game):
+    game.run(SETUP)
+    game.run(POLL)
+    game.run(START)
+    game.run('addQuest("Q1") addQuest("Q2") STATE.Q1 = { status = 4, tasks = {} } STATE.Q2 = { status = 6, tasks = {} } poll(10)')
+    game.run('msg("queststart", 2, "Q1") msg("queststart", 3, "Q2")')
+    assert game.eval('nStart()') == 0
+
+
+def test_a_queststart_before_the_first_read_is_handled_after_it(game):
+    game.run(SETUP)
+    game.run(POLL)
+    game.run(START)
+    game.run('addQuest("Q") addQuest("R") msg("queststart", 2, "Q") msg("queststart", 3, "R")')
+    assert game.eval('nStart()') == 0                    # kept until the first read
+    game.run('STATE.Q = { status = 1, tasks = {} } poll(10)')   # Q known, R absent
+    assert sorted(game.eval('started').values()) == ["Q", "R"]
+
+
+def test_a_start_whose_call_threw_is_tried_again(game):
+    game.run(SETUP)
+    game.run(POLL)
+    game.run(START)
+    game.run(STARTTHROWS)
+    game.run('addQuest("Q") STATE.Q = { status = 1, tasks = {} } poll(10)')
+    game.run('THROW.start = true msg("queststart", 2, "Q")')
+    assert game.eval('nStart()') == 0
+    assert any("not now" in l for l in game.eval('logs').values())
+    game.run('msg("queststart", 3, "Q")')                # threw: not marked, tried again
+    assert list(game.eval('started').values()) == ["Q"]
+
+
+def test_a_quest_that_ended_and_starts_again_here_is_sent_again(game):
+    game.run(SETUP)
+    game.run(POLL)
+    game.run(START)
+    game.run('addQuest("Q") STATE.Q = { status = 1, tasks = {} } poll(10)')
+    game.run('msg("queststart", 2, "Q")')                # started on another player's word
+    game.run('STATE.Q.status = 4 poll(20)')
+    assert game.eval('nSent("queststart")') == 0
+    game.run('STATE.Q.status = 7 poll(30)')              # Failed here: forgets the mark
+    game.run('STATE.Q.status = 4 poll(40)')              # InProgress again
+    assert game.eval('nSent("queststart")') == 1
+
+
+def test_switched_off_a_queststart_is_only_logged(game):
+    """The switch (quests.lua CFG.START): off, the other games only log it."""
+    game.run(SETUP)
+    game.run(START)
+    game.run('quests.CFG.START = false addQuest("Q") msg("queststart", 3, "Q")')
+    assert game.eval("#started") == 0
+    assert any("quest Q: became active for player 3, not started here" in l for l in game.eval("logs").values())
+
+
+# A quest begun here on another player's word that does not start: after
+# CFG.START_WAIT seconds it is said in the log (log.warn) and forgotten, so
+# the player's own start is sent later. quests.lua measures with os.clock().
+
+CLOCKED = '''
+-- The clock handleStart and the poll read: tests move it by hand.
+CLOCK = 100
+os.clock = function() return CLOCK end
+'''
+
+
+def _begun_on_another_word(game, name="Q"):
+    """SETUP + poll state: the first poll shows Q Available, then a
+    queststart message from another player begins it here."""
+    game.run(SETUP)
+    game.run(POLL)
+    game.run(START)
+    game.run(CLOCKED)
+    game.run(f'addQuest("{name}") STATE.{name} = {{ status = 1, tasks = {{}} }} poll(10)')
+
+
+def test_a_quest_begun_here_that_does_not_start_is_said_and_forgotten(game):
+    _begun_on_another_word(game)
+    game.run('msg("queststart", 2, "Q")')
+    assert list(game.eval('started').values()) == ["Q"]   # BeginQuest called once
+    game.run('poll(20)')                                  # START_WAIT (10 s) not yet passed
+    assert not any("did not start" in l for l in game.eval('logs').values())
+    game.run('CLOCK = CLOCK + 10 poll(30)')               # waited long enough, Q still Available
+    assert any("quest Q: begun here on another player's word, but it did not start" in l
+               for l in game.eval('logs').values())
+    game.run('STATE.Q.status = 4 poll(40)')               # the player's own start
+    assert game.eval('nSent("queststart")') == 1          # forgotten: the start is sent
+
+
+def test_a_quest_begun_here_that_runs_is_not_reported(game):
+    _begun_on_another_word(game)
+    game.run('msg("queststart", 2, "Q")')
+    assert game.eval('nStart()') == 1
+    game.run('STATE.Q.status = 3 poll(20)')               # Starting: it is running here
+    game.run('CLOCK = CLOCK + 20 poll(30) poll(40)')      # long past START_WAIT
+    assert not any("did not start" in l for l in game.eval('logs').values())
+    assert game.eval('nSent("queststart")') == 0          # begun on the other's word: not sent back
+
+
+def test_the_log_says_who_got_the_quest_and_whether_the_game_lets_this_player_accept_it(game):
+    _begun_on_another_word(game)
+    game.run('msg("queststart", 3, "Q")')                 # SUB:CanAcceptQuest returns true (START)
+    assert any("quest Q: got by player 3, begun here: the game lets this player accept it" in l
+               for l in game.eval('logs').values())
+    game.run('addQuest("R") STATE.R = { status = 1, tasks = {} } poll(20)')
+    game.run('SUB.CanAcceptQuest = function() return false end')
+    game.run('msg("queststart", 4, "R")')
+    assert any("quest R: got by player 4, begun here: the game would not let this player accept it" in l
+               for l in game.eval('logs').values())
+    assert sorted(game.eval('started').values()) == ["Q", "R"]   # begun either way

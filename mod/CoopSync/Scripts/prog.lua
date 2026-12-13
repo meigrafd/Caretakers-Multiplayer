@@ -34,16 +34,15 @@
 -- once per world (what came from the host's save, or from the others while
 -- the setting was shared). Items no skill gives (scanned) stay.
 local M = {}
-local dbg = require("dbg")
+local log = require("log")
 local json = require("json")
 local store = require("store")
-local dlog = dbg.log
 
 local LIB = "/Script/Voyage.Default__VoyageGameplayBlueprintFunctionLibrary"
 local POLL_SECONDS = 2
 local SOURCE_UNKNOWN = 9    -- EVoyageExperienceType::Unknown
 
-local net, log, localPC, now, lobby, ioName
+local net, localPC, now, lobby, ioName
 local lastPoll, lastSent = 0, nil
 -- Separate mode, guest: the own skills put in place for this world (restored),
 -- when the player state was first seen, and what the file holds now.
@@ -150,9 +149,9 @@ local function snapshot(ps)
     local level, exp, cap = expOf(ps)
     local okS, skills = pcall(skillsOf, ps)
     local okE, enh = pcall(enhancersOf, ps)
-    if dbg.on and not diagDone then
+    if log.debugOn and not diagDone then
         diagDone = true
-        dlog("progression: nivå %d, exp %d, takexp %d, skills %s av %d, enhancers %s av %d", level, exp, cap,
+        log.debug("progression: level %d, exp %d, cap exp %d, skills %s of %d, enhancers %s of %d", level, exp, cap,
             okS and #skills or tostring(skills), #assets("VoyageSkill"), okE and #enh or tostring(enh),
             #assets("VoyageEnhancer"))
     end
@@ -253,8 +252,8 @@ local function applyExp(ps, level, exp, cap, withCap)
         local ok, res = pcall(function() return ps:GainExp({ Source = SOURCE_UNKNOWN, Amount = gap }) end)
         local l2, e2 = expOf(ps)
         -- A level reached is worth reading in every log; the exp alone is detail.
-        local say = (l2 ~= myLevel) and log or dlog
-        say("progression: exp +%d (GainExp %s) -> nivå %d exp %d, ska vara nivå %d exp %d",
+        local say = (l2 ~= myLevel) and log.warn or log.debug
+        say("progression: exp +%d (GainExp %s) -> level %d exp %d, should be level %d exp %d",
             gap, ok and tostring(res) or tostring(res), l2, e2, level, exp)
         -- GainExp may scale the amount; the stored values are set to match.
         if l2 ~= level or e2 ~= exp then
@@ -264,8 +263,8 @@ local function applyExp(ps, level, exp, cap, withCap)
                 pd.exp = exp
             end)
             local l3, e3 = expOf(ps)
-            local say = okW and dlog or log
-            say("progression: skrev nivå/exp direkt (%s) -> nivå %d exp %d", okW and "ok" or tostring(errW), l3, e3)
+            local say = okW and log.debug or log.error
+            say("progression: wrote level/exp directly (%s) -> level %d exp %d", okW and "ok" or tostring(errW), l3, e3)
         end
         rebase()
     end
@@ -273,8 +272,8 @@ local function applyExp(ps, level, exp, cap, withCap)
     local _, _, cap2 = expOf(ps)
     if cap > cap2 then
         local ok, err = pcall(function() ps.PlayerGameProgress.PlayerData.LevelCapExp = cap end)
-        local say = ok and dlog or log
-        say("progression: takexp %d -> %d (%s)", cap2, cap, ok and "ok" or tostring(err))
+        local say = ok and log.debug or log.error
+        say("progression: cap exp %d -> %d (%s)", cap2, cap, ok and "ok" or tostring(err))
     end
 end
 
@@ -285,10 +284,10 @@ local function applySkills(ps, remote)
             local skill = StaticFindObject(path)
             if skill and skill:IsValid() then
                 local ok, res = pcall(function() return ps:AddSkill(skill, true) end)
-                local say = (ok and res) and dlog or log
+                local say = (ok and res) and log.debug or log.error
                 say("progression: skill %s -> %s", path, ok and tostring(res) or tostring(res))
             else
-                log("progression: hittar inte skill %s", path)
+                log.warn("progression: cannot find skill %s", path)
             end
         end
     end
@@ -324,11 +323,11 @@ local function applyEnhancers(ps, remote)
                     local p2, n2 = e:match("^(.*)=(%d+)$")
                     if p2 == path then after = tonumber(n2) end
                 end
-                local say = ok and dlog or log
+                local say = ok and log.debug or log.error
                 say("progression: enhancer %s %d -> %d (AddEnhancer +%d %s)", path, have, after, pts - have,
                     ok and tostring(res) or tostring(res))
             else
-                log("progression: hittar inte enhancer %s", path)
+                log.warn("progression: cannot find enhancer %s", path)
             end
         end
     end
@@ -383,15 +382,15 @@ local function apply()
     local summed = false
     if net.isHost() then
         local okT, l, e, s = pcall(hostTarget, ps, p)
-        if okT then p.level, p.exp, summed = l, e, s else log("progression exp-fel: %s", tostring(l)) end
+        if okT then p.level, p.exp, summed = l, e, s else log.error("progression exp error: %s", tostring(l)) end
     end
     local ok, err = pcall(applyExp, ps, p.level, p.exp, p.cap, shared)
-    if not ok then log("progression exp-fel: %s", tostring(err)) end
+    if not ok then log.error("progression exp error: %s", tostring(err)) end
     if shared then
         ok, err = pcall(applySkills, ps, p.skills)
-        if not ok then log("progression skill-fel: %s", tostring(err)) end
+        if not ok then log.error("progression skill error: %s", tostring(err)) end
         ok, err = pcall(applyEnhancers, ps, p.enh)
-        if not ok then log("progression enhancer-fel: %s", tostring(err)) end
+        if not ok then log.error("progression enhancer error: %s", tostring(err)) end
     end
     -- Whatever changed here came from the others and is not news for them.
     local mine = snapshot(ps)
@@ -411,7 +410,7 @@ local function apply()
             local okB, isBehind = pcall(behind, theirs, mine, shared)
             if okB and isBehind then
                 sendSnap(mine, 0, slot)
-                dlog("progression: spelare %d ligger efter, värdens läge skickat dit", slot)
+                log.debug("progression: player %d is behind, host's state sent there", slot)
             end
         end
     end
@@ -419,7 +418,7 @@ local function apply()
 end
 
 function M.init(netModule, logFn, localPCFn, nowFn, lobbyModule, io)
-    net, log, localPC, now = netModule, logFn, localPCFn, nowFn
+    net, log, localPC, now = netModule, log.of(logFn), localPCFn, nowFn
     lobby, ioName = lobbyModule, io
     if io then store.init(io, logFn) end
     if not leaveHooked and M.peers then
@@ -458,7 +457,7 @@ local function checkVault(pc, ps)
         local s = StaticFindObject(path)
         if s and s:IsValid() and ps:AddSkill(s, false) then n = n + 1 end
     end
-    log("progression: valvet saknade %s, %d av %d skills tillagda igen", missing, n, #held)
+    log("progression: vault lacked %s, %d of %d skills added again", missing, n, #held)
 end
 
 -- Scanning puts the item in the scanner's vault only (2026-11-15). New vault
@@ -488,7 +487,7 @@ local function pollVault(pc)
         if #new > 0 then
             table.sort(new)
             net.send("vault", table.concat(new, ";"))
-            if dbg.on then dlog("progression: nytt i valvet, skickat: %s", table.concat(new, ", ")) end
+            if log.debugOn then log.debug("progression: new in the vault, sent: %s", table.concat(new, ", ")) end
         end
     end
     vaultKnown = set
@@ -508,7 +507,7 @@ local function addToVault(list)
         end
         if item and item:IsValid() and vault:GetNumItems(item) == 0 then
             local added = vault:AddItems({ [item] = 1 }, false, true, 0)
-            dlog("progression: %s in i valvet från en annan spelare: %s", path:match("[^%.]+$") or path, tostring(added))
+            log.debug("progression: %s into the vault from another player: %s", path:match("[^%.]+$") or path, tostring(added))
         end
         if vaultKnown then vaultKnown[path] = true end
     end
@@ -603,7 +602,7 @@ local function pruneVault(pc, ps)
     vaultPrint = nil
     if #out > 0 then
         table.sort(out)
-        log("progression: %d ur valvet (skills jag inte har): %s", #out, table.concat(out, ", "))
+        log("progression: %d out of the vault (skills I do not hold): %s", #out, table.concat(out, ", "))
     end
 end
 
@@ -705,8 +704,8 @@ local function restoreOwn(pc, ps, path)
             if item and item:IsValid() and vault:GetNumItems(item) == 0 then vault:AddItems({ [item] = 1 }, false, true, 0) end
         end
     end
-    log("progression: egna skills för den här världen (%s): %d skills, %d enhancers, takexp %d",
-        found and "sparade" or "inga ännu", n, m, own.cap)
+    log("progression: own skills for this world (%s): %d skills, %d enhancers, level-cap exp %d",
+        found and "saved" or "none yet", n, m, own.cap)
 end
 
 -- Separate mode, guest: own skills in place once per world, then kept in the
@@ -719,7 +718,7 @@ local function ownTick(pc, ps)
         if now() - firstSeen < M.RESTORE_DELAY then return end
         restored = true
         local ok, err = pcall(restoreOwn, pc, ps, path)
-        if not ok then log("progression: egna skills gick inte att lägga in: %s", tostring(err)) end
+        if not ok then log.error("progression: own skills could not be put in place: %s", tostring(err)) end
         assetCache = {}
     end
     -- The host (no own file: its world save keeps its vault) and a guest
@@ -727,7 +726,7 @@ local function ownTick(pc, ps)
     if not pruned and (path or (lobby and lobby.role and lobby.role() == "host")) then
         pruned = true
         local ok, err = pcall(pruneVault, pc, ps)
-        if not ok then log("progression valv-fel: %s", tostring(err)) end
+        if not ok then log.error("progression valve error: %s", tostring(err)) end
     end
     if not path then return end
     local vault = pc:GetInventoryComponent(PLAYER_VAULT)
@@ -744,16 +743,16 @@ function M.tick()
         -- A new world: its vault is the starting point, nothing to send.
         vaultKnown, vaultPrint = nil, nil
         local okV, errV = pcall(checkVault, pcNow, psNow)
-        if not okV then log("progression valv-fel: %s", tostring(errV)) end
+        if not okV then log.error("progression valve error: %s", tostring(errV)) end
     end
     if now() - lastPoll < POLL_SECONDS then return end
     lastPoll = now()
     local pcV, ps = playerState()
     if not ps then return end
     local okP, errP = pcall(pollVault, pcV)
-    if not okP then log("progression valv-fel: %s", tostring(errP)) end
+    if not okP then log.error("progression valve error: %s", tostring(errP)) end
     local okO, errO = pcall(ownTick, pcV, ps)
-    if not okO then log("progression: egna skills: %s", tostring(errO)) end
+    if not okO then log.error("progression: own skills: %s", tostring(errO)) end
     XP.seenAt = XP.seenAt or now()
     local snap = snapshot(ps)
     local enc = table.concat({ encode(snap) }, "|")
@@ -762,7 +761,7 @@ function M.tick()
         sendSnap(snap, ownGain(ps))
     end
     local okL, errL = pcall(settleLedger, ps)
-    if not okL then log("progression exp-fel: %s", tostring(errL)) end
+    if not okL then log.error("progression exp error: %s", tostring(errL)) end
 end
 
 -- fn gives exp on another player's word (a quest or task completed here
@@ -781,14 +780,14 @@ end
 function M.handle(msg)
     if msg[1] == "vault" then
         local ok, err = pcall(addToVault, msg[3])
-        if not ok then log("progression valv-fel: %s", tostring(err)) end
+        if not ok then log.error("progression valve error: %s", tostring(err)) end
         return true
     end
     if msg[1] ~= "prog" then return false end
     -- Taken in another world: a guest still in the one the host left, a line
     -- from the host's backlog, or relayed into a waiting guest's buffer.
     if tostring(tonumber(msg[8])) ~= worldGen() then
-        dlog("progression: läge från en annan värld (%s, här %s), kastas", tostring(msg[8]), worldGen())
+        log.debug("progression: state from another world (%s, here %s), dropped", tostring(msg[8]), worldGen())
         return true
     end
     local s = {

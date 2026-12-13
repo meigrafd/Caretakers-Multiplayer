@@ -95,6 +95,11 @@ def fingerprint(mods_dir, name):
         for fn in sorted(files):
             full = os.path.join(root, fn)
             rel = os.path.relpath(full, base).replace("\\", "/")
+            # Switching a mod on adds this file on the guest; a host that lists
+            # the mod in mods.txt has none, and the check after installing
+            # called every such mod different (upstream 0.2.50).
+            if rel == MARKER:
+                continue
             h.update(rel.encode("utf-8") + b"\0")
             try:
                 h.update(sha256_file(full).encode() + b"\0")

@@ -5,7 +5,7 @@ same spot, of the same item, is not taken for the copy and goes out as an
 own drop; a copy that begins play later is found by item and place; and a
 copy whose drop has gone meanwhile is neither linked nor sent.
 
-Every test also fails on a caught "släpp-fel" line: a missing fake shows
+Every test also fails on a caught "drop error" line: a missing fake shows
 only there."""
 from conftest import table
 
@@ -45,6 +45,8 @@ function looseItem(name, path, x)
     local a = obj({ name = name, at = { X = x, Y = 0, Z = 0 }, id = tostring(nextId), physics = true })
     a.CurrentVisualizeItem = objects[path]
     function a:GetFullName() return "BP_DynamicMeshActor_C /Game/L.L:PersistentLevel." .. self.name end
+    local addr = nextId
+    function a:GetAddress() return addr end
     function a:GetClass() return cls end
     function a:IsA(c) return c == DYN end
     function a:K2_GetActorLocation() return { X = self.at.X, Y = self.at.Y, Z = self.at.Z } end
@@ -102,7 +104,7 @@ tick()      -- armed, the world counts as loaded
 
 
 def _errors(game):
-    return [l for l in table(game.eval('logs')) if "fel" in l]
+    return [l for l in table(game.eval('logs')) if "error" in l]
 
 
 def test_the_copy_is_tied_to_its_drop_and_linked_to_the_droppers_id(game):
@@ -156,7 +158,7 @@ def test_a_copy_whose_drop_timed_out_is_neither_linked_nor_sent(game):
     game.run(SETUP)
     game.run('LATE = true drop("3:77", 100) tick()')
     game.run('clock = clock + 6 tick()')              # given up (PENDING_TIMEOUT)
-    assert any("kom aldrig fram" in l for l in table(game.eval('logs')))
+    assert any("never arrived" in l for l in table(game.eval('logs')))
     game.run('begin(copies[1]) tick() tick()')
     assert table(game.eval('aliases')) == []
     # Now an unknown item at the spot: the dropper's id is gone, it goes out
@@ -222,3 +224,31 @@ def test_a_stack_is_left(game):
     assert game.eval('drops.replaceFrozen(stack)') is False
     assert game.eval('stack.destroyed') is None
     assert game.eval('#copies') == 0
+
+
+def test_a_drop_copy_spawned_on_a_boat_is_held_to_it_until_placed(game):
+    """Spawned without physics and not fastened, the copy of the guest's
+    recycler output was a fixed block in the world, and the moving boat
+    stopped dead against it (user 2026-12-12/13). It is held to the boat from
+    the spawn and let go before it gets physics."""
+    game.run(SETUP)
+    game.run('''
+        calls = {}
+        local function obj(t) t = t or {} function t:IsValid() return true end return t end
+        BOAT = obj({ GetTransform = function() return {} end,
+            GetVelocity = function() return { X = 0, Y = 0, Z = 0 } end })
+        package.loaded.boat = { find = function(key) if key == "B1" then return BOAT end end }
+        objects["/Script/Engine.Default__KismetMathLibrary"] = obj({
+            TransformLocation = function(_, _, rel) return { X = rel.X, Y = rel.Y, Z = rel.Z } end })
+        function props.holdOnBoat(comp, b) calls[#calls + 1] = "hold" return b == BOAT end
+        function props.unfasten(comp) calls[#calls + 1] = "unfasten" end
+        function props.onBoat() return true end
+        function props.ownsPhysicsAt() return true end
+        function props.watch(id, root) calls[#calls + 1] = "watch physics " .. tostring(copies[1].physics) end
+        drops.handle({ "drop", "1", "3:77", IRON, "100", "0", "0", "0", "0", "0", "1", "a", "B1",
+            "100", "0", "0", "", "", "", from = 3 })
+        tick() tick()
+    ''')
+    assert game.eval('#copies') == 1
+    assert table(game.eval('calls')) == ["hold", "unfasten", "watch physics true"]
+    assert _errors(game) == []

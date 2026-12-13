@@ -45,8 +45,7 @@ function M.ownZone()
 end
 -- At most one heavy scan per tick (slots.lua): the inventory walk is one.
 local slots = require("slots")
-local dbg = require("dbg")
-local dlog = dbg.log
+local log = require("log")
 
 local INV_CLASS = "/Script/Voyage.VoyageBaseInventoryComponent"
 local RANGE = 1200
@@ -55,7 +54,7 @@ local POLL_EVERY = 0.5
 local ASK_AGAIN = 5
 local ASK_ABSENT = 60       -- s between questions about a container the host does not have loaded
 
-local net, log, localPC, now, props, isHost
+local net, localPC, now, props, isHost
 local candidates, lastScan, lastPoll = {}, -100, -100
 -- local id -> { counts, fp, pending, asked, closed, noHost, seq, out, spawned }
 -- seq: the guest's last boxd number for it; out: { {seq, d} } sent, not acked yet;
@@ -195,6 +194,19 @@ local invCache = {}         -- address -> { untilT, cand = { path, id }, owner }
 local RECHECK, RECHECK_SPREAD, RECHECK_EMPTY = 20, 20, 2
 local MAX_CHECKS = 300      -- after loading every inventory is new
 
+-- A candidate's inventory: the one the scan found, kept, and looked up by its
+-- path only when that is gone. StaticFindObject took 20-25 ms a call while
+-- the world streamed in at sea (it waits for the loading), and the poll
+-- looked up every crate on every pass: 135 ms a second of the host's ticks
+-- at the wheel (user 2026-12-13).
+function M.invOf(cand)
+    local inv = cand.inv
+    if inv and inv:IsValid() then return inv end
+    inv = StaticFindObject(cand.path)
+    cand.inv = inv
+    return inv
+end
+
 local function scan()
     candidates = {}
     local persistCls = StaticFindObject("/Script/Voyage.VoyagePersistentActorComponent")
@@ -215,7 +227,7 @@ local function scan()
                 local owner = c:GetOwner()
                 if owner and owner:IsValid() and isContainer(owner) then
                     local id = idOfActor(owner, persistCls)
-                    if id then e.cand, e.owner = { path = pathOf(c), id = id }, owner
+                    if id then e.cand, e.owner = { path = pathOf(c), id = id, inv = c }, owner
                     else e.untilT = t + RECHECK_EMPTY end
                 end
             end
@@ -226,8 +238,8 @@ local function scan()
     end
     invCache = cache
     local c2 = os.clock()
-    if dbg.on and (c2 - c0) * 1000 > 15 then
-        dlog("lådor: genomgång %.0f ms (sökning %.0f, %d av %d kontrollerade)", (c2 - c0) * 1000, (c1 - c0) * 1000,
+    if log.debugOn and (c2 - c0) * 1000 > 15 then
+        log.debug("crates: pass %.0f ms (search %.0f, %d of %d checked)", (c2 - c0) * 1000, (c1 - c0) * 1000,
             checked, #((ok and comps) or {}))
     end
 end
@@ -249,7 +261,7 @@ local function apply(inv, d)
         local item = loadItem(p)
         if not item then
             short = short + math.abs(n)
-            log("lådor: hittar inte föremålet %s", p)
+            log.warn("crates: cannot find item %s", p)
         elseif n > 0 then
             local added = inv:AddItems({ [item] = n }, true, true, 0)
             if (added or 0) < n then short = short + n - (added or 0) end
@@ -410,7 +422,7 @@ local function watch(id, inv, owner)
         -- a buoy out at sea and it never sank (report 20261208-202054).
         if k.fp == nil or fingerprint(inv) ~= k.fp then
             k.counts, k.fp, k.short = counts(inv), fingerprint(inv), nil
-            dlog("lådor: %s finns inte hos värden, egen zon: ändringen behålls här", id)
+            log.debug("crates: %s not on host, own zone: the change is kept here", id)
         end
         if now() - k.asked > ASK_ABSENT then k.asked = now() net.sendHost("boxq", props.wire(id)) end
         return
@@ -431,8 +443,8 @@ local function watch(id, inv, owner)
                 local was = k.short
                 k.short = short and encode(rest) or nil
                 if k.short ~= was or not short then
-                    log("lådor: %s finns inte hos värden, min ändring ångrad: %s%s", id, encode(d),
-                        short and string.format(" (kvar: %s)", k.short) or "")
+                    log("crates: %s not on host, my change undone: %s%s", id, encode(d),
+                        short and string.format(" (left: %s)", k.short) or "")
                 end
             else
                 k.short = nil
@@ -457,7 +469,7 @@ local function watch(id, inv, owner)
         k.counts, k.fp = c, fp
         sendChange(id, k, d, lootSpawned(owner))
     end
-    if dbg.on then dlog("lådor: %s ändrad hos mig: %s", id, encode(d)) end
+    if log.debugOn then log.debug("crates: %s changed on my side: %s", id, encode(d)) end
 end
 
 -- Blueprint class names do not work in FindObjects; modules are found through
@@ -481,11 +493,12 @@ M.counts, M.diff, M.apply, M.encode, M.decode, M.loadItem, M.idOfActor = counts,
 M.mapEncode, M.mapWrite, M.mapCount = mapEncode, mapWrite, mapCount
 
 function M.init(netModule, logFn, localPCFn, nowFn, propsModule, host)
-    net, log, localPC, now, props, isHost = netModule, logFn, localPCFn, nowFn, propsModule, host
+    net, log, localPC, now, props, isHost = netModule, log.of(logFn), localPCFn, nowFn, propsModule, host
 end
 
 function M.reset()
     candidates, known, lastScan, lastPoll, invCache = {}, {}, -100, -100, {}
+    M.PB.at, M.PB.left, M.PB.loggedAt = 1, 0, -100
     absentLogged, acked = {}, {}
     M.FL.sent, M.FL.at = {}, -100
 end
@@ -511,23 +524,50 @@ end
 function M.ackField(id) return ackField(id) end
 function M.outOf(id) return known[id] and known[id].out end
 
+-- Time per part: a guest joining at a place full of containers spent up to
+-- 440 ms a tick in this module for half a minute (report 20261212-210107),
+-- and the diagnosis line has one number for all of it. "new" is a container
+-- seen for the first time (read and asked for), "known" the poll of one seen
+-- before, "find" looking each candidate up; per poll the largest single one
+-- counts as the max.
+local part = require("parts").new("crates")
+M.part = part
+-- A poll looks at the candidates for at most BUDGET ms and goes on where it
+-- stopped in the next tick, until all were looked at once (a pass); the next
+-- pass POLL_EVERY s after the last began. With hundreds of containers around,
+-- reading each one new (contents, lid, the host asked) took a tick up to 440 ms.
+local PB = { BUDGET = 3, at = 1, left = 0, LOG_EVERY = 10, loggedAt = -100 }
+M.PB = PB
+
 function M.tick()
+    part.log()
     local t = now()
     -- The scan before the poll's gate: one refused its slot (slots.lua) asks
     -- again next tick, not a poll (10 ticks) later; the poll meanwhile uses
     -- the last scan's candidates.
-    if t - lastScan >= SCAN_EVERY and slots.take("boxes") then lastScan = t scan() end
-    if t - lastPoll < POLL_EVERY then return end
-    lastPoll = t
-    if isHost then
-        local okF, errF = pcall(M.floatPoll)
-        if not okF then log("lådor: bojar: %s", tostring(errF)) end
+    if t - lastScan >= SCAN_EVERY and slots.take("boxes") then lastScan = t part("scan", scan) end
+    if PB.left <= 0 then
+        if t - lastPoll < POLL_EVERY then return end
+        lastPoll = t
+        PB.left = #candidates
+        if isHost then
+            local okF, errF = part("buoys", M.floatPoll)
+            if not okF then log.error("boxes: buoys: %s", tostring(errF)) end
+        end
     end
     local pawn = localPC().Pawn
-    if not (pawn and pawn:IsValid()) then return end
+    if not (pawn and pawn:IsValid()) then PB.left = 0 return end
     local me = pawn:K2_GetActorLocation()
-    for _, cand in ipairs(candidates) do
-        local inv = StaticFindObject(cand.path)
+    local clock = os.clock
+    local findMs, newMs, newMax, knownMs, knownMax = 0, 0, 0, 0, 0
+    local n, i, looked, t0 = #candidates, PB.at, 0, clock()
+    if i > n then i = 1 end
+    local want = math.min(PB.left, n)
+    while looked < want do
+        local cand = candidates[i]
+        i, looked = i % n + 1, looked + 1
+        local c0 = clock()
+        local inv = M.invOf(cand)
         local owner = inv and inv:IsValid() and inv:GetOwner()
         -- A detonated sea mine left its inventory without an owner, and the error
         -- stopped every box's sync each poll (bench 2026-12-01).
@@ -535,11 +575,28 @@ function M.tick()
             local l = owner:K2_GetActorLocation()
             local dx, dy, dz = l.X - me.X, l.Y - me.Y, l.Z - me.Z
             if dx * dx + dy * dy + dz * dz < RANGE * RANGE then
+                local c1 = clock()
+                findMs = findMs + (c1 - c0)
+                local new = known[cand.id] == nil
                 local ok, err = pcall(watch, cand.id, inv, owner)
-                if not ok then log("lådor-fel %s: %s", cand.id, tostring(err)) end
+                if not ok then log.error("crates error %s: %s", cand.id, tostring(err)) end
+                local d = clock() - c1
+                if new then newMs, newMax = newMs + d, math.max(newMax, d)
+                else knownMs, knownMax = knownMs + d, math.max(knownMax, d) end
+                c0 = nil
             end
         end
+        if c0 then findMs = findMs + (clock() - c0) end
+        if (clock() - t0) * 1000 >= PB.BUDGET then break end
     end
+    PB.at, PB.left = i, looked < want and PB.left - looked or 0
+    if PB.left > 0 and log.debugOn and t - PB.loggedAt >= PB.LOG_EVERY then
+        PB.loggedAt = t
+        log.debug("crates: poll over its %d ms, %d of %d looked at, the rest next tick", PB.BUDGET, looked, n)
+    end
+    part.add("find", findMs * 1000)
+    if newMs > 0 then part.add("new", newMs * 1000) part.add("new one", newMax * 1000) end
+    if knownMs > 0 then part.add("known", knownMs * 1000) part.add("known one", knownMax * 1000) end
 end
 
 -- Buoys float with physics in every game, and the boat of the one who steers it
@@ -559,9 +616,13 @@ local function floatPoll()
     FL.at = t
     for _, cand in ipairs(candidates) do
         pcall(function()
-            local inv = StaticFindObject(cand.path)
+            -- Whether it floats is known after the first look.
+            if cand.floater == false then return end
+            local inv = M.invOf(cand)
             local owner = inv and inv:IsValid() and inv:GetOwner()
-            if not (owner and owner:IsValid() and isFloater(owner)) then return end
+            if not (owner and owner:IsValid()) then return end
+            if cand.floater == nil then cand.floater = isFloater(owner) end
+            if not cand.floater then return end
             local l, r = owner:K2_GetActorLocation(), owner:K2_GetActorRotation()
             local o = FL.sent[cand.id]
             local d = o and math.sqrt((l.X - o.X) ^ 2 + (l.Y - o.Y) ^ 2 + (l.Z - o.Z) ^ 2) or math.huge
@@ -588,7 +649,7 @@ local function placeFloater(id, owner, msg)
         root:SetPhysicsLinearVelocity({ X = 0, Y = 0, Z = 0 }, false, FName("None"))
         root:SetPhysicsAngularVelocityInDegrees({ X = 0, Y = 0, Z = 0 }, false, FName("None"))
     end)
-    dlog("lådor: boj %s låg %.0f cm från värdens plats, flyttad dit", tostring(id), d)
+    log.debug("boxes: buoy %s lay %.0f cm from the host's place, moved there", tostring(id), d)
 end
 
 function M.handle(msg)
@@ -612,9 +673,9 @@ function M.handle(msg)
         local inv = backpack()
         local undo = decode(msg[4])
         local short = inv and apply(inv, undo) or -1
-        log("lådor: %s, värden kunde inte göra min ändring %s, ångrad i ryggsäcken: %s%s", tostring(id),
+        log.error("crates: %s, host could not apply my change %s, undo in backpack: %s%s", tostring(id),
             tostring(msg[5] or "?"), msg[4] or "",
-            short < 0 and " (ingen ryggsäck)" or short > 0 and (" (" .. short .. " gick inte)") or "")
+            short < 0 and " (no backpack)" or short > 0 and (" (" .. short .. " did not work)") or "")
         return true
     end
     -- The sender's slot generation when the line came; the same table is
@@ -625,7 +686,7 @@ function M.handle(msg)
     if kind == "boxpos" then
         if inv then
             local ok, err = pcall(placeFloater, id, owner, msg)
-            if not ok then log("lådor: boj %s: %s", tostring(id), tostring(err)) end
+            if not ok then log.error("boxes: buoy %s: %s", tostring(id), tostring(err)) end
         end
         return true
     end
@@ -637,10 +698,10 @@ function M.handle(msg)
         -- them: a guest elsewhere is told about containers it has not loaded
         -- all the time, so that is logged once per container.
         if kind ~= "boxs" then
-            dlog("lådor: %s %s finns inte här", kind, tostring(id))
+            log.debug("crates: %s %s does not exist here", kind, tostring(id))
         elseif id and not absentLogged[id] then
             absentLogged[id] = true
-            dlog("lådor: boxs %s finns inte här (loggas en gång)", tostring(id))
+            log.debug("crates: box %s does not exist here (logged once)", tostring(id))
         end
         -- The asker waited for an answer for ever, asking every few seconds
         -- and keeping its own changes back. The boxd's seq is named, so the
@@ -691,13 +752,13 @@ function M.handle(msg)
                 end
                 for _, e in ipairs(undone) do
                     local rest, short = refuse(k, inv, owner, e.d, e.loot)
-                    log("lådor: %s finns inte hos värden, min ändring ångrad: %s%s", localId, encode(e.d),
-                        short and string.format(" (kvar: %s)", encode(rest)) or "")
+                    log("crates: %s not on host, my change undone: %s%s", localId, encode(e.d),
+                        short and string.format(" (left: %s)", encode(rest)) or "")
                 end
                 if #undone > 0 then k.counts, k.fp = base, nil end
                 k.out = (#keep > 0) and keep or nil
             end
-            if not k.noHost then dlog("lådor: %s finns inte hos värden just nu, frågar igen senare", localId) end
+            if not k.noHost then log.debug("crates: %s not on host right now, asking again later", localId) end
             k.pending, k.noHost, k.asked = false, true, now()
         end
         return true
@@ -719,9 +780,9 @@ function M.handle(msg)
         local short = apply(inv, d)
         local okA, after = pcall(counts, inv)
         -- Something that did not go is worth reading in every log; the change itself is detail.
-        local say = short > 0 and log or dlog
-        say("lådor: spelare %s ändrade %s: %s%s", tostring(msg.from), localId, msg[4] or "",
-            short > 0 and (" (" .. short .. " gick inte)") or "")
+        local say = short > 0 and log.warn or log.debug
+        say("crates: player %s changed %s: %s%s", tostring(msg.from), localId, msg[4] or "",
+            short > 0 and (" (" .. short .. " did not work)") or "")
         -- Two players took the same item, or the box was full: the sender
         -- has what the box never gave (or lost what it never got). Counts
         -- that could not be read say nothing, and then nothing goes back.
@@ -738,16 +799,16 @@ function M.handle(msg)
                 for p, n in pairs(rest) do
                     if n > 0 then lost[p], rest[p] = n, nil end
                 end
-                if next(lost) then log("lådor: %s, nyss skapat innehåll från spelare %s fick inte plats: %s", localId,
+                if next(lost) then log("crates: %s, newly created contents from player %s did not fit: %s", localId,
                     tostring(msg.from), encode(lost)) end
                 any = next(rest) ~= nil
             end
             if any then
                 net.sendTo(msg.from, "boxr", props.wire(localId), encode(rest), msg[5] or "")
-                log("lådor: %s gick inte, spelare %s får tillbaka: %s", localId, tostring(msg.from), encode(rest))
+                log.error("crates: %s failed, player %s gets back: %s", localId, tostring(msg.from), encode(rest))
             end
         end
-        if stale then log("lådor: ändring %s från spelare %s som har gått, utan svar", localId, tostring(msg.from)) end
+        if stale then log.warn("crates: change %s from player %s who has left, no reply", localId, tostring(msg.from)) end
         -- Ack only a numbered change: a boxd without seq is the old line.
         -- The last one applied, not the highest: the next player in a slot
         -- numbers from 1 again.
@@ -793,7 +854,7 @@ function M.handle(msg)
             if any then
                 sendChange(localId, k, d, spawnedHere)
                 k.spawned = lootSpawned(owner)
-                if dbg.on then dlog("lådor: %s ändrad hos mig innan värdens innehåll kom: %s", localId, encode(d)) end
+                if log.debugOn then log.debug("crates: %s changed on my side before the host's contents arrived: %s", localId, encode(d)) end
                 -- An old host (no ack): its answer holds both, as before.
                 if not mine then k.out = nil return true end
             end
@@ -805,10 +866,10 @@ function M.handle(msg)
         local d, any = diff(counts(inv), target)
         if any then
             local short = apply(inv, d)
-            if short > 0 or dbg.on then
-                local say = short > 0 and log or dlog
-                say("lådor: %s satt som värdens%s: %s%s", localId, k.out and (" + " .. #k.out .. " egna") or "",
-                    encode(d), short > 0 and (" (" .. short .. " gick inte)") or "")
+            if short > 0 or log.debugOn then
+                local say = short > 0 and log.warn or log.debug
+                say("crates: %s set as host's%s: %s%s", localId, k.out and (" + " .. #k.out .. " own") or "",
+                    encode(d), short > 0 and (" (" .. short .. " did not work)") or "")
             end
         end
         k.counts, k.fp, k.pending, k.noHost = counts(inv), fingerprint(inv), false, nil

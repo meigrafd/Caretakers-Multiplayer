@@ -139,7 +139,7 @@ def test_a_respawn_at_a_friend_lands_on_the_own_side(game, me, count):
     got = tuple(game.eval(f'me.tp.{k}') for k in "XYZ")
     assert got == pytest.approx(want)
     assert game.eval('hud.removed') is True
-    assert any("återuppstod (friend:2)" in l for l in table(game.eval('logs')))
+    assert any("respawned (friend:2)" in l for l in table(game.eval('logs')))
 
 
 def test_a_friend_who_left_means_the_boat(game):
@@ -149,7 +149,7 @@ def test_a_friend_who_left_means_the_boat(game):
     game.run('''boatActor = { IsValid = function() return true end, K2_GetActorLocation = function() return { X = 5000, Y = 6000, Z = 0 } end }
         table.remove(others, 1) death.choose("friend:2") death.tick()''')
     assert tuple(game.eval(f'me.tp.{k}') for k in "XYZ") == (5000, 6000, 400)
-    assert any("finns inte längre" in l for l in table(game.eval('logs')))
+    assert any("no longer exists" in l for l in table(game.eval('logs')))
 
 
 def test_without_a_boat_the_place_the_world_loaded_at(game):
@@ -250,3 +250,69 @@ def test_a_station_on_a_boat_is_not_taken(game):
     _die(game)
     game.run('death.choose("station") death.tick()')
     assert game.eval('me.tp.X') == 9000
+
+
+def test_respawn_from_help_sets_health_to_its_minimum(game):
+    """"Respawn" under Help (user 2026-12-11): the character dies through the
+    game's own health setter, then the death screen does the rest."""
+    game.run(SETUP)
+    game.run('''
+        HEALTH = 50
+        survival.HasAttribute = function(_, t) return t == 8 end
+        survival.GetAttributeMaxValue = function(_, t, o) o.OutValue = 100 return true end
+        survival.GetAttributeMinValue = function(_, t, o) o.OutValue = 0 end
+        survival.GetAttributeValue = function(_, t, o) o.OutValue = HEALTH end
+        survival.SetAttributeValue = function(_, t, v, notify) HEALTH, NOTIFY = v, notify end
+    ''')
+    assert game.eval("death.suicide()") == "ok"
+    assert game.eval("HEALTH") == 0 and game.eval("NOTIFY") is True
+    game.run("dead = true")
+    assert game.eval("death.suicide()") == "dead"
+    game.run("pc = { Pawn = nil }")
+    assert game.eval("death.suicide()") == "fail"
+
+
+FAKE_DOORS = 'BUSY = nil package.loaded.doors = { liftBusyNear = function() return BUSY end }'
+
+
+def test_the_respawn_waits_while_an_elevator_near_the_friend_moves(game):
+    # The friend rides one (user 2026-12-12): an elevator here near the
+    # friend that moved recently holds the respawn until it settles.
+    game.run(SETUP)
+    game.run('friend(2, 1000, 500)')
+    game.run(FAKE_DOORS)
+    _die(game)
+    game.run('BUSY = "Lift"')
+    game.run('death.choose("friend:2") death.tick() death.tick() death.tick()')
+    assert game.eval('me.tp') is None
+    game.run('BUSY = nil death.tick() death.tick()')
+    assert game.eval('me.tp.X') is not None
+
+
+def test_the_respawn_waits_while_the_friend_rides(game):
+    # The friend climbs faster than LIFT.CLIMB (60 cm/s): 50 cm each 0.1 s.
+    # The puppet's height comes from a global raised between the ticks.
+    game.run(SETUP)
+    game.run('friend(2, 1000, 500)')
+    game.run(FAKE_DOORS)
+    game.run('ZC = 0 others[1].actor.K2_GetActorLocation = function() return { X = 1000, Y = 500, Z = ZC } end')
+    _die(game)
+    game.run('death.choose("friend:2")')
+    for _ in range(3):
+        game.clock += 0.1
+        game.run('ZC = ZC + 50 death.tick()')
+        assert game.eval('me.tp') is None
+    # It stands still again: after the settle time (2 s) the respawn goes on.
+    game.clock += 3
+    game.run('death.tick() death.tick()')
+    assert game.eval('me.tp.X') is not None
+
+
+def test_without_the_doors_module_it_does_not_wait(game):
+    # No doors module: nothing to ask, the respawn goes at once.
+    game.run(SETUP)
+    game.run('friend(2, 1000, 500)')
+    game.run('package.loaded.doors = nil')
+    _die(game)
+    game.run('death.choose("friend:2") death.tick()')
+    assert game.eval('me.tp.X') is not None

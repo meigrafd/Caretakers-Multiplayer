@@ -1,13 +1,13 @@
 -- Finds out which game functions an action uses: hooks every function in
--- spion_funktioner.txt, learns what runs while idle, then logs only the rest.
+-- spy_functions.txt, learns what runs while idle, then logs only the rest.
 local M = {}
 
-local LIST = "ue4ss/Mods/CoopSync/spion_funktioner.txt"
+-- Until 0.3.30 spion_funktioner.txt.
+local LIST = require("store").renamed("ue4ss/Mods/CoopSync/spion_funktioner.txt", "ue4ss/Mods/CoopSync/spy_functions.txt")
 local BASELINE_SECONDS = 20
 
-local dlog = require("dbg").log
-local log
-local phase = "av"
+local log = require("log")
+local phase = "off"
 local baseline, counts, hooked, pending = {}, {}, {}, {}
 local startedAt, lastRetry = 0, 0
 
@@ -18,10 +18,10 @@ end
 local function onCall(path)
     local n = (counts[path] or 0) + 1
     counts[path] = n
-    if phase == "baslinje" then
+    if phase == "baseline" then
         baseline[path] = true
-    elseif phase == "spanar" and not baseline[path] then
-        if n <= 3 or n % 50 == 0 then dlog("SPY %s #%d", short(path), n) end
+    elseif phase == "watching" and not baseline[path] then
+        if n <= 3 or n % 50 == 0 then log.debug("SPY %s #%d", short(path), n) end
     end
 end
 
@@ -42,31 +42,31 @@ local function retryPending()
     end
     local added = #pending - #still
     pending = still
-    if added > 0 then dlog("SPY: %d nya hookar (totalt %d, väntar %d)", added, #hooked, #pending) end
+    if added > 0 then log.debug("SPY: %d new hooks (total %d, pending %d)", added, #hooked, #pending) end
 end
 
 function M.start(logFn, list)
-    if phase ~= "av" then return end
-    log = logFn
+    if phase ~= "off" then return end
+    log = log.of(logFn)
     list = list or LIST
     local f = io.open(list, "r")
-    if not f then log("SPY: hittar inte %s", list) return end
+    if not f then log.warn("SPY: cannot find %s", list) return end
     for line in f:lines() do
         local path = line:match("^%s*(.-)%s*$")
         if path ~= "" and not tryHook(path) then pending[#pending + 1] = path end
     end
     f:close()
-    phase, startedAt = "baslinje", os.time()
-    dlog("SPY: %d hookade, %d väntar; baslinje i %d s", #hooked, #pending, BASELINE_SECONDS)
+    phase, startedAt = "baseline", os.time()
+    log.debug("SPY: %d hooked, %d pending; baseline for %d s", #hooked, #pending, BASELINE_SECONDS)
 end
 
 function M.tick()
-    if phase == "av" then return end
-    if phase == "baslinje" and os.time() - startedAt >= BASELINE_SECONDS then
+    if phase == "off" then return end
+    if phase == "baseline" and os.time() - startedAt >= BASELINE_SECONDS then
         local n = 0
         for _ in pairs(baseline) do n = n + 1 end
-        phase = "spanar"
-        dlog("SPY: baslinje klar (%d funktioner körs i vila), spanar nu", n)
+        phase = "watching"
+        log.debug("SPY: baseline done (%d functions run at idle), now watching", n)
     end
     -- Once every ten seconds (it ran on every tick of the tenth second).
     if #pending > 0 and os.time() - lastRetry >= 10 then
@@ -76,7 +76,7 @@ function M.tick()
 end
 
 function M.mark(text)
-    if log then dlog("SPY ---- %s ----", text) end
+    if log then log.debug("SPY ---- %s ----", text) end
 end
 
 return M

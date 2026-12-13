@@ -147,3 +147,164 @@ def test_no_headlight_no_lamp_and_no_world_walk(game):
     game.run('attached = { actor("BP_Backpack_C") } for i = 1, 20 do clock = clock + 0.25 lamp.tick() end')
     assert game.eval('spotWalks') == 0
     assert game.eval('#sent') == 1 and game.eval('sent[1]') == "lamp|0"
+
+
+def test_the_lit_headlight_among_several_dark_ones_is_followed(game):
+    """2026-12-11 live: three headlights on the pawn, the first two dark for
+    good, the third the one the player switched on; the dark first one was
+    kept for ever and the lamp went out as "off" only."""
+    game.run(LAMP)
+    game.run('''
+        local function head(n)
+            local s = spot("/Game/L.L:PersistentLevel.Headlight_C_" .. n .. ".Spot")
+            s.Intensity = 0
+            local a = actor("BP_Equipment_Headlight_C", { s })
+            s.owner = a
+            return a, s
+        end
+        h1, d1 = head(1)
+        h2, d2 = head(2)
+        h3, real = head(3)
+        attached = { h1, h2, h3 }
+        lamp.tick()
+        real.Intensity = 12000
+        for i = 1, 8 do clock = clock + 0.25 lamp.tick() end
+    ''')
+    assert game.eval('sent[1]') == "lamp|0"
+    assert game.eval('sent[2]').startswith("lamp|1")
+    game.run('real.Intensity = 0 for i = 1, 8 do clock = clock + 0.25 lamp.tick() end')
+    assert game.eval('sent[3]') == "lamp|0"
+
+
+def test_the_nebula_head_light_counts_too(game):
+    """2026-12-12: a guest wore the Nebula head light ("...Nebula_HeadLight_C",
+    capital L) and never sent its lamp."""
+    game.run(LAMP)
+    game.run('''
+        s1 = spot("/Game/L.L:PersistentLevel.Nebula_HeadLight_C_1.Spot")
+        head = actor("BP_Equipment_Nebula_HeadLight_C", { s1 })
+        s1.owner = head
+        attached = { head }
+        lamp.tick()
+    ''')
+    assert game.eval('sent[1]').startswith("lamp|1")
+
+
+# Equipment worn on the pawn counts even when the class name says nothing
+# about "headlight": the equipment class is given as an object the actors'
+# IsA is checked against.
+CLASSES = '''
+function cls(name, parent)
+    return { GetFName = function() return { ToString = function() return name end } end,
+        GetSuperStruct = function() return parent end }
+end
+function classed(c, spots)
+    local a = actor("?", spots)
+    function a:GetClass() return c end
+    return a
+end
+'''
+
+
+def test_a_head_light_made_from_the_headlight_class_counts(game):
+    # LightLancer and Eclipse: their own class names are not known; made from
+    # the game's headlight class, they count.
+    game.run(LAMP + CLASSES)
+    game.run('''
+        s1 = spot("/Game/L.L:PersistentLevel.Eclipse_C_1.Spot")
+        head = classed(cls("BP_Equipment_Eclipse_C", cls("BP_Equipment_Headlight_C", cls("VoyageEquipmentActor"))), { s1 })
+        s1.owner = head
+        attached = { head }
+        lamp.tick()
+    ''')
+    assert game.eval('sent[1]').startswith("lamp|1")
+
+
+def test_the_water_jet_with_its_spot_light_is_no_lamp(game):
+    # 2026-12-12 18:33: the water jet's spot light was sent as the lamp.
+    game.run(LAMP + CLASSES)
+    game.run('''
+        s1 = spot("/Game/L.L:PersistentLevel.WaterJet_C_1.Spot")
+        jet = classed(cls("BP_Equipment_WaterJet_C", cls("VoyageEquipmentActor", cls("Actor"))), { s1 })
+        s1.owner = jet
+        attached = { jet }
+        lamp.tick()
+    ''')
+    assert game.eval('sent[1]') == "lamp|0"
+
+
+def test_a_class_without_a_parent_ends_the_walk(game):
+    game.run(LAMP + CLASSES)
+    game.run('''
+        s1 = spot("/Game/L.L:PersistentLevel.Thing_C_1.Spot")
+        local c = { GetFName = function() return { ToString = function() return "BP_Thing_C" end } end }
+        thing = classed(c, { s1 })
+        s1.owner = thing
+        attached = { thing }
+        lamp.tick()
+    ''')
+    assert game.eval('sent[1]') == "lamp|0"
+
+
+RECEIVER = '''
+FName = FName or function(x) return x end
+Rot = Rot or function(p, y, r) return { Pitch = p, Yaw = y, Roll = r } end
+StaticFindObject = function(p) if p:find("SpotLightComponent") then return { IsValid = function() return true end } end return nil end
+PUPPETS, MADE, DESTROYED = {}, {}, {}
+function newPuppet(addr)
+    local p = { addr = addr, mesh = { name = "mesh" .. addr } }
+    function p:IsValid() return true end
+    function p:GetAddress() return self.addr end
+    function p:AddComponentByClass()
+        local l = { on = nil, puppet = self }
+        function l:IsValid() return not self.gone end
+        function l:K2_AttachToComponent(c) self.parent = c end
+        function l:K2_SetRelativeLocationAndRotation() end
+        function l:SetVisibility(v) self.on = v end
+        function l:K2_DestroyComponent() self.gone = true DESTROYED[#DESTROYED + 1] = self end
+        for _, f in ipairs({ "SetMobility", "SetIntensity", "SetOuterConeAngle", "SetInnerConeAngle",
+            "SetAttenuationRadius", "SetLightColor" }) do l[f] = function() end end
+        MADE[#MADE + 1] = l
+        return l
+    end
+    return p
+end
+package.loaded.anim = { mesh = function(p) return p.mesh end }
+package.loaded.lamp = nil
+lamp = require("lamp")
+lamp.peers = { puppet = function(id) return PUPPETS[id] end, onLeave = function(f) LEAVE = f end, onPuppet = function() end }
+lamp.init({ send = function() end, sendTo = function() end }, function() end,
+    function() return { Pawn = nil } end, function() return clock end, nil, nil)
+PUPPETS[2] = newPuppet(200)
+function say(on) lamp.handle({ "lamp", "0", on, "5000", "40", "20", "1000", "255", "255", "255", from = 2 }) lamp.tick() end
+'''
+
+
+def test_the_light_is_made_once_and_switched(game):
+    game.run(LAMP + RECEIVER)
+    game.run('say("1")')
+    assert game.eval('#MADE') == 1 and game.eval('MADE[1].on') is True
+    assert game.eval('MADE[1].parent == PUPPETS[2].mesh')
+    game.run('say("0")')
+    assert game.eval('#MADE') == 1 and game.eval('MADE[1].on') is False
+    game.run('say("1")')
+    assert game.eval('#MADE') == 1 and game.eval('MADE[1].on') is True
+
+
+def test_a_new_puppet_gets_a_new_light(game):
+    game.run(LAMP + RECEIVER)
+    game.run('say("1") PUPPETS[2] = newPuppet(201) lamp.tick()')
+    assert game.eval('#MADE') == 2
+    assert game.eval('MADE[2].puppet == PUPPETS[2]') and game.eval('MADE[2].on') is True
+
+
+def test_nothing_is_made_while_the_lamp_is_off(game):
+    game.run(LAMP + RECEIVER)
+    game.run('say("0") lamp.tick()')
+    assert game.eval('#MADE') == 0
+
+
+def test_a_player_who_leaves_takes_the_light_away(game):
+    game.run(LAMP + RECEIVER)
+    game.run('say("1") LEAVE(2)')
+    assert game.eval('#DESTROYED') == 1 and game.eval('DESTROYED[1] == MADE[1]')

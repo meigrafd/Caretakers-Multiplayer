@@ -1,5 +1,105 @@
 # Changelog
 
+## 0.3.31 — logs and file names in English only, one log module, fixes from upstream 0.2.48 to 0.2.54
+
+Network protocol 0.5.4-mp8, as in 0.3.30. All players need the same build all the same: a guest sends `fabq` from a new place (0.3.29 below), `queststart` is new, and installed mods are compared a little differently (see mod sync below).
+
+This build also holds everything of 0.3.29 below, which was never released on its own. Where 0.3.29 and an upstream change touch the same code, ours stays.
+
+- Fix: a guest who joined while the host carried a crate or battery on the back (the game's back slot, V) had it on its own back too. A guest plays in a copy of the host's save, whose character is the host's; the mod gave the guest its own inventory, battery and health, but left the back slot alone. The guest's game then took the crate for the guest's own and ignored the host saying it was on the host's back. Right after the world loads, the guest's game now lets it go and hides it there, as for any crate on another player's back; the host's figure carries it.
+- Fix: the bug report button stayed grey with the 0.3.31 test builds: they were built without the report address. Built with it again.
+- Diagnosis: since 0.3.31 the host's world loads with an empty player (no weapons, lamp or backpack); the mod puts everything back from its copy after 20 s, which the game shows as new items. The cause is not found yet. The host's log now says what the player holds, per inventory, 1, 5, 10, 19, 25, 40 and 60 s after the load (`player: … s after the load`).
+- Fix: a quest one player got (at a terminal with the clearances, by a find) was that player's alone; the others did not have it and only saw it finished. A quest that becomes active in one game is now sent (`queststart`, a new line kind) and begun in the other games where it is not running or finished yet (the game's `BeginQuest`). A quest that starts over after it was finished stays each game's own matter.
+
+  Tried alone in a test world (`bench/probe_queststart.lua`): `BeginQuest` began a quest the game lets the player accept. Not yet tried between players, and not on a quest whose prerequisites the other player lacks: when such a quest does not show up within 10 s, the log says `quest … begun here on another player's word, but it did not start`.
+- Faster: assets are loaded in the background instead of holding the game. Another player's montage (57 ms the first time), the meshes and materials of their equipment, a cable type nobody had nearby and the electric pistol's beam material (24 ms) were loaded with UE4SS' `LoadAsset`, which stops the game until the asset is in. The mod now asks the engine for them with its own "Async Load Asset" and takes them a few ticks later (`assets.lua`).
+
+  A piece of equipment, a cable copy or a montage appears when its asset is in; a beam is drawn without its material until then. What does not come within 5 s is loaded the old way, and so is everything once one of the engine calls fails (one `[WARN]` line says so). With the debug log on, every asset says how long it took: `assets: … loaded in the background after … ms`.
+
+  Tried in the game alone (`bench/probe_asyncload.lua`): three materials came 15 to 24 ms after a call of under 1 ms. Not yet tried in a session with others. The other places that load an asset (about 25, mostly once per world) still use `LoadAsset`.
+- The mod and coopnet write their logs in English directly. Until now every line was written in Swedish and looked up in a translation table for an English log; the tables, the lookup and the log language choice are gone (`logLanguage` in `state.json` is no longer read).
+- Every log line carries its level in the same form: `[ERROR]`, `[WARN]`, `[INFO]` or `[DEBUG]` (was: no mark, or `[debug]`). An error line is written to disk at once.
+- Inside: all modules log through one file (`log.lua` in the mod, `log.py` in coopnet), which alone decides what a line looks like. `props.lua`, `power.lua` and `boat.lua` keep their settings in one table instead of a local each (Lua's limit of 200 locals).
+- Saved data keeps working: a friend list or a guest inventory file written by an older version is read as before.
+- The Swedish file and folder names are English now. What exists under an old name is moved to the new one at the first start, nothing is deleted:
+
+  | until 0.3.30 | now | where |
+  |---|---|---|
+  | `.borttagna` | `.deleted` | `Saved\CoopWorlds`: deleted worlds, and singleplayer files the guard set aside |
+  | `.kopior` | `.backups` | `Saved\CoopWorlds`: the game's backups of the multiplayer worlds |
+  | `.vakt` | `.guard` | `Saved\CoopWorlds`: the guard's copy of the singleplayer saves during a session |
+  | `_klient.sav` | `_client.sav` | the guest's copy of the host's world |
+  | `byggklasser.txt` | `build_classes.txt` | `Mods\CoopSync` |
+  | `spion_funktioner.txt` | `spy_functions.txt` | `Mods\CoopSync` |
+  | `io\gammal_docka.txt` | `io\old_puppet.txt` | `Mods\CoopSync` |
+  | `io\<role>\svar.txt` | `io\<role>\reply.txt` | the test bench's answer file |
+  | `guest_inventory_namn_…txt` | `guest_inventory_name_…txt` | `Mods\CoopSync\io\main`: a guest's things by the host's player name |
+  | `namn_…` in `guestPositions` | `name_…` | `state.json`: a guest's place by the host's player name |
+  | `#kropp|…` | `#body|…` | first line of an inventory file (battery and health); the old line is still read |
+
+  A session that was cut off under an older build (a crash) is still undone from the old guard folder. The uninstaller looks for both names.
+
+From upstream (Bemno 0.2.48 to 0.2.54), carried over by hand where it fits eight players:
+
+- Dead objects no longer throw into the log (0.2.48): a merged-away crate, a tool whose actor is gone or a puppet's lost component answer "not there" (`alive.lua`), in the crate, gear and power socket code.
+- A big step of a followed boat is taken in pieces of 1.5 m instead of one jump (0.2.49); a real jump of more than 30 m (docking, a quest) is still put at once.
+- Enter no longer presses the pause menu's Back button while the Multiplayer window is open (0.2.48).
+- The host loads the world around a far player with a helper actor instead of the puppet's own streaming source (0.2.51). With the puppet's own, a save made meanwhile could put the host at that player's place when the world was loaded again.
+- Loose pieces are looked at by their actor, not looked up by name (0.2.51): a name that no longer exists took about 40 ms to fail, with thousands queued when a far place loads.
+- A camera, nest or creature destroyed 30 to 200 m away is removed for the others too (0.2.52); before, anything over 30 m away counted as the world unloading.
+- Loot from the save that streams in when a player comes near is no longer sent as new, and no longer removed as "not the host's" (0.2.54).
+- A crate another player sets down on a moored boat is welded at once instead of falling through the deck while the lines pull the boat in (0.2.54).
+- An egg sack burst by a player leading a zone of its own is burst in the host's world too, so it stays burst after save and load (0.2.54).
+- Each mooring line holds only its own boat (0.2.54): mooring the barge no longer holds the Surface Runner.
+- Mod sync: the marker file `enabled.txt` no longer counts into a mod's fingerprint, so a successful install is not followed by "installed but different" (0.2.50).
+
+Not taken over: the Mods menu in the options (0.2.50, 0.2.54) and the autosave "never" option, which belong to upstream's menu; the removal of the old mesh puppets (0.2.50), kept here as a fallback for eight players; "alone far from the host" (0.2.51), which the zones already do; and the used-up spawners of far kills (0.2.53), which needs two new line kinds and a look at how zones and spawners meet first.
+
+## 0.3.30 (not released on its own, part of 0.3.31) — realtime protocol v2
+
+Network protocol 0.5.4-mp8: all players need this build. See `docs/realtime-protocol.md`.
+
+## 0.3.29 (not released on its own, part of 0.3.31) — uninstall from the setup, refresh the friend list, respawn from Help
+
+No protocol step of its own: a guest now also sends a fabricator queue the game did not report (`fabq` from the queue watch), which is part of 0.5.4-mp8.
+
+- New: uninstall. Run the setup with the mod already installed and it asks whether to install / update or to uninstall. Windows' list of installed apps leads to the same uninstaller.
+
+  It asks whether the mod's own data (friend list, host settings, what players carry, logs) and the mod loader UE4SS should go too. UE4SS stays when other mods use it. Multiplayer worlds and singleplayer saves are never touched. It waits until the game is closed, and warns when the last session was cut off and the safety copy of the singleplayer saves has not been put back yet.
+- New: "Refresh" on the Friends page, in a world and on the title screen. It asks all friends and Steam friends again at once; Steam friends who no longer run the mod go off the list after 5 seconds instead of up to 40.
+- Fix: near a station with hundreds of machines, both host and guest froze for up to a second per tick for half a minute. Reading every machine's on/off state near the player now has a time budget per tick and goes on in the next one.
+- Fix: breaking a sea mine (or another piece of the world) with E put it into the backpack, two mines weighing 2000 kg, instead of scrap. The guard that keeps items from being scrapped by mistake now only covers what the mod syncs: other players' drops and copies, and weapons. Pieces of the world itself that the host shares (ocean trash, sea mines) and their copies are left to the game.
+- Fix: a guest queued ammo at a fabricator and nothing reached the host: the game did not report that queue to the mod, so the host's fabricator stayed empty and the guest's game threw the finished ammo away, waiting for the host's. The mod now also watches the queues of fabricators near the player and sends what was added without the game reporting it.
+- Fix: the others did not hear a player's shots (user 2026-12-12). The figure played the shot, but the game plays the shot's sound from the weapon's data in the shooter's game only. The shooter's game now sees a shot as the ammunition in the weapon in its hand going down and sends the weapon's shot sound (`shot`); the others play it at the shooter's figure. A reload is no shot. Weapons without ammunition (water jet, tools) stay silent for the others. Not yet tried in the game.
+- Fix: a seed put into a human pod was only fastened to the pod in the other games, so their pod said "no seed" (user 2026-12-12). A player there put a second seed into that pod; in the first game the two pushed one seed out next to the pod and the other pod was empty. An item welded onto a part with a snap socket (the human pod) is now put where the other game has it with its physics on, and the pod's own socket takes it in. Not yet tried in the game.
+- Fix: the boat stopped dead at sea, as against an invisible wall, each time a guest used the recycler on board (user 2026-12-12/13; in single player the machines work while sailing). The copy of the guest's machine output was spawned in the host's game without physics and not yet fastened: a fixed block in the world that the moving hull ran into. A copy of a drop on a boat is now held to the boat (query collision only) from the moment it is spawned, and let go just before it gets physics.
+- Fix: a guest's game crashed while the player stood still (user 2026-12-13). The game removes a summoned angel a minute after it appeared, and the mod moved the host's copy in the frame it was being destroyed. A copy being destroyed is left alone, the movement component kept for a copy is checked before use, and a summoned copy gets no life span (it lives as long as the host's NPC). Not yet tried in the game.
+- Fix: the host's game stuttered at the wheel at sea, ticks up to 200 ms (user 2026-12-13). While the world streams in, looking an object up by its path takes 20-25 ms, and the crate poll looked up every crate on every pass (135 ms a second), the charge round every module on the boat, and charging and machine states every module not loaded on every round (300 ms a second). The crate poll keeps the inventory the scan found, the charge round keeps the module's object, and a module not found is not looked for again for 10 s.
+- Fix: the human growth rack said "no water" in a guest's game while it grew at the host (user 2026-12-13): the mod kept every cable to a Lazarus module out of a guest's game (from upstream, for the backup dialog). Only the save room is kept out now. Not yet tried in the game; the pod in the rack is not sent yet.
+- Fix: a human pod picked up was sent as welded onto its own screen, and the other game put the pod onto itself (user 2026-12-13). A weld of a thing onto a part of itself is neither sent nor taken.
+- Fix: a guest did not see some ram sharks and rolling enemies, or saw a rolling enemy on the boat in open sea that the host did not have there (user 2026-12-12). A creature summoned as the host's copy gets its AI and physics a few frames after it appears, and switched off only at once these stayed on: the copy sank away from where it was placed and was gone after 20-25 s. A fresh copy is now switched off again for its first 5 s, and stays hidden until it is placed where the host's is. Not yet tried in the game.
+
+- Fix: sailing through a storm, the host's game stuttered (user 2026-12-12): sending the battery and tank levels to the guests took up to 160 ms a tick, reading the machines' on/off up to 26 ms for one machine. The levels are now looked at for at most 3 ms a tick, the rest in the next tick, as the machines already were; both keep each module's object instead of looking it up by its path every round. The machine-state line now says how much of the slowest read was finding the object.
+
+- Fix: a player who respawned at a friend riding an elevator stuck in the elevator's floor and could not get out (user 2026-12-12, report 20261212-212432). The friend rode down; in the respawning player's game the elevator had not moved and stood at the top, the player was put into the empty shaft at the friend's height, and when the friend's stop came the elevator there was put down onto the player. A respawn at a friend now waits while the friend goes up or down fast or an elevator near the friend moves or is put somewhere, until 2 s after, at most 20 s.
+
+  Known, not fixed yet: the elevator's Down button pressed in one game did not start the ride in the others; the elevators met again only by the stop height being sent.
+- Fix: a third player joining far away, at the Lazarus complex, made every game stutter between 20 and 60 frames for about half a minute (user 2026-12-12). Two things came together:
+
+  - The host's game loaded the place around every guest far from it, all the time. It now does so only while that guest is at a boat it took (drove or claimed), the one case it was made for: a boat a guest sails off with must not stay behind in the host's world.
+  - The joining guest's game read the many containers around it all in one tick, up to 440 ms. The containers are now looked at for at most 3 ms a tick, the rest in the next tick.
+
+  The container sync now also logs what its parts cost (`crates parts`), like the power and prop syncs.
+- Fix: the others did not see a player's flashlight. Several flashlights can hang on a character at once, all but one dark for good, and the mod watched a dark one. It now follows the one that is on. A head light counts by its class or a class it is made from saying "headlight" (the Nebula head light's class is "...Nebula_HeadLight_C"); not any worn thing with a spot light, which took the water jet for the lamp in a 0.3.31 test build.
+
+  The others' lamps are now shown with a spot light made on that player's figure, as the worn equipment is. Until now a spot light was summoned through the game's console and looked for among all spot lights of the world afterwards; no log ever showed one on a figure, and a guest saw neither the lamp nor its light cone (user 2026-12-12). Not yet tried in the game.
+- Fix: in multiplayer, ESC no longer pauses the world. The others play on, and a paused world stopped this game's boats and players meanwhile.
+- Fix: a guest's hotbar was the host's (slots, order, macro slots), because the bar is kept in the world save. Each guest's own bar is now saved beside what it carries and put back when it joins, after its things. The first time, the bar stays as it is until the player changes it.
+- Faster: another player's electric pistol cost up to 23 ms per line here, a stutter while they fired. Each player's beam is now drawn at most once per tick (the newest line), the ray components are kept instead of looked up again, and a ray that did not move is not rebuilt. A debug line every 5 s says what drawing cost. A beam material that does not load is no longer looked for again at every line (24 ms each).
+- Faster: another player's montage (a rifle shot, a tool) was loaded the first time it played, 57 ms in one tick. The montages seen before are kept and loaded ahead, one per tick, from the start of a session.
+- New: "Respawn" under Help, for a player stuck somewhere who cannot get out. After one question the character dies, and the death screen offers the usual respawn on the boat or at another player.
+- In a world, "Remove" on the Friends page now also declines a friend request, as on the title screen; the separate "Decline" button made room for "Refresh".
+
 ## 0.3.28 — one state.json for this game's own values, start kit for new guests, names above players
 
 Network protocol 0.5.3-mp8: 0.3.27 and this build do not play together, all players need 0.3.28 (new line kinds `boxpos`, for where the host's buoys are, and `same`, for a picked-up piece with an id of its own in every game, and a new last field on `cshape`).

@@ -13,7 +13,6 @@ import sys
 import time
 import zipfile
 
-import loglang
 import modpack
 import report
 import rudp
@@ -22,6 +21,7 @@ import session
 import social
 import transfer
 import update
+import log
 
 DEFAULT_SAVEDIR = os.path.join(os.environ.get("LOCALAPPDATA", ""), "Voyage", "Saved", "SaveGames", "Coop")
 # Both links deliver reliably, so a chunk is only sent again when its ack is
@@ -509,7 +509,7 @@ class Bridge:
             # nothing to do until the LAN host runs.
             if cmd == "host":
                 return []
-            return [f"steam|0|joinfail|{args[1]}", f"steam|0|error|{cmd} kräver Steam"]
+            return [f"steam|0|joinfail|{args[1]}", f"steam|0|error|{cmd} requires Steam"]
         if cmd == "host":
             # Repeated by the mod while it hosts (coopnet may have started
             # late): hosting on the LAN stays on the LAN.
@@ -554,7 +554,7 @@ class Bridge:
             # pause menu's player list). The game hears peerleft|<slot>|kicked.
             slot = args[1] if len(args) > 1 else ""
             if not self.session.kick(slot):
-                print(f"coopnet: ingen spelare {slot} att sparka ut", flush=True)
+                log.info(f"no player {slot} to kick")
             return []
         if cmd == "leave":
             self.session.leave()
@@ -599,7 +599,7 @@ class Bridge:
             sid = steam.decode_code(clip.read())
             return [f"steam|0|clipcode|{sid}"] if sid else ["steam|0|clipbad"]
         if not hasattr(link, "friends"):
-            return [f"steam|0|error|{cmd} kräver Steam"]
+            return [f"steam|0|error|{cmd} requires Steam"]
         if cmd == "friends":
             return [f"steam|0|friend|{fid}|{name.replace('|', '/')}" for fid, name in link.friends()] + ["steam|0|friendsdone"]
         if cmd == "modfriends":
@@ -619,7 +619,7 @@ class Bridge:
                 name, online = link.status(int(sid))
                 out.append(f"steam|0|status|{sid}|{name.replace('|', '/')}|{1 if online else 0}")
             return out
-        return [f"steam|0|error|okänt kommando {cmd}"]
+        return [f"steam|0|error|unknown command {cmd}"]
 
     def save_command(self, args):
         cmd = args[0]
@@ -658,12 +658,12 @@ class Bridge:
                     self.saves.guard_on()
                 except OSError as e:
                     self.guarding = False
-                    print(f"coopnet: vakten kunde inte slås på: {e}", flush=True)
+                    log.error(f"the guard could not be turned on: {e}")
                     return [f"save|0|guardfail|{'disk' if disk_full(e) else 'other'}|{str(e).replace('|', '/')}"]
             else:
                 self.end_guard()
             return [f"save|0|guard|{args[1]}"]
-        return [f"save|0|error|okänt kommando {cmd}"]
+        return [f"save|0|error|unknown command {cmd}"]
 
     def end_guard(self):
         """The singleplayer files back one last time and the worlds out of
@@ -675,7 +675,7 @@ class Bridge:
             self.saves.guard_off()
         except OSError as e:
             self.guard_ending = True
-            print(f"coopnet: vakten kunde inte stängas av, försöker igen: {e}", flush=True)
+            log.error(f"the guard could not be turned off, trying again: {e}")
             return
         self.guard_ending = False
 
@@ -697,10 +697,10 @@ class Bridge:
             touched = self.saves.guard_check()
         except OSError as e:
             # The game may still be writing; the next check gets it.
-            print(f"coopnet: vakt väntar: {e}", flush=True)
+            log.info(f"guard waiting: {e}")
             return
         if touched:
-            print(f"coopnet: vakten återställde {touched}", flush=True)
+            log.info(f"the guard restored {touched}")
             lua_lines.append(f"save|0|guarded|{len(touched)}".encode())
 
     def mod_command(self, args, dest=b"*"):
@@ -717,7 +717,7 @@ class Bridge:
         if cmd == "want":
             # Only from here on may a pack arrive; before this it is dropped.
             self.rx_mods = transfer.Receiver(self.mod_stage)
-            print("coopnet: mod pack accepted", flush=True)
+            log.info("mod pack accepted")
             return ["modpack|0|wanted"]
         if cmd == "pack":
             slot = dest.decode("ascii", "replace")
@@ -735,7 +735,7 @@ class Bridge:
             # reuse the file. A world going to the same player is not touched.
             self.outgoing = [o for o in self.outgoing if not (o.addr == p.addr and o.name == modpack.STAGE)]
             self.outgoing.append(Outgoing(lines, modpack.STAGE, p.addr, p.slot, time.monotonic()))
-            print(f"coopnet: skickar modpack {total} bytes till spelare {p.slot}", flush=True)
+            log.info(f"sending mod pack {total} bytes to player {p.slot}")
             return [f"modpack|0|packed|{digest}|{total}|{p.slot}"]
         if cmd == "install":
             if not self.mod_received:
@@ -747,7 +747,7 @@ class Bridge:
                 self.mod_received, self.rx_mods = None, None
                 return [f"modpack|0|error|{e}"]
             self.mod_received, self.rx_mods = None, None
-            print(f"coopnet: installerade moddar {names} (backup: {backup})", flush=True)
+            log.info(f"installed mods {names} (backup: {backup})")
             return [f"modpack|0|installed|{len(names)}|{','.join(names)}"]
         return [f"modpack|0|error|unknown command {cmd}"]
 
@@ -813,7 +813,7 @@ class Bridge:
         for addr, slot in targets:
             self.outgoing = [o for o in self.outgoing if o.addr != addr or o.name == modpack.STAGE]
             self.outgoing.append(Outgoing(lines, name, addr, slot, now))
-        print(f"coopnet: skickar {path} som {name} till {[s for _, s in targets]}", flush=True)
+        log.info(f"sending {path} as {name} to {[s for _, s in targets]}")
 
     def file_packet(self, addr, pkt):
         """A `file|` or `fileack|` line from a player of the session."""
@@ -847,25 +847,25 @@ class Bridge:
                 reason = " ".join(str(e).replace("|", "/").split())[:80]
                 if is_mods:
                     self.rx_mods = None
-                    print(f"coopnet: modpaketet kunde inte tas emot: {reason}", flush=True)
+                    log.error(f"the mod pack could not be taken: {reason}")
                     self.file_lua.append(f"modpack|0|error|{reason}".encode("utf-8"))
                     return
-                print(f"coopnet: världsfilen kunde inte tas emot: {reason}", flush=True)
+                log.error(f"the world file could not be taken: {reason}")
                 self.file_lua.append(f"fileerror|0|{reason}".encode("utf-8"))
                 return
             except (ValueError, KeyError, IndexError) as e:
-                print(f"coopnet: trasig fildel ignoreras: {e}", flush=True)
+                log.warn(f"broken file chunk ignored: {e}")
                 return
             if done and is_mods:
                 self.reported.pop(tid, None)
                 self.mod_received = done
                 self.file_lua.append(f"modpack|0|received|{done}|{n}".encode("utf-8"))
-                print(f"coopnet: mod pack received in {done}", flush=True)
+                log.info(f"mod pack received in {done}")
                 return
             if done:
                 self.reported.pop(tid, None)
                 self.file_lua.append(f"savefile|0|{done}".encode("utf-8"))
-                print(f"coopnet: tog emot {done}", flush=True)
+                log.info(f"received {done}")
                 return
             got = rx.progress(tid)
             if got:
@@ -936,13 +936,13 @@ class Bridge:
             base = self.file_measured if self.file_cap is None else min(self.file_cap, max(self.file_measured, FILE_RATE_MIN))
             cap = max(FILE_RATE_MIN, base / 2)
             if self.file_cap is None:
-                print(f"coopnet: uppströmmen full, filer dras ner till {cap / 1024:.0f} KB/s", flush=True)
+                log.info(f"uplink full, files capped at {cap / 1024:.0f} KB/s")
             self.file_cap = cap
             self.file_cuts += 1
         elif self.file_cap is not None:
             if now - self.file_full_at >= FILE_FREE_AFTER:
                 self.file_cap = None
-                print("coopnet: uppströmmen fri igen, filer utan gräns", flush=True)
+                log.info("uplink free again, files uncapped")
             else:
                 self.file_cap *= 1.25
 
@@ -955,9 +955,9 @@ class Bridge:
                     continue
                 lua_lines.append(f"filesent|0|{o.name}|{o.slot}".encode("utf-8"))
                 took = max(0.001, now - o.started)
-                print(f"coopnet: {o.name} till spelare {o.slot} klar på {took:.1f} s ({o.src.size / took / 1024:.0f} KB/s), "
-                      f"vägrade {o.refused}, omsända {o.resent}, omköade {o.requeued}, gäster {len(self.session.peers)}, "
-                      f"neddragningar för full uppström {self.file_cuts}", flush=True)
+                log.info(f"{o.name} to player {o.slot} done in {took:.1f} s ({o.src.size / took / 1024:.0f} KB/s), "
+                      f"refused {o.refused}, resent {o.resent}, requeued {o.requeued}, guests {len(self.session.peers)}, "
+                      f"cuts for a full upstream {self.file_cuts}")
                 continue
             if self.session.slot_of(o.addr) != o.slot:
                 self.outgoing.remove(o)
@@ -1027,7 +1027,7 @@ class Bridge:
                     o.refused += 1
                     if not o.told_refused:
                         o.told_refused = True
-                        print(f"coopnet: fildel till spelare {o.slot} vägrades (resultat {res}), väntar", flush=True)
+                        log.warn(f"file chunk to player {o.slot} refused (result {res}), waiting")
                     active.remove(entry)
                     continue
                 o.sent(i, now)
@@ -1061,7 +1061,7 @@ class Bridge:
             link.receive()      # the acks
             link.tick()         # resends
             time.sleep(BUSY_SLEEP)
-        print(f"coopnet: hejdå till värden skickat (kvitterat: {'nej' if link.pending(addr) else 'ja'})", flush=True)
+        log.info(f"goodbye sent to the host (acknowledged: {'no' if link.pending(addr) else 'yes'})")
 
     def busy(self, now):
         """Whether the loop should come round every BUSY_SLEEP: in a session,
@@ -1131,28 +1131,34 @@ def game_closed(bridge, code):
     host first, then the session's logs, the saves and the update. Each step
     says how long it took: Steam counts the game as running until coopnet ends."""
     t0 = time.monotonic()
-    print("coopnet: spelet är borta, städar", flush=True)
+    log.info("the game is gone, cleaning up")
     bridge.goodbye()
     r = bridge.reporter
     try:
         info = r.save_last(code)
-        print(f"coopnet: sessionen sparad i {r.paths.last_dir} (krasch: {'ja' if info['crashed'] else 'nej'}, exitkod {code})", flush=True)
+        log.error(f"session saved in {r.paths.last_dir} (crash: {'yes' if info['crashed'] else 'no'}, exit code {code})")
     except OSError as e:
-        print(f"coopnet: sessionen gick inte att spara: {e}", flush=True)
+        log.error(f"the session could not be saved: {e}")
     try:
         bridge.saves.recover_leftover()
     except OSError as e:
-        print(f"coopnet: vakten kunde inte stängas av, försöker igen: {e}", flush=True)   # at the next start
+        log.error(f"the guard could not be turned off, trying again: {e}")   # at the next start
     t1 = time.monotonic()
     r.wait(60)
-    print(f"coopnet: spelet har stängts, avslutar (städning {t1 - t0:.1f} s, rapportsändning {time.monotonic() - t1:.1f} s)", flush=True)
+    log.info(f"the game has closed, exiting (cleanup {t1 - t0:.1f} s, report upload {time.monotonic() - t1:.1f} s)")
     bridge.updater.install()
 
 
 # The mod's inventory files by their names until 0.3.28 (inv.lua): the new
 # name for the old prefix and ending. The mod renames one too when it needs
 # it; here all at once, also those of worlds not played for a while.
+# Until 0.3.30 the key by the host's player name began with namn_: those
+# first, the first prefix that fits is taken.
 OLD_INVENTORIES = (
+    ("inv_namn_", ".saknas.txt", "guest_inventory_name_", ".missing.txt"),
+    ("inv_namn_", ".txt", "guest_inventory_name_", ".txt"),
+    ("guest_inventory_namn_", ".missing.txt", "guest_inventory_name_", ".missing.txt"),
+    ("guest_inventory_namn_", ".txt", "guest_inventory_name_", ".txt"),
     ("spelare_", ".txt.bak", "host_inventory_", ".txt.bak"),
     ("spelare_", ".txt", "host_inventory_", ".txt"),
     ("inv_", ".saknas.txt", "guest_inventory_", ".missing.txt"),
@@ -1161,7 +1167,7 @@ OLD_INVENTORIES = (
 
 
 def rename_old_inventories(io_dir):
-    """Renames inv_*.txt and spelare_*.txt in io_dir; one whose new name is taken stays."""
+    """Renames the inventory files with an old name in io_dir; one whose new name is taken stays."""
     try:
         names = os.listdir(io_dir)
     except OSError:
@@ -1176,10 +1182,10 @@ def rename_old_inventories(io_dir):
                         os.rename(os.path.join(io_dir, name), os.path.join(io_dir, target))
                         done += 1
                 except OSError as e:
-                    print(f"coopnet: {name} gick inte att döpa om: {e}", flush=True)
+                    log.error(f"{name} could not be renamed: {e}")
                 break
     if done:
-        print(f"coopnet: {done} inventariefiler har fått nya namn", flush=True)
+        log.info(f"{done} inventory files renamed")
     return done
 
 
@@ -1211,10 +1217,6 @@ def main():
             sys.stdout = sys.stderr = open(log_path, "w", encoding="utf-8", buffering=1)
         except OSError:
             pass  # held by a coopnet that has not quit yet; the log is a help, not a need
-    # Swedish or English, as the game's log language says (loglang.py).
-    tr = loglang.Translator(args.dir)
-    sys.stdout = loglang.Stream(sys.stdout, tr)
-    sys.stderr = sys.stdout if sys.stderr is getattr(sys.stdout, "raw", None) else loglang.Stream(sys.stderr, tr)
     rename_old_inventories(args.dir)
     try:
         game = open_game(args.gamepid)
@@ -1227,10 +1229,10 @@ def main():
         leftover_held = False
     except OSError as e:
         # A file held open: the bridge's check_guard tries again.
-        print(f"coopnet: vakten kunde inte stängas av, försöker igen: {e}", flush=True)
+        log.error(f"the guard could not be turned off, trying again: {e}")
         leftover, leftover_held = [], True
     if leftover:
-        print(f"coopnet: återställde singleplayer-filer från förra sessionen: {leftover}", flush=True)
+        log.info(f"restored singleplayer files from the last session: {leftover}")
     if args.udp:
         link = UdpLink(args.listen, args.peer)
     else:
@@ -1239,26 +1241,26 @@ def main():
             link = steam.SteamLink(args.dll, args.dir)
         except steam.SteamUnavailable as e:
             # LAN works without Steam (user 2026-12-07): coopnet used to exit here.
-            print(f"coopnet: Steam saknas, bara LAN: {e}", flush=True)
+            log.warn(f"no Steam, LAN only: {e}")
             link = NoSteamLink(e)
     import lan
     try:
         lan_link = lan.LanLink()
     except OSError as e:
         lan_link = None
-        print(f"coopnet: LAN saknas: {e}", flush=True)
+        log.warn(f"no LAN: {e}")
     bridge = Bridge(args.dir, link, args.savedir, lan=lan_link)
     bridge.guard_ending = leftover_held
     bridge.file_rate = max(0, args.filerate) * 1024
     bridge.to_lua(link.hello_lines())
     try:
         if report.recover_unsaved(bridge.reporter.paths):
-            print("coopnet: förra körningen sparades aldrig, last byggd av prev-loggarna", flush=True)
+            log.info("the last run was never saved, built from the prev logs")
         removed = report.prune(bridge.reporter.paths)
         if removed:
-            print(f"coopnet: {removed} gamla kraschfiler borttagna (de 2 senaste behålls)", flush=True)
+            log.error(f"{removed} old crash files removed (the 2 newest are kept)")
     except OSError as e:
-        print(f"coopnet: förra körningens loggar gick inte att spara: {e}", flush=True)
+        log.error(f"the last run's logs could not be saved: {e}")
     pending = bridge.reporter.pending() if bridge.reporter.webhook else b"report|0|disabled"
     if pending:
         bridge.to_lua([pending])
@@ -1268,7 +1270,7 @@ def main():
     mod_dir = None if args.udp else os.path.dirname(os.path.dirname(os.path.abspath(sys.argv[0])))
     bridge.updater = update.Updater(mod_dir)
     bridge.updater.check()
-    print(f"coopnet: {args.dir} ({'udp' if args.udp else 'steam'})", flush=True)
+    log.info(f"{args.dir} ({'udp' if args.udp else 'steam'})")
 
     last_report = last_alive = last_check = time.monotonic()
     while True:
@@ -1287,21 +1289,21 @@ def main():
                 return
         if now - last_report > 10:
             s = bridge.session
-            print(f"coopnet: skickat {bridge.sent}, mottaget {bridge.received}, vidare {s.relayed}, "
-                  f"roll {s.role or '-'}, spelare {s.player_count() or '-'}", flush=True)
+            log.info(f"sent {bridge.sent}, received {bridge.received}, passed on {s.relayed}, "
+                  f"role {s.role or '-'}, players {s.player_count() or '-'}")
             if s.stats:
-                print(f"coopnet: köer {dict(s.stats)}, hålls {sum(len(h) for h in s.held.values())}", flush=True)
+                log.info(f"queues {dict(s.stats)}, held {sum(len(h) for h in s.held.values())}")
             if s.bytes_raw:
-                print(f"coopnet: ramar {s.bytes_raw // 1024} KB som {s.bytes_wire // 1024} KB "
-                      f"({s.bytes_wire * 100 // s.bytes_raw} %)", flush=True)
+                log.info(f"frames {s.bytes_raw // 1024} KB as {s.bytes_wire // 1024} KB "
+                      f"({s.bytes_wire * 100 // s.bytes_raw} %)")
             # The numbers the gates go by, so the first real sessions show
             # how full Steam's buffers get and whether it ever refuses.
             if hasattr(bridge.game, "diag"):
                 for a in s.addresses():
                     try:
-                        print(f"coopnet: länk {s.slot_of(a)}: {bridge.game.diag(a)}", flush=True)
+                        log.info(f"link {s.slot_of(a)}: {bridge.game.diag(a)}")
                     except (OSError, ValueError) as e:
-                        print(f"coopnet: länk {s.slot_of(a)}: {e!r}", flush=True)
+                        log.info(f"link {s.slot_of(a)}: {e!r}")
             last_report = now
         # Each loop is a file seek and a socket poll; 2 ms keeps the wait
         # between the game and the link short without busy-looping. Nothing

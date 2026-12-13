@@ -7,7 +7,8 @@
 -- way out and back to the local one on the way in ("#?" when it is not here).
 local M = {}
 
-local net, log, props
+local log = require("log")
+local net, props
 local dir
 local outOffset = 0
 local lastRead = 0
@@ -29,7 +30,7 @@ local function size(path)
 end
 
 function M.init(netModule, logFn, propsModule, ioName)
-    net, log, props = netModule, logFn, propsModule
+    net, log, props = netModule, log.of(logFn), propsModule
     dir = "ue4ss/Mods/CoopSync/io/" .. ioName .. "/"
     write("mods_role.txt", "", "w")
     write("mods_in.txt", "", "w")

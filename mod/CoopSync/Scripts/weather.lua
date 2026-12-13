@@ -6,8 +6,7 @@
 -- games, later ones are summoned. Exactness is not the goal, matching storms is.
 -- Every guest mirrors the host the same way; nothing here is kept per player.
 local M = {}
-local dbg = require("dbg")
-local dlog = dbg.log
+local log = require("log")
 
 local PERSIST_CLASS = "/Script/Voyage.VoyagePersistentActorComponent"
 local SEND_SECONDS = 2
@@ -23,7 +22,7 @@ local CURVE_TOLERANCE = 10        -- s
 local TIME_SNAP = 60              -- s, larger gaps (load, sleep) jump at once
 local TIME_NUDGE = 0.5            -- s
 
-local net, log, localPC, now, props, console, isHost
+local net, localPC, now, props, console, isHost
 local lastSend, lastProbe, lastMirror = 0, -100, -100
 local hostVolumes, hostListAt = {}, nil   -- key -> state, time of last list
 -- Guest: the keys in the host's last list. A listed key may have no state yet
@@ -90,6 +89,22 @@ local function worldTime()
     return t
 end
 
+-- The weather subsystem's own list of volumes (WeatherVolumes, key -> volume),
+-- read once per probe: a guest's copy that is not in it changes nothing there
+-- (the guest kept clear weather in the host's fog, 2026-12-12).
+local registered = {}
+local function readRegistered()
+    registered = { n = 0 }
+    pcall(function()
+        local sub = find("VoyageWeatherSubsystem")[1]
+        sub.WeatherVolumes:ForEach(function(k, v)
+            local vol = v:get()
+            registered.n = registered.n + 1
+            if vol and vol:IsValid() then registered[vol:GetAddress()] = k:get() end
+        end)
+    end)
+end
+
 local function describe(v)
     local l = v:K2_GetActorLocation()
     local parts = { v:GetClass():GetFName():ToString(), saveId(v) or "-",
@@ -100,40 +115,44 @@ local function describe(v)
     pcall(function()
         local vol = v:GetComponentByClass(StaticFindObject("/Script/Voyage.VoyageWeatherVolume"))
         local preset = vol.WeatherPreset
-        parts[#parts + 1] = string.format("r %.0f prio %.1f mult %.2f nederbörd %.2f åska %.2f moln %.2f vind %.0f %s",
+        parts[#parts + 1] = string.format("r %.0f prio %.1f mult %.2f precipitation %.2f thunder %.2f cloud %.2f wind %.0f %s",
             vol.Radius, vol.Priority, vol.Multiplier, vol.Climate.Precipitation, vol.Climate.Thunder,
             vol.Climate.CloudCoverage, vol.Wind.SpeedInKm,
             preset and preset:IsValid() and preset:GetFName():ToString() or "-")
+        parts[#parts + 1] = string.format("z %.0f height %.0f blend %.0f mask %s modified %s key %s", l.Z, vol.Height,
+            vol.InterpolationRange, tostring(vol.WeatherMask), tostring(vol.Modified), tostring(registered[vol:GetAddress()] or "-"))
     end)
     return table.concat(parts, " | ")
 end
 
 local spawnerLogged = {}
 
--- Only for the debug log (dbg.lua): a search of the world every 30 s.
+-- Only for the debug log (log.lua): a search of the world every 30 s.
 local function probe()
-    if not require("dbg").on then return end
+    if not require("log").debugOn then return end
     if now() - lastProbe < 30 then return end
     lastProbe = now()
     -- Each spawner only when it changed: seven lines every 30 s filled the reports.
     for _, s in ipairs(find("BP_DynamicWeatherSpawner_C")) do
         pcall(function()
             local name = s:GetFName():ToString()
-            local state = string.format("max %d aktiva %d radie %.0f/%.0f runt spelaren %s", s.MaxActive,
+            local state = string.format("max %d active %d radius %.0f/%.0f around the player %s", s.MaxActive,
                 #s.SpawnedWeatherVolumes, s.SpawnRadius, s.ActiveRadius, tostring(s.SpawnAroundPlayer))
             if spawnerLogged[name] == state then return end
             spawnerLogged[name] = state
             local l = s:K2_GetActorLocation()
-            dlog("väder: spawner %s %s vid %.0f %.0f", name, state, l.X, l.Y)
+            log.debug("weather: spawner %s %s at %.0f %.0f", name, state, l.X, l.Y)
         end)
     end
-    for _, v in ipairs(dynamicVolumes()) do dlog("väder: volym %s", describe(v)) end
+    readRegistered()
+    log.debug("weather: the weather system has %d volumes", registered.n)
+    for _, v in ipairs(dynamicVolumes()) do log.debug("weather: volume %s", describe(v)) end
     local t = worldTime()
-    if t then pcall(function() dlog("väder: världstid %.1f offset %.1f", t.WorldTime, t.TimeOffset) end) end
+    if t then pcall(function() log.debug("weather: world time %.1f offset %.1f", t.WorldTime, t.TimeOffset) end) end
     pcall(function()
         local sub = find("VoyageWeatherSubsystem")[1]
         local c = sub.CurrentClimate
-        dlog("väder: här nu nederbörd %.2f åska %.2f moln %.2f dimma %.2f vind %.0f km/h",
+        log.debug("weather: here now precipitation %.2f thunder %.2f clouds %.2f fog %.2f wind %.0f km/h",
             c.Precipitation, c.Thunder, c.CloudCoverage, c.FogDensity, sub.CurrentWind.SpeedInKm)
     end)
 end
@@ -165,7 +184,7 @@ local function sendAll()
             sentVol[key] = { line = line, at = now() }
             net.send("wvol", table.unpack(fields))
         end)
-        if not ok then log("väder-sändfel: %s", tostring(err)) end
+        if not ok then log.error("weather send error: %s", tostring(err)) end
     end
     net.send("wvols", table.concat(keys, ","))
     local t = worldTime()
@@ -180,7 +199,7 @@ local function stopSpawners()
         local ok, max = pcall(function() return s.MaxActive end)
         if ok and max ~= 0 then
             s.MaxActive = 0
-            if not stoppedSpawners[p] then dlog("väder: stoppar egen spawner %s (max %d)", s:GetFName():ToString(), max) end
+            if not stoppedSpawners[p] then log.debug("weather: stopping own spawner %s (max %d)", s:GetFName():ToString(), max) end
             stoppedSpawners[p] = true
         end
     end
@@ -215,7 +234,7 @@ end
 local function destroy(v, why)
     local id = saveId(v)
     if id then props.suppressGone(id) end
-    if dbg.on then dlog("väder: tar bort %s (%s)", describe(v), why) end
+    if log.debugOn then log.debug("weather: removing %s (%s)", describe(v), why) end
     v:K2_DestroyActor()
 end
 
@@ -238,7 +257,7 @@ local function apply(v, s)
             vol.Wind = preset.Wind
             vol.WaveProperties = preset.WaveProperties
         end)
-        dlog("väder: %s får förinställningen %s", s.key, preset:GetFName():ToString())
+        log.debug("weather: %s gets preset %s", s.key, preset:GetFName():ToString())
     end
     local curve = asset(s.curve)
     if curve and not (v.WeatherCurve and v.WeatherCurve:IsValid() and pathOf(v.WeatherCurve) == s.curve) then
@@ -265,14 +284,14 @@ local function adoptSummon()
             pendingSummon = nil
             mirrors[p.key] = pathOf(v)
             pcall(function() v.Dynamic = true end)
-            dlog("väder: kopia av %s skapad: %s", p.key, pathOf(v))
+            log.debug("weather: copy of %s created: %s", p.key, pathOf(v))
             local s = hostVolumes[p.key]
             if s then pcall(apply, v, s) end
             return
         end
     end
     if now() - p.t > 5 then
-        log("väder: summon %s gav ingen volym", p.className)
+        log("weather: summon %s gave no volume", p.className)
         pendingSummon = nil
     end
 end
@@ -288,7 +307,7 @@ local function mirror()
         if v then
             wanted[v:GetAddress()] = true
             local ok, err = pcall(apply, v, s)
-            if not ok then log("väder-fel %s: %s", key, tostring(err)) end
+            if not ok then log.error("weather error %s: %s", key, tostring(err)) end
         elseif not pendingSummon then
             local className = s.class:match("%.([^%.]+)$") or s.class
             local before = {}
@@ -296,7 +315,7 @@ local function mirror()
             if not StaticFindObject(s.class) then pcall(LoadAsset, (s.class:gsub("_C$", ""))) end
             pendingSummon = { key = key, className = className, before = before, t = now() }
             console("summon " .. className)
-            dlog("väder: skapar kopia av värdens %s (%s)", key, className)
+            log.debug("weather: creating copy of host's %s (%s)", key, className)
         end
     end
     for _, v in ipairs(vols) do
@@ -312,7 +331,7 @@ local function mirror()
                 end
                 return false
             end)
-            if not (okK and listed) then pcall(destroy, v, "finns inte hos värden") end
+            if not (okK and listed) then pcall(destroy, v, "does not exist on the host") end
         end
     end
 end
@@ -320,7 +339,7 @@ end
 -- --------------------------------------------------------------------------
 
 function M.init(netModule, logFn, localPCFn, nowFn, propsModule, consoleFn, host)
-    net, log, localPC, now, props, console, isHost = netModule, logFn, localPCFn, nowFn, propsModule, consoleFn, host
+    net, log, localPC, now, props, console, isHost = netModule, log.of(logFn), localPCFn, nowFn, propsModule, consoleFn, host
 end
 
 function M.reset()
@@ -369,7 +388,7 @@ function M.handle(msg)
         if t and want then
             local diff = t.WorldTime - want
             if math.abs(diff) > TIME_SNAP then
-                log("väder: synkar världstid %.0f -> %.0f (värdens)", t.WorldTime, want)
+                log("weather: syncing world time %.0f -> %.0f (host's)", t.WorldTime, want)
                 t.WorldTime = want
             elseif math.abs(diff) > TIME_NUDGE then
                 t.WorldTime = t.WorldTime - diff / 2

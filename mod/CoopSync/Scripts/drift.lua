@@ -32,7 +32,7 @@
 local M = {}
 local T = require("text")
 local MAX_PLAYERS = require("maxplayers")
-local dlog = require("dbg").log
+local log = require("log")
 
 M.SEND_EVERY = 10
 M.SAMPLE_EVERY = 1
@@ -48,9 +48,9 @@ M.STALE = 35
 M.hints = true
 
 M.DOMAINS = { "build", "doors", "machines" }
-local SHORT = { build = "byggen", doors = "dörrar", machines = "maskiner" }
+local SHORT = { build = "builds", doors = "doors", machines = "machines" }
 
-local net, log, src
+local net, src
 local function noop() end
 
 -- Hashes of the entry strings: a ledger is folded every second and mostly
@@ -157,7 +157,7 @@ end
 -- sources: { build = fn -> fabs, ghosts; doors = fn -> lastState, stateAt;
 -- machines = fn -> jobOwner, jobKey, jobAt; idsReady = fn -> bool }.
 function M.init(netModule, logFn, sources)
-    net, log, src = netModule, logFn or noop, sources
+    net, log, src = netModule, log.of(logFn), sources
 end
 
 -- Host: a player joined (lobby.onPlayer); the first time counts. On a first
@@ -193,7 +193,7 @@ function M.hello(slot)
     savedAt[slot] = nil
     joinedAt[slot] = now()
     local say = log or noop
-    say("drift: spelare %d ansluter igen, jämförelsen börjar om härifrån", slot)
+    say("drift: player %d reconnecting, comparison restarts from here", slot)
 end
 
 -- A player left: a new one in the slot starts with a new cutoff.
@@ -255,8 +255,8 @@ local function compare(d, theirs, t)
     e.host, e.here = theirs, mine
     if theirs == mine then
         if e.drifting then
-            log("drift: %s stämmer med värden igen (%s)", SHORT[d], mine)
-            pcall(require("bugreport").note, SHORT[d] .. " stämmer igen med värden")
+            log("drift: %s matches host again (%s)", SHORT[d], mine)
+            pcall(require("bugreport").note, SHORT[d] .. " agrees with the host again")
         end
         e.streak, e.drifting = 0, false
         return
@@ -264,12 +264,12 @@ local function compare(d, theirs, t)
     mismatches = mismatches + 1
     e.streak = e.streak + 1
     if e.drifting then return end
-    dlog("drift: %s skiljer från värden (värd %s, här %s), %d i rad", SHORT[d], theirs, mine, e.streak)
+    log.debug("drift: %s differs from host (host %s, here %s), %d in a row", SHORT[d], theirs, mine, e.streak)
     if e.streak >= M.CONFIRM then
         e.drifting, e.since = true, t
         episodes = episodes + 1
-        log("drift: %s har glidit isär från värden (%d jämförelser i rad)", SHORT[d], e.streak)
-        pcall(require("bugreport").note, SHORT[d] .. " har glidit isär från värden")
+        log.warn("drift: %s has drifted apart from host (%d comparisons in a row)", SHORT[d], e.streak)
+        pcall(require("bugreport").note, SHORT[d] .. " has drifted apart from the host")
     end
 end
 
@@ -344,19 +344,19 @@ end
 function M.describe()
     local s = M.status()
     if s.state == "host" then
-        return string.format("värd, skickar summor till %d gäster var %d s; här %s", s.guests, M.SEND_EVERY,
-            table.concat({ "byggen " .. tostring(last.build), "dörrar " .. tostring(last.doors),
-                "maskiner " .. tostring(last.machines) }, ", "))
+        return string.format("host, sending totals to %d guests every %d s; here %s", s.guests, M.SEND_EVERY,
+            table.concat({ "builds " .. tostring(last.build), "doors " .. tostring(last.doors),
+                "machines " .. tostring(last.machines) }, ", "))
     end
     local parts = {}
     for _, d in ipairs(M.DOMAINS) do
         local e = dom[d]
         if e and e.host then
-            parts[#parts + 1] = string.format("%s %s (värd %s, här %s, %d i rad)", SHORT[d],
-                e.drifting and "ISÄR" or (e.streak > 0 and "skiljer" or "ok"), e.host, e.here, e.streak)
+            parts[#parts + 1] = string.format("%s %s (host %s, here %s, %d in a row)", SHORT[d],
+                e.drifting and "DRIFTED" or (e.streak > 0 and "differs" or "ok"), e.host, e.here, e.streak)
         end
     end
-    local head = string.format("%s, %d jämförelser, %d avvikelser, %d gånger isär", s.state, s.checks, s.mismatches, s.episodes)
+    local head = string.format("%s, %d comparisons, %d deviations, %d times drifted", s.state, s.checks, s.mismatches, s.episodes)
     if #parts == 0 then return head end
     return head .. "; " .. table.concat(parts, "; ")
 end

@@ -19,8 +19,7 @@
 -- pinvq asks one player for its backpack (a box just made, nothing received
 -- yet).
 local M = {}
-local dbg = require("dbg")
-local dlog = dbg.log
+local log = require("log")
 local anim = require("anim")
 
 local BOX_CLASS = "/Game/Blueprints/Interactives/Containers/BP_Inventory_PlayerBox_Small.BP_Inventory_PlayerBox_Small_C"
@@ -33,7 +32,7 @@ local MAX_STATE_BYTES = 4096
 -- At the head: looking there shows the box's name (peerpower.lua's choices).
 local OFFSET = { X = 0, Y = 0, Z = 155 }   -- on the body mesh, whose origin is at the feet; head bone at 160
 
-local net, log, localPC, now, boxes, console
+local net, localPC, now, boxes, console
 local own = { fp = nil, counts = {} }          -- our backpack as last sent
 -- Per other player (slot): its box and the box as last set from that player.
 --   boxPath, lastSummon   the box actor and when it was last asked for
@@ -141,7 +140,7 @@ local function keepOnPuppet(id, a, puppet)
     if now() - m.lastAttach < SUMMON_AGAIN then return end
     m.lastAttach = now()
     attach(a, puppet)
-    dlog("kompisens ryggsäck: spelare %d:s låda satt inte på dockan, fäst igen", id)
+    log.debug("buddy's backpack: player %d's crate was not attached to the puppet, attaching again", id)
 end
 
 -- Returns true when a box was asked for (one summon per tick: the scan before
@@ -167,12 +166,12 @@ local function makeBox(id, puppet)
         local slow
         for addr, o in pairs(boxesNow()) do if not before[addr] then slow = o end end
         if slow and made and made:GetAddress() == slow:GetAddress() then fastOk = true end
-        made, how = slow, "alla inventarier"
+        made, how = slow, "all inventories"
     else
         how = "FindAllOf"
     end
-    dlog("kompisens ryggsäck: lådan för spelare %d sökt med %s på %.1f ms", id, how, (os.clock() - c0) * 1000)
-    if not made then log("kompisens ryggsäck: lådan för spelare %d kunde inte skapas", id) return true end
+    log.debug("buddy's backpack: crate for player %d searched with %s in %.1f ms", id, how, (os.clock() - c0) * 1000)
+    if not made then log.error("buddy's backpack: crate for player %d could not be created", id) return true end
     -- Never saved into the world, never pushed around.
     local pc = made:GetComponentByClass(StaticFindObject(PERSIST_CLASS))
     if pc and pc:IsValid() then pcall(function() pc:K2_DestroyComponent(made) end) end
@@ -223,7 +222,7 @@ local function makeBox(id, puppet)
     end
     m.lastAttach = now()
     pcall(applyName, id)
-    dlog("kompisens ryggsäck: låda %s på spelare %d:s docka", m.boxPath, id)
+    log.debug("buddy's backpack: crate %s on player %d's puppet", m.boxPath, id)
     return true
 end
 
@@ -315,8 +314,8 @@ local function runLateWrites()
             local inv = w.inv()
             if inv and inv:IsValid() then
                 local okW, n = pcall(writeStates, inv, w.states, w.only)
-                local say = okW and dlog or log
-                say("kompisens ryggsäck: tillstånd skrivet igen i %d platser%s", okW and n or 0, okW and "" or (": " .. tostring(n)))
+                local say = okW and log.debug or log.error
+                say("buddy's backpack: state written again in %d slots%s", okW and n or 0, okW and "" or (": " .. tostring(n)))
             end
         end
     end
@@ -345,7 +344,7 @@ local function setBox(id, target, states, raw)
     local d, any = boxes.diff(boxes.counts(inv), target)
     if any then
         local short = boxes.apply(inv, d)
-        if short > 0 then log("kompisens ryggsäck: %d fick inte plats i spelare %d:s låda", short, id) end
+        if short > 0 then log("buddy's backpack: %d did not fit in player %d's crate", short, id) end
     end
     if states then
         pcall(writeStates, inv, states, nil)
@@ -417,7 +416,7 @@ local function pollBox(id, force)
         -- Only to the owner of this box; its slot goes along so that a line
         -- that reached someone else is not applied to that player's backpack.
         net.sendTo(id, "pinvd", boxes.encode(d), added, id)
-        if dbg.on then dlog("kompisens ryggsäck: jag ändrade spelare %d:s: %s%s", id, boxes.encode(d), added ~= "" and (", tillstånd " .. added) or "") end
+        if log.debugOn then log.debug("buddy's backpack: I changed player %d's: %s%s", id, boxes.encode(d), added ~= "" and (", state " .. added) or "") end
     end
 end
 
@@ -450,7 +449,7 @@ local function playerLeft(id)
         -- be sent to everyone as drops.
         pcall(function() inv:ClearItems(true) end)
         pcall(function() a:K2_DestroyActor() end)
-        dlog("kompisens ryggsäck: spelare %d är borta, lådan tas bort", id)
+        log.debug("buddy's backpack: player %d is gone, crate removed", id)
     end
     local m = mirror[id]
     if m and m.boxPath then boxOwner[m.boxPath] = nil end
@@ -465,7 +464,7 @@ local leaveHooked = false
 -- puppetFunction (one puppet, whichever) is no longer used: every player's
 -- puppet comes from M.peers, set by main.lua before this.
 function M.init(netModule, logFn, localPCFn, nowFn, boxesModule, consoleFn, puppetFunction)
-    net, log, localPC, now, boxes, console = netModule, logFn, localPCFn, nowFn, boxesModule, consoleFn
+    net, log, localPC, now, boxes, console = netModule, log.of(logFn), localPCFn, nowFn, boxesModule, consoleFn
     if not leaveHooked and M.peers then
         leaveHooked = true
         M.peers.onLeave(function(id) playerLeft(id) end)
@@ -550,7 +549,7 @@ local function fillWorn()
                     -- must not top it up.
                     if cur < 0.5 and amount > 0.5 then
                         m:ForceAddResource(t, amount - cur)
-                        dlog("utrustning %s: modulen hade %.1f av resurs %d, fylld till %.1f ur platsens data", daName, cur, t, m:GetResourceAmount(t))
+                        log.debug("equipment %s: module had %.1f of resource %d, filled to %.1f from slot data", daName, cur, t, m:GetResourceAmount(t))
                     end
                 end
             end
@@ -563,7 +562,7 @@ function M.tick()
     lastPoll = now()
     runLateWrites()
     local okF, errF = pcall(fillWorn)
-    if not okF and not M.fillErrLogged then M.fillErrLogged = true log("utrustningsfyllning: %s", tostring(errF)) end
+    if not okF and not M.fillErrLogged then M.fillErrLogged = true log("equipment filling: %s", tostring(errF)) end
     pollOwn()
     if not M.peers then return end
     -- Every player whose puppet stands in the world, in slot order. One
@@ -595,7 +594,7 @@ function M.tick()
         end)
         if not ok then
             local m = mirrorOf(id)
-            if not m.errLogged then m.errLogged = true log("kompisens ryggsäck: spelare %d: %s", id, tostring(err)) end
+            if not m.errLogged then m.errLogged = true log("buddy's backpack: player %d: %s", id, tostring(err)) end
         end
     end)
 end
@@ -640,7 +639,7 @@ function M.handle(msg)
         -- it, the box was put back and the change never reached the owner (the
         -- taker kept the item and so did the owner).
         local okP, errP = pcall(pollBox, id, true)
-        if not okP then log("kompisens ryggsäck: spelare %d: %s", id, tostring(errP)) end
+        if not okP then log.error("buddy's backpack: player %d: %s", id, tostring(errP)) end
         local raw = (msg[3] or "") .. "|" .. (msg[4] or "")
         m.last = { counts = boxes.decode(msg[3]), states = msg[4] and decodeStates(msg[4]) or nil, raw = raw }
         -- The same contents again (the blind resend) for a box nobody touched:
@@ -677,7 +676,7 @@ function M.handle(msg)
                     local item = boxes.loadItem(p)
                     if not item then
                         short = short + n
-                        log("lådor: hittar inte föremålet %s", p)
+                        log.warn("crates: cannot find item %s", p)
                     else
                         local added = inv:AddItems({ [item] = n }, true, true, 0)
                         gave[p] = added
@@ -700,8 +699,8 @@ function M.handle(msg)
             if okC and okD then before, after = c, c2 else before, after = nil, nil end
         end
         -- Something that did not go is worth reading in every log; the change itself is detail.
-        local say = short > 0 and log or dlog
-        say("kompisens ryggsäck: spelare %d ändrade min: %s%s, %d tillstånd", msg.from, msg[3] or "", short > 0 and (" (" .. short .. " gick inte)") or "", written)
+        local say = short > 0 and log.warn or log.debug
+        say("buddy's backpack: player %d changed mine: %s%s, %d states", msg.from, msg[3] or "", short > 0 and (" (" .. short .. " did not work)") or "", written)
         -- With several players two can take the same item before the box of
         -- either shows it gone, or the owner used it meanwhile. The owner's
         -- backpack decides: what could not be taken out here is sent back and
@@ -714,10 +713,10 @@ function M.handle(msg)
         if before then
             local rest, any = notDone(d, before, after, gave)
             if any and M.peers and not M.peers.find(msg.from) then
-                log("kompisens ryggsäck: spelare %d har lämnat, får inte tillbaka: %s", msg.from, boxes.encode(rest))
+                log("buddy's backpack: player %d has left, gets nothing back: %s", msg.from, boxes.encode(rest))
             elseif any then
                 net.sendTo(msg.from, "pinvr", boxes.encode(rest), msg.from)
-                log("kompisens ryggsäck: gick inte hos mig, spelare %d får ta tillbaka: %s", msg.from, boxes.encode(rest))
+                log.error("buddy's backpack: failed on my side, player %d may take it back: %s", msg.from, boxes.encode(rest))
             end
         end
         -- Send the result even if nothing changed, so the other box is corrected.
@@ -738,16 +737,16 @@ function M.handle(msg)
             end
             if next(undo) then
                 local short = boxes.apply(inv, undo)
-                log("kompisens ryggsäck: spelare %d kunde inte ta emot min ändring, ångrad hos mig: %s%s", msg.from,
-                    boxes.encode(undo), short > 0 and (" (" .. short .. " gick inte)") or "")
+                log.error("buddy's backpack: player %d could not accept my change, undone on my side: %s%s", msg.from,
+                    boxes.encode(undo), short > 0 and (" (" .. short .. " did not work)") or "")
             end
             if next(back) then
                 local short = boxes.apply(inv, back)
-                log("kompisens ryggsäck: spelare %d hade inte plats, tillbaka hos mig: %s%s", msg.from,
-                    boxes.encode(back), short > 0 and (" (" .. short .. " gick inte)") or "")
+                log("buddy's backpack: player %d had no room, back on my side: %s%s", msg.from,
+                    boxes.encode(back), short > 0 and (" (" .. short .. " did not work)") or "")
             end
         else
-            log("kompisens ryggsäck: ingen ryggsäck här, spelare %d:s svar går förlorat: %s", msg.from, msg[3] or "")
+            log("buddy's backpack: no backpack here, player %d's answer is lost: %s", msg.from, msg[3] or "")
         end
         return true
     end

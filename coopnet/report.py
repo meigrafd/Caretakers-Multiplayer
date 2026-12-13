@@ -16,6 +16,7 @@ import urllib.request
 import tls
 import uuid
 import zipfile
+import log
 
 TAIL = 3_000_000
 # The start of a session (versions, world, who joined) was cut from long logs:
@@ -420,12 +421,12 @@ class Sender:
         except Exception as e:  # network, disk, Discord: the player only needs to know it failed
             self.done_ids.discard(rid)
             self.last_send = None
-            print(f"coopnet: felrapport {rid} misslyckades: {e}", flush=True)
+            log.error(f"bug report {rid} failed: {e}")
             detail = re.sub(r"[|\r\n]+", "/", str(e))[:120]
             self._event(f"report|0|failed|{rid}|{detail}")
             return
         if run is not None:
             with self.build_lock:
                 self._mark_sent(uploaded=True, run=run)
-        print(f"coopnet: felrapport {rid} skickad ({len(data)} byte)", flush=True)
+        log.info(f"bug report {rid} sent ({len(data)} bytes)")
         self._event(f"report|0|sent|{rid}")

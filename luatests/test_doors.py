@@ -86,16 +86,6 @@ def test_two_players_dragging_one_door_everyone_follows_the_lower_slot(game):
     assert abs(game.eval('d.DoorPosition') - 0.2) < 0.01
 
 
-def test_the_host_settles_two_states_that_crossed(game):
-    _setup(game, me=1)
-    game.run('d = addDoor("/Game/A.Door1") doors.flush()')
-    game.clock += 1
-    game.run('doors.handle({ "doorstate", 0, "/Game/A.Door1", "2", from = 2 })')
-    game.clock += 0.2
-    game.run('doors.handle({ "doorstate", 0, "/Game/A.Door1", "0", from = 3 })')
-    assert game.eval('sent("doorstate|/Game/A.Door1|0|c")') == 1
-
-
 def test_a_state_for_a_door_not_loaded_yet_is_set_once_it_comes(game):
     _setup(game, me=2)
     game.run('doors.handle({ "doorstate", 0, "/Game/A.Door7", "2", from = 1 })')

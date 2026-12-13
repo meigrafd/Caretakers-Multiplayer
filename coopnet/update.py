@@ -19,6 +19,7 @@ import urllib.request
 import zipfile
 
 import tls
+import log
 
 API = "https://api.github.com/repos/meigrafd/Caretakers-Multiplayer/releases/latest"
 AGENT = "Caretakers-Multiplayer-updater"
@@ -147,7 +148,7 @@ class Updater:
                 fn()
             except Exception as e:  # network, disk: report and let the player retry
                 self._emit(f"update|0|error|{str(e).replace('|', '/')}")
-                print(f"coopnet: uppdatering: {e}", flush=True)
+                log.info(f"update: {e}")
             finally:
                 self.busy = False
         threading.Thread(target=wrap, daemon=True).start()
@@ -163,7 +164,7 @@ class Updater:
         asset = pick_setup(release, self.wine)
         if not latest or not asset:
             return
-        print(f"coopnet: senaste version {latest}, egen {self.version}", flush=True)
+        log.info(f"latest version {latest}, own {self.version}")
         if latest > self.version:
             self.latest, self.asset = latest, asset
             self._emit(f"update|0|available|{'.'.join(map(str, latest))}")
@@ -203,7 +204,7 @@ class Updater:
         if not self.ready:
             return False
         if not game_dir(self.mod_dir):
-            print("coopnet: uppdateraren hittar inte spelmappen, installerar inte", flush=True)
+            log.warn("the updater cannot find the game folder, not installing")
             return False
         # Checked again right before use: the file sat in %TEMP% since the
         # download, possibly for hours.
@@ -215,9 +216,9 @@ class Updater:
                     return self._install_zip(data)
             elif sha256_of(self.ready) == self.ready_sha:
                 return self._run_setup()
-            print(f"coopnet: uppdateringen ändrades efter nedladdningen, installeras inte: {self.ready}", flush=True)
+            log.info(f"the update changed after the download, not installed: {self.ready}")
         except OSError as e:
-            print(f"coopnet: uppdateringen kunde inte installeras: {e}", flush=True)
+            log.error(f"the update could not be installed: {e}")
         self.ready = self.ready_sha = None
         return False
 
@@ -225,7 +226,7 @@ class Updater:
         import ctypes
         params = f'/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /RESTARTGAME=1 /DIR="{game_dir(self.mod_dir)}"'
         r = ctypes.windll.shell32.ShellExecuteW(None, "runas", self.ready, params, None, 0)
-        print(f"coopnet: installerar {self.ready}: {r}", flush=True)
+        log.info(f"installing {self.ready}: {r}")
         return r > 32
 
     def _install_zip(self, data):
@@ -247,11 +248,11 @@ class Updater:
                     dest.replace(old)
                 with z.open(info) as src, open(dest, "wb") as f:
                     shutil.copyfileobj(src, f)
-        print(f"coopnet: installerade {self.ready} i {game}", flush=True)
+        log.info(f"installed {self.ready} in {game}")
         try:
             os.startfile("steam://rungameid/1783560")
         except OSError as e:
-            print(f"coopnet: kunde inte starta spelet igen: {e}", flush=True)
+            log.error(f"could not start the game again: {e}")
         return True
 
 

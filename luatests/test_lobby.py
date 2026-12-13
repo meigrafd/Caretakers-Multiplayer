@@ -148,7 +148,7 @@ def test_two_guests_are_welcomed_one_each_and_share_one_save(game):
     game.run("later(2) pump()")                               # the save is written
     files = _sent(game, "sendfile")
     assert sorted(f.split("|")[0] for f in files) == ["@2", "@3"]
-    assert all(f.endswith("|_klient.sav") for f in files)
+    assert all(f.endswith("|_client.sav") for f in files)
     assert sorted(w.split("|")[0] for w in _sent(game, "worldname") if w.startswith("@")) == ["@2", "@3"]
     assert "player:2:Anna" in _events(game) and "player:3:Bo" in _events(game)
     assert lobby.nameOf(2) == "Anna" and lobby.playerCount() == 3
@@ -185,7 +185,7 @@ def test_repeated_hello_is_not_queued_twice(game):
     game.run("pump() later(2) pump()")
     game.write_in("2>hello|2|x||Anna\n")                      # the welcome was slow to arrive
     game.run("pump()")
-    game.write_in("filesent|0|_klient.sav|2\n")
+    game.write_in("filesent|0|_client.sav|2\n")
     game.run("pump() later(2) pump() later(2) pump()")
     assert len(_sent(game, "sendfile")) == 1
 
@@ -258,14 +258,14 @@ def test_world_file_is_only_loaded_when_the_host_announced_it(game):
     lobby, net = _lobby(game)
     lobby.join("76561190000000001")
     game.run("pump()")
-    game.write_in("savefile|0|C:/x/_klient.sav\n")
+    game.write_in("savefile|0|C:/x/_client.sav\n")
     game.run("pump()")
     assert lobby.isJoining()                                   # nothing was promised yet
     assert not any("guard" in l for l in _sent(game, "save")[1:])
     game.write_in("1>welcome|1|x||Vard|2|8\n")
     game.run("pump()")
     n = len(_sent(game, "save"))
-    game.write_in("savefile|0|C:/x/_klient.sav\n")
+    game.write_in("savefile|0|C:/x/_client.sav\n")
     game.run("pump()")
     assert len(_sent(game, "save")) > n                        # asks the guard, then loads
 
@@ -299,7 +299,7 @@ def test_join_without_welcome_times_out(game):
     game.run("later(60) pump()")
     assert len(_sent(game, "hello")) == hellos                 # no hello after giving up
     assert lobby.statusText() == _timeout_text(game)           # stays until something replaces it
-    assert any("inget svar" in l for l in table(game.eval("LOG")))
+    assert any("no reply" in l for l in table(game.eval("LOG")))
 
 
 def test_welcome_before_the_timeout_keeps_the_join(game):
@@ -313,7 +313,7 @@ def test_welcome_before_the_timeout_keeps_the_join(game):
     game.run("later(120) pump() later(120) pump()")
     assert lobby.role() == "guest" and not lobby.isJoining() and lobby.isConnecting()
     assert lobby.statusText() != _timeout_text(game)
-    game.write_in("savefile|0|C:/x/_klient.sav\n")
+    game.write_in("savefile|0|C:/x/_client.sav\n")
     game.run("pump()")
     assert lobby.role() == "guest" and lobby.statusText() == game.eval('require("text")("loading_host")')
 
@@ -616,7 +616,7 @@ def test_guest_heeds_only_the_hosts_cut_while_it_waits_for_the_world(game):
     game.write_in("1>savecut|3\n")
     game.run("pump()")
     assert _events(game).count("cut") == 1
-    game.write_in("savefile|0|C:/x/_klient.sav\n1>savecut|4\n")
+    game.write_in("savefile|0|C:/x/_client.sav\n1>savecut|4\n")
     game.run("pump()")
     assert _events(game).count("cut") == 1                 # the world is in: no cut any more
 
@@ -627,7 +627,7 @@ def _guest_in_world(game):
     lobby.join("76561190000000001")
     game.write_in("steam|0|slot|2|8\n1>welcome|1|%s||Vard|2|8\n" % lobby.VERSION)
     game.run("pump()")
-    game.write_in("worldname|0|W\nsavefile|0|C:/x/_klient.sav\n")
+    game.write_in("worldname|0|W\nsavefile|0|C:/x/_client.sav\n")
     game.run("pump()")
     game.run('LEVEL = "VoyageWorld2"')
     game.run("pump() later(11) pump()")
@@ -676,7 +676,7 @@ def test_world_file_that_cannot_be_taken_ends_the_join(game):
     assert any(l.split("|")[2] == "leave" for l in _sent(game, "steam"))
     assert "Access is denied" in lobby.statusText()
     n = len(_sent(game, "save"))
-    game.write_in("savefile|0|C:/x/_klient.sav\n")
+    game.write_in("savefile|0|C:/x/_client.sav\n")
     game.run("pump()")
     assert len(_sent(game, "save")) == n                        # nothing loaded
 
@@ -706,7 +706,7 @@ def _host_with_guest(game):
     lobby, net = _host_in_world(game)
     game.write_in("steam|0|peer|2|a\n2>hello|1|x||Anna\n")
     game.run("pump() later(2) pump()")
-    game.write_in("filesent|0|_klient.sav|2\n")
+    game.write_in("filesent|0|_client.sav|2\n")
     game.run("pump()")
     assert _dests(game, "sendfile") == ["@2"]
     return lobby, net
@@ -769,7 +769,7 @@ def test_save_into_another_slot_broadcasts_the_name_once_before_hsaved(game):
 
 
 # Audit #22: A hosted W with B and C, B hosts its copy "A-W" later. C's things
-# from W are in inv_namn_A_W.txt, but C's keys in "A-W" name B, and ownOrigin
+# from W are in inv_name_A_W.txt, but C's keys in "A-W" name B, and ownOrigin
 # only reads the copy for A. copyNameKeys gives the name-file keys of every
 # split of the copy's name, so inv.lua can try them after ownOrigin.
 
@@ -784,16 +784,16 @@ def test_copy_name_keys_split_the_copy_name(game):
     assert lobby.copyNameKeys() is None                        # no role
     _guest_of(game, lobby, "Bo", "Al-ice-W 1")
     keys = lobby.copyNameKeys()
-    assert table(keys) == ["namn_Al_ice-W_1", "namn_Al-ice_W_1"]
+    assert table(keys) == ["name_Al_ice-W_1", "name_Al-ice_W_1"]
     assert lobby.guestKey() == "76561190000000009_Al-ice-W_1"
-    assert lobby.guestNameKey() == "namn_Bo_Al-ice-W_1"
+    assert lobby.guestNameKey() == "name_Bo_Al-ice-W_1"
 
 
 def test_copy_name_keys_skip_the_own_split_and_plain_names(game):
     lobby, net = _lobby(game)
     lobby.setPlayerName("Al")
     _guest_of(game, lobby, "Bo", "Al-ice-W 1")
-    assert table(lobby.copyNameKeys()) == ["namn_Al-ice_W_1"]  # "Al-" is ownOrigin's
+    assert table(lobby.copyNameKeys()) == ["name_Al-ice_W_1"]  # "Al-" is ownOrigin's
     lobby.cancelJoin()
     _guest_of(game, lobby, "Bo", "Huset")
     assert lobby.copyNameKeys() is None                        # no "-": not a copy
@@ -808,7 +808,7 @@ def test_copy_name_key_matches_the_name_file_written_as_guest_of_the_first_host(
     game.write_in("1>hsaved|3|Al ice|W 1\n")
     game.run("pump()")
     first, copy = lobby.guestNameKey(), lobby.hostCopy()
-    assert first == "namn_Al_ice_W_1" and copy == "Al_ice-W 1"
+    assert first == "name_Al_ice_W_1" and copy == "Al_ice-W 1"
     lobby.cancelJoin()
     _guest_of(game, lobby, "Bo", copy)
     assert first in table(lobby.copyNameKeys())
@@ -856,7 +856,7 @@ def test_file_error_for_a_player_still_here_waits_for_the_next_save(game):
     game.write_in("fileerror|0|broken|2\n")
     game.run("pump() later(2) pump()")
     assert sorted(_dests(game, "sendfile")) == ["@2", "@2", "@3"]    # 3's transfer goes on
-    game.write_in("filesent|0|_klient.sav|3\n2>hello|2|x||Anna\n")   # 2 is being sent to again
+    game.write_in("filesent|0|_client.sav|3\n2>hello|2|x||Anna\n")   # 2 is being sent to again
     game.run("pump() later(2) pump()")
     assert sorted(_dests(game, "sendfile")) == ["@2", "@2", "@3"]
 
@@ -877,7 +877,7 @@ def test_session_on_the_title_waits_for_a_transfer(game):
     game.run('LEVEL = "Empty"')
     game.run("pump() later(6) pump() later(6) pump()")
     assert lobby.role() == "host"                              # still sending to 2
-    game.write_in("filesent|0|_klient.sav|2\n")
+    game.write_in("filesent|0|_client.sav|2\n")
     game.run("pump() later(6) pump()")
     assert lobby.role() is None
 
@@ -923,7 +923,7 @@ def test_guest_takes_the_world_number_with_the_file(game):
     assert lobby.worldGen() == start                          # not before the file
     game.write_in("1>worldname|3|W2\n")                     # a rename keeps the number to come
     game.run("pump()")
-    game.write_in("savefile|0|C:/x/_klient.sav\n")
+    game.write_in("savefile|0|C:/x/_client.sav\n")
     game.run("pump()")
     assert lobby.worldGen() == 5
     game.write_in("1>worldname|4|W3|6\n")                   # announced, but no file follows

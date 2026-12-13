@@ -2,7 +2,7 @@
 -- Settings page of the Multiplayer window (mpwindow.lua). Guests see the same
 -- page read only.
 --
---   debuglog debug output (dbg.lua): the routine debug lines in the UE4SS
+--   debuglog debug output (log.lua): the routine debug lines in the UE4SS
 --            console and the log file, and the work done only for them. Off
 --            by default (user 2026-12-03: with eight players performance
 --            comes first); errors and events are always written and shown.
@@ -90,8 +90,8 @@ M.FILE_KEYS = {
     respawn = "respawnRangeMeters",
 }
 
-local net, log, lobby
-local dbg = require("dbg")
+local log = require("log")
+local net, lobby
 local persist          -- false without an io folder (tests that only need the values)
 -- What this game's file (or the defaults) says; changed only by this game as host.
 local own = {}
@@ -143,7 +143,7 @@ end
 -- What the values do in this game.
 local function apply()
     drift.hints = cur.hints
-    dbg.on = cur.debuglog
+    log.debugOn = cur.debuglog
     if not lobby then return end
     -- The limit coopnet gets when this game hosts (lobby's host command):
     -- always this game's own, also before it hosts.
@@ -198,7 +198,7 @@ end
 
 -- ioName: the game's io folder (main, or the bench's host/guest).
 function M.init(netModule, logFn, lobbyModule, ioName)
-    net, log, lobby = netModule, logFn or noop, lobbyModule
+    net, log, lobby = netModule, log.of(logFn), lobbyModule
     persist = ioName ~= nil
     if ioName then store.init(ioName, log) end
     load()
@@ -251,7 +251,7 @@ function M.setMany(values)
         if key == "ping" or key == "silence" then
             for _, w in pairs(watch) do w.lag, w.quiet = 0, 0 end
         end
-        log("värdinställning %s = %s", key, text(cur[key]))
+        log("host setting %s = %s", key, text(cur[key]))
     end
     save()
     apply()
@@ -273,7 +273,7 @@ function M.setOwnMany(values)
         if type(v) == kind and v ~= own[key] and parse(key, text(v)) == v then
             own[key], cur[key] = v, v
             changed[#changed + 1] = key
-            log("egen inställning %s = %s", key, text(v))
+            log("own setting %s = %s", key, text(v))
         end
     end
     if #changed > 0 then
@@ -303,7 +303,7 @@ function M.cycleOwn(key)
     cur[key] = own[key]
     save()
     apply()
-    log("egen inställning %s = %s", key, text(own[key]))
+    log("own setting %s = %s", key, text(own[key]))
     return true
 end
 
@@ -338,17 +338,17 @@ function M.apply(msg)
     net.max = got.max
     apply()
     if changed then
-        log("värdinställningar från värden: felsökning %s, ledtrådar %s, ping %d, tystnad %d, max %d, skills %s, autosparning %d min",
-            got.debuglog and "på" or "av", got.hints and "på" or "av", got.ping, got.silence, got.max,
-            got.skills and "delade" or "egna", got.autosave)
+        log("host settings from host: debugging %s, hints %s, ping %d, silence %d, max %d, skills %s, autosave %d min",
+            got.debuglog and "on" or "off", got.hints and "on" or "off", got.ping, got.silence, got.max,
+            got.skills and "shared" or "own", got.autosave)
     end
 end
 
 local function kick(slot, why)
     kicked[slot] = true
     watch[slot] = nil
-    log("spelare %d sparkas ut: %s", slot, why)
-    pcall(function() require("bugreport").note(string.format("spelare %d utsparkad (%s)", slot, why)) end)
+    log("player %d is kicked: %s", slot, why)
+    pcall(function() require("bugreport").note(string.format("player %d kicked (%s)", slot, why)) end)
     net.send("steam", "kick", slot)
 end
 
@@ -357,7 +357,7 @@ function M.kickNow(slot)
     slot = tonumber(slot)
     if not (lobby and lobby.role() == "host") or not slot or slot < 2 or slot > MAX_PLAYERS then return false end
     if not lobby.players[slot] or kicked[slot] then return false end
-    kick(slot, "värden valde det i fönstret")
+    kick(slot, "the host chose it in the window")
     return true
 end
 
@@ -391,9 +391,9 @@ function M.hostTick()
             local ms = limit > 0 and latency.of(slot)
             if ms and ms >= limit then w.lag = w.lag + dt else w.lag = 0 end
             if silence > 0 and w.quiet >= silence then
-                kick(slot, string.format("inget svar på %d s", silence))
+                kick(slot, string.format("no response for %d s", silence))
             elseif limit > 0 and w.lag >= M.LAG_SECONDS then
-                kick(slot, string.format("ping %d ms över %d ms i %d s", ms or 0, limit, M.LAG_SECONDS))
+                kick(slot, string.format("ping %d ms over %d ms for %d s", ms or 0, limit, M.LAG_SECONDS))
             end
         end
     end
@@ -475,13 +475,13 @@ M.KEYS = KEYS
 -- The info rows' values alone, for the Multiplayer window (mpwindow.lua).
 M.driftWord, M.parkedWord = driftWord, parkedWord
 
--- For the bug report: one Swedish line.
+-- For the bug report: one line.
 function M.describe()
-    return string.format("felsökning %s, ledtrådar %s, ping %s, tystnad %s, max %d, skills %s, autosparning %s, zon %d m, %d autosparningar behålls, återuppståndelse %d m%s",
-        cur.debuglog and "på" or "av", cur.hints and "på" or "av",
-        cur.ping == 0 and "av" or (cur.ping .. " ms"), cur.silence == 0 and "av" or (cur.silence .. " s"),
-        cur.max, cur.skills and "delade" or "egna", cur.autosave == 0 and "av" or (cur.autosave .. " min"),
-        cur.zone, cur.autokeep, cur.respawn, fromHost and " (från värden)" or "")
+    return string.format("debug %s, hints %s, ping %s, silence %s, max %d, skills %s, autosave %s, zone %d m, %d autosaves kept, respawn %d m%s",
+        cur.debuglog and "on" or "off", cur.hints and "on" or "off",
+        cur.ping == 0 and "off" or (cur.ping .. " ms"), cur.silence == 0 and "off" or (cur.silence .. " s"),
+        cur.max, cur.skills and "shared" or "own", cur.autosave == 0 and "off" or (cur.autosave .. " min"),
+        cur.zone, cur.autokeep, cur.respawn, fromHost and " (from the host)" or "")
 end
 
 return M

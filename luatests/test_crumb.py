@@ -17,11 +17,11 @@ def _lines(game, name="coopsync_main.crumb.log"):
 
 def test_start_rotates_last_run_to_prev(game):
     mod = pathlib.Path(game.root) / "ue4ss" / "Mods" / "CoopSync"
-    (mod / "coopsync_main.crumb.log").write_text("12.00 rx boxd från 2 n=5\n", encoding="utf-8")
+    (mod / "coopsync_main.crumb.log").write_text("12.00 rx boxd from 2 n=5\n", encoding="utf-8")
     (mod / "coopsync_main.crumb.prev.log").write_text("older\n", encoding="utf-8")
     (mod / "coopsync_main.crumb.old.log").write_text("rolled\n", encoding="utf-8")
     _crumb(game)
-    assert (mod / "coopsync_main.crumb.prev.log").read_text(encoding="utf-8") == "12.00 rx boxd från 2 n=5\n"
+    assert (mod / "coopsync_main.crumb.prev.log").read_text(encoding="utf-8") == "12.00 rx boxd from 2 n=5\n"
     assert not (mod / "coopsync_main.crumb.old.log").exists()
     assert _lines(game)[0].startswith("-- startad ")
 
@@ -30,7 +30,7 @@ def test_written_before_the_handler_without_a_flush(game):
     c = _crumb(game)
     c.rx("boxd", 3, 6)
     # On disk now, before any done or close: the handler may never return.
-    assert _lines(game)[-1].endswith("rx boxd från 3 n=6")
+    assert _lines(game)[-1].endswith("rx boxd from 3 n=6")
     c.done("tick")
     assert _lines(game)[-1] == "ok tick"
 
@@ -47,7 +47,7 @@ def test_stream_kinds_are_only_counted(game):
     c.count("npc")
     c.done("tick")
     last = _lines(game)[-1]
-    assert last.startswith("-- ") and "räknat: npc 1, pos 100" in last
+    assert last.startswith("-- ") and "counted: npc 1, pos 100" in last
 
 
 def test_done_only_after_a_crumb(game):
@@ -72,10 +72,10 @@ def test_burst_limit_per_tick(game):
     out = _lines(game)[n:]
     assert len(out) == c.BURST + 2
     assert "burst" in out[c.BURST]
-    assert out[-1] == "ok tick (+70 utan krumel)"
+    assert out[-1] == "ok tick (+70 without a crumb)"
     # The next tick starts a new allowance.
     c.rx("boxd", 2, 4)
-    assert _lines(game)[-1].endswith("rx boxd från 2 n=4")
+    assert _lines(game)[-1].endswith("rx boxd from 2 n=4")
 
 
 def test_rolls_past_the_size_limit(game):
@@ -211,12 +211,12 @@ def test_a_crash_in_the_frame_leaves_it_open(game):
 def test_a_frame_with_crumbs_closes_with_ok(game):
     c = _crumb(game)
     c.frameIn()
-    c.at("drönare byggs för spelare 2")
+    c.at("drone is built for player 2")
     c.close()
     c.frameOut()
     out = _lines(game)
     assert out[-4:] == ["bildruta: inne", out[-3], "klar", "ok bildruta"]
-    assert out[-3].endswith("drönare byggs för spelare 2")
+    assert out[-3].endswith("drone is built for player 2")
     # The next frame starts a new frame line after them.
     c.frameIn()
     assert _lines(game)[-1] == "bildruta: inne" and len(_lines(game)) == len(out) + 1

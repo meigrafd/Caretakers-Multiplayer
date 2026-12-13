@@ -114,7 +114,40 @@ def test_fallback_gives_up_after_five_seconds(game):
     for _ in range(10):
         game.run('adopt()')
     assert _aliases(game) == ""
-    assert game.eval('logged("summon gav ingen kabel")')
+    assert game.eval('logged("summon gave no cable")')
+
+
+LOADING = '''
+    local assets = require("assets")
+    assets.want = function(p) if p == CLASS then return nil end return { path = p } end
+    assets.pending = function(p) return p == CLASS end
+'''
+
+
+def test_a_copy_whose_class_is_still_loading_waits(game):
+    # The class is loaded in the background (assets.lua): the caller comes
+    # again at the time returned, no cable is made meanwhile.
+    _setup(game)
+    game.run(LOADING)
+    game.run('''
+        local a, b = power.spawnCopy("k9", CLASS, "i11#Socket_1", "i12#Socket_1", 1000, 500, 2, true)
+        WAITED, AGAIN = a, b
+    ''')
+    assert game.eval('WAITED') == game.eval('clock + 0.2')
+    assert game.eval('AGAIN') is True
+    assert game.eval('#cables') == 3                    # the three from the setup, nothing made
+
+
+def test_a_caller_that_does_not_come_again_does_not_wait(game):
+    # Without mayWait the class loading is not waited for: the copy is made
+    # now, loaded the old way if need be.
+    _setup(game)
+    game.run(LOADING)
+    game.run('R1, R2 = power.spawnCopy("k9", CLASS, "i11#Socket_1", "i12#Socket_1", 1000, 500, 2)')
+    assert game.eval('R1') is None and game.eval('R2') is None
+    game.run('C = cables[#cables]')                     # the host's runtime spawn made it
+    assert game.eval('#cables') == 4
+    assert game.eval('idOf(C)') == "901"
 
 
 def test_a_kept_cable_of_another_class_is_removed_not_adopted(game):
@@ -123,4 +156,4 @@ def test_a_kept_cable_of_another_class_is_removed_not_adopted(game):
     game.run('spawn("i555") C = cables[#cables] adopt()')
     assert _aliases(game) == ""
     assert game.eval('destroyedPath(C)') and game.eval('#suppressed') == 1
-    assert game.eval('logged("av klassen")')
+    assert game.eval('logged("is of class")')

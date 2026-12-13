@@ -102,7 +102,7 @@ def test_the_giver_gives_everything_back_when_the_asker_leaves_first(game):
     _give(game)
     game.run('leave(4)')
     assert game.eval('count[PLATE]') == 5 and game.eval('count[BOLT]') == 3
-    assert any("tillbaka" in l for l in table(game.eval('logs')))
+    assert any("back" in l for l in table(game.eval('logs')))
 
 
 def test_a_confirmed_handover_is_not_given_back(game):

@@ -157,15 +157,15 @@ def test_leaving_cleans_up_crate_vehicle_and_boat(game, host, slots):
     assert game.eval('upval(vehicles.handle, "owner").v9') == leaver
     assert game.eval('gyro.IsPossessed') is True
     assert game.eval('boat.peerControls("id1")') is True
-    assert game.eval(f'upval(props.handle, "stampOffset")[{leaver}]') is not None
+    assert game.eval(f'require("rt").lag({leaver}, os.clock())') is not None
     assert game.eval(f'upval(props.noteSave, "saveAt")[{leaver}]') is not None
     game.run('nsent = #sent')
 
     game.run(f'peers.remove({leaver})')
 
-    assert not game.eval('logged("lämna-lyssnare")'), list(g.logs.values())
-    assert not game.eval('logged("från ryggen")'), list(g.logs.values())
-    assert not game.eval('logged("övertagandet")'), list(g.logs.values())
+    assert not game.eval('logged("leave listener")'), list(g.logs.values())
+    assert not game.eval('logged("from the back")'), list(g.logs.values())
+    assert not game.eval('logged("takeover")'), list(g.logs.values())
     # The crate is shown again; the host lets it fall (physics and collision).
     assert g.crate.hidden is False
     if host:
@@ -182,7 +182,7 @@ def test_leaving_cleans_up_crate_vehicle_and_boat(game, host, slots):
     else:
         assert game.eval('boat.peerControls("id1")') is True
     # Nothing per slot is left for the next player in it.
-    assert game.eval(f'upval(props.handle, "stampOffset")[{leaver}]') is None
+    assert game.eval(f'require("rt").lag({leaver}, os.clock())') is None
     assert game.eval(f'upval(props.noteSave, "saveAt")[{leaver}]') is None
     assert game.eval(f'peers.find({leaver})') is None
 
@@ -191,14 +191,14 @@ def test_a_new_player_in_the_freed_slot_starts_clean(game):
     _start(game, True, 8)
     game.run('peers.remove(3)')
     game.run('p3 = peers.ensure(3)')
-    assert game.eval('p3.lastPosSeq') == 0 and game.eval('p3.puppet') is None
+    assert game.eval('p3.seq') is None and game.eval('p3.puppet') is None
     # Its first line is taken as the new player's own, not the leaver's.
     game.run('vehicles.handle({ "veh", "6", "v9", "20.0", "0.0", "0.0", "0.0", "0.0", "0.0", "0", "1.000", from = 3 })')
     # The host owns the gyro now and keeps it against a line of a passenger.
     assert game.eval('upval(vehicles.handle, "owner").v9') == "me"
     game.run('props.handle({ "prop", "7", "-5", "0", "0", "0", "0", "0", "0", "", "99.0", "1", from = 3 })')
-    # A fresh stamp offset (clock 100 minus stamp 99), not the leaver's 0.5.
-    assert abs(game.eval('upval(props.handle, "stampOffset")[3]') - 1.0) < 1e-6
+    # A fresh clock (100 here, 99 at the new player), not the leaver's 0.5.
+    assert abs(game.eval('require("rt").lag(3, os.clock()) - require("rt").BASE') - 1.0) < 1e-6
 
 
 def test_every_listener_runs_even_when_one_fails(game):
@@ -206,7 +206,7 @@ def test_every_listener_runs_even_when_one_fails(game):
     game.run('order = {} peers.onLeave(function() error("kaputt") end) peers.onLeave(function(id) order[#order + 1] = id end)')
     game.run('peers.remove(3)')
     assert game.eval('order[1]') == 3
-    assert game.eval('logged("lämna-lyssnare")')
+    assert game.eval('logged("leave listener")')
 
 
 def _main_modules():
@@ -226,7 +226,7 @@ def test_main_gives_peers_to_every_listening_module_before_its_init():
             continue
         if re.search(r"M\.peers\.onLeave\(", f.read_text(encoding="utf-8")):
             listening.append(f.stem)
-    assert len(listening) == 18, listening
+    assert len(listening) == 19, listening
     for mod in listening:
         var = vars_of.get(mod)
         assert var, f"{mod}: not required in main.lua"

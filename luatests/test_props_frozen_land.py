@@ -53,7 +53,7 @@ def test_a_restored_piece_frozen_near_a_player_is_replaced_after_a_while(game):
     game.run('run(30)')
     assert table(game.eval('replaced')) == ["BP Bag"]
     assert game.eval('bag.RootComponent.phys') is False         # replaced, not switched on
-    assert any("frusna bitar på land: 1 ersatta" in l for l in table(game.eval('logs')))
+    assert any("frozen pieces on land: 1 replaced" in l for l in table(game.eval('logs')))
 
 
 def test_the_guest_and_pieces_spawned_this_run_are_left(game):

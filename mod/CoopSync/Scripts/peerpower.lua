@@ -10,9 +10,10 @@
 -- pwrmode go to everyone: a level is kept per sender, and pwrmode names the
 -- partner so that a game watching two others can turn its copy of their cable.
 local M = {}
-local dbg = require("dbg")
-local dlog = dbg.log
+local log = require("log")
 local anim = require("anim")
+-- Dead objects answer false without a line in the report log (see alive.lua).
+local alive = require("alive")
 
 local STEP = 0.5
 local RESERVE = 0.05        -- the giver keeps 5 % of its battery
@@ -24,7 +25,7 @@ local LEVEL_FRESH = 6
 -- How long power sent to a player may still come back (pwrback).
 local GIVEN_SECONDS = 60
 
-local net, log, localPC, now, puppetFn, peerinv, T, console
+local net, localPC, now, puppetFn, peerinv, T, console
 -- slot -> { level, max, rate, at }: that player's own battery, as it last said.
 local levels = {}
 -- "from:to" -> { from, to, mode, till }: a mode two other players set on their
@@ -182,14 +183,14 @@ end
 local function makeBody(id, body, puppet)
     local cls = StaticFindObject(BAT_CLASS)
     if not (cls and cls:IsValid()) then pcall(LoadAsset, (BAT_CLASS:gsub("_C$", ""))) cls = StaticFindObject(BAT_CLASS) end
-    if not (cls and cls:IsValid()) then log("kroppsuttag: batteriklassen saknas") return end
+    if not (cls and cls:IsValid()) then log.warn("body socket: battery class missing") return end
     local l = puppet:K2_GetActorLocation()
     local ok, bat = pcall(function()
         return StaticFindObject("/Script/Voyage.Default__VoyageMiscBlueprintFunctionLibrary"):SpawnRuntimeActorFromClass(puppet:GetWorld(), cls,
             { Translation = { X = l.X, Y = l.Y, Z = l.Z + 120 }, Rotation = { X = 0, Y = 0, Z = 0, W = 1 }, Scale3D = { X = 1, Y = 1, Z = 1 } },
             { Value = 0 }, nil, nil)
     end)
-    if not (ok and bat and bat:IsValid()) then log("kroppsuttag: runtime-skapandet misslyckades (%s)", tostring(bat)) return end
+    if not (ok and bat and bat:IsValid()) then log.error("body socket: runtime creation failed (%s)", tostring(bat)) return end
     -- The battery simulates physics: it fell and was flung 40-300 m between
     -- placements, dragging the plugged cable along, and could not be attached.
     pcall(function() bat.RootComponent:SetSimulatePhysics(false) end)
@@ -204,12 +205,16 @@ local function makeBody(id, body, puppet)
         pcall(function()
             local c = e
             pcall(function() c = e:get() end)
-            if c:GetOwner():GetAddress() == bat:GetAddress() then
+            -- Bare objects and components the body lost answer nothing: GetOwner
+            -- and GetFName threw here (0.2.44).
+            local owner = alive.of(c) and c:GetOwner()
+            if alive.of(owner) and owner:GetAddress() == bat:GetAddress() then
                 -- The socket's mesh (SM_Socket_Electrical_Output) sits in an
                 -- unnamed StaticMeshComponent, so the mesh name counts too.
                 local name = c:GetFName():ToString()
                 if meshClass and meshClass:IsValid() and c:IsA(meshClass) then
-                    pcall(function() name = name .. " " .. c.StaticMesh:GetFName():ToString() end)
+                    local mesh = c.StaticMesh
+                    if alive.of(mesh) then name = name .. " " .. mesh:GetFName():ToString() end
                 end
                 -- Only the socket keeps collision, as query only and ignoring
                 -- pawns: the player's plug trace has to reach it.
@@ -227,9 +232,9 @@ local function makeBody(id, body, puppet)
     -- (Durapack)" on the other player's chest), handing out its parts. Only
     -- this battery's own actor and components are written, never shared data.
     local locked = M.noDismantle(bat)
-    dlog("kroppsuttag: nedmontering spärrad: %s", #locked > 0 and table.concat(locked, ", ") or "-")
+    log.debug("body socket: dismantling locked: %s", #locked > 0 and table.concat(locked, ", ") or "-")
     local okT, errT = pcall(turnBody, bat, puppet)
-    if not okT then log("kroppsuttag: vridning misslyckades: %s", tostring(errT)) end
+    if not okT then log.error("body socket: rotation failed: %s", tostring(errT)) end
     placeBody(body, bat, puppet)
     -- On the chest bone, so the socket moves with the body: on the actor it
     -- stayed put while the body leaned and swayed in the walk and run blend
@@ -246,7 +251,7 @@ local function makeBody(id, body, puppet)
     pcall(function() parent = bat:GetAttachParentActor() end)
     body.attached = okA and parent and parent:IsValid() and parent:GetAddress() == puppet:GetAddress()
     body.batPath, body.puppetAddr, body.made = pathOf(bat), puppet:GetAddress(), now()
-    dlog("kroppsuttag: batteri %s vid bröstet på docka %d, fäst %s", body.batPath, id, tostring(body.attached))
+    log.debug("body socket: battery %s at chest of puppet %d, attached %s", body.batPath, id, tostring(body.attached))
 end
 
 -- The battery is an actor of its own: it does not go with the puppet it is
@@ -289,7 +294,7 @@ local function learnRate()
     local r = s.ResourceTransferPerSecond
     if r and r > ownRate + 0.5 and r < 100000 then
         ownRate = r
-        dlog("kroppsuttag: egen laddtakt %.1f per s (från spelet)", r)
+        log.debug("body socket: own charge rate %.1f per s (from game)", r)
     end
 end
 local function ownLevel(cap)
@@ -420,7 +425,7 @@ local function syncMode(id, body, c, bodyIsA)
     if mode == body.modeSeen then return end
     body.modeSeen = mode
     net.send("pwrmode", mode, id)
-    dlog("kroppsuttag: kabelläge %s mot spelare %d (ställt här)", mode, id)
+    log.debug("body socket: cable state %s toward player %d (set here)", mode, id)
 end
 
 -- The partner (slot id) set the cable between it and me.
@@ -433,7 +438,7 @@ local function applyPeerMode(id, mode)
     local c, bodyIsA
     if bat and bat:IsValid() then c, bodyIsA = myCable(id, body, bat) end
     if c then pcall(writeMode, c, bodyIsA, mine) end
-    dlog("kroppsuttag: kabelläge %s (från spelare %d)", mine, id)
+    log.debug("body socket: cable state %s (from player %d)", mine, id)
 end
 
 -- Two other players' cable, seen from player `from`: the copy here, between
@@ -579,7 +584,7 @@ local function balance(id, body, bat)
     body.cablePath, body.bodyIsA, body.cableObj = c:GetFullName():match("%S+%s+(%S+)"), bodyIsA, c
     hookFrame()
     local okM, errM = pcall(syncMode, id, body, c, bodyIsA)
-    if not okM then log("kroppsuttag-läge: %s", tostring(errM)) end
+    if not okM then log.error("body socket mode: %s", tostring(errM)) end
     -- One of the two moves the power, the same one in both games: the lower
     -- slot. That is the host whenever it is one of the two (as it always was
     -- with two players); between two guests it is the lower guest.
@@ -649,18 +654,18 @@ local function bodyStep(id, body, puppet)
             module:SetReceiveResourcesState(false)
         end)
         body.closed = true
-        if okC then dlog("kroppsuttag: batteriet på docka %d stängt för kabelflöde: %s", id, tostring(okC))
-        else log("kroppsuttag: batteriet på docka %d stängt för kabelflöde: %s", id, tostring(okC)) end
+        if okC then log.debug("body socket: battery on puppet %d closed for cable flow: %s", id, tostring(okC))
+        else log("body socket: battery on puppet %d closed for cable flow: %s", id, tostring(okC)) end
     end
     -- AddResource moves exactly and at once (RemoveResource took less).
     local want = ownLevel(cap)
     if math.abs(want - cur) > 0.01 then module:AddResource(ELECTRICITY, want - cur) end
     local okB, errB = pcall(balance, id, body, bat)
-    if not okB then log("kroppsuttag-utjämning: %s", tostring(errB)) end
+    if not okB then log.error("body socket balancing: %s", tostring(errB)) end
     if body.extUntil and now() < body.extUntil then
         local c, bodyIsA = extCable(id, body, bat)
         local path = c and c:GetFullName():match("%S+%s+(%S+)")
-        if path and path ~= body.extPath then dlog("kroppsuttag: laddas från en modul, kabeln visar flöde") end
+        if path and path ~= body.extPath then log.debug("body socket: charging from a module, cable shows flow") end
         body.extPath, body.extBodyIsA, body.extObj = path, bodyIsA, c
         if path then hookFrame() end
     end
@@ -669,9 +674,9 @@ end
 -- All cables together (a player balances at most a few): a line every 5 s.
 local function logFlow()
     if now() - flowLog.at < 5 then return end
-    if dbg.on and (flowLog.sent ~= 0 or flowLog.got ~= 0) then
+    if log.debugOn and (flowLog.sent ~= 0 or flowLog.got ~= 0) then
         local okL, _, have = pcall(battery)
-        dlog("kroppsuttag: utjämning gav %.1f, bad om %.1f, mitt batteri %s", flowLog.sent, flowLog.got,
+        log.debug("body socket: balancing gave %.1f, bad again %.1f, my battery %s", flowLog.sent, flowLog.got,
             okL and string.format("%.1f", have) or "?")
     end
     flowLog.sent, flowLog.got, flowLog.at = 0, 0, now()
@@ -708,7 +713,7 @@ local function reanchor(body, puppet)
     turnBody(bat, puppet)
     placeBody(body, bat, puppet)
     bat:K2_AttachToComponent(anim.mesh(puppet), FName(CHEST_BONE), 1, 1, 1, false)
-    dlog("kroppsuttag: fäst om, satt %.0f cm fel och yta %.2f", off, face)
+    log.debug("body socket: re-attached, set %.0f cm off and surface %.2f", off, face)
 end
 
 -- One player's body: made, kept in place. Returns true when it tried to make
@@ -727,7 +732,7 @@ local function bodyTick(id, puppet)
         if now() - (body.lastMake or -100) >= 5 then
             body.lastMake = now()
             local ok, err = pcall(makeBody, id, body, puppet)
-            if not ok then log("kroppsuttag-fel: %s", tostring(err)) end
+            if not ok then log.error("body socket error: %s", tostring(err)) end
             return true
         end
         return false
@@ -738,7 +743,7 @@ local function bodyTick(id, puppet)
     elseif now() - (body.checked or 0) >= REANCHOR_CHECK then
         body.checked = now()
         local ok, err = pcall(reanchor, body, puppet)
-        if not ok then log("kroppsuttag-omfästning: %s", tostring(err)) end
+        if not ok then log.error("body socket re-attach: %s", tostring(err)) end
     end
     return false
 end
@@ -768,7 +773,7 @@ end
 local listening = false
 
 function M.init(netModule, logFn, localPCFn, nowFn, puppetFunction, peerinvModule, textFn, consoleFn)
-    net, log, localPC, now, puppetFn, peerinv, T, console = netModule, logFn, localPCFn, nowFn, puppetFunction, peerinvModule, textFn, consoleFn
+    net, log, localPC, now, puppetFn, peerinv, T, console = netModule, log.of(logFn), localPCFn, nowFn, puppetFunction, peerinvModule, textFn, consoleFn
     -- init runs again for every session; the listeners are added once.
     if not listening and M.peers then
         listening = true
@@ -830,7 +835,7 @@ function M.tick()
         for id, body in pairs(bodies) do
             if body.batPath and now() - (body.made or -100) >= STEP then
                 local ok, err = pcall(bodyStep, id, body, standing[id])
-                if not ok then log("kroppsuttag-fel: %s", tostring(err)) end
+                if not ok then log.error("body socket error: %s", tostring(err)) end
             end
         end
         -- Modes two other players set before their cable's copy was here.
@@ -864,7 +869,7 @@ function M.handle(msg)
             if fits > 0 then pending.inn = pending.inn + fits markFlow(bodies[from], false) end
             if fits < amount then net.sendTo(from, "pwrback", string.format("%.2f", amount - fits)) end
         end)
-        if not ok then log("ström-fel: %s", tostring(err)) end
+        if not ok then log.error("power error: %s", tostring(err)) end
         return true
     elseif kind == "pwrmode" then
         if not from then return true end
@@ -881,7 +886,7 @@ function M.handle(msg)
                 spect[from .. ":" .. to] = (not done) and { from = from, to = to, mode = msg[3], till = now() + SPECT_SECONDS } or nil
             end)
         end
-        if not ok then log("kroppsuttag-läge: %s", tostring(err)) end
+        if not ok then log.error("body socket mode: %s", tostring(err)) end
         return true
     elseif kind == "pwrpull" then
         -- The player balancing the cable between us asks for this much. That
@@ -897,7 +902,7 @@ function M.handle(msg)
                 markFlow(bodies[from], true)
             end
         end)
-        if not ok then log("ström-fel (utjämning): %s", tostring(err)) end
+        if not ok then log.error("power error (balancing): %s", tostring(err)) end
         return true
     elseif kind == "pwrback" then
         -- Always taken, cable or not: the power left this battery before it

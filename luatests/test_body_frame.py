@@ -112,8 +112,8 @@ objects["/Script/Voyage.Default__VoyageMiscBlueprintFunctionLibrary"] = {
     SpawnRuntimeActorFromClass = function(_, world, c, xf) return makeBattery(xf.Translation) end }
 StaticFindObject = function(path) return objects[path] end
 
-local dbg = require("dbg")
-dbg.on = true
+local dbg = require("log")
+dbg.debugOn = true
 dbg.sink = function(_, fmt, ...) logs[#logs + 1] = string.format(fmt, ...) end
 anim = require("anim")
 anim.pawnMode = PAWN_MODE
@@ -171,7 +171,7 @@ def test_reanchor_fastens_a_socket_off_its_place_again(game):
     game.run('BAT.loc = V(BAT.loc.X + 20, BAT.loc.Y, BAT.loc.Z)')
     for t in (102.5, 105, 107.5):
         game.run('clock = %r pp.tick()' % t)
-    assert any("fäst om" in s or "fäst om" in s for s in _logs(game)), _logs(game)
+    assert any("re-attached" in s for s in _logs(game)), _logs(game)
     assert _vec(game, 'BAT.loc') == (14.0, 0.0, 116.0)
 
 
@@ -179,31 +179,27 @@ def test_reanchor_leaves_a_socket_in_its_place_alone(game):
     _world(game, True)
     for t in (102.5, 105, 107.5):
         game.run('clock = %r pp.tick()' % t)
-    assert not any("st om" in s for s in _logs(game)), _logs(game)
+    assert not any("re-attached" in s for s in _logs(game)), _logs(game)
 
 
 LAMP = r'''
-SPOTS = {}
-FindObjects = function(_, c) if c == "SpotLight" then return SPOTS end return {} end
-console = function(cmd)
-    if cmd ~= "summon SpotLight" then return end
-    local a = { addr = 800 + #SPOTS }
-    function a:IsValid() return true end
-    function a:GetAddress() return self.addr end
-    function a:GetFullName() return "SpotLight /Game/L.L:PersistentLevel.SpotLight_" .. self.addr end
-    function a:GetAttachParentActor() return self.parent and self.parent:GetOwner() end
-    function a:K2_AttachToComponent(c, name, ...) self.parent, self.socket = c, name end
-    a.RootComponent = { SetMobility = function() end,
-        K2_SetRelativeLocationAndRotation = function(_, l, r) a.rel, a.relRot = l, r end }
-    a.LightComponent = { IsValid = function() return true end, SetMobility = function() end,
-        SetVisibility = function() end, SetIntensity = function() end, SetOuterConeAngle = function() end,
-        SetInnerConeAngle = function() end, SetAttenuationRadius = function() end, SetLightColor = function() end }
-    SPOTS[#SPOTS + 1] = a
+LIGHTS = {}
+-- lamp.lua makes a SpotLightComponent on the puppet itself (no summon).
+objects["/Script/Engine.SpotLightComponent"] = { IsValid = function() return true end }
+function puppet:AddComponentByClass(cls, manual)
+    local l = { manual = manual }
+    function l:IsValid() return true end
+    function l:K2_AttachToComponent(c, name) self.parent, self.socket = c, name end
+    function l:K2_SetRelativeLocationAndRotation(loc, rot) self.rel, self.relRot = loc, rot end
+    for _, f in ipairs({ "SetMobility", "SetVisibility", "SetIntensity", "SetOuterConeAngle", "SetInnerConeAngle",
+        "SetAttenuationRadius", "SetLightColor" }) do l[f] = function() end end
+    LIGHTS[#LIGHTS + 1] = l
+    return l
 end
 lamp = require("lamp")
 lamp.peers = pp.peers
 lamp.init({ send = function() end, sendTo = function() end }, function() end,
-    function() return { Pawn = nil } end, function() return clock end, console, nil)
+    function() return { Pawn = nil } end, function() return clock end, nil, nil)
 lamp.handle({ "lamp", "0", "1", "5000", "40", "20", "1000", "255", "255", "255", from = 2 })
 lamp.tick()
 '''
@@ -212,9 +208,10 @@ lamp.tick()
 def test_the_lamp_hangs_on_the_body_mesh_with_its_offsets(game):
     _world(game, True)
     game.run(LAMP)
-    assert game.eval('SPOTS[1].parent == puppet.mesh')
-    assert _vec(game, 'SPOTS[1].rel') == (0.0, 20.0, 160.0)
-    r = game.eval('SPOTS[1].relRot')
+    assert game.eval('#LIGHTS') == 1
+    assert game.eval('LIGHTS[1].parent == puppet.mesh')
+    assert _vec(game, 'LIGHTS[1].rel') == (0.0, 20.0, 160.0)
+    r = game.eval('LIGHTS[1].relRot')
     assert (r.Pitch, r.Yaw, r.Roll) == (-10, 90, 0)
 
 

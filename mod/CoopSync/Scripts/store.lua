@@ -13,8 +13,6 @@
 -- The sections, by their key in the file:
 --   playerName       the name on the LAN (lobby.lua)
 --   lastJoinAddress  the last address typed for "Join by IP" (lobby.lua)
---   logLanguage      "en" or "sv": the language of the mod's log lines
---                    (loglang.lua; coopnet's loglang.py reads it too)
 --   hostSettings     the values this game hosts with (hostset.lua)
 --   friends          steamId -> { name, state } (friends.lua)
 --   guestPositions   host world key -> where this player was as a guest (spot.lua)
@@ -34,7 +32,7 @@ M.VERSION = 1
 local dir           -- "ue4ss/Mods/CoopSync/io/<name>/"
 local path
 local data = {}
-local log = function() end
+local log = require("log")
 
 local function readFile(p)
     local f = io.open(p, "rb")
@@ -54,7 +52,7 @@ local function load()
         data = v
     else
         -- Kept aside, not overwritten: a hand edit that broke it can be fixed.
-        log("state.json gick inte att läsa (%s), börjar om", tostring(err))
+        log.error("state.json could not be read (%s), starting over", tostring(err))
         os.remove(from .. ".bad")
         os.rename(from, from .. ".bad")
     end
@@ -65,7 +63,7 @@ local function save()
     data.version = M.VERSION
     local ok, text = pcall(json.encode, data)
     if not ok then
-        log("state.json gick inte att skriva: %s", tostring(text))
+        log.error("state.json could not be written: %s", tostring(text))
         return false
     end
     local tmp = path .. ".tmp"
@@ -80,7 +78,7 @@ end
 -- ioName: the game's io folder (main, or the bench's host/guest). Again with
 -- the same name it keeps what it has; another name reads that folder's file.
 function M.init(ioName, logFn)
-    if logFn then log = logFn end
+    log = log.of(logFn)
     local d = "ue4ss/Mods/CoopSync/io/" .. ioName .. "/"
     if d == dir then return end
     dir, path = d, d .. M.FILE
@@ -109,6 +107,27 @@ function M.setIn(key, sub, value)
     return save()
 end
 
+-- A file that has a new name: path `new`, after moving `old` there when only
+-- the old one exists (both are paths from the game's folder).
+function M.renamed(old, new)
+    local f = io.open(new, "r")
+    if f then f:close() return new end
+    f = io.open(old, "r")
+    if f then
+        f:close()
+        local ok, err = os.rename(old, new)
+        if not ok then log.warn("%s could not be renamed to %s: %s", old, new, tostring(err)) return old end
+    end
+    return new
+end
+
+-- A guest's key by the host's player name (lobby.guestNameKey) began with
+-- namn_ until 0.3.30: that spelling of a key, nil for every other key.
+function M.oldKey(key)
+    local rest = type(key) == "string" and key:match("^name_(.*)$")
+    return rest and "namn_" .. rest or nil
+end
+
 -- An old file of this io folder: its text, or nil. done(text) moves it into
 -- this file; the old one is removed only when that was saved.
 function M.migrate(name, done)
@@ -118,7 +137,7 @@ function M.migrate(name, done)
     if not s then return false end
     local ok, err = pcall(done, s)
     if not ok then
-        log("%s gick inte att flytta till state.json: %s", name, tostring(err))
+        log.error("%s could not be moved into state.json: %s", name, tostring(err))
         return false
     end
     if save() then os.remove(old) end

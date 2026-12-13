@@ -4,7 +4,7 @@ mod's copy (lamp, pistol, backpack) was not put back because the count was not
 
 from test_inv_flush import INV
 
-COPY = ("#kropp|10.000|100.000\n"
+COPY = ("#body|10.000|100.000\n"
         "EquipmentComponent|1|/Game/Items/Lamp.Lamp|1|1|30|\n"
         "WeightInventory|1|/Game/Items/Iron.Iron|3|0|1|\n"
         "WeightInventory|2|/Game/Items/Cloth.Cloth|3|0|1|\n"

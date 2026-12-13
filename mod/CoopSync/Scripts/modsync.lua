@@ -14,7 +14,8 @@
 local M = {}
 local T = require("text")
 
-local net, log
+local log = require("log")
+local net
 local own                  -- name -> { hash, size }: our own mods
 local peerMan              -- guest: the host's mods, while the question stands
 local packHash             -- guest: the hash the host announced for its pack
@@ -88,7 +89,7 @@ local function ready(slot)
 end
 
 function M.init(netModule, logFn)
-    net, log = netModule, logFn
+    net, log = netModule, log.of(logFn)
     net.send("modpack", "manifest")
     lastAsk = os.clock()
 end
@@ -256,13 +257,13 @@ function M.tick()
     for slot, a in pairs(asked) do
         if a.state == "asked" and os.clock() - a.at > ANSWER_SECONDS then
             a.state = "timeout"
-            log("mods: no answer from player %d, its world goes out as before", slot)
+            log.warn("mods: no answer from player %d, its world goes out as before", slot)
             ready(slot)
         end
     end
     if state == "verifying" and os.clock() - (verifyAt or 0) > 10 then
         failure, failureKey, state = "no manifest", "mods_failed", "failed"
-        log("mods: the check after installing timed out")
+        log.warn("mods: the check after installing timed out")
     end
 end
 
@@ -328,7 +329,7 @@ local function fromCoopnet(msg)
     elseif cmd == "error" then
         failure, failureKey, state, progress = tostring(msg[4]), "mods_failed", "failed", nil
         net.sendHost("modno")
-        log("mods failed: %s", failure)
+        log.error("mods failed: %s", failure)
     end
 end
 
@@ -348,7 +349,7 @@ function M.handle(msg)
             log("mods: the same as the host's")
         else
             state = "asking"
-            log("mods: %d missing, %d different, %d extra", #missing, #differ, #extra)
+            log.warn("mods: %d missing, %d different, %d extra", #missing, #differ, #extra)
         end
         return true
     end
@@ -361,7 +362,7 @@ function M.handle(msg)
         -- The host could not pack what we asked for: the join cannot go on.
         if state == "sending" or state == "installing" then
             failure, failureKey, state, progress = tostring(msg[3] or "?"), "mods_failed", "failed", nil
-            log("mods: the host could not send them: %s", failure)
+            log.error("mods: the host could not send them: %s", failure)
         end
         return true
     end

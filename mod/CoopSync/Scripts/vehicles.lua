@@ -24,7 +24,8 @@ local SCAN_EVERY = 5
 local SEND_EVERY = 0.04
 local REST_SPEED = 5        -- cm/s
 local REST_SECONDS = 2
-local DELAY = 0.1
+-- The clock and the delay every stream of a sender shares.
+local rt = require("rt")
 -- A driver sends 20 times a second. Silent this long it has gone (crashed:
 -- the host hears of that only after 20 s) and the seat is free again.
 local SEAT_TIMEOUT = 3
@@ -33,7 +34,8 @@ local SEAT_TIMEOUT = 3
 local SETTLED_RECHECK = 2
 local PHYSICS_RECHECK = 2
 
-local net, log, localPC, now, boat
+local log = require("log")
+local net, localPC, now, boat
 local vehicles = {}         -- key -> path
 local owner = {}            -- key -> "me" | slot of the player who owns it
 local sent = {}             -- key -> { t, l, still }
@@ -56,7 +58,6 @@ local leaveHooked = false
 -- The sender's distance tiers (M.sendOwned) and the receivers' delay (M.frame).
 local tiers = require("tiers")
 local interp = require("interp")
-local dlog = require("dbg").log
 local laneRun = 0           -- stream lane runs seen (sendOwned)
 local watchers = {}         -- peers.watchers() of this run, reused
 
@@ -94,7 +95,7 @@ local function scan()
             if droneCls and droneCls:IsValid() and a:IsA(droneCls) then return end
             local key = keyOf(a)
             if key then
-                if not vehicles[key] then dlog("fordon: %s (%s)", key, a:GetClass():GetFName():ToString()) end
+                if not vehicles[key] then log.debug("vehicle: %s (%s)", key, a:GetClass():GetFName():ToString()) end
                 fresh[key] = p
             end
         end)
@@ -169,8 +170,8 @@ local function markTaken(key, a, drives, who)
     end
     pcall(function() a.IsPossessed = drives end)
     local okI, errI = pcall(function() a.InteractiveObject:SetInteractiveState(not drives) end)
-    log("fordon %s: spelare %s %s, kopian upptagen %s, insteg %s", key, tostring(who), drives and "sitter i" or "klev ur", tostring(a.IsPossessed),
-        okI and (drives and "av" or "på") or tostring(errI))
+    log("vehicle %s: player %s %s, copy occupied %s, entry %s", key, tostring(who), drives and "gets in" or "got out", tostring(a.IsPossessed),
+        okI and (drives and "off" or "on") or tostring(errI))
 end
 
 local function f1(v) return string.format("%.1f", v or 0) end
@@ -243,7 +244,7 @@ local function setDurability(key, want)
     if cur < want - DUR_STEP then m:Repair(want - cur) end
     durSet[key] = want
     durSeen[key] = m:GetDurability()
-    dlog("fordon %s: skick %.1f från den andra, här nu %.1f", key, want, durSeen[key])
+    log.debug("vehicle %s: condition %.1f from the other, here now %.1f", key, want, durSeen[key])
 end
 
 local function wrap(a) return (a + 180) % 360 - 180 end
@@ -253,14 +254,17 @@ local function lerp(a, b, k) return a + (b - a) * k end
 -- Every frame: copies of vehicles another player owns.
 function M.frame()
     local t = now()
+    local frameT = boat and boat.frameNow and boat.frameNow() or t
     for key, rem in pairs(remote) do
         -- With several vehicles followed, one standing where its owner left
         -- it is not looked up and placed again every frame.
         if rem.settled and t - rem.settled >= SETTLED_RECHECK then rem.settled = nil end
         local a = not rem.settled and #rem.buf > 0 and owner[key] == rem.from and actorOf(key)
-        if a then
-            -- DELAY near this player, more for a thinned (far) vehicle.
-            local show = t - (rem.offset or 0) - interp.delay(rem.ip, t, nearMe(rem.buf[#rem.buf].l))
+        local lag = a and rt.lag(rem.from, frameT)
+        if lag then
+            -- With everything else of that sender near this player, later for a
+            -- thinned (far) vehicle.
+            local show = frameT - lag - (interp.delay(rem.ip, t, nearMe(rem.buf[#rem.buf].l)) - rt.BASE)
             local p0, p1 = rem.buf[1], rem.buf[#rem.buf]
             for i = 1, #rem.buf - 1 do
                 if rem.buf[i].st <= show and rem.buf[i + 1].st >= show then p0, p1 = rem.buf[i], rem.buf[i + 1] break end
@@ -303,17 +307,17 @@ local function playerLeft(slot)
             taken[key], physicsOff[key], peerDrives[key], remote[key], sent[key] = nil, nil, nil, nil, nil
             if net.isHost() and a then
                 owner[key] = "me"
-                dlog("fordon %s: spelare %d har gått, värden tar över", key, slot)
+                log.debug("vehicle %s: player %d has left, host takes over", key, slot)
             else
                 owner[key] = nil
-                dlog("fordon %s: spelare %d har gått, ingen äger", key, slot)
+                log.debug("vehicle %s: player %d has left, no owner", key, slot)
             end
         end
     end
 end
 
 function M.init(netModule, logFn, localPCFn, nowFn, boatModule)
-    net, log, localPC, now, boat = netModule, logFn, localPCFn, nowFn, boatModule
+    net, log, localPC, now, boat = netModule, log.of(logFn), localPCFn, nowFn, boatModule
     -- init runs again for every session; the listener is added once.
     if not leaveHooked and M.peers then
         leaveHooked = true
@@ -370,7 +374,7 @@ function M.sendOwned()
                     -- Folded (faults.lua): a line failing every tick left the
                     -- others' copy standing and no line in the log (audit #70).
                     local okS, errS = pcall(send, key, a)
-                    if not okS then require("faults").fold("fordon-sänd", "fordon-sändfel", errS) end
+                    if not okS then require("faults").fold("vehicle-send", "vehicle send error", errS) end
                 end
             end
         end
@@ -390,9 +394,9 @@ function M.tick()
     end
     local t = now()
     if mine ~= driving then
-        log("fordon: %s", mine and ("jag kör " .. mine) or ("lämnade " .. tostring(driving)))
+        log("vehicle: %s", mine and ("I drive " .. mine) or ("left " .. tostring(driving)))
         local d = mine and peerDrives[mine]
-        if d and t - d.at < 2 then log("fordon %s: jag satte mig fast spelare %d sitter i den", mine, d.id) end
+        if d and t - d.at < 2 then log.warn("vehicle %s: I got stuck, player %d is sitting in it", mine, d.id) end
         -- Left a vehicle whose copy was marked taken when this player got in
         -- anyway: no line of the other pilot is taken while this game owns
         -- it without driving, so the mark is lifted here. If the other still
@@ -408,10 +412,10 @@ function M.tick()
         remote[mine], peerDrives[mine] = nil, nil
         local a = actorOf(mine)
         if a then setPhysics(mine, a, true) end
-        dlog("fordon %s: jag kör, jag äger", mine)
+        log.debug("vehicle %s: I am driving, I own it", mine)
     end
     local okD, errD = pcall(sendDurability)
-    if not okD then log("fordon-skick: %s", tostring(errD)) end
+    if not okD then log.error("vehicle condition: %s", tostring(errD)) end
     -- A driver that fell silent without leaving its seat (its game crashed or
     -- hangs): the seat is given free. Its next line, if it comes, takes it again.
     for key, d in pairs(peerDrives) do
@@ -419,7 +423,7 @@ function M.tick()
             peerDrives[key] = nil
             local a = actorOf(key)
             if a then markTaken(key, a, false, d.id) else taken[key] = nil end
-            log("fordon %s: spelare %d har varit tyst i %d s, sätet fritt", key, d.id, SEAT_TIMEOUT)
+            log("vehicle %s: player %d has been silent for %d s, seat free", key, d.id, SEAT_TIMEOUT)
         end
     end
 end
@@ -449,7 +453,7 @@ end
 function M.handle(msg)
     if msg[1] == "vdur" then
         local ok, err = pcall(setDurability, msg[3], tonumber(msg[4]))
-        if not ok then log("fordon-skick: %s", tostring(err)) end
+        if not ok then log.error("vehicle condition: %s", tostring(err)) end
         return true
     end
     if msg[1] ~= "veh" then return false end
@@ -476,7 +480,7 @@ function M.handle(msg)
         owner[key] = from
         -- Another sender, another clock: its samples start a new buffer.
         sent[key], remote[key], peerDrives[key] = nil, nil, nil
-        dlog("fordon %s: spelare %d %s och äger", key, from, drives and "kör" or "flyttar")
+        log.debug("vehicle %s: player %d %s and owns it", key, from, drives and "driving" or "flyttar")
     end
     local a = actorOf(key)
     if a then
@@ -492,30 +496,27 @@ function M.handle(msg)
     local st = tonumber(msg[11]) or t
     local rem = remote[key]
     if not rem then
-        rem = { from = from, buf = {}, ip = interp.new(DELAY) }
+        rem = { from = from, buf = {}, ip = interp.new(rt.BASE) }
         remote[key] = rem
     end
     local n = #rem.buf
-    -- The sender loaded a world and its clock started over.
-    if n > 0 and st < rem.buf[n].st - 1 then
-        rem.buf, rem.offset, n = {}, nil, 0
+    if not rt.newer(rem, msg) then return true end
+    rem.seq, rem.run = msg.seq, msg.run
+    rt.heard(from, st, msg.at or t)
+    if n > 0 and st <= rem.buf[n].st then
+        -- A newer line with an older stamp: that clock was set back.
+        n = 0
         interp.reset(rem.ip)
     end
-    -- A sample older than the newest (it cannot happen while the lines come in
-    -- order; it would put the copy back and forth) is not shown.
-    if n > 0 and st <= rem.buf[n].st then return true end
-    local off = t - st
-    if not rem.offset or off < rem.offset then rem.offset = off end
-    rem.buf[n + 1] = { st = st, l = l, r = r }
+    rt.keep(rem.buf, { st = st, l = l, r = r }, 20)
     -- The gap counts for the delay only inside a run of motion (interp.lua):
     -- the lines of a vehicle coming to rest (REST_SECONDS) are no stream rate.
-    -- Near this player the base delay (DELAY). Tenth degrees on the wire:
+    -- Near this player the base delay. Tenth degrees on the wire:
     -- half a tenth as the bound, 0.3 - 0.2 is 0.0999... in floating point.
-    local p = n > 0 and rem.buf[n]
+    local p = n > 0 and rem.buf[#rem.buf - 1]
     interp.note(rem.ip, st, p and (math.abs(p.l.X - l.X) >= 1 or math.abs(p.l.Y - l.Y) >= 1 or math.abs(p.l.Z - l.Z) >= 1
         or math.abs(wrap(p.r.Yaw - r.Yaw)) >= 0.05 or math.abs(wrap(RotP(p.r) - RotP(r))) >= 0.05
         or math.abs(wrap(p.r.Roll - r.Roll)) >= 0.05) or false, nearMe(l))
-    while #rem.buf > 20 do table.remove(rem.buf, 1) end
     rem.settled = nil
     return true
 end

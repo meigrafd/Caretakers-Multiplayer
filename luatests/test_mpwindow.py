@@ -137,6 +137,10 @@ def test_the_friends_page_is_wired():
     assert '"mp_unfriend_q"' in win
     assert "friends.setActive(mpwindow.friendsOpen())" in main
     assert 'what == "invited"' in fr
+    # Refresh on both screens (user 2026-12-11).
+    assert win.count('action = "frefresh"') == 2 and "friendsMod().refresh()" in win
+    # Without a Decline button, Remove declines a request on both screens.
+    assert 'if d and d.kind == "req" then' in win
 
 
 def test_coopnet_answers_an_invite_as_friends_lua_reads_it():
@@ -155,7 +159,7 @@ def test_title_menu_opens_the_window_in_title_mode():
     assert 'page == "modsync"' in menu and "lobby.isConnecting()" in menu
     # Closed by the player: back to the main page; closed to join or host: the
     # page stays, so a join that ends opens the window again.
-    assert 'why == "stäng" or why == "esc"' in menu
+    assert 'why == "close" or why == "esc"' in menu
     assert "windowFailed or lobby.isConnecting() or (windowStarted and lobby.role())" in menu
 
 

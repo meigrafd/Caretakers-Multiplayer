@@ -10,7 +10,7 @@ local lobby = require("lobby")
 local hostlost = require("hostlost")
 local okRelease, RELEASE = pcall(require, "release")
 
-local log = function() end
+local log = require("log")
 local state, detail = "", ""
 local sentAt = 0
 -- The report the menu filed here. coopnet's answers name their report, and
@@ -31,7 +31,7 @@ M.pendingLast = false    -- the last run's logs are kept and not sent
 M.inWorld = false        -- a world was played this run: "now" holds its logs
 
 function M.init(logFn)
-    log = logFn
+    log = log.of(logFn)
     -- The slot goes to the next player that joins.
     if not leaveHooked and M.peers and M.peers.onLeave then
         leaveHooked = true
@@ -73,20 +73,20 @@ local function extraHeader()
 end
 
 local function logPicture()
-    log("läge vid rapport:")
+    log("state at report:")
     for _, s in ipairs(stateFns) do
         local ok, v = pcall(s[2])
-        log("  %s: %s", s[1], ok and tostring(v) or ("fel: " .. tostring(v)))
+        log("  %s: %s", s[1], ok and tostring(v) or ("error: " .. tostring(v)))
     end
     local t, any = os.time(), false
-    log("senaste %d s:", NOTE_SECONDS)
+    log("last %d s:", NOTE_SECONDS)
     for _, n in ipairs(notes) do
         if t - n[1] <= NOTE_SECONDS then
             log("  -%d s %s", t - n[1], n[2])
             any = true
         end
     end
-    if not any then log("  (inget ändrat)") end
+    if not any then log("  (nothing changed)") end
 end
 
 -- The own name and everyone's in the session, for coopnet to clean out of the logs.
@@ -120,7 +120,7 @@ local function sendAs(id, which, text, quiet)
         ownId = id
         state, detail, sentAt = "sending", "", os.time()
     end
-    log("felrapport %s (%s) begärd", id, which)
+    log("bug report %s (%s) requested", id, which)
 end
 
 -- At the title screen the logs of a world played this run are still being
@@ -201,7 +201,7 @@ function M.handle(msg)
         -- too. Only a third within the gap is turned away.
         local at = askedAt[from]
         if at and at[1] and now - at[1] < PEER_GAP then
-            log("felrapport %s från spelare %d nekad: för tätt", tostring(msg[3]), from)
+            log.warn("bug report %s from player %d denied: too soon", tostring(msg[3]), from)
             return true
         end
         askedAt[from] = { at and at[2], now }
@@ -223,7 +223,7 @@ function M.handle(msg)
         end
     elseif what == "failed" then
         if mine then state, detail = "failed", msg[5] or "" end
-        log("felrapport misslyckades: %s", msg[5] or "")
+        log.error("bug report failed: %s", msg[5] or "")
     elseif what == "disabled" then
         disabled = true
     elseif what == "pending" then

@@ -12,7 +12,7 @@
 local M = {}
 local T = require("text")
 local net = require("net")
-local dlog = require("dbg").log
+local log = require("log")
 
 local SURV = "/Script/Voyage.VoyageSurvivalComponent"
 local BTN_CLASS = "/Game/UI/Focusable/BP_FocusableButton.BP_FocusableButton_C"
@@ -22,7 +22,7 @@ local A = { Oxygen = 4, Radiation = 5, Fever = 6, Hypothermia = 7, Health = 8, S
 local ELECTRICITY = 0
 local RESPAWN_SHARE = 0.10
 
-local log, localPC, puppetFn
+local localPC, puppetFn
 local alive              -- captured body state of the living pawn
 local aliveFor           -- address of the pawn it belongs to
 local startPos           -- where the player stood when the world loaded
@@ -54,7 +54,7 @@ local function letGo(p, when)
         if not (g and g:IsValid() and g:IsGrabbing()) then return nil end
         return g:GrabRelease()
     end)
-    if ok and res ~= nil then dlog("död: släppte det som hölls (%s): %s", when, tostring(res)) end
+    if ok and res ~= nil then log.debug("death: dropped what was held (%s): %s", when, tostring(res)) end
 end
 
 local function capture(p)
@@ -167,13 +167,13 @@ function M.station(report)
         end)
         if okL and v then
             local d = (v.X - at.X) ^ 2 + (v.Y - at.Y) ^ 2 + (v.Z - at.Z) ^ 2
-            if report then seen[#seen + 1] = string.format("%d m%s", math.floor(math.sqrt(d) / 100), boat and " (båt)" or "") end
+            if report then seen[#seen + 1] = string.format("%d m%s", math.floor(math.sqrt(d) / 100), boat and " (boat)" or "") end
             if not boat and d <= bestD then best, bestD = s, d end
         end
     end
     if report then
-        dlog("död: backupstationer %s, gräns %d m, vald %s", #seen > 0 and table.concat(seen, ", ") or "-",
-            M.range() // 100, best and string.format("%d m", math.floor(math.sqrt(bestD) / 100)) or "ingen")
+        log.debug("death: backup stations %s, limit %d m, taken %s", #seen > 0 and table.concat(seen, ", ") or "-",
+            M.range() // 100, best and string.format("%d m", math.floor(math.sqrt(bestD) / 100)) or "none")
     end
     if not best then return nil end
     local l = StaticFindObject("/Script/Engine.Default__KismetMathLibrary"):TransformLocation(best:GetTransform(), M.STATION_FRONT)
@@ -213,7 +213,7 @@ end
 
 local function step(label, fn)
     local ok, err = pcall(fn)
-    if not ok then log("död: %s misslyckades: %s", label, tostring(err)) end
+    if not ok then log.error("death: %s failed: %s", label, tostring(err)) end
 end
 
 local function setAttr(s, t, fn)
@@ -230,7 +230,7 @@ local function revive(p)
     local s = survival(p)
     if s then
         step("bIsDead", function() s.bIsDead = false end)
-        step("värden", function()
+        step("host", function()
             local full = function(_, _, mx) return mx end
             local none = function(_, mn) return mn end
             setAttr(s, A.Health, function(_, mn, mx) return mn + (mx - mn) * RESPAWN_SHARE end)
@@ -244,14 +244,14 @@ local function revive(p)
             setAttr(s, A.Hydration, atLeast)
         end)
     end
-    step("batteri", function()
+    step("battery", function()
         local pm = p.PlayerModuleComponent
         local want = pm:GetMaxResourceAmount(ELECTRICITY) * RESPAWN_SHARE
         local cur = pm:GetResourceAmount(ELECTRICITY)
         if cur < want and pm:AddResource(ELECTRICITY, want - cur) <= 0 then
             pm:ForceAddResource(ELECTRICITY, want - cur)
         end
-        dlog("död: batteri %.0f -> %.0f, modulläge %s", cur, pm:GetResourceAmount(ELECTRICITY), tostring(pm.ModuleState))
+        log.debug("death: battery %.0f -> %.0f, module state %s", cur, pm:GetResourceAmount(ELECTRICITY), tostring(pm.ModuleState))
     end)
     -- Death adds warnings (red pulsing screen edge) that the revive leaves;
     -- the game adds them again if they still apply.
@@ -264,21 +264,21 @@ local function revive(p)
     -- second collision cylinder ladders use, and plays the Audio_Death_Filter
     -- timeline, a low-pass that leaves footsteps, monsters and tools silent.
     step("ragdoll", function() p:SetRagdoll(false) end)
-    step("vid liv", function() p:OnAliveChangedDelegate_Event(p, true) end)
+    step("alive", function() p:OnAliveChangedDelegate_Event(p, true) end)
     step("ljudfilter", function()
         p.Audio_Death_Filter:Stop()
         p.Audio_Death_Filter:SetPlaybackPosition(0, true, true)
         p.Audio_DeathFilter_Type:SetFilterCutoffFrequency(20000)
     end)
     local b = alive
-    if not b then log("död: inget sparat kroppsläge") return end
+    if not b then log("death: no saved body state") return end
     local cap, mesh = p.CapsuleComponent, p.Mesh
-    step("fysik", function() mesh:SetSimulatePhysics(false) end)
-    step("fäst", function() mesh:K2_AttachToComponent(p.MeshSmoother, FName("None"), 0, 0, 0, true) end)
+    step("physics", function() mesh:SetSimulatePhysics(false) end)
+    step("attached", function() mesh:K2_AttachToComponent(p.MeshSmoother, FName("None"), 0, 0, 0, true) end)
     step("meshplats", function() mesh:K2_SetRelativeLocationAndRotation(b.meshLoc, b.meshRot, false, {}, false) end)
     step("meshprofil", function() mesh:SetCollisionProfileName(FName(b.meshProfile), true) end)
     step("kapselprofil", function() cap:SetCollisionProfileName(FName(b.capProfile), true) end)
-    step("kapsel", function() cap:SetCollisionEnabled(b.capEnabled) end)
+    step("capsule", function() cap:SetCollisionEnabled(b.capEnabled) end)
     step("kapselsvar", function() for ch = 0, 31 do cap:SetCollisionResponseToChannel(ch, b.capResp[ch]) end end)
     -- Ladders use the second cylinder; after a death it stayed as the ragdoll
     -- left it and ladders no longer worked.
@@ -293,13 +293,13 @@ local function revive(p)
     if b.postEnabled ~= nil then step("efterbehandling", function() p.PlayerPostProcess.bEnabled = b.postEnabled end) end
     -- Death turns off the character's own tick, where ladder climbing runs.
     step("tick", function() p:SetActorTickEnabled(true) end)
-    step("rörelse", function() p.CharacterMovement:Activate(false) p.CharacterMovement:SetMovementMode(1, 0) end)
+    step("movement", function() p.CharacterMovement:Activate(false) p.CharacterMovement:SetMovementMode(1, 0) end)
     local pc = localPC()
-    step("kamera", function()
+    step("camera", function()
         local r = pc:GetControlRotation()
         pc:SetControlRotation(Rot(0, r.Yaw, 0))
     end)
-    step("mus", function() pc.bShowMouseCursor = false end)
+    step("mouse", function() pc.bShowMouseCursor = false end)
     step("styrning", function() StaticFindObject(WBL):SetInputMode_GameOnly(pc, false) end)
 end
 
@@ -336,7 +336,7 @@ local function respawn(where)
         else
             -- The friend left while the death screen was open: revived at the
             -- place of death the player could die again at once.
-            log("död: kompisen (%s) finns inte längre, båten i stället", where)
+            log("death: companion (%s) no longer exists, boat instead", where)
             where = "boat"
         end
     end
@@ -346,7 +346,7 @@ local function respawn(where)
         if okS and s then
             dest, yaw = s, s.yaw
         else
-            log("död: ingen backupstation inom %d m, båten i stället", M.range() // 100)
+            log("death: no backup station within %d m, the boat instead", M.range() // 100)
             where = "boat"
         end
     end
@@ -363,13 +363,13 @@ local function respawn(where)
     if hud then step("hud", function() hud:RequestOverlayRemoval() end) end
     revive(p)
     if dest then
-        step("flytt", function()
+        step("move", function()
             p:K2_TeleportTo({ X = dest.X, Y = dest.Y, Z = dest.Z }, Rot(0, yaw or p:K2_GetActorRotation().Yaw, 0))
         end)
     end
     dead, buttons, hoverWas, hudAddr = false, {}, nil, nil
-    log("död: återuppstod (%s) vid %s", where,
-        dest and string.format("%.0f %.0f %.0f", dest.X, dest.Y, dest.Z) or "samma plats")
+    log("death: respawned (%s) at %s", where,
+        dest and string.format("%.0f %.0f %.0f", dest.X, dest.Y, dest.Z) or "same place")
 end
 
 local function copyLook(from, to) require("menu").copyLook(from, to) end
@@ -414,7 +414,7 @@ local function addButtons(hud)
         end
     end
     hudAddr = hud:GetAddress()
-    dlog("död: dödsskärmens knappar utbytta (%d val)", #list)
+    log.debug("death: death screen buttons replaced (%d choices)", #list)
 end
 
 local function pollHover(hud)
@@ -436,10 +436,61 @@ end
 
 -- Test bench: pick an option as if its button had been clicked: "boat",
 -- "friend" (the nearest player) or "friend:<slot>".
-function M.choose(where) if dead then pending = tostring(where) end end
+-- A respawn at a friend riding an elevator waits until the ride is over and
+-- the elevator's height agrees between the games, at most LIFT.WAIT s (user
+-- 2026-12-12, report 20261212-212432): the friend rode down, in this game the
+-- elevator had not moved and stayed at the top, the player was put into the
+-- empty shaft at the friend's height, and when the friend's stop came the
+-- elevator here was put down onto the player, who stuck in its floor.
+-- Waited for: the friend going up or down faster than CLIMB cm/s (a ride
+-- seen from here, whatever this game's elevator does), or an elevator here
+-- near the friend that moved or was put somewhere (doors.liftBusyNear), each
+-- until SETTLE s after.
+local LIFT = { RADIUS = 1500, SETTLE = 2, WAIT = 20, CLIMB = 60, since = nil, logged = false }
+M.LIFT = LIFT
+function M.choose(where)
+    if not dead then return end
+    pending, LIFT.since, LIFT.logged = tostring(where), os.clock(), false
+    LIFT.z, LIFT.zAt, LIFT.climbAt = nil, nil, nil
+end
+
+-- The elevator a pending respawn at a friend waits for, or nil.
+local function liftWait(where, p)
+    if where:sub(1, 6) ~= "friend" or not LIFT.since or os.clock() - LIFT.since >= LIFT.WAIT then return nil end
+    local doors = package.loaded.doors
+    if not (doors and doors.liftBusyNear) then return nil end
+    local d = friendFor(where, p)
+    if not (d and d:IsValid()) then return nil end
+    local l, t = d:K2_GetActorLocation(), os.clock()
+    local first = LIFT.z == nil
+    if LIFT.z and t > LIFT.zAt and math.abs(l.Z - LIFT.z) / (t - LIFT.zAt) > LIFT.CLIMB then LIFT.climbAt = t end
+    LIFT.z, LIFT.zAt = l.Z, t
+    if LIFT.climbAt and t - LIFT.climbAt < LIFT.SETTLE then return "(the friend rides)" end
+    -- The first look gives no speed yet: one tick later.
+    if first then return "(looking)" end
+    return doors.liftBusyNear(l, LIFT.RADIUS, LIFT.SETTLE)
+end
+
+-- "Respawn" under Help (user 2026-12-11): a player stuck somewhere dies by
+-- their own choice and gets the death screen with its respawn buttons. Health
+-- goes to its minimum through the game's own setter, notified, so the game's
+-- death follows as from any other cause. "ok", "dead" (already) or "fail".
+function M.suicide()
+    local p = pawn()
+    local s = p and survival(p)
+    if not s then return "fail" end
+    if s:IsDead() then return "dead" end
+    local ok, err = pcall(setAttr, s, A.Health, function(_, mn) return mn end)
+    if not ok then
+        log.error("death: chosen death failed: %s", tostring(err))
+        return "fail"
+    end
+    log("death: the player chose to die (Help > Respawn)")
+    return "ok"
+end
 
 function M.init(logFn, localPCFn, puppetFnArg)
-    log, localPC, puppetFn = logFn, localPCFn, puppetFnArg
+    log, localPC, puppetFn = log.of(logFn), localPCFn, puppetFnArg
 end
 
 function M.reset()
@@ -464,15 +515,23 @@ function M.tick()
     end
     if not dead then
         dead, buttons, pending, hudAddr = true, {}, nil, nil
-        log("död: spelaren dog")
-        letGo(p, "vid döden")
+        log("death: player died")
+        letGo(p, "at death")
     end
     if pending then
+        local okW, lift = pcall(liftWait, pending, p)
+        if okW and lift then
+            if not LIFT.logged then
+                LIFT.logged = true
+                log("death: respawn at %s waits for elevator %s to stop", pending, lift)
+            end
+            return
+        end
         local where = pending
-        pending = nil
+        pending, LIFT.since = nil, nil
         respawn(where)
         local q = pawn()
-        if q then letGo(q, "efter återuppståndelsen") end
+        if q then letGo(q, "after the resurrection") end
         return
     end
     local hud = deathHud()

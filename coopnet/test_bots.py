@@ -58,7 +58,7 @@ def test_bot_joins_loads_moves_answers_and_is_kicked(tmp_path):
                     if ">hello|" in line:
                         slot = line[0]
                         lua.write(f"@{slot}|welcome|{bots.mod_version()}||Host|{slot}|8")
-                        lua.write(f"@{slot}|sendfile|{world.name}|_klient.sav")
+                        lua.write(f"@{slot}|sendfile|{world.name}|_client.sav")
                 now = time.monotonic()
                 bot.tick(now, 1)
                 if until():

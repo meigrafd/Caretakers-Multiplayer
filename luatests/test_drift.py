@@ -138,9 +138,9 @@ def test_guest_counts_drift_only_after_consecutive_mismatches(game):
     st = d.status()
     assert st["state"] == "drift" and list(st["drifting"].values()) == ["doors"] and st["episodes"] == 1
     assert d.hint() == "doors"
-    assert any("har glidit isär" in l for l in _log(game))
-    assert list(game.eval("NOTES").values()) == ["dörrar har glidit isär från värden"]
-    assert "ISÄR" in d.describe()
+    assert any("has drifted apart from host" in l for l in _log(game))
+    assert list(game.eval("NOTES").values()) == ["doors has drifted apart from the host"]
+    assert "DRIFTED" in d.describe()
     # The hint is a setting; the status is not.
     d.hints = False
     assert d.hint() is None and d.status()["state"] == "drift"
@@ -148,7 +148,7 @@ def test_guest_counts_drift_only_after_consecutive_mismatches(game):
     # A match ends it.
     _feed(game, net, d, ["0:00000000", same, "0:00000000"])
     assert d.status()["state"] == "ok" and d.hint() is None
-    assert any("stämmer med värden igen" in l for l in _log(game))
+    assert any("matches host again" in l for l in _log(game))
 
 
 def test_a_match_between_mismatches_starts_the_count_over(game):
@@ -266,7 +266,7 @@ def test_forget_reset_and_host_status(game):
     d.forget(3)
     assert d.status()["guests"] == 1
     d.tick()
-    assert "värd, skickar summor till 1 gäster" in d.describe()
+    assert "host, sending totals to 1 guests" in d.describe()
     d.reset()
     assert d.status()["guests"] == 0
 

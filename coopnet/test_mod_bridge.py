@@ -111,13 +111,13 @@ def test_two_guests_one_yes_one_no(tmp_path):
         os.makedirs(a.saves.coop, exist_ok=True)
         with open(world, "wb") as f:
             f.write(os.urandom(20_000))
-        _lua(a, "@2|sendfile|8|Huset.sav|_klient.sav")
+        _lua(a, "@2|sendfile|8|Huset.sav|_client.sav")
         assert _steps([a, b, c], lambda: "modpack|0|received|" in _in(c) and "savefile|0|" in _in(b)
                       and "modpack|0|sent|2" in _in(a) and "modpack|0|sent|3" in _in(a)
-                      and "filesent|0|_klient.sav|2" in _in(a), seconds=20)
+                      and "filesent|0|_client.sav|2" in _in(a), seconds=20)
         assert "modpack|0|received" not in _in(b)
         assert not os.path.exists(os.path.join(str(b_mods), modpack.DOWNLOAD))
-        assert "filesent|0|_klient.sav|2" in _in(a)
+        assert "filesent|0|_client.sav|2" in _in(a)
         packed = sorted(l.split("|")[5] for l in _in(a).splitlines() if l.startswith("modpack|0|packed|"))
         assert packed == ["2", "3"]
         assert c_mods.exists()

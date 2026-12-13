@@ -83,10 +83,10 @@ def test_a_key_two_games_made_is_not_removed_by_the_other_ones_lines(game):
     game.run('blueprint(L .. "FabBat", 200, "102") tick() took()')
     game.run('bp("102", 2)')                         # another game made the same key
     assert game.eval('ghostOf("102")') is None
-    assert any("med min nyckel 102" in l for l in table(game.eval('logged')))
+    assert any("with my key 102" in l for l in table(game.eval('logged')))
     game.run('build.handle({ "bpgone", "x", "102", from = 2 })')
     assert game.eval('alive(L .. "FabBat")') is True
-    assert any("lämnas kvar" in l for l in table(game.eval('logged')))
+    assert any("is kept" in l for l in table(game.eval('logged')))
 
 
 ASK = '''

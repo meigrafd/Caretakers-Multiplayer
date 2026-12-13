@@ -15,59 +15,59 @@ def _log(game):
 def test_fifty_same_errors_give_one_line_and_one_count(game):
     f = _faults(game)
     for _ in range(50):
-        f.fold("power", "power-fel", "power.lua:10: attempt to index nil")
+        f.fold("power", "power error", "power.lua:10: attempt to index nil")
         game.clock += 0.05
-    assert _log(game) == ["power-fel: power.lua:10: attempt to index nil"]
-    assert f.repeats() == "power-fel x49"
+    assert _log(game) == ["power error: power.lua:10: attempt to index nil"]
+    assert f.repeats() == "power error x49"
     # Counted once: the next diagnosis has nothing.
     assert f.repeats() is None
 
 
 def test_new_text_is_logged_at_once(game):
     f = _faults(game)
-    f.fold("m:boxd", "fel i boxd", "a")
-    f.fold("m:boxd", "fel i boxd", "a")
-    f.fold("m:boxd", "fel i boxd", "b")
-    f.fold("props", "props-fel", "a")
-    assert _log(game) == ["fel i boxd: a", "fel i boxd: b", "props-fel: a"]
-    assert f.repeats() == "fel i boxd x1"
+    f.fold("m:boxd", "error in boxd", "a")
+    f.fold("m:boxd", "error in boxd", "a")
+    f.fold("m:boxd", "error in boxd", "b")
+    f.fold("props", "props error", "a")
+    assert _log(game) == ["error in boxd: a", "error in boxd: b", "props error: a"]
+    assert f.repeats() == "error in boxd x1"
 
 
 def test_same_text_logged_again_after_the_window(game):
     f = _faults(game)
-    f.fold("power", "power-fel", "x")
+    f.fold("power", "power error", "x")
     game.clock += 4.9
-    f.fold("power", "power-fel", "x")
+    f.fold("power", "power error", "x")
     game.clock += 0.2
-    f.fold("power", "power-fel", "x")
-    assert _log(game) == ["power-fel: x", "power-fel: x"]
+    f.fold("power", "power error", "x")
+    assert _log(game) == ["power error: x", "power error: x"]
 
 
 def test_module_parked_after_failing_in_a_row(game):
     f = _faults(game)
     for i in range(f.PARK_AFTER - 1):
-        assert f.fail("npc", "npc-fel", "boom") is False
+        assert f.fail("npc", "npc error", "boom") is False
         game.clock += 0.2
     assert not f.parked("npc")
-    assert f.fail("npc", "npc-fel", "boom") is True
+    assert f.fail("npc", "npc error", "boom") is True
     assert f.parked("npc")
-    parked = [l for l in _log(game) if "parkerad" in l]
-    assert len(parked) == 1 and parked[0].startswith("modul npc parkerad") and "boom" in parked[0]
+    parked = [l for l in _log(game) if "parked" in l]
+    assert len(parked) == 1 and parked[0].startswith("module npc parked after") and "boom" in parked[0]
     # Said once only.
-    assert f.fail("npc", "npc-fel", "boom") is False
-    assert len([l for l in _log(game) if "parkerad" in l]) == 1
+    assert f.fail("npc", "npc error", "boom") is False
+    assert len([l for l in _log(game) if "parked" in l]) == 1
     assert f.describeParked().startswith("npc (") and "boom" in f.describeParked()
     # The next world runs it again.
     f.reset()
     assert not f.parked("npc")
-    assert "körs igen" in _log(game)[-1]
-    assert f.describeParked() == "inga"
+    assert "run again" in _log(game)[-1]
+    assert f.describeParked() == "none"
 
 
 def test_success_breaks_the_streak(game):
     f = _faults(game)
     for i in range(f.PARK_AFTER * 2):
-        f.fail("build", "bygge-fel", "x")
+        f.fail("build", "build error", "x")
         if i % 100 == 50:
             f.ok("build")
         game.clock += 0.2
@@ -78,7 +78,7 @@ def test_fast_failures_wait_for_the_time_too(game):
     # 200 failures in a few seconds (a world still loading) do not park.
     f = _faults(game)
     for _ in range(f.PARK_AFTER + 10):
-        f.fail("inv", "inventarie-fel", "x")
+        f.fail("inv", "inventory error", "x")
         game.clock += 0.02
     assert not f.parked("inv")
 
@@ -88,15 +88,15 @@ def test_fold_does_not_count_toward_parking(game):
     # is no nearer to being parked when a run of the module then fails once.
     f = _faults(game)
     for _ in range(1000):
-        f.fold("power", "power-fel", "x")
+        f.fold("power", "power error", "x")
         game.clock += 0.1
-    assert f.fail("power", "power-fel", "x") is False
+    assert f.fail("power", "power error", "x") is False
     assert not f.parked("power") and f.due("power")
 
 
 def _park(game, f, key="boxes", err="boom"):
     for _ in range(f.PARK_AFTER):
-        f.fail(key, "lådor-fel", err)
+        f.fail(key, "crate error", err)
         game.clock += 0.2
     assert f.parked(key)
 
@@ -110,7 +110,7 @@ def _rotation(game, f, key, fn, seconds, step=0.05):
         if f.due(key):
             ran += 1
             ok, err = fn()
-            f.result(key, "lådor-fel", ok, err)
+            f.result(key, "crate error", ok, err)
         game.clock += step
     return ran
 
@@ -133,19 +133,19 @@ def test_a_test_run_that_goes_through_unparks(game):
     _park(game, f)
     ran = _rotation(game, f, "boxes", lambda: (True, None), f.PROBE_SECONDS + 1)
     assert not f.parked("boxes")
-    assert "modul boxes körs igen" in _log(game)[-1]
+    assert "module boxes runs again" in _log(game)[-1]
     # Back in the rotation: every tick from then on.
     assert ran > 1
-    assert f.describeParked() == "inga"
+    assert f.describeParked() == "none"
     # And a later run of failures starts its count from zero.
-    assert f.fail("boxes", "lådor-fel", "boom") is False
+    assert f.fail("boxes", "crate error", "boom") is False
 
 
 def test_new_error_on_a_test_run_is_logged(game):
     f = _faults(game)
     _park(game, f)
     _rotation(game, f, "boxes", lambda: (False, "another"), f.PROBE_SECONDS + 1)
-    assert _log(game)[-1] == "lådor-fel: another"
+    assert _log(game)[-1] == "crate error: another"
     assert f.parked("boxes")
 
 
@@ -186,18 +186,18 @@ def test_main_resets_and_reports():
     on_leave = [l for l in main.splitlines() if l.startswith("lobby.onLeave = function()")]
     assert len(on_leave) == 1 and "faults.reset()" in on_leave[0]
     # The 5 s diagnosis carries the folded repeats.
-    d = main[main.index('log("diagnos: modens tick'):]
+    d = main[main.index('log.debug("diagnostics: mod tick'):]
     d = d[:d.index("lane.runs > 0")]
-    assert "faults.repeats()" in d and "upprepade fel" in d
+    assert "faults.repeats()" in d and "repeated errors" in d
     assert "faults.init(log)" in main
 
 
 def test_report_lists_errors_by_count(game):
     f = _faults(game)
-    assert f.describeErrors() == "inga"
+    assert f.describeErrors() == "none"
     for _ in range(3):
-        f.fold("power", "power-fel", "p\nsecond line")
-    f.fold("m:boxd", "fel i boxd", "b")
+        f.fold("power", "power error", "p\nsecond line")
+    f.fold("m:boxd", "error in boxd", "b")
     d = f.describeErrors()
-    assert d.startswith("power-fel x3 (senast ") and "p second line" in d
-    assert d.index("power-fel") < d.index("fel i boxd x1")
+    assert d.startswith("power error x3 (last ") and "p second line" in d
+    assert d.index("power error") < d.index("error in boxd x1")

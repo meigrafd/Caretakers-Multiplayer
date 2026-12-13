@@ -49,7 +49,7 @@ def test_a_claim_for_a_machine_not_loaded_at_a_guest_is_logged_only(game):
     m.handle(game.eval('{ "recin", 1, "-301", from = 3 }'))
     m.handle(game.eval('{ "mown", 2, "-301", "3", from = 1 }'))
     assert _owner(game) is None
-    assert any("finns inte här" in game.eval('LOG[%d]' % i) for i in range(1, int(game.eval('#LOG')) + 1))
+    assert any("does not exist here" in game.eval('LOG[%d]' % i) for i in range(1, int(game.eval('#LOG')) + 1))
 
 
 @pytest.mark.parametrize("slot", [1, 2])

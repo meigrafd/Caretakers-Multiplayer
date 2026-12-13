@@ -111,8 +111,8 @@ def test_a_new_sender_has_its_own_clock_offset(game):
     _setup(game, me=4, others=(1, 3))
     game.run('crate(-502) pose(-502, 3, true, 40)')
     game.run('clock = clock + 0.5 pose(-502, 1, true, 7)')
-    offs = game.eval('up("stampOffset")')
-    assert round(offs[3], 3) == round(100 - 40, 3) and offs[1] is not None
+    assert round(game.eval('require("rt").lag(3, clock) - require("rt").BASE'), 3) == 60
+    assert round(game.eval('require("rt").lag(1, clock) - require("rt").BASE'), 3) == 93.5
 
 
 # staleWord: rest and letgo from a player whose stream is not followed -------
@@ -197,14 +197,12 @@ def test_a_carrier_from_a_higher_slot_does_not(game):
 
 # A player who leaves ------------------------------------------------------
 
-def test_what_a_leaving_carrier_held_is_released_and_its_clock_forgotten(game):
+def test_what_a_leaving_carrier_held_is_released(game):
     _setup(game, me=4, others=(1, 3))
     game.run('crate(-512) pose(-512, 3, true, 40)')
-    assert game.eval('up("stampOffset")[3]') is not None
     game.run('leave(3)')
     r = game.eval('rem(-512)')
     assert r.src is None and r.hand is None and r.released is True
-    assert game.eval('up("stampOffset")[3]') is None
 
 
 def test_a_guest_shows_the_crate_from_a_leavers_back_and_follows(game):
@@ -337,15 +335,34 @@ def test_a_watch_pose_from_a_lower_slot_takes_over(game):
     assert game.eval('props.watching("-522")') is False and _src(game, -522) == 1
 
 
+# Machine output hidden here (hideOutput) ----------------------------------------
+
+def test_hidden_output_is_shown_with_the_first_pose_of_the_other_copy(game):
+    _setup(game, me=2, others=(1,))
+    game.run('a = crate(-530) function a:GetAddress() return 530 end a.SetActorEnableCollision = a.SetActorEnableCollision or function() end')
+    game.run('props.hideOutput(a)')
+    assert game.eval('a.hidden') is True
+    game.run('pose(-530, 1, false, 40)')
+    assert game.eval('a.hidden') is False
+
+
+def test_a_pose_handed_over_late_does_not_put_the_piece_back(game):
+    _setup(game, me=2, others=(1,))
+    game.run('''crate(-531)
+        function at(seq, x, stamp) props.handle({ "prop", "1", "-531", tostring(x), "20", "30", "0", "0", "0", "", tostring(stamp), "1",
+            from = 1, seq = seq, run = 1 }) end
+        at(50, 500, 41) at(51, 510, 41.05) at(3, 10, 40)''')
+    assert game.eval('#rem(-531).buf') == 2 and game.eval('rem(-531).buf[2].loc.X') == 510
+
+
 # reset ----------------------------------------------------------------------
 
 def test_reset_forgets_every_players_state(game):
     _setup(game, me=1, host=True, others=(2, 4))
     game.run('a = crate(-523) pose(-523, 2, true, 40) word("onback", -523, 4)')
     game.run('props.noteSave(4) props.handle({ "ready", "1", from = 4 })')
-    assert game.eval('up("stampOffset")[2]') is not None and game.eval('#up("sendQueue")') > 0
+    assert game.eval('#up("sendQueue")') > 0
     game.run('props.reset()')
-    assert game.eval('next(up("stampOffset"))') is None
     assert game.eval('next(up("remote"))') is None
     assert game.eval('next(up("hiddenOnBack"))') is None
     assert game.eval('#up("sendQueue")') == 0

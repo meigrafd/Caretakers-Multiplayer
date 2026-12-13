@@ -9,10 +9,10 @@
 -- rays and its own effects on its own puppet.
 local M = {}
 local crumb = require("crumb")
-local dbg = require("dbg")
-local dlog = dbg.log
+local log = require("log")
+local assets = require("assets")
 local anim = require("anim")
-local net, log, localPC, now
+local net, localPC, now
 
 local SPLINE_CLASS = "/Script/Engine.SplineMeshComponent"
 -- The sender says when its rays went out (a zap without rays), so SHOW_SECONDS
@@ -223,7 +223,7 @@ local function learnFlash(a, cls)
     end
     if best then
         flashOf[cls] = best
-        dlog("blixt: %s mynning %s", cls, best.path:match("[^.]+$"))
+        log.debug("lightning: %s muzzle %s", cls, best.path:match("[^.]+$"))
     end
 end
 
@@ -289,7 +289,7 @@ local function pollWeaponFx(a)
             local p = pathOf(c)
             if not seen[p] then
                 fxComps[#fxComps + 1] = { key = c:GetFName():ToString(), path = p }
-                dlog("vapeneffekter: %s får %s", a:GetClass():GetFName():ToString(), c:GetFName():ToString())
+                log.debug("weapon effects: %s gets %s", a:GetClass():GetFName():ToString(), c:GetFName():ToString())
             end
         end
     end
@@ -309,7 +309,7 @@ local function pollWeaponFx(a)
                 local r = kml:InverseTransformRotation(st, c:K2_GetComponentRotation())
                 fields = { pathOf(sys), socket, v3(l), string.format("%.1f,%.1f,%.1f", r.pitch or r.Pitch or 0, r.Yaw or 0, r.Roll or 0) }
                 net.send("wfx", f.key, "1", table.unpack(fields))
-                if dbg.on then dlog("vapeneffekt på: %s", sys:GetFName():ToString()) end
+                if log.debugOn then log.debug("weapon effect on: %s", sys:GetFName():ToString()) end
             end
             fxOn[f.key] = fields or true
         elseif not on and fxOn[f.key] then
@@ -335,7 +335,8 @@ local cache = {}
 local function stateOf(id)
     local st = rx[id]
     if not st then
-        st = { drawn = {}, drawnFor = nil, hideAt = 0, fx = {}, fxFor = nil, want = {}, applied = {}, vis = {}, hdr = nil }
+        st = { drawn = {}, obj = {}, geo = {}, drawnFor = nil, hideAt = 0, fx = {}, fxFor = nil, want = {}, applied = {},
+            vis = {}, hdr = nil, pending = nil }
         rx[id] = st
     end
     return st
@@ -357,27 +358,38 @@ local function hide(path)
     if c and c:IsValid() then pcall(function() c:SetVisibility(false, false) end) end
 end
 
+-- A path that would not load is not tried again for LOAD_RETRY seconds: a
+-- sender's material made at run time (no asset) cost a LoadAsset per drawn
+-- line, 24 ms each, 739 ms in 5 s while a guest fired (2026-12-12).
+local LOAD_RETRY = 30
+local loadFailed = {}
 local function load(path)
     if not path or path == "-" then return nil end
     local o = cache[path]
     if o and o:IsValid() then return o end
-    o = StaticFindObject(path)
-    if not (o and o:IsValid()) then
-        local ok, l = pcall(LoadAsset, path)
-        o = ok and l or nil
-    end
-    if o and o:IsValid() then cache[path] = o return o end
+    if loadFailed[path] and now() - loadFailed[path] < LOAD_RETRY then return nil end
+    -- In the background (assets.lua): nil until it is in, the line or effect
+    -- drawn meanwhile goes without it.
+    o = assets.want(path)
+    if o and o:IsValid() then cache[path], loadFailed[path] = o, nil return o end
+    if assets.pending(path) then return nil end
+    loadFailed[path] = now()
+    log.debug("lightning: %s does not load", path)
 end
 
 local IDENTITY = { Translation = { X = 0, Y = 0, Z = 0 }, Rotation = { X = 0, Y = 0, Z = 0, W = 1 }, Scale3D = { X = 1, Y = 1, Z = 1 } }
 
 local function rayComponent(st, puppet, i, mesh, material)
-    local c = st.drawn[i] and StaticFindObject(st.drawn[i])
+    -- The component itself is kept (st.obj): a path lookup per ray per line
+    -- was part of the 20 ms a guest's held beam cost here (2026-12-11).
+    local c = st.obj[i]
     if c and c:IsValid() then return c end
+    c = st.drawn[i] and StaticFindObject(st.drawn[i])
+    if c and c:IsValid() then st.obj[i] = c return c end
     -- A crash crumb (crumb.lua): main.lua only counts the ray lines between
     -- headers, and a new component on a ray line (a puppet made again, one
     -- more ray lit) is engine work all the same.
-    local crumbed = crumb.at("blixt: ny stråle " .. i)
+    local crumbed = crumb.at("lightning: new bolt " .. i)
     local okC, made = pcall(function()
         return puppet:AddComponentByClass(StaticFindObject(SPLINE_CLASS), true, IDENTITY, false)
     end)
@@ -388,10 +400,11 @@ local function rayComponent(st, puppet, i, mesh, material)
     pcall(function() c:SetCollisionEnabled(0) end)
     if mesh then c:SetStaticMesh(mesh) end
     if material then c:SetMaterial(0, material) end
-    st.drawn[i] = pathOf(c)
-    -- A new component: header and visibility are set on it anew.
+    st.drawn[i], st.obj[i] = pathOf(c), c
+    -- A new component: header, place and visibility are set on it anew.
     if st.applied then st.applied[i] = nil end
     if st.vis then st.vis[i] = nil end
+    st.geo[i] = nil
     return c
 end
 
@@ -495,12 +508,23 @@ local function handleZap(msg)
     else
         return
     end
+    -- Drawn at the end of the tick (drawPending), the newest line only:
+    -- several lines of one player coming in one tick were each drawn in full.
+    st.pending = rayField
+end
+
+-- Draw cost, for the debug line every 5 s (drawPending).
+-- find/head/move/vis split the ms: which engine call it is (2026-12-12).
+local Z = { rays = 0, same = 0, ms = 0, lines = 0, at = 0, find = 0, head = 0, move = 0, vis = 0 }
+local clock = os.clock
+
+local function drawZap(from, st, rayField)
     local puppet = puppetOf(from)
     if not puppet then return end
     local addr = puppet:GetAddress()
     if st.drawnFor ~= addr then
         destroyAll(st.drawn)
-        st.drawn, st.drawnFor, st.applied, st.vis = {}, addr, {}, {}
+        st.drawn, st.obj, st.geo, st.drawnFor, st.applied, st.vis = {}, {}, {}, addr, {}, {}
     end
     st.applied, st.vis = st.applied or {}, st.vis or {}
     local mesh, material = load(st.mesh), load(st.material)
@@ -510,10 +534,16 @@ local function handleZap(msg)
         if #n >= 12 then
             i = i + 1
             local ok, err = pcall(function()
+                local t0 = clock()
                 local c = rayComponent(st, puppet, i, mesh, material)
+                local t1 = clock()
+                Z.find = Z.find + (t1 - t0) * 1000
                 -- A ray past the header's count (one more lit since) is drawn like the last.
                 local h = st.hdr[i] or st.hdr[#st.hdr]
-                local want = h and (h .. "|" .. tostring(st.mesh) .. "|" .. tostring(st.material))
+                -- With what is in of the two: a mesh or material still loading
+                -- (assets.lua) is set by the first line drawn after it came.
+                local want = h and (h .. "|" .. tostring(st.mesh) .. "|" .. tostring(st.material)
+                    .. (mesh and "|m" or "|-") .. (material and "m" or "-"))
                 if want and st.applied[i] ~= want then
                     local s = nums(h)
                     if mesh then c:SetStaticMesh(mesh) end
@@ -526,14 +556,26 @@ local function handleZap(msg)
                     end
                     st.applied[i] = want
                 end
-                c:SetStartAndEnd({ X = n[1], Y = n[2], Z = n[3] }, { X = n[4], Y = n[5], Z = n[6] },
-                    { X = n[1] + n[7], Y = n[2] + n[8], Z = n[3] + n[9] }, { X = n[10], Y = n[11], Z = n[12] }, true)
+                local t2 = clock()
+                Z.head = Z.head + (t2 - t1) * 1000
+                -- A ray where it was: the spline mesh is not rebuilt.
+                if st.geo[i] == ray then
+                    Z.same = Z.same + 1
+                else
+                    c:SetStartAndEnd({ X = n[1], Y = n[2], Z = n[3] }, { X = n[4], Y = n[5], Z = n[6] },
+                        { X = n[1] + n[7], Y = n[2] + n[8], Z = n[3] + n[9] }, { X = n[10], Y = n[11], Z = n[12] }, true)
+                    st.geo[i] = ray
+                    Z.rays = Z.rays + 1
+                end
+                local t3 = clock()
+                Z.move = Z.move + (t3 - t2) * 1000
                 if not st.vis[i] then
                     c:SetVisibility(true, false)
                     st.vis[i] = true
                 end
+                Z.vis = Z.vis + (clock() - t3) * 1000
             end)
-            if not ok then log("blixt-fel: %s", tostring(err)) end
+            if not ok then log.error("lightning error: %s", tostring(err)) end
         end
     end
     -- Fewer rays than last time: the rest kept their old place and stayed
@@ -543,6 +585,25 @@ local function handleZap(msg)
         st.vis[j] = false
     end
     st.hideAt = (i > 0) and (now() + SHOW_SECONDS) or 0
+end
+
+local function drawPending()
+    for from, st in pairs(rx) do
+        local field = st.pending
+        if field then
+            st.pending = nil
+            local t0 = os.clock()
+            local ok, err = pcall(drawZap, from, st, field)
+            if not ok then log.error("lightning error: %s", tostring(err)) end
+            Z.ms, Z.lines = Z.ms + (os.clock() - t0) * 1000, Z.lines + 1
+        end
+    end
+    if log.debugOn and Z.lines > 0 and now() - Z.at >= 5 then
+        log.debug("lightning: %d lines drawn, %d rays moved, %d in the same place, %.1f ms (find %.1f, header %.1f, move %.1f, visible %.1f)",
+            Z.lines, Z.rays, Z.same, Z.ms, Z.find, Z.head, Z.move, Z.vis)
+        Z.rays, Z.same, Z.ms, Z.lines, Z.at = 0, 0, 0, 0, now()
+        Z.find, Z.head, Z.move, Z.vis = 0, 0, 0, 0
+    end
 end
 
 -- The effects running on the own weapon, said again to one player: it joined
@@ -561,7 +622,7 @@ local function puppetMade(id, actor)
     if st and actor and actor:IsValid() then
         for key in pairs(st.want) do
             local ok, err = pcall(showFx, st, actor, key)
-            if not ok then log("vapeneffekt-fel: %s", tostring(err)) end
+            if not ok then log.error("weapon effect error: %s", tostring(err)) end
         end
     end
     resendFx(id)
@@ -579,7 +640,7 @@ end
 local listening = false
 
 function M.init(netModule, logFn, localPCFn, nowFn)
-    net, log, localPC, now = netModule, logFn, localPCFn, nowFn
+    net, log, localPC, now = netModule, log.of(logFn), localPCFn, nowFn
     -- init runs again for every session; the listeners are added once.
     if not listening and M.peers then
         listening = true
@@ -596,17 +657,17 @@ function M.handle(msg)
     end
     if msg[1] == "wfx" then
         local ok, err = pcall(handleWeaponFx, msg)
-        if not ok then log("vapeneffekt-fel: %s", tostring(err)) end
+        if not ok then log.error("weapon effect error: %s", tostring(err)) end
         return true
     end
     if msg[1] == "fx" then
         local ok, err = pcall(playFx, msg)
-        if not ok then log("mynning-fel: %s", tostring(err)) end
+        if not ok then log.error("muzzle error: %s", tostring(err)) end
         return true
     end
     if msg[1] ~= "zap" then return false end
     local ok, err = pcall(handleZap, msg)
-    if not ok then log("blixt-fel: %s", tostring(err)) end
+    if not ok then log.error("lightning error: %s", tostring(err)) end
     return true
 end
 
@@ -621,21 +682,21 @@ function M.frame()
     local faults = require("faults")
     local okH, weapon = pcall(heldWeapon)
     if not okH then
-        faults.fold("zap:hand", "skott-fel", weapon)
+        faults.fold("zap:hand", "shot error", weapon)
         weapon = nil
     end
     if weapon or wasVisible or raysFor then
         local ok, err = pcall(poll, weapon)
-        if not ok then faults.fold("zap:rays", "blixt-fel", err) rays, raysFor = {}, nil end
+        if not ok then faults.fold("zap:rays", "lightning error", err) rays, raysFor = {}, nil end
     end
     if okH then
         if weapon or held ~= nil then
             local okS, errS = pcall(pollShots, weapon)
-            if not okS then faults.fold("zap:shots", "skott-fel", errS) held = nil end
+            if not okS then faults.fold("zap:shots", "shot error", errS) held = nil end
         end
         if weapon or fxHeld ~= nil then
             local okF, errF = pcall(pollWeaponFx, weapon)
-            if not okF then faults.fold("zap:fx", "vapeneffekt-fel", errF) fxHeld = nil end
+            if not okF then faults.fold("zap:fx", "weapon effect error", errF) fxHeld = nil end
         end
     else
         held, fxHeld = nil, nil
@@ -649,6 +710,13 @@ function M.frame()
         end
     end
 end
+
+-- The rays are drawn in the tick, never in the frame hook: M.frame runs inside
+-- an actor's tick (BP_PersistentWorldTime ReceiveTick), and a new ray
+-- component added there froze the game for good (user 2026-12-12, 0.3.29 test
+-- build: the process blocked, no CPU, last crumb "bildruta: inne").
+function M.tick() drawPending() end
+M.drawPending = drawPending
 
 function M.reset()
     rays, lastRefresh, wasVisible, raysFor, lastGeo = {}, -100, false, nil, nil

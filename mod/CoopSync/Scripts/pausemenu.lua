@@ -21,15 +21,15 @@ local notice = require("notice")
 local drift = require("drift")
 local mpwindow = require("mpwindow")
 local friends = require("friends")
-local dbg = require("dbg")
-local dlog = dbg.log
+local log = require("log")
 
 local BTN_CLASS = "/Game/UI/Focusable/BP_FocusableButton.BP_FocusableButton_C"
 local WBL = "/Script/UMG.Default__WidgetBlueprintLibrary"
 local RF_CLASS_DEFAULT = 0x10
 local VISIBLE, COLLAPSED = 0, 1
 
-local log, localPC, lobby
+local UEHelpers = require("UEHelpers")
+local localPC, lobby
 local doneFor            -- address of the menu we changed
 local ours = {}          -- address -> action
 local hoverWas, pending
@@ -75,11 +75,11 @@ local function findMenu()
     local ok, found = pcall(FindObjects, 0, "BP_VoyageInGameMenu_C", "", 0, RF_CLASS_DEFAULT, true)
     if ok and found and #found > 0 and not M.reported then
         M.reported = true
-        if dbg.on then
+        if log.debugOn then
             for _, m in ipairs(found) do
                 pcall(function()
                     local p = m:GetParent()
-                    dlog("pausmeny hittad: %s synlig %s i vy %s förälder %s", m:GetFullName(), tostring(m:IsVisible()),
+                    log.debug("pause menu found: %s visible %s in view %s parent %s", m:GetFullName(), tostring(m:IsVisible()),
                         tostring(m:IsInViewport()), (p and p:IsValid()) and p:GetFullName() or "-")
                 end)
             end
@@ -216,7 +216,7 @@ function M.mouse(msg)
     local okM, menu = pcall(findMenu)
     if not (okM and menu) then return end
     if not pcall(pollHover, menu) then return end
-    dlog("pausmeny: klick, över %s", hoverWas and tostring(ours[hoverWas]) or "-")
+    log.debug("pause menu: click, over %s", hoverWas and tostring(ours[hoverWas]) or "-")
     if hoverWas and ours[hoverWas] then pending, pendingAt = ours[hoverWas], os.clock() end
 end
 
@@ -235,7 +235,7 @@ M.labelOf = function(action) return labelOf(action) end
 function M.press(action) pending, pendingAt = action, os.clock() end
 
 function M.init(logFn, localPCFn, lobbyModule)
-    log, localPC, lobby = logFn, localPCFn, lobbyModule
+    log, localPC, lobby = log.of(logFn), localPCFn, lobbyModule
 end
 
 -- The guest saves its local copy every few minutes only to keep the game's
@@ -312,7 +312,7 @@ local function blockSlotLists()
             local a = w:GetAddress()
             if not blockedLists[a] then
                 blockedLists[a] = true
-                if dbg.on then dlog("spellistan med sparplatser dold i multiplayer: %s", w:GetFName():ToString()) end
+                if log.debugOn then log.debug("spell list with save slots hidden in multiplayer: %s", w:GetFName():ToString()) end
             end
         end)
     end
@@ -362,9 +362,36 @@ local function hideBehindOptions(menu)
     if not optionsOpen() then return false end
     opt.menu, opt.vis = menu, menu:GetVisibility()
     pcall(function() menu:SetVisibility(2) end)
-    dlog("pausmeny: dold bakom Options")
+    log.debug("pause menu: hidden behind Options")
     return true
 end
+
+-- In multiplayer the menu must not stop the world (user 2026-12-12: ESC
+-- still counted as a pause): the others go on playing, and a paused world
+-- stops this game's boats, puppets and frame hook meanwhile. The menu's own
+-- switch (UVoyageInGameMenuWidget.PauseGameWorldWhenVisible) is turned off,
+-- and a world it paused before that is let go on.
+local unpausedFor
+local function keepWorldRunning(menu)
+    pcall(function()
+        if menu.PauseGameWorldWhenVisible then
+            menu.PauseGameWorldWhenVisible = false
+            log.debug("pause menu: no longer pauses the world")
+        end
+    end)
+    local a = menu:GetAddress()
+    local gs = UEHelpers.GetGameplayStatics()
+    local okP, paused = pcall(function() return gs:IsGamePaused(menu) end)
+    if okP and paused then
+        local okS, errS = pcall(function() gs:SetGamePaused(menu, false) end)
+        if unpausedFor ~= a then
+            unpausedFor = a
+            log("pause menu: the world was paused, going on: %s", okS and "ok" or tostring(errS))
+        end
+    end
+end
+
+M.keepWorldRunning = keepWorldRunning   -- tests
 
 -- Runs in the world while a multiplayer role is set, every tick (main.lua):
 -- in the round of world modules the menu's rows came seconds after it opened.
@@ -387,12 +414,13 @@ function M.tick()
         return
     end
     seenAt = os.clock()
+    pcall(keepWorldRunning, menu)
     local a = menu:GetAddress()
     if doneFor ~= a then
         doneFor = a
         local ok, err = pcall(change, menu)
-        if not ok then log("pausmeny-fel: %s", tostring(err)) end
-        dlog("pausmeny: Save/Load dolda (%s)", tostring(lobby.role()))
+        if not ok then log.error("pause menu error: %s", tostring(err)) end
+        log.debug("pause menu: Save/Load hidden (%s)", tostring(lobby.role()))
         -- A guest about to leave goes through this menu: its inventory file
         -- is written now, not up to 20 s later (audit #18).
         pcall(function() require("inv").flush("pausemenu") end)

@@ -33,8 +33,7 @@
 local M = {}
 -- At most one heavy scan per tick (slots.lua): the fabricator walk is one.
 local slots = require("slots")
-local dbg = require("dbg")
-local dlog = dbg.log
+local log = require("log")
 
 local FAB_CLASS = "/Script/Voyage.VoyageFabricatorComponent"
 local INV_CLASS = "/Script/Voyage.VoyageBaseInventoryComponent"
@@ -43,8 +42,10 @@ local SCAN_EVERY = 3
 local RECYCLER = "/Game/Blueprints/Modules/Utility/BP_Module_MasterRecycler.BP_Module_MasterRecycler_C"
 local OUTPUT = "/Game/Blueprints/Fabrication/BP_Physical_Inventory_Output.BP_Physical_Inventory_Output_C"
 local NEAR_RECYCLER = 800
+-- The queue watch (watchQueues): fabricators this near are read once a second.
+local QUEUE_NEAR, QUEUE_EVERY = 3000, 1
 
-local net, log, localPC, now, props, boxes, isHost
+local net, localPC, now, props, boxes, isHost
 local applying = false
 local hooked = false
 local machinePaths, lastScan = {}, -100
@@ -69,8 +70,8 @@ local function mine()
 end
 
 local function who(slot)
-    if slot == mine() then return "mig" end
-    return "spelare " .. tostring(slot)
+    if slot == mine() then return "me" end
+    return "player " .. tostring(slot)
 end
 
 local function pathOf(obj)
@@ -82,7 +83,7 @@ local function setOwner(actor, slot, wireId)
     if not (actor and actor:IsValid()) then return end
     local p = pathOf(actor)
     if jobOwner[p] ~= slot then
-        dlog("maskiner: %s körs nu hos %s", actor:GetFName():ToString(), who(slot))
+        log.debug("machines: %s now runs on %s", actor:GetFName():ToString(), who(slot))
     end
     -- Stamped on every claim, also one by the same owner: each call stands for
     -- a line every game gets (fabq, recin, mown), so a guest that joined since
@@ -189,7 +190,7 @@ local function inventoriesFor(fab)
         end
     end
     if not complete then
-        log("maskiner: en post i tillverkarens inventarielista gick inte att läsa, %d inventarier hittade", #list)
+        log.error("machines: an entry in the fabricator's inventory list could not be read, %d inventories found", #list)
     end
     return list
 end
@@ -247,10 +248,10 @@ end
 
 local function mirrorQueue(id, path, count, from)
     local fab, owner = fabOf(id)
-    if not fab then log("maskiner: tillverkaren %s finns inte här", tostring(id)) return end
+    if not fab then log.warn("machines: producer %s does not exist here", tostring(id)) return end
     setOwner(owner, claimed(id, from), id)
     local item = boxes.loadItem(path)
-    if not item then log("maskiner: hittar inte %s", path) return end
+    if not item then log.warn("machines: cannot find %s", path) return end
     local list = inventoriesFor(fab)
     local before = snapshot(list)
     local q0 = fab:GetQueueLength()
@@ -263,10 +264,11 @@ local function mirrorQueue(id, path, count, from)
         end
     end)
     applying = false
+    M.rebase(fab)
     local moved = restore(list, before)
     -- A failed mirror is an error; a working one only debug detail.
-    local report = ok and dlog or log
-    report("maskiner: köade %s x%d i %s som spelare %s: %s, kö %d -> %d, %d föremål tillbaka", path:match("[^%.]+$") or path,
+    local report = ok and log.debug or log.error
+    report("machines: queued %s x%d in %s as player %s: %s, queue %d -> %d, %d items back", path:match("[^%.]+$") or path,
         count, id, tostring(from), ok and "ok" or tostring(err), q0, fab:GetQueueLength(), moved)
 end
 
@@ -282,9 +284,10 @@ local function mirrorCancel(id, what, index, from)
         elseif what == "index" then fab:RemoveFromQueue(index) end
     end)
     applying = false
+    M.rebase(fab)
     restore(list, before)
-    local report = ok and dlog or log
-    report("maskiner: avbröt %s %s i %s som spelare %s: %s, kö %d", what, tostring(index or ""), id, tostring(from),
+    local report = ok and log.debug or log.error
+    report("machines: canceled %s %s in %s as player %s: %s, queue %d", what, tostring(index or ""), id, tostring(from),
         ok and "ok" or tostring(err), fab:GetQueueLength())
 end
 
@@ -308,8 +311,9 @@ local function arm()
     local hooks = {
         { "QueueItem", function(ctx, item, count)
             local it = item:get()
+            if not applying then M.expect(ctx:get(), pathOf(it), count:get()) end
             sendFor(ctx, "fabq", pathOf(it), count:get())
-            dlog("maskiner: köade %s x%d", it:GetFName():ToString(), count:get())
+            log.debug("machines: queued %s x%d", it:GetFName():ToString(), count:get())
         end },
         { "CancelCurrentItem", function(ctx) sendFor(ctx, "fabx", "current", 0) end },
         { "RemoveAllFromQueue", function(ctx) sendFor(ctx, "fabx", "all", 0) end },
@@ -330,7 +334,7 @@ local function arm()
             -- sent once per take-over, not while it keeps running.
             if jobOwner[pathOf(owner)] ~= mine() then
                 net.send("recin", props.wire(id))
-                dlog("maskiner: kvarnen %s startad intill mig, körs här", id)
+                log.debug("machines: mill %s started next to me, runs here", id)
                 setOwner(owner, mine(), props.wire(id))
                 confirm(props.wire(id), mine())
             end
@@ -348,9 +352,9 @@ local function arm()
         local out = owner.OutputInventoryNew
         if out and out:IsValid() and out:GetTotalNumItems() > 0 then
             -- Read before the clear, and only for the debug line.
-            local what = dbg.on and boxes.encode(boxes.counts(out))
+            local what = log.debugOn and boxes.encode(boxes.counts(out))
             out:ClearItems(true)
-            if dbg.on then dlog("maskiner: min kopia av %s släpper inte %s (ägarens kommer)", owner:GetFName():ToString(), what) end
+            if log.debugOn then log.debug("machines: my copy of %s does not drop %s (owner's will come)", owner:GetFName():ToString(), what) end
         end
     end }
     local left = 0
@@ -361,11 +365,11 @@ local function arm()
             -- A blueprint function can only be hooked once its class is loaded.
             local ok, err = pcall(RegisterHook, target, function(...)
                 local okH, errH = pcall(fn, ...)
-                if not okH then log("maskiner: krok %s: %s", target:match("[^:]+$"), tostring(errH)) end
+                if not okH then log.error("machines: hook %s: %s", target:match("[^:]+$"), tostring(errH)) end
             end)
             if ok then hookedNames[target] = true else left = left + 1 end
-            if ok then dlog("maskiner: krok %s ok", target:match("[^%.]+$"))
-            else log("maskiner: krok %s %s", target:match("[^%.]+$"), tostring(err)) end
+            if ok then log.debug("machines: hook %s ok", target:match("[^%.]+$"))
+            else log("machines: hook %s %s", target:match("[^%.]+$"), tostring(err)) end
         end
     end
     hooked = left == 0
@@ -443,10 +447,98 @@ local function emptyOutputs()
         if m.out and not runsJobAt(m.actor) then
             local out = StaticFindObject(m.out)
             if out and out:IsValid() and out:GetTotalNumItems() > 0 then
-                local what = dbg.on and boxes.encode(boxes.counts(out))
+                local what = log.debugOn and boxes.encode(boxes.counts(out))
                 out:ClearItems(true)
-                if dbg.on then dlog("maskiner: tömde min kopias utdata (%s), ägarens kommer som släpp", what) end
+                if log.debugOn then log.debug("machines: emptied my copy's output (%s), owner's comes as drop", what) end
             end
+        end
+    end
+end
+
+-- The queue watch. A guest's QueueItem at a fabricator went unseen by the
+-- hook (report 20261211-225431: a guest queued ammo at the screen, the copper
+-- left his crate, no hook call, no fabq): the host's copy stayed empty and
+-- his game, not the owner, threw the ammo away. So the queues of fabricators
+-- near this player are read once a second, the items not counting the
+-- dependencies (the same item queued again adds to its entry, 2026-12-11
+-- live). What grew without a hook call here is sent as this player's queue,
+-- as the hook does. The queue a fabricator has when first seen (a save's) is
+-- only the baseline; mirrored jobs are taken in as they are applied.
+local Q = { seen = {}, expected = {}, at = -100 }
+
+local function queuedItems(fab)
+    local t = {}
+    local q = fab.ItemQueue
+    for i = 1, q:GetArrayNum() do
+        local e = q[i]
+        if not e.bIsDependency then
+            local p = pathOf(e.Item)
+            if p then t[p] = (t[p] or 0) + e.Count end
+        end
+    end
+    return t
+end
+
+-- The hook's own queue: the watch does not send it again.
+function M.expect(fab, itemPath, count)
+    local k = pathOf(fab)
+    if not (k and itemPath) then return end
+    local e = Q.expected[k] or {}
+    Q.expected[k] = e
+    e[itemPath] = (e[itemPath] or 0) + (tonumber(count) or 0)
+end
+
+-- After a mirrored job or cancel: the queue as it is now is the baseline.
+function M.rebase(fab)
+    pcall(function()
+        local k = pathOf(fab)
+        Q.seen[k], Q.expected[k] = queuedItems(fab), nil
+    end)
+end
+
+local function watchQueue(m, fab, owner)
+    local k = m.fab
+    local now_ = queuedItems(fab)
+    local before, exp = Q.seen[k], Q.expected[k] or {}
+    Q.seen[k], Q.expected[k] = now_, nil
+    if not before then return end
+    for item, n in pairs(now_) do
+        local grew = n - (before[item] or 0) - (exp[item] or 0)
+        if grew > 0 then
+            local id = boxes.idOfActor(owner)
+            if id then
+                local wire = props.wire(id)
+                setOwner(owner, mine(), wire)
+                net.send("fabq", wire, item, grew)
+                confirm(wire, mine())
+                log("machines: queue in %s grew without the hook: %s x%d sent", owner:GetFName():ToString(),
+                    item:match("[^%.]+$") or item, grew)
+            end
+        end
+    end
+end
+
+local function watchQueues()
+    if now() - Q.at < QUEUE_EVERY then return end
+    Q.at = now()
+    local me
+    pcall(function() me = localPC().Pawn:K2_GetActorLocation() end)
+    if not me then return end
+    for _, m in ipairs(machines) do
+        if m.fab and not m.recycler then
+            local ok, err = pcall(function()
+                local owner = StaticFindObject(m.actor)
+                local fab = StaticFindObject(m.fab)
+                if not (owner and owner:IsValid() and fab and fab:IsValid()) then return end
+                local l = owner:K2_GetActorLocation()
+                if (me.X - l.X) ^ 2 + (me.Y - l.Y) ^ 2 + (me.Z - l.Z) ^ 2 >= QUEUE_NEAR ^ 2 then
+                    -- Out of reach: a fresh baseline when it comes near again.
+                    Q.seen[m.fab], Q.expected[m.fab] = nil, nil
+                    return
+                end
+                watchQueue(m, fab, owner)
+            end)
+            if not ok then log.debug("machines: queue watch %s: %s", tostring(m.fab), tostring(err)) end
         end
     end
 end
@@ -455,7 +547,7 @@ end
 local function recyclerTaken(id, from)
     local pc = props.findById(id)
     local owner = pc and pc:IsValid() and pc:GetOwner()
-    if not (owner and owner:IsValid()) then log("maskiner: kvarnen %s finns inte här", tostring(id)) return end
+    if not (owner and owner:IsValid()) then log.warn("machines: mill %s does not exist here", tostring(id)) return end
     setOwner(owner, claimed(id, from), id)
 end
 
@@ -479,7 +571,7 @@ local function listen()
         for path, owner in pairs(jobOwner) do
             if owner == slot then
                 jobOwner[path], jobKey[path], jobAt[path] = nil, nil, nil
-                dlog("maskiner: %s tillbaka hos värden, spelare %d har lämnat", path:match("[^%.]+$") or path, slot)
+                log.debug("machines: %s back on host, player %d has left", path:match("[^%.]+$") or path, slot)
             end
         end
         for id, owner in pairs(said) do
@@ -489,10 +581,13 @@ local function listen()
 end
 
 function M.init(netModule, logFn, localPCFn, nowFn, propsModule, boxesModule, host)
-    net, log, localPC, now, props, boxes, isHost = netModule, logFn, localPCFn, nowFn, propsModule, boxesModule, host
+    net, log, localPC, now, props, boxes, isHost = netModule, log.of(logFn), localPCFn, nowFn, propsModule, boxesModule, host
 end
 
-function M.reset() machinePaths, machines, lastScan, jobOwner, jobKey, jobAt, said = {}, {}, -100, {}, {}, {}, {} end
+function M.reset()
+    machinePaths, machines, lastScan, jobOwner, jobKey, jobAt, said = {}, {}, -100, {}, {}, {}, {}
+    Q.seen, Q.expected, Q.at = {}, {}, -100
+end
 
 -- For drift.lua: who runs which machine, by path, with each one's wire id and
 -- when its owner was last set. Read only.
@@ -502,6 +597,7 @@ function M.tick()
     listen()
     arm()
     emptyOutputs()
+    watchQueues()
 end
 
 function M.handle(msg)
@@ -514,7 +610,7 @@ function M.handle(msg)
     if msg.leftStamp == nil then
         msg.leftStamp = stamp
     elseif msg.leftStamp ~= stamp then
-        dlog("maskiner: %s för %s kastas, spelaren har lämnat", kind, tostring(msg[3]))
+        log.debug("machines: %s for %s dropped, the player has left", kind, tostring(msg[3]))
         return true
     end
     -- Host: a claim is settled as it arrives, once (settled: a parked claim

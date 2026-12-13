@@ -15,11 +15,12 @@
 -- still does not come cannot send the guest round and round.
 local M = { NEAR = 30000, WAIT = 20, EVERY = 600, FORGET = 300, lastAt = nil }
 
-local log, localPC, lobby
+local log = require("log")
+local localPC, lobby
 local missing = {}         -- boat key -> { since, at }
 
 function M.init(logFn, localPCFn, lobbyModule)
-    log, localPC, lobby = logFn, localPCFn, lobbyModule
+    log, localPC, lobby = log.of(logFn), localPCFn, lobbyModule
 end
 
 -- boat.lua: a line from another game for a boat that is not here, at x y z.
@@ -58,7 +59,7 @@ function M.tick(t)
         elseif t - m.since >= M.WAIT and (not M.lastAt or t - M.lastAt >= M.EVERY) then
             M.lastAt = t
             missing = {}
-            log("världen efter: båten %s finns inte här fast den ligger intill, hämtar världen igen", key)
+            log.warn("world behind: boat %s is not here although it lies close by, fetching the world again", key)
             lobby.rejoinFromTitle()
             pcall(function() require("inv").flush("resync") end)
             pcall(function() require("props").pause() require("drops").pause() end)

@@ -68,8 +68,8 @@ def test_two_player_announcement_is_listed_with_its_version():
 def test_bad_address_reports_joinfail():
     host, guest = _pair()
     try:
-        assert guest.join("ingen-port") is None
-        assert guest.join("namn.som.inte.finns.invalid:47020") is None
+        assert guest.join("no-port") is None
+        assert guest.join("name.that.is.not.there.invalid:47020") is None
         assert sum("joinfail|" in e for e in guest.take_events()) == 2
     finally:
         _close(host, guest)

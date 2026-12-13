@@ -261,7 +261,7 @@ def test_a_giver_without_a_backpack_logs_the_lost_refund():
     a.run('HAS_BACKPACK = false')
     a.handle("pinvr", ["%s=20" % STEEL, "2"], 3)
     logs = list(a.eval('logs').values())
-    assert any("ingen rygg" in s for s in logs), logs
+    assert any("no backpack here" in s for s in logs), logs
 
 
 def test_a_full_giver_backpack_only_logs():
@@ -269,7 +269,7 @@ def test_a_full_giver_backpack_only_logs():
     a.handle("pinvr", ["%s=5" % STEEL, "2"], 3)
     assert a.count(STEEL) == 0
     logs = list(a.eval('logs').values())
-    assert any("gick inte" in s for s in logs), logs
+    assert any("did not work" in s for s in logs), logs
 
 
 def test_a_pinvd_from_a_player_who_left_gets_no_refund():

@@ -280,8 +280,48 @@ def test_charge_lines_stay_under_the_byte_cap(game):
         chargeRound()
     ''')
     lines = [ln for _, ln in _sent(g, "charge")]
-    assert sum(ln.count("=") for ln in lines) == 200
-    assert all(len(ln) - len("charge|") <= 900 for ln in lines)
+    near = [ln for ln in lines if not ln.endswith("|f")]
+    assert sum(ln.count("=") for ln in near) == 200
+    assert all(len(ln) - len("charge|") <= 902 for ln in lines)
+
+
+def test_a_far_level_comes_once_reliably_and_again_only_when_it_changed(game):
+    """200 m away in the same station (user 2026-12-11): nothing was sent past
+    60 m, so a base ran on each game's own levels there."""
+    g = _setup(game)
+    game.run('''
+        guests[2] = { X = 0, Y = 0 }
+        a = addModule("A", 20000, 0, 500)
+        census()
+        for _ = 1, 10 do chargeRound() end
+    ''')
+    assert len(_sent(g, "charge")) == 1
+    dest, line = _sent(g, "charge")[0]
+    assert dest == "2R" and "A_UAID_A=0:500.0" in line and line.endswith("|f")
+    game.run('a.level = 496 for _ = 1, 5 do chargeRound() end')          # under 2 %
+    assert len(_sent(g, "charge")) == 1
+    game.run('a.level = 400 for _ = 1, 5 do chargeRound() end')
+    assert "=0:400.0" in _sent(g, "charge")[1][1]
+    game.run('a.level = 0 for _ = 1, 10 do chargeRound() end')
+    assert len(_sent(g, "charge")) == 3 and "=0:0.0" in _sent(g, "charge")[2][1]
+    # The guest has come there: every round again.
+    game.run('a.level = 30 guests[2] = { X = 20000, Y = 0 } chargeRound() chargeRound()')
+    assert [ln for d, ln in _sent(g, "charge")[3:] if ln.endswith("=0:30.0")].__len__() == 2
+
+
+def test_a_level_that_ran_empty_far_away_is_said_again_once_close(game):
+    g = _setup(game)
+    game.run('''
+        guests[2] = { X = 0, Y = 0 }
+        a = addModule("A", 20000, 0, 500)
+        census()
+        for _ = 1, 6 do chargeRound() end
+        a.level = 0 for _ = 1, 6 do chargeRound() end
+    ''')
+    before = len(_sent(g, "charge"))
+    game.run('guests[2] = { X = 20000, Y = 0 } for _ = 1, 10 do chargeRound() end')
+    late = _sent(g, "charge")[before:]
+    assert len(late) == 1 and late[0][0] in ("2R", "*R") and late[0][1].endswith("=0:0.0")
 
 
 def test_census_reads_keys_lazily_within_the_budget(game):
@@ -417,3 +457,93 @@ def test_module_first_listed_sends_a_state_off_the_wire(game):
         for i = 1, 5 do power.pollModuleStates() end
     ''')
     assert len(_sent(g, "mstate")) == 1
+
+
+def test_machine_states_keep_a_time_budget_per_tick(game):
+    # A station with many modules: one tick reads only as many as fit in
+    # MS.BUDGET ms and the next goes on where it stopped (2026-12-12).
+    g = _setup(game)
+    game.run('''
+        guests[2] = { X = 0, Y = 0 }
+        mods = {}
+        for i = 1, 12 do mods[i] = addModule("Pump" .. i, 100 + i, 0, 0, { cls = "BP_Pump_C" }) end
+        reads, fake = 0, 0
+        os.clock = function() return fake end
+        for _, m in ipairs(mods) do
+            local f = m.GetDesiredModuleState
+            m.GetDesiredModuleState = function(...)
+                reads = reads + 1
+                fake = fake + 0.001   -- each read costs 1 ms
+                return f(...)
+            end
+        end
+        census()
+        for i = 1, 5 do power.NP.REG.lazyLeft = 20 power.listModuleStates() end
+        power.pollModuleStates()
+        first = reads
+        for i = 1, 20 do power.pollModuleStates() end
+    ''')
+    assert len([x for x in game.eval('power.MS.list').values()]) == 12
+    first = game.eval('first')
+    assert 1 <= first < 12
+    assert game.eval('reads') == 12
+
+
+def test_a_slow_charge_slice_goes_on_in_the_next_tick(game):
+    # User 2026-12-12, a storm at sea: the charge round took the host's game
+    # up to 160 ms a tick. A slice stops after CH.BUDGET ms and goes on where
+    # it stopped; every module still comes.
+    g = _setup(game)
+    game.run('''
+        guests[2] = { X = 0, Y = 0 }
+        for i = 1, 30 do addModule("M" .. i, i * 10, 0, i) end
+        census()
+        local ms = 0
+        realClock = os.clock
+        os.clock = function() ms = ms + 1 return ms / 1000 end
+        clock = clock + 2.1
+        power.NP.REG.lazyLeft = 1000
+        power.sendCharges()
+    ''')
+    assert game.eval('power.NP.CH.resume') is not None
+    first = " ".join(ln for _, ln in _sent(g, "charge"))
+    assert 0 < sum(f"M{i}_UAID_M{i}=" in first for i in range(1, 31)) < 6
+    game.run('for i = 1, 200 do power.NP.REG.lazyLeft = 1000 power.sendCharges() clock = clock + 0.05 end os.clock = realClock')
+    every = " ".join(ln for _, ln in _sent(g, "charge"))
+    assert all(f"M{i}_UAID_M{i}=0:{i}.0" in every for i in range(1, 31))
+
+
+def test_a_module_object_is_kept_not_looked_up_every_round(game):
+    _setup(game)
+    game.run('''
+        guests[2] = { X = 0, Y = 0 }
+        addModule("A", 100, 0, 50)
+        census()
+        finds = 0
+        local find = StaticFindObject
+        StaticFindObject = function(p) if p:find("VoyageModule", 1, true) then finds = finds + 1 end return find(p) end
+        chargeRound()
+        first = finds
+        chargeRound() chargeRound()
+    ''')
+    assert game.eval('first') > 0
+    assert game.eval('finds') == game.eval('first')
+
+
+def test_a_module_not_found_is_not_looked_for_again_for_a_while(game):
+    # A path not found is not looked for again for MISS_SECONDS: at sea, with
+    # the world streaming in, a lookup took 20-25 ms, and modules not loaded
+    # were looked for on every round (user 2026-12-13).
+    _setup(game)
+    game.run('''
+        finds = 0
+        local find = StaticFindObject
+        StaticFindObject = function(p) finds = finds + 1 return find(p) end
+        missing = "/Game/L.L:PersistentLevel.Gone_UAID_Gone"
+    ''')
+    assert game.eval('power.NP.objOf(missing)') is None
+    assert game.eval('power.NP.objOf(missing)') is None   # the miss is kept
+    assert game.eval('finds') == 1
+    game.run('clock = clock + power.NP.MISS_SECONDS + 0.1')
+    assert game.eval('power.NP.objOf(missing)') is None   # missed a while ago
+    assert game.eval('finds') == 2

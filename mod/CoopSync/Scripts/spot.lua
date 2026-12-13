@@ -17,7 +17,7 @@
 -- The ground at the place may stream in after the move: a guest that falls
 -- more than FALL cm below it within WATCH s is put back (TRIES times).
 local M = {}
-local dlog = require("dbg").log
+local log = require("log")
 local store = require("store")
 
 local SAVE_SECONDS = 5
@@ -28,7 +28,7 @@ local MOVE_WALKING, MOVE_NAVWALKING = 1, 2
 local BOAT_WAIT, BOAT_AFTER = 10, 30
 local KML = "/Script/Engine.Default__KismetMathLibrary"
 
-local log, localPC, lobby, props
+local localPC, lobby, props
 local S = { done = false, lastSave = -100, watch = nil, last = nil, since = nil, after = nil }
 
 -- The keys of this host world: by its id and by its name (lobby.lua), the
@@ -89,11 +89,20 @@ end
 -- The kept place, nil when there is none.
 local function read()
     for _, k in ipairs(keys()) do
-        -- Until 0.3.27 a file per host world.
-        store.migrate("plats_" .. k .. ".txt", function(s)
-            local at = fromLine(s:match("[^\r\n]*"))
-            if at then store.setIn("guestPositions", k, toEntry(at)) end
-        end)
+        -- Until 0.3.27 a file per host world; until 0.3.30 the key by the
+        -- host's name was spelled namn_ (store.oldKey). The old spelling
+        -- first, so what is kept under the new one counts.
+        local old = store.oldKey(k)
+        for _, name in ipairs({ old or k, old and k or nil }) do
+            store.migrate("plats_" .. name .. ".txt", function(s)
+                local at = fromLine(s:match("[^\r\n]*"))
+                if at then store.setIn("guestPositions", k, toEntry(at)) end
+            end)
+        end
+        if old and store.getIn("guestPositions", old) ~= nil then
+            if store.getIn("guestPositions", k) == nil then store.setIn("guestPositions", k, store.getIn("guestPositions", old)) end
+            store.setIn("guestPositions", old, nil)
+        end
         local at = fromEntry(store.getIn("guestPositions", k))
         if at then return at end
     end
@@ -160,7 +169,7 @@ end
 -- true when done (moved or left), false to try again on a later tick.
 local function restore(p, now)
     local at = read()
-    if at == nil then dlog("plats: inget sparat, börjar hos värden") return true end
+    if at == nil then log.debug("place: nothing kept, starting at the host") return true end
     -- Where the game put us, beside the host: the way back when the kept place
     -- has no ground (see watchTick).
     local start = p:K2_GetActorLocation()
@@ -172,21 +181,21 @@ local function restore(p, now)
             moveTo(p, at.world)
             S.watch = { at = at.world, ["until"] = now + WATCH, tries = 0 }
             S.after = { at = at, ["until"] = now + BOAT_AFTER }
-            log("plats: båten är inte laddad här, till dess plats %.0f %.0f %.0f", at.world.X, at.world.Y, at.world.Z)
+            log("place: the boat is not loaded here, going to its place %.0f %.0f %.0f", at.world.X, at.world.Y, at.world.Z)
             return true
         end
-        if not place then log("plats: senast på en båt som inte finns här, börjar hos värden") return true end
+        if not place then log.warn("place: last on a boat that is not here, starting at the host") return true end
         moveTo(p, place)
         S.watch = { at = place, ["until"] = now + WATCH, tries = 0 }
-        log("plats: tillbaka på båten vid %.0f %.0f %.0f", place.X, place.Y, place.Z)
+        log("place: back on the boat at %.0f %.0f %.0f", place.X, place.Y, place.Z)
         return true
     end
     local l = p:K2_GetActorLocation()
     local d = math.sqrt((l.X - at.X) ^ 2 + (l.Y - at.Y) ^ 2 + (l.Z - at.Z) ^ 2)
-    if d < NEAR then dlog("plats: sparad plats %.0f cm bort, stannar", d) return true end
+    if d < NEAR then log.debug("place: kept place %.0f cm away, staying", d) return true end
     moveTo(p, at)
     S.watch = { at = at, ["until"] = now + WATCH, tries = 0 }
-    log("plats: tillbaka till %.0f %.0f %.0f (%.0f m från värdens plats)", at.X, at.Y, at.Z, d / 100)
+    log("place: back to %.0f %.0f %.0f (%.0f m from the host's place)", at.X, at.Y, at.Z, d / 100)
     return true
 end
 
@@ -201,7 +210,7 @@ local function watchTick(p, now)
         local okM, mode = pcall(function() return p.CharacterMovement.MovementMode end)
         if okM and (mode == MOVE_WALKING or mode == MOVE_NAVWALKING) then
             S.watch = nil
-            dlog("plats: står på marken, vakten slutar")
+            log.debug("spot: standing on the ground, the watch ends")
         end
         return
     end
@@ -216,16 +225,16 @@ local function watchTick(p, now)
             moveTo(p, home)
             S.last = nil
             write(string.format("%.0f %.0f %.0f %.0f", home.X, home.Y, home.Z, home.yaw or 0))
-            log("plats: föll igenom %d gånger, tillbaka hos värden vid %.0f %.0f %.0f", w.tries, home.X, home.Y, home.Z)
+            log("place: fell through %d times, back beside the host at %.0f %.0f %.0f", w.tries, home.X, home.Y, home.Z)
         else
-            log("plats: föll igenom %d gånger, ger upp", w.tries)
+            log.warn("place: fell through %d times, giving up", w.tries)
         end
         return
     end
     w.tries = w.tries + 1
     w["until"] = now + WATCH
     moveTo(p, w.at)
-    log("plats: föll till %.0f under platsen, flyttas tillbaka (%d)", l.Z, w.tries)
+    log("place: fell to %.0f below the place, moved back (%d)", l.Z, w.tries)
 end
 
 -- The place now: the line to keep, or nil when nothing should be written.
@@ -257,7 +266,7 @@ local function save()
 end
 
 function M.init(logFn, localPCFn, lobbyModule, io, propsModule)
-    log, localPC, lobby, props = logFn, localPCFn, lobbyModule, propsModule
+    log, localPC, lobby, props = log.of(logFn), localPCFn, lobbyModule, propsModule
     if io then store.init(io, logFn) end
 end
 
@@ -269,7 +278,7 @@ function M.tick(now)
     if not S.done then
         S.since = S.since or now
         local ok, res = pcall(restore, p, now)
-        if not ok then log("plats-fel: %s", tostring(res)) end
+        if not ok then log.error("place error: %s", tostring(res)) end
         if not ok or res then S.done, S.lastSave = true, now end
         return
     end
@@ -281,21 +290,21 @@ function M.tick(now)
             S.after = nil
             moveTo(p, place)
             S.watch = { at = place, ["until"] = now + WATCH, tries = 0 }
-            log("plats: tillbaka på båten vid %.0f %.0f %.0f", place.X, place.Y, place.Z)
+            log("place: back on the boat at %.0f %.0f %.0f", place.X, place.Y, place.Z)
         elseif not okB or now > a["until"] then
             S.after = nil
-            log("plats: båten kom inte, stannar här")
+            log("place: the boat did not come, staying here")
         end
     end
     if S.watch then
         local ok, err = pcall(watchTick, p, now)
-        if not ok then S.watch = nil log("plats-fel: %s", tostring(err)) end
+        if not ok then S.watch = nil log.error("place error: %s", tostring(err)) end
         return
     end
     if S.after or now - S.lastSave < SAVE_SECONDS then return end
     S.lastSave = now
     local ok, err = pcall(save)
-    if not ok then log("plats-fel vid sparning: %s", tostring(err)) end
+    if not ok then log.error("place error while saving: %s", tostring(err)) end
 end
 
 -- The guest is where it should be (put back, or nothing to do): its place
@@ -309,7 +318,7 @@ end
 function M.flush(why)
     if not (lobby and localPC and guest() and S.done) or S.watch then return false end
     local ok, r = pcall(save)
-    if not ok then log("plats-fel före %s: %s", tostring(why), tostring(r)) return false end
+    if not ok then log.error("place error before %s: %s", tostring(why), tostring(r)) return false end
     return r
 end
 

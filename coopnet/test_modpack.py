@@ -173,3 +173,13 @@ def test_an_installed_mod_is_switched_on(tmp_path):
     modpack.install(str(guest), path)
     assert (guest / "OldMod" / "enabled.txt").exists()
     assert "OldMod : 1" in (guest / "mods.txt").read_text(encoding="utf-8")
+
+
+def test_the_marker_file_does_not_change_the_fingerprint(tmp_path):
+    # Upstream 0.2.50: after a successful install every mod was "different".
+    mods = tmp_path / "Mods"
+    mods.mkdir()
+    base = _mod(mods, "ListedMod")
+    with_marker = modpack.fingerprint(str(mods), "ListedMod")
+    (base / "enabled.txt").unlink()
+    assert modpack.fingerprint(str(mods), "ListedMod") == with_marker

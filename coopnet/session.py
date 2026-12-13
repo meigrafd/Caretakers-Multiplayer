@@ -48,6 +48,7 @@ import inspect
 import limits
 import rudp
 import wire
+import log
 
 # Set in the mod's Scripts/maxplayers.lua, the one place (limits.py).
 MAX_PLAYERS = limits.MAX_PLAYERS
@@ -293,7 +294,7 @@ class Session:
         if peer.kicked is None:
             peer.kicked = now
             self.kicked[self.link.addr_id(peer.addr)] = now
-            print(f"coopnet: spelare {slot} sparkas ut av värden ({self.link.addr_id(peer.addr)})", flush=True)
+            log.info(f"player {slot} kicked by the host ({self.link.addr_id(peer.addr)})")
         self._send_kicked(peer.addr)
         return True
 
@@ -325,7 +326,7 @@ class Session:
         try:
             self.on_file(addr, line)
         except Exception as e:      # noqa: BLE001
-            print(f"coopnet: filrad ignoreras: {e!r}", flush=True)
+            log.warn(f"file line ignored: {e!r}")
 
     def _event(self, text):
         self.out.append(text.encode("utf-8"))
@@ -369,7 +370,7 @@ class Session:
             # Covers the mod's lines, relayed ones and coopnet's own: one
             # line this size would block the link to that player for seconds.
             kind = line[:line.find(b"|")] if b"|" in line else line[:16]
-            print(f"coopnet: rad {kind[:40]!r} på {len(line)} byte är för lång, kastas", flush=True)
+            log.warn(f"line {kind[:40]!r} of {len(line)} bytes is too long, dropped")
             self.stats["toolong"] += 1
             return
         key = (addr, reliable)
@@ -480,11 +481,11 @@ class Session:
         if addr in self.congested:
             if st.queued < HOLD_SOFT // 2 and st.queue_time < HOLD_QUEUE_TIME / 2:
                 self.congested.discard(addr)
-                print(f"coopnet: länken till {self.link.addr_id(addr)} är fri igen ({len(self.held.get(addr) or ())} rader väntar)", flush=True)
+                log.info(f"the link to {self.link.addr_id(addr)} is free again ({len(self.held.get(addr) or ())} lines waiting)")
         elif st.queued > HOLD_SOFT or st.queue_time > HOLD_QUEUE_TIME:
             self.congested.add(addr)
             self.stats["congested"] += 1
-            print(f"coopnet: länken till {self.link.addr_id(addr)} är full ({st.queued} B, {st.queue_time * 1000:.0f} ms), rader hålls", flush=True)
+            log.warn(f"the link to {self.link.addr_id(addr)} is full ({st.queued} B, {st.queue_time * 1000:.0f} ms), lines held")
         return addr in self.congested
 
     def _hold(self, addr, lines, now, reliable=True):
@@ -677,12 +678,12 @@ class Session:
             if held and addr not in self.lost_told and now - next(iter(held.values()))[0] > HOLD_LOST_AFTER:
                 self.lost_told.add(addr)
                 slot = self.slot_of(addr)
-                print(f"coopnet: {len(self.held[addr])} rader till spelare {slot} har väntat i {HOLD_LOST_AFTER:.0f} s", flush=True)
+                log.info(f"{len(self.held[addr])} lines to player {slot} have waited for {HOLD_LOST_AFTER:.0f} s")
                 if slot is not None:
                     self._event(f"steam|0|linklost|{slot}|congested")
             peer = self.peers.get(addr) if self.role == "host" else None
             if held and peer and (len(held) > HOLD_MAX_LINES or now - next(iter(held.values()))[0] > HOLD_DROP_AFTER):
-                print(f"coopnet: spelare {peer.slot} hinner inte med ({len(held)} rader väntar), kopplas bort", flush=True)
+                log.warn(f"player {peer.slot} cannot keep up ({len(held)} lines waiting), disconnected")
                 self._drop(peer, "slow")
 
     def link_lost(self, addr):
@@ -712,7 +713,7 @@ class Session:
             self.lost_told.discard(addr)
             self.link.send_to(addr, b"!bye", True)
             self.slot = None
-            print("coopnet: Steam-sessionen till värden bröts, lämnar sessionen", flush=True)
+            log.warn("the Steam session to the host broke, leaving the session")
             self._event("steam|0|dropped")
 
     @staticmethod
@@ -794,7 +795,7 @@ class Session:
             return None
         peer = self.peers[addr] = Peer(free[0], addr, now)
         self._event(f"steam|0|peer|{peer.slot}|{self.link.addr_id(addr)}")
-        print(f"coopnet: spelare {peer.slot} ansluten ({self.link.addr_id(addr)}), {len(self.peers) + 1}/{self.max_players}", flush=True)
+        log.info(f"player {peer.slot} connected ({self.link.addr_id(addr)}), {len(self.peers) + 1}/{self.max_players}")
         return peer
 
     def _drop(self, peer, why):
@@ -812,13 +813,13 @@ class Session:
         if hasattr(self.link, "forget") and why != "bye":
             self.link.forget(peer.addr)
         self._event(f"steam|0|peerleft|{peer.slot}|{why}")
-        print(f"coopnet: spelare {peer.slot} borta ({why}), {len(self.peers) + 1}/{self.max_players}", flush=True)
+        log.info(f"player {peer.slot} gone ({why}), {len(self.peers) + 1}/{self.max_players}")
 
     def _bad_frame(self, addr, now, why):
         self.stats["badzip"] += 1
         if now - self.badzip_at >= BADZIP_LOG_EVERY:
             self.badzip_at = now
-            print(f"coopnet: packad ram från {self.link.addr_id(addr)} kastas ({why})", flush=True)
+            log.warn(f"packed frame from {self.link.addr_id(addr)} dropped ({why})")
 
     def _host_frame(self, addr, frame, now, lua):
         peer = self.peers.get(addr)
@@ -843,7 +844,7 @@ class Session:
             # while the guest still codes what it sends.
             frame = self._unzip(frame) if frame[:1] == ZIP else wire.decode(frame)
             if frame is None:
-                self._bad_frame(addr, now, "trasig")
+                self._bad_frame(addr, now, "broken")
                 return
         for line in frame.split(b"\n"):
             if not line:
@@ -919,7 +920,7 @@ class Session:
         if frame[:1] == ZIP or frame[:1] == wire.MARK:
             frame = self._unzip(frame) if frame[:1] == ZIP else wire.decode(frame)
             if frame is None:
-                self._bad_frame(addr, now, "trasig")
+                self._bad_frame(addr, now, "broken")
                 return
         for line in frame.split(b"\n"):
             if not line:

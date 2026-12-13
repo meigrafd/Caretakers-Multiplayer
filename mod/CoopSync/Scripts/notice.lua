@@ -8,7 +8,7 @@
 local M = {}
 
 local T = require("text")
-local dlog = require("dbg").log
+local log = require("log")
 
 local WBL = "/Script/UMG.Default__WidgetBlueprintLibrary"
 local WLL = "/Script/UMG.Default__WidgetLayoutLibrary"
@@ -33,7 +33,7 @@ local TRANSFORM_NONE = 0    -- ETextTransformPolicy::None (the notice writes in 
 local HIT_TEST_INVISIBLE = 3
 local VIEWPORT_Z = 1000     -- above the game's HUD
 
-local log, localPC
+local localPC
 local queue = {}
 local current, shownAt = nil, 0
 local small = false          -- current is the small note
@@ -47,7 +47,7 @@ local widgetPath
 M.ui = nil
 
 function M.init(logFn, localPCFn)
-    log, localPC = logFn, localPCFn
+    log, localPC = log.of(logFn), localPCFn
 end
 
 local function pathOf(o) return o:GetFullName():match("%S+%s+(%S+)") end
@@ -130,7 +130,7 @@ local function gameShow(text, isSmall)
     local seen = {}
     reveal(w.WidgetTree.RootWidget, 0, seen)
     pcall(function() w:SetRenderOpacity(1) end)
-    dlog("notis: ruta %s i vyn %s, vy %.0f x %.0f, text %.0f -> bredd %.0f (versaler av: %s), delar: %s", widgetPath,
+    log.debug("notice: box %s in view %s, view %.0f x %.0f, text %.0f -> width %.0f (caps off: %s), parts: %s", widgetPath,
         tostring(w:IsInViewport()), vp.X or -1, vp.Y or -1, textX, sizeX, tostring(okT), table.concat(seen, ", "))
     return true
 end
@@ -215,7 +215,7 @@ function M.tick(now, inWorld)
     if current and (now - shownAt >= (small and SMALL_SECONDS or SHOW_SECONDS) or not ready) then
         current, small = nil, false
         local ok, err = pcall(hide)
-        if not ok then dlog("notis: dölja: %s", tostring(err)) end
+        if not ok then log.debug("notice: hide: %s", tostring(err)) end
     end
     if not ready then queue, waitSince, pendingSmall = {}, nil, nil return end
     -- A player note comes first: the small one gives way.
@@ -229,7 +229,7 @@ function M.tick(now, inWorld)
         table.insert(queue, 1, current)
         current = nil
         pcall(hide)
-        dlog("notis: spelets ruta kom, visas igen efteråt")
+        log.debug("notice: game's box arrived, shown again afterwards")
     end
     if not current and #queue == 0 and pendingSmall then
         -- Not over the game's notice, and never waiting long for it.
@@ -238,13 +238,13 @@ function M.tick(now, inWorld)
         shownAt = now
         local okS, resS = pcall(show, current, true)
         if not okS or resS == false then current, small = nil, false end
-        dlog("notis (liten): %s", tostring(current))
+        log.debug("notice (small): %s", tostring(current))
         return
     end
     if current or #queue == 0 then waitSince = nil return end
     shownOverBusy = false
     if busy(now) then
-        if not waitSince then dlog("notis: väntar tills spelets ruta är borta") end
+        if not waitSince then log.debug("notice: waiting until game's box is gone") end
         waitSince = waitSince or now
         if now - waitSince < WAIT_MAX then return end
         shownOverBusy = true
@@ -257,9 +257,9 @@ function M.tick(now, inWorld)
         broken = true
         queue, current = {}, nil
         pcall(hide)
-        log("notis: kan inte visas (%s), spelarnotiser av", ok and "ingen ruta att kopiera" or tostring(res))
+        log.warn("notice: cannot be shown (%s), player notices off", ok and "no box to copy" or tostring(res))
     else
-        dlog("notis: %s", current)
+        log.debug("notice: %s", current)
     end
 end
 

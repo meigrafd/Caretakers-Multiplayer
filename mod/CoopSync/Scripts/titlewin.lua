@@ -235,11 +235,11 @@ local function actJoin(S, action, over)
         K.close("start")
         friends().joinInvite()
     elseif d.kind == "friend" then
-        K.log("mp-fönster: går med hos %s", d.id)
+        K.log("Multiplayer window: joining %s", d.id)
         K.close("start")
         lobby.join(d.id)
     elseif d.kind == "lan" then
-        K.log("mp-fönster: går med i LAN %s", d.addr)
+        K.log("Multiplayer window: joining LAN host %s", d.addr)
         lastLan = d.addr
         K.close("start")
         lobby.join("lan:" .. d.addr)
@@ -396,7 +396,7 @@ local function actHost(S, action, over)
         S.pinnedOn = over
     end
     if (action == "online" or action == "lan") and d.name then
-        K.log("mp-fönster: hostar %s (%s)", d.name, action)
+        K.log("Multiplayer window: hosting %s (%s)", d.name, action)
         -- "host": the menu under it stays hidden until the world loads (its
         -- fallback row showed for a moment, user 2026-12-09).
         K.close("host")
@@ -437,7 +437,7 @@ local function actHost(S, action, over)
     elseif action == "delete" and d.name then
         local name = d.name
         K.ask(S, label, T("mp_delete_q", label), "mp_delete_yes", function()
-            K.log("mp-fönster: tar bort %s", name)
+            K.log("Multiplayer window: deleting %s", name)
             lobby.deleteWorld(name)
             lobby.refresh()
             K.show(S, K.upper(label), T("mp_deleted", label))

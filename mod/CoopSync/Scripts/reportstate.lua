@@ -28,7 +28,7 @@ end
 -- The own player as short words; each change is noted for the report.
 local function playerState()
     local pawn = localPC().Pawn
-    if not (pawn and pawn:IsValid()) then return { pawn = "ingen" } end
+    if not (pawn and pawn:IsValid()) then return { pawn = "none" } end
     local st = { pawn = className(pawn) }
     pcall(function() st.held = heldClass(pawn) end)
     pcall(function()
@@ -46,15 +46,15 @@ end
 local function describePlayer()
     local st = playerState()
     local parts = { st.pawn }
-    if st.held then parts[#parts + 1] = "håller " .. st.held end
-    if st.weapon then parts[#parts + 1] = "vapen i handen" end
+    if st.held then parts[#parts + 1] = "holding " .. st.held end
+    if st.weapon then parts[#parts + 1] = "weapon in hand" end
     if st.swim then parts[#parts + 1] = "simmar" end
-    if st.fall then parts[#parts + 1] = "faller" end
-    parts[#parts + 1] = "står på " .. (st.on or "inget")
+    if st.fall then parts[#parts + 1] = "falling" end
+    parts[#parts + 1] = "standing on " .. (st.on or "nothing")
     local pawn = localPC().Pawn
     if pawn and pawn:IsValid() then
         local l = pawn:K2_GetActorLocation()
-        parts[#parts + 1] = string.format("plats %.0f %.0f %.0f", l.X, l.Y, l.Z)
+        parts[#parts + 1] = string.format("position %.0f %.0f %.0f", l.X, l.Y, l.Z)
         -- Every other player's distance, by slot (up to 7).
         local far = {}
         for id, p in pairs(peers.list) do
@@ -65,18 +65,18 @@ local function describePlayer()
             end
         end
         table.sort(far)
-        if #far > 0 then parts[#parts + 1] = "avstånd till andra " .. table.concat(far, ", ") end
+        if #far > 0 then parts[#parts + 1] = "distance to others " .. table.concat(far, ", ") end
     end
-    if vehicles.peerSeated() then parts[#parts + 1] = "en annan spelare sitter i ett fordon" end
+    if vehicles.peerSeated() then parts[#parts + 1] = "another player is in a vehicle" end
     return table.concat(parts, ", ")
 end
 
 local NOTE_WORDS = {
-    pawn = function(v) return "styr nu " .. v end,
-    held = function(v) return v and ("tog " .. v) or "släppte det som hölls" end,
-    swim = function(v) return v and "började simma" or "slutade simma" end,
-    on = function(v) return "står nu på " .. (v or "inget") end,
-    weapon = function(v) return v and "tog fram vapen" or "lade undan vapen" end,
+    pawn = function(v) return "now steering " .. v end,
+    held = function(v) return v and ("took " .. v) or "dropped what was held" end,
+    swim = function(v) return v and "started swimming" or "stopped swimming" end,
+    on = function(v) return "now standing on " .. (v or "nothing") end,
+    weapon = function(v) return v and "drew weapon" or "put weapon away" end,
 }
 local noteWas, noteAt, mooredWas = nil, 0, nil
 
@@ -91,7 +91,7 @@ function M.tick()
         end
     end
     noteWas = st
-    if mooredWas ~= nil and boat.moored ~= mooredWas then bugreport.note(boat.moored and "båten förtöjd" or "förtöjningen släppt") end
+    if mooredWas ~= nil and boat.moored ~= mooredWas then bugreport.note(boat.moored and "boat moored" or "mooring released") end
     mooredWas = boat.moored
 end
 
@@ -110,19 +110,19 @@ function M.init(localPCFn, peersModule, roleFunc, levelFunc)
         local r = s:GetScreenResolution()
         return string.format("window=%s %dx%d", WINDOW_MODES[s:GetFullscreenMode()] or "?", r.X, r.Y)
     end)
-    bugreport.addState("roll", function() return string.format("%s, värld %s", tostring(roleFn()), tostring(levelFn())) end)
-    bugreport.addState("jag", describePlayer)
-    bugreport.addState("båt", boat.describe)
+    bugreport.addState("roll", function() return string.format("%s, world %s", tostring(roleFn()), tostring(levelFn())) end)
+    bugreport.addState("me", describePlayer)
+    bugreport.addState("boat", boat.describe)
     -- Which parts failed this run and which are parked (faults.lua): the log
     -- only has each error's first line, folded.
     bugreport.addState("modulfel", faults.describeErrors)
-    bugreport.addState("parkerade", faults.describeParked)
+    bugreport.addState("parked", faults.describeParked)
     -- Whether the worlds still agree (drift.lua): the guest's comparison with
     -- the host's ledger digests, the host's own digests.
     bugreport.addState("drift", drift.describe)
     -- The host settings in effect (hostset.lua): a kick limit or the console
     -- echo switched off explains a report's gaps.
-    bugreport.addState("värdinställningar", function() return require("hostset").describe() end)
+    bugreport.addState("host settings", function() return require("hostset").describe() end)
 end
 
 return M

@@ -10,8 +10,8 @@ local M = {}
 local CLASS = "^BP_Module_Terminal_C$"
 local SCAN_EVERY, POLL_EVERY = 5, 1
 
-local dlog = require("dbg").log
-local net, log, now, boxes, props
+local log = require("log")
+local net, now, boxes, props
 local terms, known = {}, {}       -- { path, id }, id -> style
 local lastScan, lastPoll = -100, -100
 
@@ -27,7 +27,7 @@ local function scan()
 end
 
 function M.init(netModule, logFn, nowFn, boxesModule, propsModule)
-    net, log, now, boxes, props = netModule, logFn, nowFn, boxesModule, propsModule
+    net, log, now, boxes, props = netModule, log.of(logFn), nowFn, boxesModule, propsModule
 end
 
 function M.reset() terms, known, lastScan, lastPoll = {}, {}, -100, -100 end
@@ -43,7 +43,7 @@ function M.tick()
             if okS and type(style) == "number" then
                 if known[t.id] ~= nil and known[t.id] ~= style then
                     net.send("term", props.wire(t.id), style)
-                    dlog("terminal: %s stil %d", t.id, style)
+                    log.debug("terminal: %s style %d", t.id, style)
                 end
                 known[t.id] = style
             end
@@ -58,15 +58,15 @@ function M.handle(msg)
     -- Here but not indexed yet: done once props' next index pass is (P18).
     if not pc and props.parkIfUnsure("term", msg[3], function() M.handle(msg) end) then return true end
     local a = pc and pc:IsValid() and pc:GetOwner()
-    if not (a and a:IsValid() and style) then log("terminal: %s finns inte här", tostring(msg[3])) return true end
+    if not (a and a:IsValid() and style) then log.warn("terminal: %s does not exist here", tostring(msg[3])) return true end
     local localId = boxes.idOfActor(a) or msg[3]
     known[localId] = style
     a.StyleIndex = style
     local ok, err = pcall(function() a:OnStyleChanged(style) end)
     if ok then
-        dlog("terminal: %s stil %d från spelare %s: %s", localId, style, tostring(msg.from), "ok")
+        log.debug("terminal: %s style %d from player %s: %s", localId, style, tostring(msg.from), "ok")
     else
-        log("terminal: %s stil %d från spelare %s: %s", localId, style, tostring(msg.from), tostring(err))
+        log("terminal: %s style %d from player %s: %s", localId, style, tostring(msg.from), tostring(err))
     end
     return true
 end

@@ -172,7 +172,7 @@ def test_the_tick_spawns_a_character_and_rebuilds_a_dead_one(game):
     # The old character's override went with it; the new one has its own.
     game.run('clearFields(first.ai) runHooks(first.ai) runHooks(last.ai)')
     assert game.eval('written(first.ai)') == 0 and game.eval('written(last.ai)') == 10
-    assert any("byggs om" in l for l in _logs(game))
+    assert any("dead, rebuilt" in l for l in _logs(game))
     assert _errors(game) == []
 
 
@@ -198,7 +198,7 @@ def _logs(game):
 
 @pytest.mark.parametrize("how,why", [
     ("first.Mesh.IsSimulatingPhysics = function() return true end", "ragdoll"),
-    ("first.Mesh.K2_GetComponentLocation = function() return { X = 500, Y = 0, Z = 0 } end", "kroppen långt bort"),
+    ("first.Mesh.K2_GetComponentLocation = function() return { X = 500, Y = 0, Z = 0 } end", "body far away"),
 ])
 def test_a_ragdoll_or_a_body_far_from_its_actor_is_rebuilt_in_one_tick(game, how, why):
     # PP.broken: not only death; the old character goes and the new one
@@ -212,7 +212,7 @@ def test_a_ragdoll_or_a_body_far_from_its_actor_is_rebuilt_in_one_tick(game, how
     game.run('clock = 102 peers.tick()')
     assert game.eval('first.destroyed') is True
     assert game.eval('SPAWNS') == 2 and game.eval('peers.find(2).puppet == last and last ~= first')
-    assert any(f"{why}, byggs om" in l for l in _logs(game))
+    assert any(f"{why}, rebuilt" in l for l in _logs(game))
     assert _errors(game) == []
 
 

@@ -29,6 +29,7 @@ import collections
 import os
 import socket
 import time
+import log
 
 WINDOW = 256            # reliable frames in flight per peer; the rest wait in a queue
 # Resend timer. Fixed at RTO_FIRST, every loss cost at least 200 ms even on a
@@ -170,7 +171,7 @@ class DatagramLink:
                 if len(self.send_errors) > 64:
                     self.send_errors = {}
                 self.send_errors[addr] = now
-                print(f"coopnet: sändfel till {addr}: errno {e.errno}, {len(data)} byte", flush=True)
+                log.error(f"send error to {addr}: errno {e.errno}, {len(data)} bytes")
 
     def _raw(self, pkt, addr):
         """Subclasses take packets that are not channel traffic; True = taken."""
@@ -221,7 +222,7 @@ class DatagramLink:
         if ch is None:
             return NO_CONNECTION
         if len(data) > FRAME_MAX:
-            print(f"coopnet: ram på {len(data)} byte till {addr} för stor, kastas", flush=True)
+            log.warn(f"frame of {len(data)} bytes to {addr} too big, dropped")
             return OK
         if ch.queued_bytes + len(data) > QUEUE_CAP:
             return LIMIT

@@ -13,9 +13,9 @@ def _latency(game, slot):
     game.run("LAT_LOG = {}")
     game.run('package.loaded.latency.init(package.loaded.net, '
              'function(fmt, ...) LAT_LOG[#LAT_LOG + 1] = string.format(fmt, ...) end)')
-    # The per-slot "eko" line is a measurement every 10 s: debug output
-    # (dbg.lua), collected here with debug on.
-    game.run('local dbg = require("dbg") dbg.on = true '
+    # The per-slot "echo" line is a measurement every 10 s: debug output
+    # (log.lua), collected here with debug on.
+    game.run('local dbg = require("log") dbg.debugOn = true '
              'dbg.sink = function(_, fmt, ...) LAT_LOG[#LAT_LOG + 1] = string.format(fmt, ...) end')
     return net, lat
 
@@ -57,7 +57,7 @@ def test_outliers_and_bad_senders_are_dropped(game):
 def test_host_sends_table_every_two_seconds_and_logs_per_slot(game):
     _, lat = _latency(game, 1)
     lat.hostTick()
-    assert _pings(game) == ["pings|1|-|-|-"]
+    assert _pings(game) == ["pings|1|-|-|-|0"]
     lat.pong(2, 30.0)
     lat.pong(5, 300.0)
     game.clock += 1
@@ -71,7 +71,7 @@ def test_host_sends_table_every_two_seconds_and_logs_per_slot(game):
     lat.hostTick()
     log = _log(game)
     assert len(log) == 1
-    assert log[0].startswith("eko: ") and "2: 30 ms (max 30, 1 svar)" in log[0] and "5: 300 ms" in log[0]
+    assert log[0].startswith("echo: ") and "2: 30 ms (max 30, 1 replies)" in log[0] and "5: 300 ms" in log[0]
     # Nothing new answered: no line next time.
     game.clock += 10
     lat.hostTick()
@@ -140,7 +140,7 @@ def test_pings_pass_the_quiet_mode(game):
     net, lat = _latency(game, 1)
     net.quietUntil = game.clock + 100
     lat.hostTick()
-    assert _pings(game) == ["pings|1|-|-|-"]
+    assert _pings(game) == ["pings|1|-|-|-|0"]
 
 
 def test_every_language_has_the_ping_texts():

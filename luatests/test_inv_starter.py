@@ -28,7 +28,7 @@ def test_start_kit_stays_where_it_is_and_the_rest_goes(game):
     assert game.eval('PACK.slots[3].item == RT')
     # One of each: the second head light and the host's iron are gone.
     assert game.eval('PACK.slots[0] == nil and PACK.slots[4] == nil')
-    assert any("startutrustningen" in l for l in game.eval('logs').values())
+    assert any("starting with the start kit" in l for l in game.eval('logs').values())
 
 
 def test_inventory_without_kit_items_is_emptied_as_before(game):
@@ -94,7 +94,7 @@ def test_a_new_guest_starts_with_full_battery_and_health(game):
 def test_a_guest_with_its_body_saved_gets_its_own_values(game):
     game.run(KIT + BODY)
     game.run('''
-        writef("guest_inventory_k1.txt", "#kropp|70.000|6.000\\nWeightInventory|0|/Game/Items/Iron.Iron|40|0|1|\\n")
+        writef("guest_inventory_k1.txt", "#body|70.000|6.000\\nWeightInventory|0|/Game/Items/Iron.Iron|40|0|1|\\n")
         tick()
     ''')
     assert game.eval('PM.amount') == 70
@@ -119,4 +119,14 @@ def test_a_guest_saves_its_body(game):
         function SURVIVAL:IsDead() return false end
         put(PACK, 0, IRON, 40) tick() tick(21)
     ''')
-    assert "#kropp|100.000|10.000" in game.eval('readf("guest_inventory_k1.txt")')
+    assert "#body|100.000|10.000" in game.eval('readf("guest_inventory_k1.txt")')
+
+
+def test_a_body_line_written_until_0_3_30_is_still_read(game):
+    # The line was "#kropp|battery|health" then.
+    game.run(KIT + BODY)
+    game.run('''
+        writef("guest_inventory_k1.txt", "#kropp|70.000|6.000\\nWeightInventory|0|/Game/Items/Iron.Iron|40|0|1|\\n")
+        tick()
+    ''')
+    assert game.eval('SURVIVAL.health') == 6

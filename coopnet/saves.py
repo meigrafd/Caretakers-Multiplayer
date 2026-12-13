@@ -9,19 +9,25 @@ them out again, with the backups the game made of them.
 
 The game's autosave writes <steamid>/<steamid>_AutoSave_N.sav and rotates
 SaveGameBackups/<steamid>/, and its save menu writes the numbered singleplayer
-slots. The guard copies all those files to CoopWorlds/.vakt when a session
+slots. The guard copies all those files to CoopWorlds/.guard when a session
 starts and puts them back whenever they change. The copy lives on disk so a
-crash mid-session can be undone the next time coopnet starts."""
+crash mid-session can be undone the next time coopnet starts.
+
+Until 0.3.30 the folders and the client copy had Swedish names (OLD_NAMES);
+what is found under an old name is moved to the new one at every start."""
 import json
 import os
 import re
 import shutil
 import time
+import log
 
-CLIENT = "_klient"
-VAULT = ".vakt"
-TRASH = ".borttagna"
-BACKUPS = ".kopior"
+CLIENT = "_client"
+VAULT = ".guard"
+TRASH = ".deleted"
+BACKUPS = ".backups"
+# new name -> the name until 0.3.30
+OLD_NAMES = {VAULT: ".vakt", TRASH: ".borttagna", BACKUPS: ".kopior", CLIENT + ".sav": "_klient.sav"}
 STORE = "CoopWorlds"
 # The mod's periodic saves: Auto-<world>-<yyyymmdd>-<hhmmss> (lobby.lua).
 AUTO = re.compile(r"Auto-.+-\d{8}-\d{6}$")
@@ -73,10 +79,31 @@ class Saves:
         self.vault = os.path.join(self.store, VAULT)
         self.in_session = False
         os.makedirs(self.store, exist_ok=True)
-        # The guard's copy lived in Coop/.vakt before the worlds moved out.
-        old_vault = os.path.join(coop_dir, VAULT)
-        if os.path.isdir(old_vault) and not os.path.isdir(self.vault):
-            shutil.move(old_vault, self.vault)
+        # The guard's copy lived in Coop/ before the worlds moved out.
+        for name in (VAULT, OLD_NAMES[VAULT]):
+            old_vault = os.path.join(coop_dir, name)
+            if os.path.isdir(old_vault) and not os.path.isdir(self.vault):
+                shutil.move(old_vault, self.vault)
+        self._rename_old()
+
+    def _rename_old(self):
+        """Moves what still has a name from before 0.3.31 to its new name: the
+        guard's vault (a session cut off under the old version is still undone
+        from it), the deleted worlds, the game's backups and the client copy.
+        Nothing is deleted; what cannot be moved now stays for the next start."""
+        for d in (self.store, self.coop):
+            for new, old in OLD_NAMES.items():
+                a, b = os.path.join(d, old), os.path.join(d, new)
+                try:
+                    if os.path.isdir(a):
+                        if new == VAULT and os.path.isdir(b):
+                            continue    # two vaults: the new one counts, the old one is kept as it is
+                        _move_all(a, b)
+                        shutil.rmtree(a, ignore_errors=True)
+                    elif os.path.isfile(a) and not os.path.exists(b):
+                        os.replace(a, b)
+                except OSError as e:
+                    log.warn(f"{a} could not be renamed to {new}: {e}")
 
     def cur(self):
         """Where the worlds are now: SaveGames/Coop during a session, else the store."""
@@ -127,7 +154,7 @@ class Saves:
                 if target:
                     dst = self._path(target.strip())
                     if os.path.exists(dst):
-                        raise FileExistsError(f"{target.strip()} finns redan")
+                        raise FileExistsError(f"{target.strip()} already exists")
                     shutil.copy2(src, dst)
                     return target.strip()
                 base = time.strftime("%Y-%m-%d_%H%M") + "_import"
@@ -136,28 +163,28 @@ class Saves:
                     name, n = f"{base}{n}", n + 1
                 shutil.copy2(src, os.path.join(self.cur(), name + ".sav"))
                 return name
-        raise FileNotFoundError(f"plats {index} finns inte")
+        raise FileNotFoundError(f"slot {index} does not exist")
 
     def _path(self, name):
         """The file of a world, after checking the name cannot leave Coop/."""
         if name == CLIENT or not re.fullmatch(r'[^\\/:*?"<>|.][^\\/:*?"<>|]*', name):
-            raise ValueError(f"ogiltigt namn {name!r}")
+            raise ValueError(f"invalid name {name!r}")
         return os.path.join(self.cur(), name + ".sav")
 
     def _existing(self, name):
         path = self._path(name)
         if not os.path.isfile(path):
-            raise FileNotFoundError(f"{name} finns inte")
+            raise FileNotFoundError(f"{name} does not exist")
         return path
 
     def rename(self, old, new):
         src, dst = self._existing(old), self._path(new.strip())
         if os.path.exists(dst):
-            raise FileExistsError(f"{new} finns redan")
+            raise FileExistsError(f"{new} already exists")
         os.rename(src, dst)
 
     def delete(self, name):
-        """Moves a world to Coop/.borttagna instead of erasing it, so a wrong
+        """Moves a world to CoopWorlds/.deleted instead of erasing it, so a wrong
         click can be undone by hand."""
         src = self._existing(name)
         trash = os.path.join(self.store, TRASH)
@@ -208,7 +235,7 @@ class Saves:
             except OSError as e:
                 # A file held open (a virus scanner, a cloud client): the
                 # guard stays on and its periodic check gets it.
-                print(f"coopnet: vakt väntar: {e}", flush=True)
+                log.info(f"guard waiting: {e}")
         if not os.path.exists(mpath):
             # None yet, or a broken one guard_check set aside.
             os.makedirs(self.vault, exist_ok=True)
@@ -254,7 +281,7 @@ class Saves:
     def _set_aside(self, path):
         """Nothing the guard replaces or removes is deleted: a vault left by a killed
         session (test bench) once erased a singleplayer save made after it on the
-        next start (2026-11-24). It goes to CoopWorlds/.borttagna/singleplayer."""
+        next start (2026-11-24). It goes to CoopWorlds/.deleted/singleplayer."""
         dst = os.path.join(self.store, TRASH, "singleplayer")
         os.makedirs(dst, exist_ok=True)
         os.replace(path, os.path.join(dst, f"{time.strftime('%Y%m%d_%H%M%S')}_{os.path.basename(path)}"))
@@ -273,7 +300,7 @@ class Saves:
     def _manifest(self):
         """The vault's manifest, None without one. One that cannot be read
         whole (cut short before writes were atomic, or changed by hand) would
-        stop every start: its vault goes to .borttagna/vakt_<time>, nothing
+        stop every start: its vault goes to .deleted/guard_<time>, nothing
         is deleted, and the next guard_on builds a fresh one."""
         mpath = os.path.join(self.vault, "manifest.json")
         if not os.path.exists(mpath):
@@ -287,11 +314,11 @@ class Saves:
             return manifest
         trash = os.path.join(self.store, TRASH)
         os.makedirs(trash, exist_ok=True)
-        dst, n = os.path.join(trash, f"vakt_{time.strftime('%Y%m%d_%H%M%S')}"), 2
+        dst, n = os.path.join(trash, f"guard_{time.strftime('%Y%m%d_%H%M%S')}"), 2
         while os.path.exists(dst):
-            dst, n = os.path.join(trash, f"vakt_{time.strftime('%Y%m%d_%H%M%S')}_{n}"), n + 1
+            dst, n = os.path.join(trash, f"guard_{time.strftime('%Y%m%d_%H%M%S')}_{n}"), n + 1
         os.rename(self.vault, dst)
-        print(f"coopnet: vaktens manifest gick inte att läsa, valvet flyttat till {dst}", flush=True)
+        log.error(f"the guard's manifest could not be read, the vault moved to {dst}")
         return None
 
     def guard_check(self):
@@ -310,7 +337,9 @@ class Saves:
                 if st.st_size == info["size"] and st.st_mtime == info["mtime"]:
                     continue
                 self._set_aside(path)
-            shutil.copy2(info["copy"], path)
+            # In the vault as it is now: the folder may have been renamed or
+            # moved since the manifest was written.
+            shutil.copy2(os.path.join(self.vault, os.path.basename(info["copy"])), path)
             touched.append(path)
         for d, marker in dirs:
             if not os.path.isdir(d):
