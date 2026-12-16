@@ -1,20 +1,28 @@
 """Runs the built main.dll outside the game, with UE4SS' own Lua layer.
 
     py -3 test/test.py <RE-UE4SS source at v4.0.0> <fmt 11.2.0 source>
+
+Builds out/main.dll first (against the test's own UE4SS.dll, which has the
+same exports), then checks the edges of the ring and the real net.lua against
+the real coopnet Bridge.
 """
 import re
+import shutil
 import subprocess
 import sys
 import threading
+import time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-sys.path[:0] = [str(HERE.parent), str(HERE.parent / "probe")]
+ROOT = HERE.parent.parent
+sys.path[:0] = [str(HERE.parent), str(ROOT / "coopnet")]
 import build  # noqa: E402
-from ring import Bridge  # noqa: E402
+import coopnet  # noqa: E402
+import ring  # noqa: E402
 
 OUT = build.OUT / "test"
-DLL = build.OUT / "main.dll"
+DLL = build.DLL
 
 
 def virtuals(text):
@@ -39,93 +47,157 @@ def build_host(source, fmt):
     lua = [p for p in (first / "LuaRaw/src").glob("*.c") if p.name not in ("lua.c", "luac.c")]
     build.run("cl", "/nologo", "/c", "/O2", "/MD", "/W0", f"/I{first / 'LuaRaw/include'}", "/DRC_LUA_RAW_BUILD_STATIC", *lua, cwd=OUT)
     includes = [f"/I{first / d / 'include'}" for d in ("LuaMadeSimple", "LuaRaw", "Helpers", "String")] + [f"/I{fmt / 'include'}"]
-    build.run("cl", *build.FLAGS, "/W0", "/LD", "/DFMT_HEADER_ONLY", "/DRC_LUA_MADE_SIMPLE_EXPORTS", "/DRC_LUA_RAW_BUILD_STATIC",
+    flags = [f for f in build.FLAGS if f != "/WX"]
+    build.run("cl", *flags, "/W0", "/LD", "/DFMT_HEADER_ONLY", "/DRC_LUA_MADE_SIMPLE_EXPORTS", "/DRC_LUA_RAW_BUILD_STATIC",
               "/DRC_HELPERS_BUILD_STATIC", *includes, HERE / "fake_ue4ss.cpp", *(first / "LuaMadeSimple/src").glob("*.cpp"),
               *[p.with_suffix(".obj").name for p in lua], "/Fe:UE4SS.dll", "/link", "/implib:fake.lib", cwd=OUT)
-    build.run("cl", *build.FLAGS, HERE / "host.cpp", "/Fe:host.exe", "/link", "fake.lib", cwd=OUT)
+    build.run("cl", *flags, HERE / "host.cpp", "/Fe:host.exe", "/link", "fake.lib", cwd=OUT)
     missing = set(build.wanted()) - build.exports(OUT / "UE4SS.dll")
     assert not missing, f"the test's UE4SS.dll lacks {missing}"
+    build.build(OUT / "UE4SS.dll")
 
 
-def host(script):
-    return subprocess.Popen([OUT / "host.exe", DLL, script], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, cwd=OUT)
+def host(script, cwd=OUT):
+    return subprocess.Popen([OUT / "host.exe", DLL, script], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, cwd=cwd)
 
 
 class Echo:
-    """peer.py's loop, to be stopped and started at will."""
+    """A peer that sends back what the game wrote, to be stopped at will."""
 
-    def __init__(self):
-        self.bridge, self.go = Bridge(), True
+    def __init__(self, name):
+        self.mem, self.go = ring.Shared(name), True
         self.thread = threading.Thread(target=self.loop)
         self.thread.start()
 
     def loop(self):
         while self.go:
-            self.bridge.wait(50)
-            data = self.bridge.from_game.read()
-            while data and self.go and not self.bridge.to_game.write(data):
+            self.mem.wait(50)
+            data = self.mem.to_peer.read()
+            while data and self.go and not self.mem.to_game.write(data):
                 pass
 
     def stop(self):
         self.go = False
         self.thread.join()
-        self.bridge.close()
+        self.mem.close()
 
 
 def check_limits():
-    echo, lines = Echo(), []
+    echo, lines = None, []
     run = host(HERE / "limits.lua")
     for line in run.stdout:
         lines.append(line.strip())
+        if lines[-1].startswith("name "):
+            echo = Echo(lines[-1][5:])
         if lines[-1] == "full":
             echo.stop()
     assert run.wait() == 0 and lines[-1] == "done", "\n".join(lines)
-    print(f"ok  ring: every offset, full size, full ring ({lines[2]}); {lines[1]}")
+    print(f"ok  ring: bad names, every offset, full size, full ring; {lines[2]}")
 
 
-def probe(name, ticks, during=None):
-    script = OUT / f"{name}.lua"
-    main = build.MOD / "Scripts/main.lua"
-    script.write_text(f"PROBE, TICKS = [[{main.as_posix()}]], {ticks}\ndofile([[{(HERE / 'shim.lua').as_posix()}]])\n")
-    run = host(script)
-    if during:
-        during()
-    text = run.communicate()[0]
-    assert run.returncode == 0, text
-    assert (build.MOD / "native.log").exists(), "the probe wrote no log"
-    (build.MOD / "native.log").unlink()
-    return text
+def check_link():
+    """net.lua in the host, coopnet's Bridge here: each line comes back as player 2's."""
+    game = OUT / "game"
+    shutil.rmtree(game, ignore_errors=True)
+    io_dir = game / "ue4ss/Mods/CoopSync/io/main"
+    io_dir.mkdir(parents=True)
+    bridge = coopnet.Bridge(str(io_dir), coopnet.UdpLink(0), str(OUT / "save"))
+    stop = threading.Event()
+
+    def loop():
+        while not stop.is_set():
+            bridge.try_ring(time.monotonic())
+            lines = bridge.read_lua()
+            if lines:
+                bridge.to_lua([b"2>" + line for line in lines])
+            bridge.sleep(0.002)
+    side = threading.Thread(target=loop)
+    side.start()
+    script = OUT / "link_run.lua"
+    script.write_text(f"SCRIPTS = [[{(ROOT / 'mod/CoopSync/Scripts').as_posix()}]]\n"
+                      f"dofile([[{(HERE / 'link.lua').as_posix()}]])\n")
+    text = host(script, cwd=game).communicate()[0]
+    stop.set()
+    side.join()
+    on_ring = bridge.ring_in and bridge.ring_out
+    bridge.leave_ring()
+    bridge.link.sock.close()
+    for f in (bridge.out_file, bridge.in_file):
+        if f:
+            f.close()
+    assert "done 3000" in text, text
+    assert on_ring, "coopnet did not end on the memory"
+    print("ok  net.lua and coopnet: files, then the memory, 3000 lines in order")
 
 
-def peer(seconds):
-    return subprocess.Popen([sys.executable, build.MOD / "peer.py", str(seconds)], stdout=subprocess.PIPE, text=True)
+def check_objects():
+    """objects.hpp: handles, FindFirstOf kept, the setters' parameter blocks."""
+    text = host(HERE / "objects.lua").communicate()[0]
+    assert text.rstrip().endswith("done"), text
+    cost = next((l for l in text.splitlines() if l.startswith("set:")), "")
+    print(f"ok  objects: handles, gone objects, layouts refused, FindFirstOf kept; {cost}")
 
 
-def check_probe():
-    side = peer(120)
-    for start in (1, 2):  # the game starts twice, the peer stays
-        text = probe("probe", 1300)
-        assert "FAILED" not in text and "no peer" not in text and text.count("] ok:") >= 2, text
-        assert "lost 0, wrong 0, buffer full 0" in text and "call from a hook: ok" in text, text
-    print("ok  probe, game started twice\n" + text)
+def check_created():
+    """created.hpp: the engine's listener, the watched class, the last ones kept."""
+    text = host(HERE / "created.lua").communicate()[0]
+    assert text.rstrip().endswith("done"), text
+    cost = next((l for l in text.splitlines() if l.startswith("created:")), "")
+    print(f"ok  created: listener in and out, one class, other thread, gone left out; {cost}")
 
-    def swap():
-        side.kill()
-        side.wait()
-        swap.side = peer(60)
-    text = probe("restart", 1300, swap)
-    assert "FAILED" not in text and "no peer" not in text, text
-    print("ok  peer killed and started again")
-    swap.side.kill()
-    swap.side.wait()
-    text = probe("alone", 700)
-    assert "no peer" in text and "FAILED" not in text, text
-    print("ok  no peer at all")
+
+def check_live():
+    """live.hpp: the live objects of watched classes, made and gone."""
+    text = host(HERE / "live.lua").communicate()[0]
+    assert text.rstrip().endswith("done"), text
+    cost = next((l for l in text.splitlines() if l.startswith("live:")), "")
+    print(f"ok  live: subclasses, defaults left out, other threads, gone by address, lost; {cost}")
+
+
+def check_hooks():
+    """hooks.hpp: an actor's end with the calls around it, functions as called."""
+    text = host(HERE / "hooks.lua").communicate()[0]
+    assert text.rstrip().endswith("done"), text
+    text = host(HERE / "hooks2.lua").communicate()[0]
+    assert text.rstrip().endswith("done"), text
+    cost = next((l for l in text.splitlines() if l.startswith("hooks:")), "")
+    print(f"ok  hooks: none without ProcessEvent, ends with their calls, events, recorder, all out at the end; {cost}")
+
+
+def check_spawn():
+    """spawn.hpp: the deferred spawn, settings before the actor is finished."""
+    text = host(HERE / "spawn.lua").communicate()[0]
+    assert text.rstrip().endswith("done"), text
+    print("ok  spawn: place and rotation, settings in before finishing, refused ones make nothing")
+
+
+def check_find():
+    """CoopNativeFind: by path through UE4SS' object tables."""
+    text = host(HERE / "find.lua").communicate()[0]
+    assert text.rstrip().endswith("done"), text
+    cost = next((l for l in text.splitlines() if l.startswith("find:")), "")
+    print(f"ok  find: found, not there, not answered; {cost}")
+
+
+def check_savedump():
+    """savedump.hpp on a save laid out by hand (savedump_test.cpp)."""
+    OUT.mkdir(parents=True, exist_ok=True)
+    build.run("cl", *build.FLAGS, HERE / "savedump_test.cpp", "/Fe:savedump_test.exe", cwd=OUT)
+    text = subprocess.run([str(OUT / "savedump_test.exe")], capture_output=True, text=True).stdout
+    assert "savedump: ok" in text, text
+    print("ok  save dump: counts, character, owned records, holes, wrong maps")
 
 
 if __name__ == "__main__":
     source, fmt = Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve()
+    check_savedump()
     check_order(source)
     build_host(source, fmt)
     check_limits()
-    check_probe()
+    check_objects()
+    check_created()
+    check_live()
+    check_hooks()
+    check_spawn()
+    check_find()
+    check_link()

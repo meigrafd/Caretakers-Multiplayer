@@ -126,3 +126,57 @@ def test_a_line_that_is_gone_holds_nothing_and_a_new_list_is_read_at_once(game):
     assert _lines(game, "id1") == ["c1", "c3"]
     game.run('set()')
     assert _lines(game, "id1") == []
+
+
+# A vehicle: IsA answers for the vehicles' class only.
+VEHICLE = '''
+VEHICLE_CLASS = { IsValid = function() return true end }
+local findCable = StaticFindObject
+StaticFindObject = function(path)
+    if path == "/Script/Voyage.VoyageVehiclePawn" then return VEHICLE_CLASS end
+    return findCable(path)
+end
+function vehicle(name, x, parent)
+    local a = actor(name, x, parent)
+    function a:IsA(cls) return cls == VEHICLE_CLASS end
+    return a
+end
+CLEAT = actor("BP_MooringCable_Socket_C_4", 0, BARGE)
+BOLLARD = actor("BP_Bollard_C_4", 300)
+'''
+
+
+def test_a_jet_ski_tied_to_the_barge_does_not_moor_the_barge(game):
+    # Read live 2026-12-15: under way the barge counted as moored and could not be steered.
+    game.run(SETUP)
+    game.run(VEHICLE)
+    game.run('SKI = vehicle("BP_JetSki_C_1", 100)')
+    game.run('cable("c1", { A = SKI, B = CLEAT }, 100, 0) cable("c2", { A = CLEAT, B = SKI }, 0, 100) set("c1", "c2")')
+    assert _lines(game, "id1") == []
+    # The barge's own line to the quay still counts beside it.
+    game.run('cable("c3", { A = BOLLARD, B = CLEAT }) set("c1", "c3")')
+    assert _lines(game, "id1") == ["c3"]
+
+
+def test_a_vehicle_on_the_deck_or_at_a_bollard_moors_no_boat(game):
+    game.run(SETUP)
+    game.run(VEHICLE)
+    game.run('GYRO = vehicle("BP_Gyro_C_1", 100, BARGE)')
+    game.run('cable("c1", { A = GYRO, B = CLEAT }, 100, 0) cable("c2", { A = GYRO, B = BOLLARD }, 100, 300)')
+    game.run('cable("c3", { A = BOLLARD, B = GYRO }, 300, 100) set("c1", "c2", "c3")')
+    assert _lines(game, "id1") == []
+
+
+def test_a_boat_that_is_a_vehicle_pawn_itself_still_counts(game):
+    game.run(SETUP)
+    game.run(VEHICLE)
+    game.run('function BARGE:IsA(cls) return cls == VEHICLE_CLASS end')
+    game.run('cable("c1", { A = BOLLARD, B = BARGE }) set("c1")')
+    assert _lines(game, "id1") == ["c1"]
+
+
+def test_a_line_between_two_boats_moors_neither(game):
+    game.run(SETUP)
+    game.run('cable("c1", { A = RUNNER, B = BARGE }) set("c1")')
+    assert _lines(game, "id1") == []
+    assert _lines(game, "id2") == []

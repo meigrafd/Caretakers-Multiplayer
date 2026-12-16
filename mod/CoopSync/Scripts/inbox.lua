@@ -160,8 +160,15 @@ end
 -- replayed afterwards it built that player's state up again, for an empty
 -- slot or for the next one in it. The host's word that a crate is on that
 -- player's back goes too.
+-- Not the states of the shared store (net.lua): they are a world object's,
+-- not the player's, and this game's store took the line's word when it came.
+-- Dropped here, the switch a player flipped just before leaving stayed as it
+-- was in the world of a guest still loading, for good: the stores agreed, so
+-- the comparison (drift.lua) saw nothing to mend (audit 2026-12-15).
 local function fromLeaver(m, id)
-    return m and (m.from == id or (m[1] == "onback" and m.from == net.HOST and tonumber(m[4]) == id))
+    if not m then return false end
+    if m.from == id then return not net.isState(m[1]) end
+    return m[1] == "onback" and m.from == net.HOST and tonumber(m[4]) == id
 end
 function M.dropFrom(id)
     for i, m in ipairs(early) do

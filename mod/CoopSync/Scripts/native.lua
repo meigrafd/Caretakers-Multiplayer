@@ -1,0 +1,543 @@
+-- The C++ part's objects (native/src/objects.hpp) for the Lua modules.
+--
+-- A setter called from Lua goes through the UE4SS Lua layer: 20-75 us a call
+-- (docs/native-plan.md), and the mod calls hundreds a frame with eight players
+-- (puppets, NPC copies, vehicles and their parts, the boat). Through the DLL
+-- the same call costs well under a microsecond on top of the game's own work
+-- (native test: 0.25 us). Without the DLL, or for an object whose setter the
+-- DLL does not take, everything stays as it was: the caller does it in Lua.
+--
+-- Handles: the DLL keeps a weak pointer per object. Lua knows an object by
+-- its address (GetAddress, no game call) and asks the DLL only after it found
+-- the object valid once; a gone object answers nil from the DLL and its handle
+-- is let go, so an address used again by a new object gets a new handle.
+local M = {}
+
+local SETTER = { actor = 1, relative = 2, world = 3, relativeRotation = 4 }
+local log = require("log")
+local noted = {}             -- "setter+" / "setter-" logged once
+local handles = {}           -- address -> handle
+local held = 0               -- handles taken since the last sweep
+-- Objects that are gone and never set again (an NPC copy removed) would keep
+-- their entry: after this many new handles, the gone ones are let go.
+M.SWEEP_EVERY = 500
+
+M.on = type(CoopNativeSet) == "function" and type(CoopNativeHold) == "function"
+
+local function handleOf(obj)
+    local addr = obj:GetAddress()
+    local h = handles[addr]
+    if h then return h, addr end
+    if not obj:IsValid() then return nil end
+    h = CoopNativeHold(addr)
+    if h then
+        handles[addr] = h
+        held = held + 1
+        if held >= M.SWEEP_EVERY then
+            held = 0
+            for a, x in pairs(handles) do
+                if not CoopNativeAlive(x) then
+                    handles[a] = nil
+                    CoopNativeDrop(x)
+                end
+            end
+        end
+    end
+    return h, addr
+end
+
+-- Calls the setter (actor / relative / world / relativeRotation) in the DLL.
+-- True when done there; false when the caller must call it from Lua (no DLL,
+-- a setter the DLL does not take for this object, or the object is gone; a
+-- gone one then fails in Lua just as before).
+function M.set(obj, setter, x, y, z, pitch, yaw, roll, teleport)
+    if not M.on then return false end
+    local h, addr = handleOf(obj)
+    if not h then return false end
+    local r = CoopNativeSet(h, SETTER[setter], x, y, z, pitch, yaw, roll, teleport and true or false)
+    if r == nil then
+        handles[addr] = nil
+        CoopNativeDrop(h)
+        return false
+    end
+    -- Once per setter and outcome, so the log says whether the DLL does it.
+    local note = setter .. (r and "+" or "-")
+    if not noted[note] then
+        noted[note] = true
+        pcall(function()
+            local cls = obj:GetClass():GetFName():ToString()
+            if r then log("native: %s set through the DLL (first: %s)", setter, cls)
+            else log("native: %s not taken by the DLL for %s, set from Lua", setter, cls) end
+        end)
+    end
+    return r
+end
+
+-- An object kept across frames without its path: a weak handle in the DLL.
+-- StaticFindObject by path took about 5 ms for a component that was gone
+-- (the dismantle tool's spent effects, 33 of them every frame: 169 ms,
+-- 2026-12-14); the handle answers nil at once. nil without the DLL: the
+-- caller keeps its path then.
+function M.keep(obj)
+    if not M.on or not (obj and obj:IsValid()) then return nil end
+    return CoopNativeHold(obj:GetAddress())
+end
+
+-- The object of a kept handle, or nil once it is gone.
+function M.get(h)
+    if not h then return nil end
+    return CoopNativeObject(h)
+end
+
+function M.release(h)
+    if h and M.on then CoopNativeDrop(h) end
+end
+
+-- FindFirstOf kept in the DLL as a weak pointer; Lua's own FindFirstOf where
+-- there is no DLL.
+function M.first(className)
+    if type(CoopNativeFirst) == "function" then return CoopNativeFirst(className) end
+    local o = FindFirstOf(className)
+    if o and o:IsValid() then return o end
+    return nil
+end
+
+-- New objects of one class as the game makes them (native/src/created.hpp):
+-- the engine tells the DLL of each, and the DLL keeps the last ones of the
+-- watched class. No walk over the object list (that took 60 to 110 ms for
+-- the Niagara components, 2026-12-14). nil without the DLL.
+--   M.watchNew(classObject) -> a mark (count of those noted so far), or nil
+--   M.newSince(mark, max)   -> the new mark, and a list of the objects of the
+--                              class made after the mark that still live,
+--                              newest first (at most max, 12 at most:
+--                              Lua's stack room for a C function)
+M.newOn = type(CoopNativeWatchNew) == "function" and type(CoopNativeNewSince) == "function"
+function M.watchNew(classObject)
+    if not (M.newOn and classObject and classObject:IsValid()) then return nil end
+    return CoopNativeWatchNew(classObject:GetAddress())
+end
+
+function M.newSince(mark, max)
+    if not M.newOn then return nil, {} end
+    local t = table.pack(CoopNativeNewSince(mark, max or 12))
+    local list = {}
+    for i = 2, t.n do list[#list + 1] = t[i] end
+    return t[1], list
+end
+
+-- The live objects of a class (native/src/live.hpp), for the polls that
+-- asked FindObjects for a whole class every few seconds: each answer made a
+-- new Lua object of every one, hundreds per poll. Here Lua keeps a list per
+-- class and the DLL tells it what was made and destroyed since it last
+-- asked; an unchanged class costs one call that finds nothing.
+--   M.all(className, banned) -> a new array of the class's objects
+--       (subclasses too), as FindObjects(0, className, "", 0, banned, false)
+--       gives them, except that class default objects and archetypes are
+--       never in it. Without the DLL, a class whose name is not known yet, or
+--       with all the DLL's slots taken: FindObjects itself (FindAllOf when
+--       banned is nil, for the callers that used it).
+-- The array is the caller's (a copy): a pass that walks it over several
+-- ticks is not changed under it. Objects in it may be destroyed later, as
+-- with FindObjects: callers check IsValid as before.
+-- The second value is the list's version: a number that is another one
+-- whenever an object of the class was made or destroyed since (nil without a
+-- list). A caller that keeps what it worked out from the list can keep it
+-- for as long as the version stays (boxes.modulesNamed).
+M.liveOn = type(CoopNativeTrack) == "function" and type(CoopNativeEvents) == "function"
+M.LIVE_BANNED = 0x30
+local sets = {}             -- class name -> { slot, mark, list, addrs, pos } or false (no slot)
+local anchorAddr
+local liveNoted = false
+local liveVersion = 0
+local function newVersion()
+    liveVersion = liveVersion + 1
+    return liveVersion
+end
+
+local function anchor()
+    if anchorAddr then return anchorAddr end
+    local c = StaticFindObject("/Script/CoreUObject.Object")
+    if c and c:IsValid() then anchorAddr = c:GetAddress() end
+    return anchorAddr
+end
+
+local function nameIndex(className)
+    local ok, idx = pcall(function() return FName(className, EFindName.FNAME_Find):GetComparisonIndex() end)
+    if ok and type(idx) == "number" and idx > 0 then return idx end
+    return nil
+end
+
+-- False when no object of the class can be here: the game has never heard
+-- its name. Without the DLL's lists it is not asked (true).
+function M.known(className)
+    return not M.liveOn or nameIndex(className) ~= nil
+end
+
+local function addTo(s, o)
+    local addr = o:GetAddress()
+    if s.pos[addr] then return end
+    local n = #s.list + 1
+    s.list[n], s.addrs[n], s.pos[addr] = o, addr, n
+end
+
+local function removeFrom(s, addr)
+    local i = s.pos[addr]
+    if not i then return end
+    local n = #s.list
+    s.list[i], s.addrs[i] = s.list[n], s.addrs[n]
+    s.pos[s.addrs[i]] = i
+    s.list[n], s.addrs[n], s.pos[addr] = nil, nil, nil
+end
+
+local function startSet(className)
+    local idx, a = nameIndex(className), anchor()
+    if not (idx and a) then return nil end
+    local slot, mark = CoopNativeTrack(className, idx, a)
+    if not slot then return false end
+    local s = { slot = slot, mark = mark, list = {}, addrs = {}, pos = {}, version = newVersion() }
+    for _, o in ipairs(FindObjects(0, className, "", 0, M.LIVE_BANNED, false) or {}) do addTo(s, o) end
+    if not liveNoted then
+        liveNoted = true
+        log.debug("native: live object lists through the DLL (first: %s, %d objects)", className, #s.list)
+    end
+    return s
+end
+
+-- Applies the changes since the set's mark; false when more changed than the
+-- DLL keeps (the set is then started anew).
+local function update(s)
+    local mark = s.mark
+    while true do
+        local t = table.pack(CoopNativeEvents(s.slot, mark))
+        if t[1] == nil then return false end
+        if t[2] then return false end
+        if t.n >= 3 then s.version = newVersion() end
+        for i = 3, t.n, 2 do
+            if t[i] == 1 then addTo(s, t[i + 1]) else removeFrom(s, t[i + 1]) end
+        end
+        if t[1] == mark then break end
+        mark = t[1]
+    end
+    s.mark = mark
+    return true
+end
+
+function M.all(className, banned)
+    local s = M.liveOn and sets[className]
+    if s and not update(s) then s = nil end
+    if M.liveOn and s == nil then
+        s = startSet(className)
+        if s ~= nil then sets[className] = s end
+    end
+    if not s then
+        -- Without a list: what the caller asked before (banned nil: FindAllOf).
+        if banned == nil then return FindAllOf(className) or {} end
+        return FindObjects(0, className, "", 0, banned, false) or {}
+    end
+    local out = {}
+    for i = 1, #s.list do out[i] = s.list[i] end
+    return out, s.version
+end
+
+-- Lookups by path (StaticFindObject with one string), 250 places in the
+-- mod. The game parses the path and looks up each part on every call; the
+-- held weapon's effects cost about 5 ms a frame each that way (169 ms with
+-- the dismantle tool, 2026-12-14). An object found once is kept here by a DLL
+-- handle and answered from it while it lives; one that is gone, or never
+-- found, is asked of the game as before, so the answer is the same.
+-- A renamed object (its own name changed) is asked anew as well.
+-- Lookups slower than SLOW_MS are counted by the line that asked, for the
+-- diagnostics (M.lookupReport).
+M.SLOW_MS = 0.5
+local rawFind = StaticFindObject
+local finds, found = {}, 0      -- path -> { handle, name index }; new since the sweep
+local slow, asked, fromHandle = {}, 0, 0
+
+-- A path with no handle is asked of the DLL first (CoopNativeFind,
+-- objects.hpp: the engine's hash tables as UE4SS reads them), where a path
+-- that is not there costs as little as one that is. Asked of the game from
+-- Lua it took 12-16 ms each time (2026-12-14: 1100 of them in a quarter of
+-- an hour, half from the cables' poll).
+-- The DLL's answers are checked against the game's: the first CHECK_FIRST of
+-- each kind (found, not there) and every CHECK_EVERY-th after that. The
+-- checks cost what every lookup cost before; one answer that differs and the
+-- DLL is not asked again in this session (the log names the path).
+M.FAST = { CHECK_FIRST = 100, CHECK_EVERY = 100 }
+M.fast = type(CoopNativeFind) == "function"
+local fastHits, fastMisses, fastChecked, fastNoted = 0, 0, 0, false
+
+local function fastWrong(path, what)
+    M.fast = false
+    log.error("native: the DLL's lookup differs from the game's for %s (%s); lookups go to the game again", path, what)
+end
+
+-- The object, and true when the answer is final (found, or not there).
+local function fastFind(path)
+    local r = CoopNativeFind(path)
+    if r == false then return nil, false end
+    local F = M.FAST
+    if r == nil then
+        fastMisses = fastMisses + 1
+        if fastMisses <= F.CHECK_FIRST or fastMisses % F.CHECK_EVERY == 0 then
+            fastChecked = fastChecked + 1
+            local o = rawFind(path)
+            if o and o:IsValid() then
+                fastWrong(path, "the game has it, the DLL does not")
+                return o, true
+            end
+        end
+        return nil, true
+    end
+    fastHits = fastHits + 1
+    if fastHits <= F.CHECK_FIRST or fastHits % F.CHECK_EVERY == 0 then
+        fastChecked = fastChecked + 1
+        local o = rawFind(path)
+        if not (o and o:IsValid() and o:GetAddress() == r:GetAddress()) then
+            fastWrong(path, o and o:IsValid() and "another object" or "the DLL has it, the game does not")
+            return o, true
+        end
+    end
+    if not fastNoted then
+        fastNoted = true
+        log("native: lookups by path through the DLL (first: %s)", path)
+    end
+    return r, true
+end
+
+-- Asked at every lookup, of objects known to be there: UE4SS's own GetFName,
+-- without the guard's look (nullguard.lua).
+local rawCalls = require("nullguard").raw
+local function nameIndexOf(o) return (rawCalls.GetFName or o.GetFName)(o):GetComparisonIndex() end
+local function nameIdx(o)
+    local ok, i = pcall(nameIndexOf, o)
+    return ok and i or nil
+end
+
+function M.find(path, depth)
+    local e = finds[path]
+    if e then
+        local o = CoopNativeObject(e[1])
+        if o and nameIdx(o) == e[2] then
+            fromHandle = fromHandle + 1
+            return o
+        end
+        CoopNativeDrop(e[1])
+        finds[path] = nil
+    end
+    local c0 = os.clock()
+    local o, final
+    if M.fast then o, final = fastFind(path) end
+    if not final then
+        asked = asked + 1
+        o = rawFind(path)
+    end
+    local ms = (os.clock() - c0) * 1000
+    local ok = o and o:IsValid()
+    if ms >= M.SLOW_MS then
+        local info = debug.getinfo(depth or 2, "Sl")
+        local key = info and ((info.short_src or "?"):match("[^/\\]+$") or "?") .. ":" .. (info.currentline or 0) or "?"
+        local r = slow[key]
+        if not r then r = { n = 0, ms = 0, max = 0, gone = 0 } slow[key] = r end
+        r.n, r.ms = r.n + 1, r.ms + ms
+        if ms > r.max then r.max = ms end
+        if not ok then r.gone = r.gone + 1 end
+    end
+    if ok and M.on then
+        local h = CoopNativeHold(o:GetAddress())
+        local idx = h and nameIdx(o)
+        if idx then
+            finds[path] = { h, idx }
+            found = found + 1
+            if found >= M.SWEEP_EVERY then
+                found = 0
+                for k, x in pairs(finds) do
+                    if not CoopNativeAlive(x[1]) then
+                        finds[k] = nil
+                        CoopNativeDrop(x[1])
+                    end
+                end
+            end
+        elseif h then
+            CoopNativeDrop(h)
+        end
+    end
+    -- Not there is nil, whoever was asked. The game's own lookup answers with a
+    -- wrapper around nothing: after a switch back to it (fastWrong) a weld to a
+    -- part not loaded here had its name asked, and the game was gone (user
+    -- 2026-12-15).
+    return ok and o or nil
+end
+
+-- Every lookup by path goes through M.find (the other forms of
+-- StaticFindObject go to the game as they are).
+if M.on and type(rawFind) == "function" then
+    StaticFindObject = function(a, ...)
+        if type(a) == "string" and select("#", ...) == 0 then
+            local o = M.find(a, 3)   -- not a tail call: the asking line stays on the stack
+            return o
+        end
+        return rawFind(a, ...)
+    end
+end
+
+-- The slowest lookup lines since the last call, or nil when none was slow.
+function M.lookupReport()
+    local list = {}
+    for k, r in pairs(slow) do list[#list + 1] = { k = k, r = r } end
+    local a, h = asked, fromHandle
+    local dll = fastHits + fastMisses
+    local dllText = dll > 0 and string.format(", %d through the DLL (%d not there, %d checked against the game)", dll, fastMisses, fastChecked) or ""
+    slow, asked, fromHandle = {}, 0, 0
+    if #list == 0 then return nil end
+    table.sort(list, function(x, y) return x.r.ms > y.r.ms end)
+    local parts = {}
+    for i = 1, math.min(5, #list) do
+        local r = list[i].r
+        parts[#parts + 1] = string.format("%s %dx %.0f ms (max %.1f, %d not found)", list[i].k, r.n, r.ms, r.max, r.gone)
+    end
+    return string.format("%s; %d asked of the game, %d from handles%s", table.concat(parts, ", "), a, h, dllText)
+end
+
+-- The game's own calls, heard in the DLL (native/src/hooks.hpp) -------------
+--
+-- What the mod learned by looking again every so often, the game tells as
+-- it happens: an actor's end (with the reason and the calls it happened in),
+-- and any function of the game after it returned. M.pump hands them out once
+-- a tick; nothing is called inside the game's own call.
+--   M.watchEnd(actor, fn) -> a tag, or nil without the DLL's hooks.
+--       fn(reason, text) once, when the actor ends play. reason: the
+--       engine's EEndPlayReason (M.END_REASON names it).
+--   M.unwatchEnd(tag)
+--   M.onCall(functionPath, fn) -> true when hooked. fn(object) after each
+--       call of that function, at the next pump.
+-- TRACE: 1 keeps the ProcessEvent calls running per thread, so an end says
+-- which script call it happened in (13 ns a call instead of 10, native
+-- test); 2 keeps script-to-script calls as well; 0 keeps none.
+M.TRACE = 1
+M.END_REASON = { [0] = "destroyed", "level change", "end of play in the editor", "removed from the world", "quit" }
+M.hooksOn = false
+local hooksAsked = false
+local endTags, nextTag = {}, 0       -- tag -> { fn, addr }
+local callFns, nextCall = {}, 0      -- id -> fn
+local lostCalls = 0
+local statsAt, statsPE, statsScript = nil, 0, 0
+
+function M.hooks()
+    if hooksAsked then return M.hooksOn end
+    hooksAsked = true
+    if type(CoopNativeHooks) ~= "function" then return false end
+    local ok, on = pcall(CoopNativeHooks)
+    M.hooksOn = ok and on == true
+    if M.hooksOn then
+        CoopNativeTrace(M.TRACE)
+        log("native: the game's calls are heard through the DLL (actor ends, functions; calls kept: level %d)", M.TRACE)
+    else
+        log("native: the game's calls are not heard (UE4SS has no hooks here)")
+    end
+    return M.hooksOn
+end
+
+function M.watchEnd(actor, fn)
+    if not M.hooks() or not (actor and actor:IsValid()) then return nil end
+    nextTag = nextTag + 1
+    local addr = actor:GetAddress()
+    if not CoopNativeWatchEnd(addr, nextTag) then return nil end
+    endTags[nextTag] = { fn = fn, addr = addr }
+    return nextTag
+end
+
+function M.unwatchEnd(tag)
+    local e = tag and endTags[tag]
+    if not e then return end
+    endTags[tag] = nil
+    CoopNativeUnwatchEnd(e.addr, tag)
+end
+
+function M.onCall(functionPath, fn)
+    if not M.hooks() then return false end
+    local f = rawFind(functionPath)
+    if not (f and f:IsValid()) then return false end
+    nextCall = nextCall + 1
+    if CoopNativeHookFn(f:GetAddress(), nextCall) ~= true then return false end
+    callFns[nextCall] = fn
+    return true
+end
+
+-- Once a tick (main.lua): the ends and calls since the last one.
+function M.pump()
+    if not M.hooksOn then return end
+    while true do
+        local t = table.pack(CoopNativeEnded())
+        if t.n == 0 then break end
+        for i = 1, t.n, 3 do
+            local e = endTags[t[i]]
+            endTags[t[i]] = nil
+            if e then
+                local ok, err = pcall(e.fn, t[i + 1], t[i + 2])
+                if not ok then log.error("native: an end's handler failed: %s", tostring(err)) end
+            end
+        end
+    end
+    if nextCall == 0 then return end
+    while true do
+        local t = table.pack(CoopNativeFnEvents())
+        lostCalls = lostCalls + (t[1] or 0)
+        if t.n <= 1 then break end
+        for i = 2, t.n, 2 do
+            local fn = callFns[t[i]]
+            if fn then
+                local ok, err = pcall(fn, t[i + 1])
+                if not ok then log.error("native: a call's handler failed: %s", tostring(err)) end
+            end
+        end
+    end
+end
+
+-- How many of the game's calls the DLL saw a second since the last report,
+-- or nil (for the diagnostics: the DLL's part of a frame is this times the
+-- cost per call).
+function M.hookReport()
+    if not M.hooksOn then return nil end
+    local pe, script = CoopNativeHookStats()
+    local t = os.clock()
+    local text
+    if statsAt and t > statsAt then
+        local dt = t - statsAt
+        text = string.format("%.0f ProcessEvent and %.0f script calls a second heard%s", (pe - statsPE) / dt, (script - statsScript) / dt,
+            lostCalls > 0 and string.format(", %d call events lost", lostCalls) or "")
+    end
+    statsAt, statsPE, statsScript, lostCalls = t, pe, script, 0
+    return text
+end
+
+-- An actor made in one step (native/src/spawn.hpp): the game's deferred
+-- spawn at its place, with the settings in before it begins play.
+--   M.spawn(context, class, loc, rot, settings) -> the actor, or nil and why.
+--       A second answer "settings" with an actor: made, but as the game sets it.
+--   context: any object of the world (the player's pawn).
+--   settings: "Name:u8=3;Name:f32=0" (bytes and one-byte enums, floats).
+M.spawnOn = type(CoopNativeSpawn) == "function"
+local staticsAddr
+function M.spawn(context, class, loc, rot, settings)
+    if not M.spawnOn then return nil, "no DLL" end
+    if not staticsAddr then
+        local gs = rawFind("/Script/Engine.Default__GameplayStatics")
+        if not (gs and gs:IsValid()) then return nil, "no GameplayStatics" end
+        staticsAddr = gs:GetAddress()
+    end
+    if not (context and context:IsValid() and class and class:IsValid()) then return nil, "no world or class" end
+    return CoopNativeSpawn(staticsAddr, context:GetAddress(), class:GetAddress(), loc.X, loc.Y, loc.Z,
+        rot.Pitch or 0, rot.Yaw or 0, rot.Roll or 0, settings or "")
+end
+
+function M.reset()
+    for tag in pairs(endTags) do M.unwatchEnd(tag) end
+    if M.on then for _, h in pairs(handles) do CoopNativeDrop(h) end end
+    handles, held = {}, 0
+    for _, e in pairs(finds) do CoopNativeDrop(e[1]) end
+    finds, found = {}, 0
+    -- The lists held the left world's objects; the DLL keeps watching.
+    for k, s in pairs(sets) do if s then sets[k] = nil end end
+end
+
+return M

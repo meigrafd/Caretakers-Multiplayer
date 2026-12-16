@@ -40,6 +40,7 @@ SelectDirLabel3=Select the folder where The Last Caretaker is installed (it cont
 Type: files; Name: "{#ModDir}\Scripts\*.lua"
 Type: files; Name: "{#ModDir}\coopnet.exe"
 Type: filesandordirs; Name: "{#ModDir}\coopnet"
+Type: filesandordirs; Name: "{#ModDir}\dlls"
 
 [Files]
 ; UE4SS core is always replaced: the mod is only tested with this build.
@@ -48,6 +49,7 @@ Source: "ue4ss\ue4ss\UE4SS.dll"; DestDir: "{#Win64}\ue4ss"; Flags: ignoreversion
 Source: "ue4ss\ue4ss\*"; Excludes: "UE4SS.dll"; DestDir: "{#Win64}\ue4ss"; Flags: recursesubdirs onlyifdoesntexist uninsneveruninstall
 Source: "..\mod\CoopSync\Scripts\*.lua"; DestDir: "{#ModDir}\Scripts"; Flags: ignoreversion
 Source: "..\mod\CoopSync\coopnet\*"; DestDir: "{#ModDir}\coopnet"; Flags: ignoreversion recursesubdirs
+Source: "..\mod\CoopSync\dlls\main.dll"; DestDir: "{#ModDir}\dlls"; Flags: ignoreversion
 Source: "enabled.txt"; DestDir: "{#ModDir}"; Flags: ignoreversion
 
 [INI]
@@ -309,6 +311,7 @@ begin
     // Python's and Nuitka's leftovers next to coopnet.exe.
     DelTree(ExpandConstant('{#ModDir}\coopnet'), True, True, True);
     DelTree(ExpandConstant('{#ModDir}\Scripts'), True, True, True);
+    DelTree(ExpandConstant('{#ModDir}\dlls'), True, True, True);
     DeleteFile(ExpandConstant('{#ModDir}\enabled.txt'));
     DeleteFile(ExpandConstant('{#ModDir}\update.ini'));
     if DataToo then DelTree(ExpandConstant('{#ModDir}'), True, True, True)

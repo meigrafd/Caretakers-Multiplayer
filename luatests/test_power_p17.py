@@ -65,7 +65,10 @@ power.peers = {
     onLeave = function() end, onPuppet = function() end,
 }
 pawnAt = { X = 0, Y = 0, Z = 0 }
-local pc = { Pawn = { IsValid = function() return true end, K2_GetActorLocation = function() return pawnAt end } }
+local pc = { Pawn = { IsValid = function() return true end, K2_GetActorLocation = function() return pawnAt end,
+    -- For the cable sweep, which reads the flow now (CS.context).
+    GetAddress = function() return 1 end,
+    GetClass = function() return { GetFName = function() return { ToString = function() return "BP_FirstPersonCharacter_New_C" end } end } end } }
 power.init(fakeNet, function() end, function() return pc end, function() return clock end, { wire = function(s) return s end },
     function() end, true, nil)
 function census()
@@ -109,7 +112,8 @@ end
 def test_flow_goes_on_change_and_every_five_seconds(game):
     g = _setup(game)
     game.run(CABLE + 'guests[2] = { X = 0, Y = 0 } a = addCable("A", 0.5) b = addCable("B", 0.8)')
-    send = game.eval('function() clock = clock + 1.01 power.FLOW.send() end')
+    # The flow is read by the cable sweep's pass; FLOW.send sends what it read.
+    send = game.eval('function() clock = clock + 1.01 power.pollCables() power.FLOW.send() end')
     send()
     lines = _sent(g, "cflow")
     assert len(lines) == 1 and lines[0][1].startswith("cflow|1|1/1|")
@@ -133,7 +137,7 @@ def test_flow_goes_on_change_and_every_five_seconds(game):
 def test_flow_splits_long_sets(game):
     g = _setup(game)
     game.run(CABLE + 'guests[2] = { X = 0, Y = 0 } for i = 1, 80 do addCable("Long_Cable_Name_" .. i, 0.5) end')
-    game.run('clock = clock + 1.01 power.FLOW.send()')
+    game.run('clock = clock + 1.01 power.pollCables() power.FLOW.send()')
     lines = [ln for _, ln in _sent(g, "cflow")]
     assert len(lines) >= 3
     n = len(lines)

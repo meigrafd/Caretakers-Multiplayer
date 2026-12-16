@@ -169,7 +169,7 @@ def _steam(game):
 
 def test_host_on_the_title_ends_its_session_before_the_join(game):
     lobby, _ = _host_in_world(game)
-    game.write_in("steam|0|peer|2|a" + chr(10) + "2>hello|1|x||Anna" + chr(10))
+    game.write_in("steam|0|peer|2|a" + chr(10) + "2>hello|1|x||Anna|@WIRE@" + chr(10))
     game.run("pump()")                                  # a guest: hostbye is written
     _friends(game)
     game.run('LEVEL = "Empty"')
@@ -182,7 +182,7 @@ def test_host_on_the_title_ends_its_session_before_the_join(game):
     left = max(i for i, l in enumerate(out) if l.startswith("steam|") and l.split("|")[2] == "leave")
     join = [i for i, l in enumerate(out) if l.startswith("steam|") and l.split("|")[2:] == ["join", HOST]]
     assert join and bye < off < left < join[0]
-    game.write_in("steam|0|slot|2|8\n1>welcome|1|x||Vard|2|8\n")
+    game.write_in("steam|0|slot|2|8\n1>welcome|1|x||Vard|2|8|@WIRE@\n")
     game.run("pump() later(6) pump()")
     assert lobby.role() == "guest" and not lobby.isJoining()
     assert ["leave"] not in _steam(game)[_steam(game).index(["join", HOST]):]

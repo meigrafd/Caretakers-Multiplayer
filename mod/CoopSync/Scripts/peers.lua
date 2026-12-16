@@ -11,6 +11,7 @@ local M = {}
 local UEHelpers = require("UEHelpers")
 local anim = require("anim")
 local boat = require("boat")
+local native = require("native")
 local log = require("log")
 local json = require("json")
 local store = require("store")
@@ -187,6 +188,14 @@ function M.puppet(id)
     return nil
 end
 
+-- Does that player swim or dive (the gait it sends, anim.lua)? nil: not known.
+function M.swims(id)
+    local p = M.list[tonumber(id) or -1]
+    local w = p and p.anim and p.anim.want
+    if not (w and w.flags) then return nil end
+    return w.flags:find("[WD]") ~= nil
+end
+
 -- Every puppet standing in the world: fn(id, actor, player).
 function M.each(fn)
     for _, id in ipairs(M.ids()) do
@@ -260,6 +269,20 @@ function M.minDist2(ws, x, y, z)
     return best
 end
 
+-- As minDist2 over every other player, with no list to fill: for a sender
+-- that asks about one place (its own body, one boat).
+function M.nearest2(x, y, z)
+    if not (x and y and z) then return 0 end
+    local best = math.huge
+    for _, p in pairs(M.list) do
+        if not p.wx then return 0 end
+        local dx, dy, dz = p.wx - x, p.wy - y, p.wz - z
+        local d2 = dx * dx + dy * dy + dz * dz
+        if d2 < best then best = d2 end
+    end
+    return best
+end
+
 -- This game's own body, as main.lua last read it for its pos line (no game
 -- call here). The receivers' interpolation delay (interp.lua) asks how far an
 -- object is from this player: the sender's tier is never coarser than this
@@ -276,6 +299,13 @@ function M.selfDist2(x, y, z)
     if not (selfPos.x and x and y and z) then return math.huge end
     local dx, dy, dz = selfPos.x - x, selfPos.y - y, selfPos.z - z
     return dx * dx + dy * dy + dz * dz
+end
+
+-- From this game's own body to the nearest other player, squared; 0 (full
+-- rate) while the own place is not known.
+function M.selfNearest2()
+    if not selfPos.x then return 0 end
+    return M.nearest2(selfPos.x, selfPos.y, selfPos.z)
 end
 
 -- Whose puppet an actor is (by address), or nil.
@@ -460,9 +490,14 @@ end
 
 -- Set by main: is this player sitting in a vehicle (not the boat)?
 M.seated = function() return false end
+-- Set by main: the vehicle this player sits in, or nil (anim.lua's seat pose).
+M.seatOf = function() return nil end
 
 local function animatePuppet(p, dt)
-    if PP.on then return anim.applyPawn(p.anim, p.puppet, p.vel, p.delay, M.seated(p.id), p.renderT, p.skc) end
+    if PP.on then
+        local seated = M.seated(p.id)
+        return anim.applyPawn(p.anim, p.puppet, p.vel, p.delay, seated, p.renderT, p.skc, seated and M.seatOf(p.id) or nil)
+    end
     local skc = p.skc or p.puppet.SkeletalMeshComponent
     if anim.apply(p.anim, skc, p.vel, p.delay, dt, M.seated(p.id), p.renderT) then return end
     local want = stateFor(p.speed)
@@ -506,7 +541,7 @@ local function markerSource()
     local src = markerSrcPath and StaticFindObject(markerSrcPath)
     if src and src:IsValid() then return src end
     markerSrcPath = nil
-    local ok, locs = pcall(FindObjects, 0, "VoyageLocatorComponent", "", 0, 0x10, false)
+    local ok, locs = pcall(native.all, "VoyageLocatorComponent", 0x10)
     for _, l in ipairs((ok and locs) or {}) do
         local okN, name = pcall(function() return l.properties.Name:ToString() end)
         if okN and name == "Mainboat" then
@@ -791,10 +826,16 @@ function PP.spawn(p)
     local l = me:K2_GetActorLocation()
     local a = me:GetWorld():SpawnActor(cls, { X = l.X, Y = l.Y, Z = l.Z + 400 }, { Pitch = 0, Yaw = 0, Roll = 0 })
     if not valid(a) then log.error("puppet %d: the player character could not be made", p.id) return false end
+    -- Never in the host's save (stock-take 2026-12-14): the game is told first,
+    -- then the parts go. K2_DestroyComponent destroys a component only when given
+    -- its owner; given the component itself UE refused ("May not destroy
+    -- component"), so until 0.3.32 every puppet kept its save component, its
+    -- streaming source and the rest of PP.strip.
+    require("persist").keepOut(a)
     for _, path in ipairs(PP.strip) do
         pcall(function()
             local c = a:GetComponentByClass(StaticFindObject(path))
-            if c and c:IsValid() then c:K2_DestroyComponent(c) end
+            if c and c:IsValid() then c:K2_DestroyComponent(a) end
         end)
     end
     -- The hidden head, arm and shoe meshes still animated every frame: about
@@ -1051,7 +1092,9 @@ local function placePuppet(p, checked)
             -- Its hit result out parameter leaked in UE4SS 3.0.1 only; the
             -- world setter with the same parameter no longer does in 4.x
             -- (boat.lua moveActor, bench 2026-11-17), hence the same gate.
-            root:K2_SetRelativeLocationAndRotation(loc, rot, false, {}, true)
+            if not native.set(root, "relative", loc.X, loc.Y, loc.Z, rot.Pitch, rot.Yaw, rot.Roll, true) then
+                root:K2_SetRelativeLocationAndRotation(loc, rot, false, {}, true)
+            end
             return
         end
         -- UE4SS 3, or a deck not (yet) attached to: placed in the world from
@@ -1289,7 +1332,8 @@ end
 -- A "pos" message: the sender's place, 30 a second while moving, 4 a second
 -- while still (gate.lua).
 --   msg[3] sender's clock; 4-7 world x y z yaw; 8 boat key and 9-12 the place
---   in that boat's frame; 13-17 the gait (anim.fields).
+--   in that boat's frame; 13-17 the gait (anim.fields); 18-19 the aim's pitch
+--   and yaw in whole degrees (anim.aim), "" when unread.
 function M.onPos(msg)
     local p = M.get(msg.from)
     if not p then return end
@@ -1309,7 +1353,7 @@ function M.onPos(msg)
     RT.heard(p.id, st, msg.at or realTime())
     if msg[16] and msg[16] ~= "" then
         t.a = { fwd = tonumber(msg[13]) or 0, right = tonumber(msg[14]) or 0, up = tonumber(msg[15]) or 0,
-            flags = msg[16], ladder = tonumber(msg[17]) or 0 }
+            flags = msg[16], ladder = tonumber(msg[17]) or 0, aimP = tonumber(msg[18]), aimY = tonumber(msg[19]) }
     end
     p.target = t
     addPosSample(p, t)

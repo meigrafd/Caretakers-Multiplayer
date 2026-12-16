@@ -45,6 +45,7 @@ function M.ownZone()
 end
 -- At most one heavy scan per tick (slots.lua): the inventory walk is one.
 local slots = require("slots")
+local native = require("native")
 local log = require("log")
 
 local INV_CLASS = "/Script/Voyage.VoyageBaseInventoryComponent"
@@ -132,6 +133,11 @@ end
 -- the game in one go crashed it (SetSlotData, 2026-11-22).
 local function mapEncode(data)
     local parts = {}
+    -- A slot read through GetSlot comes as a plain table whose map cannot be
+    -- walked (inv.lua reads the maps from the component's Items for that):
+    -- nothing to read here, and no error once a session for it.
+    local map = data.ItemDataMap
+    if type(map) == "table" and map.ForEach == nil then return "" end
     data.ItemDataMap:ForEach(function(k, v)
         local hex = {}
         v:get().Data:ForEach(function(_, b) hex[#hex + 1] = string.format("%02x", b:get()) end)
@@ -211,7 +217,7 @@ local function scan()
     candidates = {}
     local persistCls = StaticFindObject("/Script/Voyage.VoyagePersistentActorComponent")
     local c0 = os.clock()
-    local ok, comps = pcall(FindObjects, 0, "VoyageBaseInventoryComponent", "", 0, 0x30, false)
+    local ok, comps = pcall(native.all, "VoyageBaseInventoryComponent", 0x30)
     local c1, checked = os.clock(), 0
     local t, cache = now(), {}
     for _, c in ipairs((ok and comps) or {}) do
@@ -474,18 +480,52 @@ end
 
 -- Blueprint class names do not work in FindObjects; modules are found through
 -- their C++ module component, filtered on the owner's class name.
+-- Walked every module of the world (about 757) with five calls each, in one
+-- tick, for machines.lua every 3 s and terminals.lua every 5 s: about 3800
+-- calls for an answer that only changes when a module is made or destroyed.
+-- The answer is now kept per name for as long as the list of module
+-- components is the same one (native.all's version); without the DLL's list
+-- there is no version and every call walks as before.
+-- A component whose owner is not there (yet) is kept aside and asked again
+-- at every call: the list's version does not change when its owner comes.
+-- The first build kept nothing while there was one such component, and in
+-- the first session there always was one ("not kept" at every walk,
+-- 2026-12-15), so the walk went on as before.
+local namedKept = {}        -- match -> { version, owners, open }
+local function namedOwner(c, match)
+    local owner = c:GetOwner()
+    if not (owner and owner:IsValid()) then return nil, c:IsValid() end
+    if owner:GetClass():GetFName():ToString():find(match) then
+        local full = pathOf(owner)
+        if not (full:find("Default__", 1, true) or full:find("_GEN_VARIABLE", 1, true)) then return owner end
+    end
+    return nil, false
+end
 function M.modulesNamed(match)
     local out = {}
-    local ok, comps = pcall(FindObjects, 0, "VoyageModuleComponent", "", 0, 0x30, false)
-    for _, c in ipairs((ok and comps) or {}) do
-        pcall(function()
-            local owner = c:GetOwner()
-            if owner and owner:IsValid() and owner:GetClass():GetFName():ToString():find(match) then
-                local full = pathOf(owner)
-                if not (full:find("Default__", 1, true) or full:find("_GEN_VARIABLE", 1, true)) then out[#out + 1] = owner end
-            end
-        end)
+    local ok, comps, version = pcall(native.all, "VoyageModuleComponent", 0x30)
+    local kept = ok and version and namedKept[match]
+    if kept and kept.version == version then
+        local open = {}
+        for _, c in ipairs(kept.open) do
+            local okC, owner, later = pcall(namedOwner, c, match)
+            if okC and owner then kept.owners[#kept.owners + 1] = owner
+            elseif okC and later then open[#open + 1] = c end
+        end
+        kept.open = open
+        for _, owner in ipairs(kept.owners) do
+            if owner:IsValid() then out[#out + 1] = owner end
+        end
+        return out
     end
+    local open = {}
+    for _, c in ipairs((ok and comps) or {}) do
+        local okC, owner, later = pcall(namedOwner, c, match)
+        if okC and owner then out[#out + 1] = owner
+        elseif not okC or later then open[#open + 1] = c end
+    end
+    if log.debugOn then log.debug("crates: modules named %s walked: %d of %d, %d without an owner, %s", match, #out, #((ok and comps) or {}), #open, version and "kept" or "not kept") end
+    namedKept[match] = ok and version and { version = version, owners = { table.unpack(out) }, open = open } or nil
     return out
 end
 
@@ -498,9 +538,10 @@ end
 
 function M.reset()
     candidates, known, lastScan, lastPoll, invCache = {}, {}, -100, -100, {}
+    namedKept = {}
     M.PB.at, M.PB.left, M.PB.loggedAt = 1, 0, -100
     absentLogged, acked = {}, {}
-    M.FL.sent, M.FL.at = {}, -100
+    M.FL.sent, M.FL.unknown, M.FL.at = {}, {}, -100
 end
 
 -- A player has left (slot), or the session is over (nil). The host's ack for
@@ -605,7 +646,7 @@ end
 -- after a relog it was. The host's place is the place: it sends where its
 -- buoys are (boxpos) when one moved, and all of them now and then; a guest
 -- puts its own copy there when that lies POS_OFF cm or more away.
-local FL = { EVERY = 2, AGAIN = 10, MOVED = 30, OFF = 300, sent = {}, at = -100 }
+local FL = { EVERY = 2, AGAIN = 10, MOVED = 30, OFF = 300, sent = {}, unknown = {}, at = -100 }
 M.FL = FL
 local function isFloater(owner)
     return owner:GetClass():GetFName():ToString():find("Buoy", 1, true) ~= nil
@@ -627,6 +668,11 @@ local function floatPoll()
             local o = FL.sent[cand.id]
             local d = o and math.sqrt((l.X - o.X) ^ 2 + (l.Y - o.Y) ^ 2 + (l.Z - o.Z) ^ 2) or math.huge
             if d < FL.MOVED and t - o.t < FL.AGAIN then return end
+            if not FL.sent[cand.id] then
+                local okN, name = pcall(function() return owner:GetFName():ToString() end)
+                log.debug("boxes: buoy %s (%s) sent first at %.0f %.0f %.0f", tostring(cand.id),
+                    okN and name or "?", l.X, l.Y, l.Z)
+            end
             FL.sent[cand.id] = { X = l.X, Y = l.Y, Z = l.Z, t = t }
             net.send("boxpos", props.wire(cand.id), string.format("%.0f", l.X), string.format("%.0f", l.Y),
                 string.format("%.0f", l.Z), string.format("%.1f", r.Pitch), string.format("%.1f", r.Yaw),
@@ -687,6 +733,13 @@ function M.handle(msg)
         if inv then
             local ok, err = pcall(placeFloater, id, owner, msg)
             if not ok then log.error("boxes: buoy %s: %s", tostring(id), tostring(err)) end
+        elseif not FL.unknown[id] then
+            -- A buoy at the host this game does not know by that id: a buoy
+            -- the others stood on was not there at the host (2026-12-14), and
+            -- nothing said whether the host's places ever arrived.
+            FL.unknown[id] = true
+            log.debug("boxes: buoy %s of the host not known here (at %s %s %s)", tostring(id),
+                tostring(msg[4]), tostring(msg[5]), tostring(msg[6]))
         end
         return true
     end

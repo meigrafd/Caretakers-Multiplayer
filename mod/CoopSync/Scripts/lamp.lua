@@ -204,7 +204,8 @@ local function peerLeft(id)
     local s = shown[id]
     shown[id] = nil
     local l = s and s.light
-    if l and l:IsValid() then pcall(function() l:K2_DestroyComponent(l) end) end
+    -- The owner as the argument: given anything else UE refuses ("May not destroy component").
+    if l and l:IsValid() then pcall(function() l:K2_DestroyComponent(l:GetOwner()) end) end
 end
 
 local listening = false

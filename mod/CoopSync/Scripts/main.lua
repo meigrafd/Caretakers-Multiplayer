@@ -21,16 +21,35 @@ heap.start()
 
 -- How often each hook the mod registers fires (todo 6: what the hooks cost):
 -- the busiest are logged once a minute.
+-- Each call also names the hook in the crash crumbs (crumb.hookIn/hookOut):
+-- a crash in a hook left only "bildruta: klar" (user 2026-12-13).
 local hookCalls, hookLogAt = {}, os.time()
+local hookCrumb = require("crumb")
 local rawRegisterHook = RegisterHook
-RegisterHook = function(name, fn, ...)
+local function crumbed(tag, fn)
+    return function(...)
+        hookCrumb.hookIn(tag)
+        local r = table.pack(pcall(fn, ...))
+        hookCrumb.hookOut(tag)
+        if not r[1] then error(r[2], 0) end
+        return table.unpack(r, 2, r.n)
+    end
+end
+RegisterHook = function(name, fn, post, ...)
     local short = tostring(name):match("([^%.]+)$") or tostring(name)
-    return rawRegisterHook(name, function(...)
+    local pre = crumbed(short, fn)
+    local counted = function(...)
         hookCalls[short] = (hookCalls[short] or 0) + 1
-        return fn(...)
-    end, ...)
+        return pre(...)
+    end
+    -- No post callback: called with two arguments, as before (UE4SS counts them).
+    if post == nil and select("#", ...) == 0 then return rawRegisterHook(name, counted) end
+    if type(post) == "function" then post = crumbed(short .. " (after)", post) end
+    return rawRegisterHook(name, counted, post, ...)
 end
 
+-- Before native.lua, which puts its own StaticFindObject in place.
+local nullguard = require("nullguard")
 local UEHelpers = require("UEHelpers")
 local net = require("net")
 local spy = require("spy")
@@ -72,6 +91,8 @@ local drone = require("drone")
 local anim = require("anim")
 local mapicons = require("mapicons")
 local terminals = require("terminals")
+local rocket = require("rocket")
+local npcfx = require("npcfx")
 local peerinv = require("peerinv")
 local peerpower = require("peerpower")
 local peers = require("peers")
@@ -238,6 +259,17 @@ end
 -- keeps one per player slot with its own positions, clock and animation.
 -- Own positions go out POS_INTERVAL apart, from the frame hook.
 local POS_INTERVAL = 1 / 30
+-- The own body went out up to 30 times a second also with every other player
+-- far away, and the host passes each line on to all of them. With the nearest
+-- other player past tiers.lua's first tier (40 m) the interval grows with the
+-- distance, to POS_FAR_STEP times at most: 0.13 s, inside the 0.16 s the
+-- others play this player back behind (rt.lua's BASE), so nothing is guessed
+-- ahead for it; past 60 m they move the puppet 10 times a second anyway
+-- (peers.lua's LOD_HZ). Not while flying the drone: it may be right in front
+-- of somebody while the body is far.
+local POS_FAR_STEP = 4
+local posStep = 1
+local posTiers = require("tiers")
 -- lastPosSent: the last frame the position was looked at (drone, montages and
 -- rays hang off the same call and keep its rate); whether a pos line went out
 -- is gate.lua's (posGate), with this frame's pose in posPose.
@@ -288,7 +320,8 @@ local function deckPosition(pawn)
     -- never seen and the bounds below decided alone (2026-11-16).
     local okB, base = pcall(function() return pawn.CharacterMovement:GetMovementBase() end)
     local owner = okB and base and base:IsValid() and base:GetOwner()
-    local baseName = owner and owner:IsValid() and (owner:GetClass():GetFName():ToString() .. "/" .. base:GetFName():ToString()) or "-"
+    local ownerClass = owner and require("alive").class(owner)
+    local baseName = ownerClass and (ownerClass .. "/" .. base:GetFName():ToString()) or "-"
     -- The deck may be a module actor attached to the boat.
     for _ = 1, 5 do
         if not (owner and owner:IsValid()) or boat.isBoat(owner) then break end
@@ -493,7 +526,8 @@ local function sendOwnPosition()
     local own = pawn
     local driver
     pawn, driver = ownBody(pawn)
-    if own ~= pawn and drone.isDrone(own) then
+    local flying = own ~= pawn and drone.isDrone(own)
+    if flying then
         local okDr, errDr = pcall(drone.send, own)
         if not okDr then log.error("drone send error: %s", tostring(errDr)) end
     else
@@ -518,6 +552,9 @@ local function sendOwnPosition()
     -- the pawn): anim.lua keeps the anim instance for it (P25).
     if isChar then okF, a1, a2, a3, a4, a5, ai = pcall(anim.fields, pawn, own == pawn and bodyFor or nil) end
     if not (okF and a1) then okF, ai = false, nil end
+    -- The aim (fields 18-19, anim.aim).
+    local aimP, aimY
+    if okF then aimP, aimY = anim.aim(ai) end
     pt[4] = os.clock()
     -- The line is built every frame but sent only when the pose changed
     -- (gate.lua, P14): still, one line every 0.25 s instead of 30 a second.
@@ -526,7 +563,7 @@ local function sendOwnPosition()
     if deck then
         e.x, e.y, e.z, e.yaw, e.key = deck.x, deck.y, deck.z, deck.yaw, deck.key
         if okF then
-            gate.put(posGate, st, f1(l.X), f1(l.Y), f1(l.Z), f1(r.Yaw), deck.key, f1(deck.x), f1(deck.y), f1(deck.z), f1(deck.yaw), a1, a2, a3, a4, a5)
+            gate.put(posGate, st, f1(l.X), f1(l.Y), f1(l.Z), f1(r.Yaw), deck.key, f1(deck.x), f1(deck.y), f1(deck.z), f1(deck.yaw), a1, a2, a3, a4, a5, aimP or "", aimY or "")
         else
             gate.put(posGate, st, f1(l.X), f1(l.Y), f1(l.Z), f1(r.Yaw), deck.key, f1(deck.x), f1(deck.y), f1(deck.z), f1(deck.yaw))
         end
@@ -535,7 +572,7 @@ local function sendOwnPosition()
         -- Folded (faults.lua): this runs every frame.
         if not okD then faults.fold("deck", "deck error", d) end
         if okF then
-            gate.put(posGate, st, f1(l.X), f1(l.Y), f1(l.Z), f1(r.Yaw), "", "", "", "", "", a1, a2, a3, a4, a5)
+            gate.put(posGate, st, f1(l.X), f1(l.Y), f1(l.Z), f1(r.Yaw), "", "", "", "", "", a1, a2, a3, a4, a5, aimP or "", aimY or "")
         else
             gate.put(posGate, st, f1(l.X), f1(l.Y), f1(l.Z), f1(r.Yaw))
         end
@@ -543,7 +580,9 @@ local function sendOwnPosition()
     e.wx, e.wy, e.wz = l.X, l.Y, l.Z
     -- The receivers' interpolation delay (interp.lua) needs this player's place.
     peers.setSelf(l.X, l.Y, l.Z)
+    posStep = flying and 1 or posTiers.step(peers.selfNearest2(), POS_FAR_STEP)
     if okF then e.g1, e.g2, e.g3, e.g4, e.g5 = a1, a2, a3, a4, a5 else e.g1, e.g2, e.g3, e.g4, e.g5 = nil, nil, nil, nil, nil end
+    e.g6, e.g7 = aimP, aimY
     local send, preroll = gate.pos(posGate, e, lastPosSent)
     gate.emit(posGate, net.send, "pos", send, preroll)
     pt[5] = os.clock()
@@ -560,6 +599,7 @@ local function sendOwnPosition()
         local function ms(a, b) return (pt[b] - pt[a]) * 1000 end
         log.debug("pos slow: %.0f ms (body/drone %.0f, deck %.0f, gait %.0f, send %.0f, montage %.0f, lightning %.0f)",
             ms(1, 7), ms(1, 2), ms(2, 3), ms(3, 4), ms(4, 5), ms(5, 6), ms(6, 7))
+        if ms(6, 7) >= 20 then log.debug("pos slow, lightning parts: %s", zap.slowInfo()) end
     end
     local now = os.time()
     -- Only for the debug log (log.lua): the peers' positions are read just for it.
@@ -589,12 +629,19 @@ local curLevel
 -- still streaming in stalls the game). Never later than SETTLE_MAX, the fixed
 -- 30 s used before (2026-11-21): a fast computer gets in sooner, a slow one
 -- still waiting on streaming waits as before.
-local SETTLE_MIN, SETTLE_MAX, CALM_SECONDS, HITCH = 15, 30, 5, 0.15
+-- SETTLE_MIN was 15: all eight loads of a session settled after exactly
+-- 15.0 s "calm for 5 s" (reports 20261214), so the fixed wait decided and
+-- not the world, which had run without a hitch since second 10 at the
+-- latest. 8: a hitch later than second 3 still moves the moment (the calm
+-- window starts over), so a world that is still streaming waits as before;
+-- the log says when the last hitch was, to see whether less would do.
+local SETTLE_MIN, SETTLE_MAX, CALM_SECONDS, HITCH = 8, 30, 5, 0.15
 local settledAt, calmSince, lastTickAt
+local lastHitchAt
 local function updateSettle()
     if settledAt then return end
     local t = realTime()
-    if lastTickAt and t - lastTickAt > HITCH then calmSince = nil end
+    if lastTickAt and t - lastTickAt > HITCH then calmSince, lastHitchAt = nil, t - worldSince end
     lastTickAt = t
     calmSince = calmSince or t
     local since = t - worldSince
@@ -602,7 +649,8 @@ local function updateSettle()
     local pawnOk = p ~= nil and p:IsValid()
     if since >= SETTLE_MAX or (since >= SETTLE_MIN and pawnOk and t - calmSince >= CALM_SECONDS) then
         settledAt = t
-        log("world settled after %.1f s (%s)", since, since >= SETTLE_MAX and "longest wait" or "calm for " .. CALM_SECONDS .. " s")
+        log("world settled after %.1f s (%s; last hitch %s)", since, since >= SETTLE_MAX and "longest wait" or "calm for " .. CALM_SECONDS .. " s",
+            lastHitchAt and string.format("at %.1f s", lastHitchAt) or "none")
     end
 end
 
@@ -645,6 +693,9 @@ local function handle(msg, inWorld)
     -- The host's ledger digests (drift.lua): after the settle gate, a guest
     -- still loading has nothing to compare (and inbox.lua's EARLY_SKIP drops them).
     if msg[1] == "sum" then drift.apply(msg) return end
+    -- The repair of a drifted domain (drift.lua): asked by a guest, sent by the host.
+    if msg[1] == "heal" then drift.healAsked(msg) return end
+    if msg[1] == "healset" then drift.healSet(msg) return end
     -- Positions, pings and pongs are what the games send most (30 positions a
     -- second from each player), and they used to be looked for only after the
     -- module handlers had been asked (upstream 0.2.43). No module handles these.
@@ -668,7 +719,8 @@ local function handle(msg, inWorld)
         end
         return
     end
-    if doors.handle(msg) or ladders.handle(msg) or quests.handle(msg) or swarms.handle(msg) or props.handle(msg) or drops.handle(msg) or paint.handle(msg) or gear.handle(msg) or shots.handle(msg) or zap.handle(msg) or drone.handle(msg) or power.handle(msg) or mods.handle(msg) or prog.handle(msg) or build.handle(msg) or boat.handle(msg) or weather.handle(msg) or npc.handle(msg) or boxes.handle(msg) or machines.handle(msg) or repair.handle(msg) or vehicles.handle(msg) or lamp.handle(msg) or phone.handle(msg) or mapicons.handle(msg) or terminals.handle(msg) or peerinv.handle(msg) or peerpower.handle(msg) or anim.handle(msg) or ocean.handle(msg) or require("zone").handle(msg) then return end
+    if doors.handle(msg) or ladders.handle(msg) or quests.handle(msg) or swarms.handle(msg) or props.handle(msg) or drops.handle(msg) or paint.handle(msg) or gear.handle(msg) or shots.handle(msg) or zap.handle(msg) or drone.handle(msg) or power.handle(msg) or mods.handle(msg) or prog.handle(msg) or build.handle(msg) or boat.handle(msg) or weather.handle(msg) or npc.handle(msg) or boxes.handle(msg) or machines.handle(msg) or repair.handle(msg) or vehicles.handle(msg) or lamp.handle(msg) or phone.handle(msg) or mapicons.handle(msg) or terminals.handle(msg) or rocket.handle(msg) or npcfx.handle(msg) or peerinv.handle(msg) or peerpower.handle(msg) or anim.handle(msg) or ocean.handle(msg) or require("zone").handle(msg)
+        or require("hoop").handle(msg) or require("cdoors").handle(msg) then return end
 end
 
 local sectionCost, sectionAt = {}, os.time()
@@ -776,6 +828,8 @@ end
 
 -- name, function, error label, takes the time
 local worldModules = {
+    -- First: what the game told the DLL since the last tick (native.lua).
+    { "native", function() return require("native").pump() end, "native error" },
     { "death", function() return death.tick() end, "death error" },
     { "prog", function() return prog.tick() end, "progression error" },
     { "inv", function(t) return inv.tick(t) end, "inventory error", true },
@@ -787,6 +841,7 @@ local worldModules = {
     { "ocean", function() return ocean.tick() end, "sea error" },
     { "anim", function() return anim.load() end, "anim error" },
     { "npc", function() return npc.tick() end, "npc error" },
+    { "pending", function() return require("pending").tick() end, "pending error" },
     { "swarms", function() return swarms.tick() end, "swarm error" },
     { "boxes", function() return boxes.tick() end, "crate error" },
     { "machines", function() return machines.tick() end, "machine error" },
@@ -799,6 +854,9 @@ local worldModules = {
     { "shots", function() return shots.tick() end, "shot error" },
     { "mapicons", function() return mapicons.tick() end, "map error" },
     { "terminals", function() return terminals.tick() end, "terminal error" },
+    { "rocket", function() return rocket.tick() end, "rocket error" },
+    { "hoop", function() return require("hoop").tick() end, "hoop error" },
+    { "npcfx", function() return npcfx.tick() end, "npcfx error" },
     { "peerinv", function() return peerinv.tick() end, "backpack error" },
     { "peerpower", function() return peerpower.tick() end, "power error" },
 }
@@ -819,6 +877,8 @@ local lane = { EVERY = 0.04, last = -100, runs = 0, gapMax = 0 }
 boat.frameCost = heap.step
 
 local function tick()
+    -- A name asked of an object that is not there ends the game: made an error.
+    if not nullguard.done then nullguard.arm() end
     -- A new tick: the heavy-scan slot (slots.lua) is free again.
     slots.tick()
     -- The level once per tick (P11); every check below compares this.
@@ -861,11 +921,11 @@ local function tick()
             props.reset() power.reset() drops.reset() doors.reset() ladders.reset() prog.reset() quests.reset()
             faults.reset() drift.worldLeft() hostset.worldLeft() slots.reset()
         end
-        settledAt, calmSince, lastTickAt = nil, nil, nil
+        settledAt, calmSince, lastTickAt, lastHitchAt = nil, nil, nil, nil
         -- GetRealTimeSeconds starts over with each world: with the old stamps kept, no own
         -- position was sent and the other's new ones were dropped as older (user 2026-11-27).
-        lastPosSent = -100 posGate = gate.newPos() peers.worldLeft() lane.last = -100
-        worldSince = nil posReady = false death.reset() inv.reset() build.reset() boat.reset() weather.reset() ocean.reset() swarms.reset() npc.reset() loading.reset() boxes.reset() machines.reset() repair.reset() vehicles.reset() lamp.reset() phone.reset() paint.reset() gear.reset() shots.reset() zap.reset() assets.reset() drone.reset() mapicons.reset() terminals.reset() peerinv.reset() peerpower.reset() hostlost.reset() notice.reset() pausemenu.reset() require("spot").reset() require("zone").reset() require("resync").reset()
+        lastPosSent = -100 posStep = 1 posGate = gate.newPos() peers.worldLeft() lane.last = -100
+        worldSince = nil posReady = false death.reset() inv.reset() build.reset() boat.reset() weather.reset() ocean.reset() swarms.reset() npc.reset() loading.reset() boxes.reset() machines.reset() repair.reset() vehicles.reset() lamp.reset() phone.reset() paint.reset() gear.reset() shots.reset() zap.reset() assets.reset() drone.reset() mapicons.reset() terminals.reset() rocket.reset() npcfx.reset() peerinv.reset() peerpower.reset() hostlost.reset() notice.reset() pausemenu.reset() require("spot").reset() require("zone").reset() require("resync").reset() require("native").reset() require("pending").reset() require("hoop").reset() require("cdoors").reset()
         if leftWorld then heap.clean("world change") end
         return
     end
@@ -905,6 +965,7 @@ local function tick()
     armFallGuard()
     doors.flush()
     timed("stegar", ladders.tick, realTime())
+    timed("container doors", require("cdoors").tick)
     timed("quests", quests.tick, realTime())
     timed("mods", mods.tick)
     timed("deck", refreshDeck)
@@ -913,7 +974,7 @@ local function tick()
     -- and then jump away (user 2026-12-08).
     posReady = role ~= "guest" or require("spot").ready()
     -- Sent from the frame hook; here only when that has stopped running.
-    if posReady and realTime() - lastPosSent > 0.1 then timed("pos", sendOwnPosition) end
+    if posReady and realTime() - lastPosSent > math.max(0.1, 2 * POS_INTERVAL * posStep) then timed("pos", sendOwnPosition) end
     local laneT = realTime()
     if curLevel == "VoyageWorld2" and (laneT - lane.last >= lane.EVERY or laneT < lane.last) then
         local t = laneT
@@ -998,6 +1059,8 @@ mods.init(net, log, props, ioName)
 log("loaded (%s), role %s, save slot %s, connecting %s", ioName, tostring(cmdRole), tostring(slot), tostring(join))
 doors.init(net, log)
 ladders.init(net, log)
+require("hoop").init(net, log)
+require("cdoors").init(net, log, localPC)
 quests.init(net, log, localPC)
 props.init(net, log, localPC, realTime)
 drops.init(net, log, localPC, realTime, props)
@@ -1008,12 +1071,13 @@ local function setRole(r)
     bugreport.inWorld = true
     props.isHost = r == "host"
     props.isGuest = r == "guest"
+    require("pending").isHost = r == "host"
     mods.setRole(r)
     power.init(net, log, localPC, realTime, props, console, r == "host", anyPuppet)
     boat.init(net, log, localPC, realTime, r == "host")
     vehicles.init(net, log, localPC, realTime, boat)
     if not npcFrameAdded then npcFrameAdded = true boat.addFrame(function() timed("net", pumpNet, true) end) boat.addFrame(function()
-        if posReady and realTime() - lastPosSent >= POS_INTERVAL then timed("pos", sendOwnPosition) end
+        if posReady and realTime() - lastPosSent >= POS_INTERVAL * posStep then timed("pos", sendOwnPosition) end
         peers.frame()
     end) boat.addFrame(function()
         -- A part of its own in boat.lua's per-frame log (P19): the drone's
@@ -1030,6 +1094,8 @@ local function setRole(r)
     drops.machines = machines
     repair.init(net, log, localPC, realTime, props, boxes)
     terminals.init(net, log, realTime, boxes, props)
+    rocket.init(net, log, realTime, r == "host")
+    npcfx.init(net, realTime, function() return npc.leads() end)
     -- Recording (F7) is a test bench tool: only with a role from the command line.
     log("role: %s", r)
 end
@@ -1096,8 +1162,12 @@ overview.init(net, lobby, function() return hostlost.since() end)
 latency.extra = overview.wire
 -- The ledgers drift.lua folds; it makes no game call of its own.
 drift.init(net, log, {
-    build = build.ledger, doors = doors.ledger, machines = machines.ledger,
+    -- Doors are compared through the shared store (net.lua's "doorstate").
+    build = build.ledger, machines = machines.ledger,
     idsReady = function() return props.idsReady() end,
+    heal = { build = build.heal, machines = machines.heal },
+    -- The store's repair: the host's word for an object, as a line from it.
+    handle = function(fields) handle(fields, true) end,
 })
 -- After lobby (it sets lobby.playerLimit) and drift (it sets drift.hints).
 hostset.init(net, log, lobby, ioName)
@@ -1132,6 +1202,7 @@ phone.init(net, log, realTime, function() return role == "host" end)
 anim.init(net, log, realTime)
 anim.stateOf = function(id) local q = peers.find(id) return q and q.anim end
 peers.seated = function(id) return vehicles.peerSeated(id) end
+peers.seatOf = function(id) return vehicles.seatOf(id) end
 paint.init(net, log, realTime, function() return role == "host" end)
 gear.init(net, log, localPC, realTime, anyPuppet)
 shots.init(net, localPC, realTime, gear)
@@ -1254,7 +1325,12 @@ LoopInGameThreadWithDelay(50, function()
         if not okc then log.error("run error: %s", tostring(errc)) cmd = nil end
     end
     local c0 = os.clock()
+    -- Named in the crumb file's in-place line while it runs, as the hooks are:
+    -- a crash in a part without a crumb of its own looked like no part of the
+    -- tick at all (2026-12-13, 2026-12-15).
+    crumb.hookIn("tick")
     local ok, err = pcall(tick)
+    crumb.hookOut("tick")
     -- What the tick sent out to coopnet now (net.lua buffers the lines),
     -- and what it logged to disk.
     timed("write", net.flush)
@@ -1279,6 +1355,10 @@ LoopInGameThreadWithDelay(50, function()
             end
             if slotDiag then parts[#parts + 1] = slotDiag end
             log.debug("diagnostics: mod tick %.1f ms avg, %.1f ms max (%d ticks) %s", tickCost.sum / tickCost.n, tickCost.max, tickCost.n, table.concat(parts, ", "))
+            local slowFinds = require("native").lookupReport()
+            if slowFinds then log.debug("diagnostics: slow lookups by path: %s", slowFinds) end
+            local heard = require("native").hookReport()
+            if heard then log.debug("diagnostics: %s", heard) end
         end
         sectionCost = {}
         -- The errors counted, not logged, in these 5 s (faults.lua).

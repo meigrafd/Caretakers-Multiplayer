@@ -138,11 +138,12 @@ def test_headless_host_knows_no_steam_before_the_command_line(game):
 def test_two_guests_are_welcomed_one_each_and_share_one_save(game):
     lobby, net = _host_in_world(game)
     saves_before = len(table(game.eval("SAVES")))
-    game.write_in("steam|0|peer|2|udp:1\n2>hello|1|%s||Anna\nsteam|0|peer|3|udp:2\n3>hello|1|%s||Bo\n" % (lobby.VERSION, lobby.VERSION))
+    game.write_in("steam|0|peer|2|udp:1\n2>hello|1|%s||Anna|@WIRE@\nsteam|0|peer|3|udp:2\n3>hello|1|%s||Bo|@WIRE@\n" % (lobby.VERSION, lobby.VERSION))
     game.run("pump()")
     welcomes = _sent(game, "welcome")
     assert [w.split("|")[0] for w in welcomes] == ["@2", "@3"]
-    assert welcomes[0].split("|")[-2:] == ["2", "8"]        # the slot and the limit
+    assert welcomes[0].split("|")[-4:-2] == ["2", "8"]      # the slot and the limit
+    assert welcomes[0].split("|")[-2:] == [lobby.WIRE_SIG, lobby.BUILD]
     assert len(table(game.eval("SAVES"))) == saves_before + 1
     assert _sent(game, "sendfile") == []
     game.run("later(2) pump()")                               # the save is written
@@ -158,7 +159,7 @@ def test_sendfile_names_only_the_save(game):
     # No path: Lua's LOCALAPPDATA is in the ANSI code page, coopnet takes the
     # file from its own Coop folder.
     lobby, net = _host_in_world(game)
-    game.write_in("steam|0|peer|2|udp:1\n2>hello|1|%s||Anna\n" % lobby.VERSION)
+    game.write_in("steam|0|peer|2|udp:1\n2>hello|1|%s||Anna|@WIRE@\n" % lobby.VERSION)
     game.run("pump() later(2) pump()")
     saves = table(game.eval("SAVES"))
     files = _sent(game, "sendfile")
@@ -171,19 +172,19 @@ def test_hello_during_a_transfer_gets_the_next_save(game):
     # Audit #25: the next save waits only for the save before it, not for
     # the transfers that follow it (coopnet serves several at once).
     lobby, net = _host_in_world(game)
-    game.write_in("steam|0|peer|2|a\n2>hello|1|x||Anna\n")
+    game.write_in("steam|0|peer|2|a\n2>hello|1|x||Anna|@WIRE@\n")
     game.run("pump() later(2) pump()")
     assert [f.split("|")[0] for f in _sent(game, "sendfile")] == ["@2"]
-    game.write_in("steam|0|peer|3|b\n3>hello|1|x||Bo\n")
+    game.write_in("steam|0|peer|3|b\n3>hello|1|x||Bo|@WIRE@\n")
     game.run("pump() later(2) pump()")
     assert [f.split("|")[0] for f in _sent(game, "sendfile")] == ["@2", "@3"]  # no filesent for 2
 
 
 def test_repeated_hello_is_not_queued_twice(game):
     lobby, net = _host_in_world(game)
-    game.write_in("steam|0|peer|2|a\n2>hello|1|x||Anna\n")
+    game.write_in("steam|0|peer|2|a\n2>hello|1|x||Anna|@WIRE@\n")
     game.run("pump() later(2) pump()")
-    game.write_in("2>hello|2|x||Anna\n")                      # the welcome was slow to arrive
+    game.write_in("2>hello|2|x||Anna|@WIRE@\n")                      # the welcome was slow to arrive
     game.run("pump()")
     game.write_in("filesent|0|_client.sav|2\n")
     game.run("pump() later(2) pump() later(2) pump()")
@@ -192,7 +193,7 @@ def test_repeated_hello_is_not_queued_twice(game):
 
 def test_roster_goes_out_on_changes_and_names_everyone(game):
     lobby, net = _host_in_world(game)
-    game.write_in("steam|0|peer|2|a\n2>hello|1|x||Anna\nsteam|0|peer|3|b\n3>hello|1|x||Bo\n")
+    game.write_in("steam|0|peer|2|a\n2>hello|1|x||Anna|@WIRE@\nsteam|0|peer|3|b\n3>hello|1|x||Bo|@WIRE@\n")
     game.run("pump() pump()")
     roster = _sent(game, "roster")[-1].split("|")[2:]
     assert roster[0:3] == ["1", "0", "Me"]
@@ -208,11 +209,11 @@ def test_roster_goes_out_on_changes_and_names_everyone(game):
 
 def test_player_leaving_mid_transfer_frees_the_job(game):
     lobby, net = _host_in_world(game)
-    game.write_in("steam|0|peer|2|a\n2>hello|1|x||Anna\n")
+    game.write_in("steam|0|peer|2|a\n2>hello|1|x||Anna|@WIRE@\n")
     game.run("pump() later(2) pump()")
     game.write_in("steam|0|peerleft|2|timeout\nfileerror|0|player left|2\n")
     game.run("pump()")
-    game.write_in("steam|0|peer|2|c\n2>hello|1|x||Cia\n")     # someone else takes the slot
+    game.write_in("steam|0|peer|2|c\n2>hello|1|x||Cia|@WIRE@\n")     # someone else takes the slot
     game.run("pump() later(2) pump()")
     assert len(_sent(game, "sendfile")) == 2
     assert lobby.nameOf(2) == "Cia"
@@ -227,10 +228,10 @@ def test_guest_lines_do_not_pass_for_the_host(game):
     assert _sent(game, "hello")[0].startswith("@1|hello|")    # to the host only
     assert any(l.split("|")[2:4] == ["join", "76561190000000001"] for l in _sent(game, "steam"))
     # Another guest's welcome, world name and "host is moving" do nothing.
-    game.write_in("3>welcome|1|x||Elak|2|8\n3>worldname|2|Fel\n3>hostmove|3\n3>roster|4|1|0|Elak\n")
+    game.write_in("3>welcome|1|x||Elak|2|8|@WIRE@\n3>worldname|2|Fel\n3>hostmove|3\n3>roster|4|1|0|Elak\n")
     game.run("pump()")
     assert lobby.isJoining() and lobby.nameOf(1) is None
-    game.write_in("steam|0|slot|4|8\n1>welcome|1|%s||Vard|4|8\n1>worldname|2|Huset\n" % lobby.VERSION)
+    game.write_in("steam|0|slot|4|8\n1>welcome|1|%s||Vard|4|8|@WIRE@\n1>worldname|2|Huset\n" % lobby.VERSION)
     game.run("pump()")
     assert not lobby.isJoining() and net.me == 4 and lobby.hostName() == "Vard"
     assert lobby.guestKey() == "76561190000000001_Huset"
@@ -240,7 +241,7 @@ def test_guest_lines_do_not_pass_for_the_host(game):
 def test_guest_learns_of_the_others_from_the_roster(game):
     lobby, net = _lobby(game)
     lobby.join("76561190000000001")
-    game.write_in("steam|0|slot|3|8\n1>welcome|1|x||Vard|3|8\n1>roster|2|1|0|Vard|2|5|Anna|3|6|Me\n")
+    game.write_in("steam|0|slot|3|8\n1>welcome|1|x||Vard|3|8|@WIRE@\n1>roster|2|1|0|Vard|2|5|Anna|3|6|Me\n")
     game.run("pump()")
     assert lobby.nameOf(2) == "Anna" and lobby.playerCount() == 3
     assert "player:2:Anna" in _events(game) and not any(e.startswith("player:3") for e in _events(game))
@@ -262,7 +263,7 @@ def test_world_file_is_only_loaded_when_the_host_announced_it(game):
     game.run("pump()")
     assert lobby.isJoining()                                   # nothing was promised yet
     assert not any("guard" in l for l in _sent(game, "save")[1:])
-    game.write_in("1>welcome|1|x||Vard|2|8\n")
+    game.write_in("1>welcome|1|x||Vard|2|8|@WIRE@\n")
     game.run("pump()")
     n = len(_sent(game, "save"))
     game.write_in("savefile|0|C:/x/_client.sav\n")
@@ -307,7 +308,7 @@ def test_welcome_before_the_timeout_keeps_the_join(game):
     game.run("later(0)")
     lobby.join("76561190000000001")
     game.run("pump() later(25) pump()")
-    game.write_in("steam|0|slot|2|8\n1>welcome|1|%s||Vard|2|8\n" % lobby.VERSION)
+    game.write_in("steam|0|slot|2|8\n1>welcome|1|%s||Vard|2|8|@WIRE@\n" % lobby.VERSION)
     game.run("pump()")
     # The world transfer after the welcome may take minutes.
     game.run("later(120) pump() later(120) pump()")
@@ -335,7 +336,7 @@ def test_rejoin_after_a_lost_host_waits_however_long(game):
     lobby, net = _lobby(game)
     game.run("later(0)")
     lobby.join("76561190000000001")
-    game.write_in("steam|0|slot|2|8\n1>welcome|1|%s||Vard|2|8\n" % lobby.VERSION)
+    game.write_in("steam|0|slot|2|8\n1>welcome|1|%s||Vard|2|8|@WIRE@\n" % lobby.VERSION)
     game.run("pump()")
     game.run('LEVEL = "VoyageWorld2"')
     game.run("pump() later(30) pump()")
@@ -353,7 +354,7 @@ def test_host_gone_while_waiting_for_the_world_waits_however_long(game):
     lobby, net = _lobby(game)
     game.run("later(0)")
     lobby.join("76561190000000001")
-    game.write_in("steam|0|slot|2|8\n1>welcome|1|%s||Vard|2|8\n1>hostbye|2\n" % lobby.VERSION)
+    game.write_in("steam|0|slot|2|8\n1>welcome|1|%s||Vard|2|8|@WIRE@\n1>hostbye|2\n" % lobby.VERSION)
     game.run("pump()")
     assert lobby.isJoining()                                   # saying hello again
     game.run("later(60) pump() later(60) pump()")
@@ -442,7 +443,7 @@ def test_every_language_has_the_join_timeout_text():
 
 def test_new_world_from_the_esc_menu_keeps_guests_and_queue(game):
     lobby, net = _host_in_world(game)
-    game.write_in("steam|0|peer|2|a\n2>hello|1|x||Anna\n")
+    game.write_in("steam|0|peer|2|a\n2>hello|1|x||Anna|@WIRE@\n")
     game.run("pump()")
     assert lobby.newWorldFromGame("Nytt")
     game.run('LEVEL = "Empty"')
@@ -460,7 +461,7 @@ def test_new_world_from_the_esc_menu_keeps_guests_and_queue(game):
 
 def test_leaving_clears_slot_and_players(game):
     lobby, net = _host_in_world(game)
-    game.write_in("steam|0|peer|2|a\n2>hello|1|x||Anna\n")
+    game.write_in("steam|0|peer|2|a\n2>hello|1|x||Anna|@WIRE@\n")
     game.run("pump()")
     game.run('LEVEL = "Empty"')
     game.run("pump() later(6) pump()")                         # on the title long enough: session over
@@ -501,7 +502,7 @@ def test_host_alone_writes_no_game_lines(game):
     net.send("steam", "x")
     net.send("save", "x")
     assert len(game.out_lines()) == before + 2
-    game.write_in("steam|0|peer|2|a\n2>hello|1|%s||Anna\n" % lobby.VERSION)
+    game.write_in("steam|0|peer|2|a\n2>hello|1|%s||Anna|@WIRE@\n" % lobby.VERSION)
     game.run("pump()")
     assert net.alone is False
     assert [w.split("|")[0] for w in _sent(game, "welcome")] == ["@2"]
@@ -545,7 +546,7 @@ def _dests(game, kind):
 
 def test_two_guests_in_one_tick_get_the_cut_before_the_world(game):
     lobby, net = _host_in_world(game)
-    game.write_in("steam|0|peer|2|a\n2>hello|1|x||Anna\nsteam|0|peer|3|b\n3>hello|1|x||Bo\n")
+    game.write_in("steam|0|peer|2|a\n2>hello|1|x||Anna|@WIRE@\nsteam|0|peer|3|b\n3>hello|1|x||Bo|@WIRE@\n")
     game.run("pump()")
     assert sorted(_dests(game, "savecut")) == ["@2", "@3"]
     game.run("later(2) pump()")
@@ -558,10 +559,10 @@ def test_two_guests_in_one_tick_get_the_cut_before_the_world(game):
 
 def test_joiner_behind_a_transfer_gets_its_cut_with_its_own_save(game):
     lobby, net = _host_in_world(game)
-    game.write_in("steam|0|peer|2|a\n2>hello|1|x||Anna\n")
+    game.write_in("steam|0|peer|2|a\n2>hello|1|x||Anna|@WIRE@\n")
     game.run("pump() later(2) pump()")
     saves = game.eval("#SAVES")
-    game.write_in("steam|0|peer|3|b\n3>hello|1|x||Bo\n")
+    game.write_in("steam|0|peer|3|b\n3>hello|1|x||Bo|@WIRE@\n")
     game.run("pump()")
     assert _dests(game, "savecut") == ["@2", "@3"]           # not behind 2's transfer (audit #25)
     assert game.eval("#SAVES") == saves + 1                  # in the same tick as its save
@@ -573,7 +574,7 @@ def test_joiner_behind_a_transfer_gets_its_cut_with_its_own_save(game):
 
 def test_a_failed_transfer_gets_a_second_cut(game):
     lobby, net = _host_in_world(game)
-    game.write_in("steam|0|peer|2|a\n2>hello|1|x||Anna\n")
+    game.write_in("steam|0|peer|2|a\n2>hello|1|x||Anna|@WIRE@\n")
     game.run("pump() later(2) pump()")
     assert _dests(game, "savecut") == ["@2"]
     game.write_in("fileerror|0|broken|2\n")
@@ -586,7 +587,7 @@ def test_cut_waits_for_the_hosts_backlog(game):
     lobby, net = _host_in_world(game)
     saves = game.eval("#SAVES")
     game.run("DRAINED = false")
-    game.write_in("steam|0|peer|2|a\n2>hello|1|x||Anna\n")
+    game.write_in("steam|0|peer|2|a\n2>hello|1|x||Anna|@WIRE@\n")
     game.run("pump()")
     assert _dests(game, "savecut") == [] and game.eval("#SAVES") == saves
     game.run("DRAINED = true pump()")
@@ -596,7 +597,7 @@ def test_cut_waits_for_the_hosts_backlog(game):
 def test_cut_does_not_wait_for_ever_on_a_backlog(game):
     lobby, net = _host_in_world(game)
     game.run("DRAINED = false")
-    game.write_in("steam|0|peer|2|a\n2>hello|1|x||Anna\n")
+    game.write_in("steam|0|peer|2|a\n2>hello|1|x||Anna|@WIRE@\n")
     game.run("pump() later(2) pump()")
     assert _dests(game, "savecut") == []
     game.run("later(10) pump()")
@@ -610,7 +611,7 @@ def test_guest_heeds_only_the_hosts_cut_while_it_waits_for_the_world(game):
     game.write_in("1>savecut|1\n")                         # not let in yet
     game.run("pump()")
     assert "cut" not in _events(game)
-    game.write_in("steam|0|slot|2|8\n1>welcome|2|x||Vard|2|8\n3>savecut|1\n")
+    game.write_in("steam|0|slot|2|8\n1>welcome|2|x||Vard|2|8|@WIRE@\n3>savecut|1\n")
     game.run("pump()")
     assert "cut" not in _events(game)                      # another guest's
     game.write_in("1>savecut|3\n")
@@ -625,7 +626,7 @@ def _guest_in_world(game):
     lobby, net = _lobby(game)
     game.run("later(0)")
     lobby.join("76561190000000001")
-    game.write_in("steam|0|slot|2|8\n1>welcome|1|%s||Vard|2|8\n" % lobby.VERSION)
+    game.write_in("steam|0|slot|2|8\n1>welcome|1|%s||Vard|2|8|@WIRE@\n" % lobby.VERSION)
     game.run("pump()")
     game.write_in("worldname|0|W\nsavefile|0|C:/x/_client.sav\n")
     game.run("pump()")
@@ -648,7 +649,7 @@ def test_session_failed_on_the_guest_reaches_on_dropped(game):
 
 def test_session_failed_on_the_host_frees_the_slot(game):
     lobby, net = _host_in_world(game)
-    game.write_in("steam|0|peer|3|a\n3>hello|1|%s||Anna\n" % lobby.VERSION)
+    game.write_in("steam|0|peer|3|a\n3>hello|1|%s||Anna|@WIRE@\n" % lobby.VERSION)
     game.run("pump() later(2) pump()")
     assert lobby.nameOf(3) == "Anna"
     game.write_in("steam|0|linklost|3|session\nsteam|0|peerleft|3|session\n")
@@ -664,7 +665,7 @@ def test_world_file_that_cannot_be_taken_ends_the_join(game):
     lobby, net = _lobby(game)
     game.run("later(0)")
     lobby.join("76561190000000001")
-    game.write_in("steam|0|slot|2|8\n1>welcome|1|%s||Vard|2|8\n" % lobby.VERSION)
+    game.write_in("steam|0|slot|2|8\n1>welcome|1|%s||Vard|2|8|@WIRE@\n" % lobby.VERSION)
     game.run("pump()")
     game.write_in("fileprogress|0|19|20\n")
     game.run("pump()")
@@ -684,7 +685,7 @@ def test_world_file_that_cannot_be_taken_ends_the_join(game):
 def test_file_error_from_another_player_is_not_ours(game):
     lobby, net = _lobby(game)
     lobby.join("76561190000000001")
-    game.write_in("steam|0|slot|2|8\n1>welcome|1|%s||Vard|2|8\n" % lobby.VERSION)
+    game.write_in("steam|0|slot|2|8\n1>welcome|1|%s||Vard|2|8|@WIRE@\n" % lobby.VERSION)
     game.run("pump()")
     game.write_in("1>fileerror|1|x\n")
     game.run("pump()")
@@ -704,7 +705,7 @@ def _plain(game, kind):
 
 def _host_with_guest(game):
     lobby, net = _host_in_world(game)
-    game.write_in("steam|0|peer|2|a\n2>hello|1|x||Anna\n")
+    game.write_in("steam|0|peer|2|a\n2>hello|1|x||Anna|@WIRE@\n")
     game.run("pump() later(2) pump()")
     game.write_in("filesent|0|_client.sav|2\n")
     game.run("pump()")
@@ -716,7 +717,7 @@ def _back_in_world_and_rehello(game):
     game.write_in("save|0|guard|on\n")
     game.run('LEVEL = "VoyageWorld2"')
     game.run("pump() later(11) pump()")
-    game.write_in("2>hello|2|x||Anna\n")
+    game.write_in("2>hello|2|x||Anna|@WIRE@\n")
     game.run("pump() later(2) pump()")
 
 
@@ -775,7 +776,7 @@ def test_save_into_another_slot_broadcasts_the_name_once_before_hsaved(game):
 
 def _guest_of(game, lobby, host, world):
     lobby.join("76561190000000009")
-    game.write_in("steam|0|slot|3|8\n1>welcome|1|x||%s|3|8\n1>worldname|2|%s\n" % (host, world))
+    game.write_in("steam|0|slot|3|8\n1>welcome|1|x||%s|3|8|@WIRE@\n1>worldname|2|%s\n" % (host, world))
     game.run("pump()")
 
 
@@ -821,12 +822,12 @@ def test_copy_name_key_matches_the_name_file_written_as_guest_of_the_first_host(
 
 def test_a_dead_receiver_holds_up_no_later_join(game):
     lobby, net = _host_in_world(game)
-    game.write_in("steam|0|peer|2|a\n2>hello|1|x||Anna\n")
+    game.write_in("steam|0|peer|2|a\n2>hello|1|x||Anna|@WIRE@\n")
     game.run("pump() later(2) pump()")
     game.run("later(100) pump()")                             # 2 never answers
-    game.write_in("steam|0|peer|3|b\n3>hello|1|x||Bo\n")
+    game.write_in("steam|0|peer|3|b\n3>hello|1|x||Bo|@WIRE@\n")
     game.run("pump() later(2) pump()")
-    game.write_in("steam|0|peer|4|c\n4>hello|1|x||Cia\n")
+    game.write_in("steam|0|peer|4|c\n4>hello|1|x||Cia|@WIRE@\n")
     game.run("pump() later(2) pump()")
     assert _dests(game, "sendfile") == ["@2", "@3", "@4"]
     assert _dests(game, "savecut") == ["@2", "@3", "@4"]
@@ -835,10 +836,10 @@ def test_a_dead_receiver_holds_up_no_later_join(game):
 def test_hellos_during_one_save_still_share_the_next(game):
     lobby, net = _host_in_world(game)
     game.run("PENDING = true")
-    game.write_in("steam|0|peer|2|a\n2>hello|1|x||Anna\n")
+    game.write_in("steam|0|peer|2|a\n2>hello|1|x||Anna|@WIRE@\n")
     game.run("pump()")
     saves = game.eval("#SAVES")
-    game.write_in("steam|0|peer|3|b\n3>hello|1|x||Bo\n")
+    game.write_in("steam|0|peer|3|b\n3>hello|1|x||Bo|@WIRE@\n")
     game.run("pump() later(2) pump()")                        # 2's save is still being written
     assert game.eval("#SAVES") == saves and _dests(game, "sendfile") == []
     game.run("PENDING = false pump()")
@@ -850,20 +851,20 @@ def test_hellos_during_one_save_still_share_the_next(game):
 
 def test_file_error_for_a_player_still_here_waits_for_the_next_save(game):
     lobby, net = _host_in_world(game)
-    game.write_in("steam|0|peer|2|a\n2>hello|1|x||Anna\nsteam|0|peer|3|b\n3>hello|1|x||Bo\n")
+    game.write_in("steam|0|peer|2|a\n2>hello|1|x||Anna|@WIRE@\nsteam|0|peer|3|b\n3>hello|1|x||Bo|@WIRE@\n")
     game.run("pump() later(2) pump()")
     assert sorted(_dests(game, "sendfile")) == ["@2", "@3"]
     game.write_in("fileerror|0|broken|2\n")
     game.run("pump() later(2) pump()")
     assert sorted(_dests(game, "sendfile")) == ["@2", "@2", "@3"]    # 3's transfer goes on
-    game.write_in("filesent|0|_client.sav|3\n2>hello|2|x||Anna\n")   # 2 is being sent to again
+    game.write_in("filesent|0|_client.sav|3\n2>hello|2|x||Anna|@WIRE@\n")   # 2 is being sent to again
     game.run("pump() later(2) pump()")
     assert sorted(_dests(game, "sendfile")) == ["@2", "@2", "@3"]
 
 
 def test_file_error_without_a_slot_puts_the_transfers_back(game):
     lobby, net = _host_in_world(game)
-    game.write_in("steam|0|peer|2|a\n2>hello|1|x||Anna\n")
+    game.write_in("steam|0|peer|2|a\n2>hello|1|x||Anna|@WIRE@\n")
     game.run("pump() later(2) pump()")
     game.write_in("fileerror|0|not hosting\n")
     game.run("pump() later(2) pump()")
@@ -872,7 +873,7 @@ def test_file_error_without_a_slot_puts_the_transfers_back(game):
 
 def test_session_on_the_title_waits_for_a_transfer(game):
     lobby, net = _host_in_world(game)
-    game.write_in("steam|0|peer|2|a\n2>hello|1|x||Anna\n")
+    game.write_in("steam|0|peer|2|a\n2>hello|1|x||Anna|@WIRE@\n")
     game.run("pump() later(2) pump()")
     game.run('LEVEL = "Empty"')
     game.run("pump() later(6) pump() later(6) pump()")
@@ -915,7 +916,7 @@ def test_rename_broadcast_carries_no_world_number(game):
 def test_guest_takes_the_world_number_with_the_file(game):
     lobby, net = _lobby(game)
     lobby.join("76561190000000001")
-    game.write_in("steam|0|slot|2|8\n1>welcome|1|%s||Vard|2|8\n" % lobby.VERSION)
+    game.write_in("steam|0|slot|2|8\n1>welcome|1|%s||Vard|2|8|@WIRE@\n" % lobby.VERSION)
     game.run("pump()")
     start = lobby.worldGen()
     game.write_in("1>worldname|2|W|5\n")
@@ -949,7 +950,7 @@ def test_direct_join_from_a_guest_on_the_title_forgets_the_old_hosts_world(game)
     assert lobby.join("76561190000000008")
     assert lobby.role() == "guest" and lobby.isJoining()
     assert lobby.guestKey() is None and lobby.hostCopy() is None
-    game.write_in("steam|0|slot|3|8\n1>welcome|1|%s||Bo|3|8\n1>worldname|2|X\n" % lobby.VERSION)
+    game.write_in("steam|0|slot|3|8\n1>welcome|1|%s||Bo|3|8|@WIRE@\n1>worldname|2|X\n" % lobby.VERSION)
     game.run("pump()")
     assert lobby.guestKey() == "76561190000000008_X"
 
@@ -1003,3 +1004,42 @@ def test_guest_saves_on_its_own_after_the_hosts_interval(game):
     assert len(table(game.eval("SAVES"))) == n + 1        # host's saves off: 10.5 min
     game.run("later(331) pump()")
     assert len(table(game.eval("SAVES"))) == n + 2
+
+
+def test_a_guest_of_another_protocol_is_refused_and_not_let_in(game):
+    # VERSION stays the same until a release while the kinds change: two
+    # builds of one VERSION only warned, and odd bugs followed (2026-12-14).
+    lobby, net = _host_in_world(game)
+    game.write_in("steam|0|peer|2|udp:1\n2>hello|1|%s||Anna|0000000000000000\n" % lobby.VERSION)
+    game.run("pump()")
+    assert _sent(game, "welcome") == []
+    refused = _sent(game, "refused")
+    assert refused and refused[0].startswith("@2|refused|")
+    assert refused[0].split("|")[-1] == lobby.WIRE_SIG
+    assert lobby.nameOf(2) is None                           # never set up from its hello
+
+
+def test_a_guest_of_another_build_is_refused_and_not_let_in(game):
+    # The same message kinds but other scripts: let in with a warning, the
+    # two games acted differently and nobody could explain the bugs (the
+    # host had a newer build than its guests, 2026-12-14). Also a guest from
+    # before the check, whose hello has no build.
+    lobby, net = _host_in_world(game)
+    for hello in ("2>hello|1|%s||Anna|%s|0123456789ab\n", "2>hello|1|%s||Anna|%s\n"):
+        game.write_in("steam|0|peer|2|udp:1\n" + hello % (lobby.VERSION, lobby.WIRE_SIG))
+        game.run("pump()")
+        assert _sent(game, "welcome") == []
+        refused = _sent(game, "refused")
+        assert refused and refused[-1].startswith("@2|refused|") and "|build|" in refused[-1]
+        assert lobby.BUILD in refused[-1]
+        assert lobby.nameOf(2) is None
+
+
+def test_a_guest_welcomed_by_a_host_of_another_protocol_leaves(game):
+    lobby, net = _lobby(game)
+    game.run("later(0)")
+    lobby.join("76561190000000001")
+    game.write_in("steam|0|slot|2|8\n1>welcome|1|%s||Vard|2|8|0000000000000000\n" % lobby.VERSION)
+    game.run("pump()")
+    assert not lobby.isJoining() and lobby.role() is None
+    assert "Both need the same version" in lobby.status

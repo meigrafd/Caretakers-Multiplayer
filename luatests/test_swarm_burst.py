@@ -24,7 +24,9 @@ end
 -- The game bursts the sack: the hook fires.
 function burst() burstHook({ get = function() return SACK end }, { get = function() return true end }) end
 function swedLines() local n = 0 for _, l in ipairs(sent) do if l:sub(1, 5) == "swed|" then n = n + 1 end end return n end
-function swed(from) swarms.handle({ "swed", "1", "/Game/W.W:PersistentLevel.BP_EggSack01_C_3", "1", from = from }) end
+function swed(from, full) swarms.handle({ "swed", "1", "/Game/W.W:PersistentLevel.BP_EggSack01_C_3", full or "1", from = from }) end
+fulls = {}
+function SACK:DestroyEgg(f) destroyed = destroyed + 1 fulls[#fulls + 1] = f self.EggSackInfo.bDestroyed = true end
 '''
 
 
@@ -127,3 +129,19 @@ def test_a_sack_hook_that_keeps_failing_is_given_up_after_three_tries(game):
     game.run(EGG)
     game.run('eggFails = 100 for i = 1, 100 do scan() end')    # 50 s
     assert game.eval('eggCalls') == 3
+
+
+def test_a_full_destroy_after_the_burst_is_done_too(game):
+    # User 2026-12-14: burst sacks were back after load. Burst is not gone: the
+    # sack grows again until it is fully destroyed, and the full destroy that
+    # came after the burst was dropped as "already destroyed".
+    game.run(GUEST)
+    game.run(BURST)
+    game.run('swed(1, "0")')
+    assert game.eval('destroyed') == 1 and game.eval('fulls[1]') is False
+    game.run('swed(1, "0")')              # a second burst message: nothing
+    assert game.eval('destroyed') == 1
+    game.run('swed(1, "1")')              # the full destroy
+    assert game.eval('destroyed') == 2 and game.eval('fulls[2]') is True
+    game.run('swed(1, "1")')              # once only
+    assert game.eval('destroyed') == 2

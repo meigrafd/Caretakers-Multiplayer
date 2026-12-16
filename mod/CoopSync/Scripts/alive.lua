@@ -18,4 +18,18 @@ function M.of(o)
     return (ok and valid) and true or false
 end
 
+-- The name of o's class, or nil when o or its class is not there. GetClass and
+-- GetFName on a null wrapper do not raise an error: they read address 0x10 or
+-- 0x18 and the game is gone, past any pcall. A component can outlive its
+-- owner, and an owner that is being cleared away has no class any more: a
+-- guest set down at its old place was asked what it stands on just then (user
+-- 2026-12-15), and four crashes of 2026-12-13 ended in the same spot of the
+-- tick.
+function M.class(o)
+    if not M.of(o) then return nil end
+    local c = o:GetClass()
+    if not M.of(c) then return nil end
+    return c:GetFName():ToString()
+end
+
 return M

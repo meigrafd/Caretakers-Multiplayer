@@ -90,9 +90,32 @@ def test_a_state_for_a_door_not_loaded_yet_is_set_once_it_comes(game):
     _setup(game, me=2)
     game.run('doors.handle({ "doorstate", 0, "/Game/A.Door7", "2", from = 1 })')
     game.run('d = addDoor("/Game/A.Door7")')
-    game.clock += 4
+    game.clock += 6                                    # the next list of doors has it
     game.run('doors.flush()')
     assert game.eval('d.states[1]') == 2
+
+
+def test_a_boat_door_is_the_same_door_whatever_the_level_instance_number(game):
+    # The boat's level instance number grows with every world loaded in one
+    # game run: with it in the path the door was another door in each game,
+    # its state never came and was looked up again every 3 s (reports 20261214).
+    _setup(game, me=2)
+    game.run('d = addDoor("/Game/Maps/Boats/TestBoat_LevelInstance_3.TestBoat:PersistentLevel.Door_1") doors.flush()')
+    game.run('doors.handle({ "doorstate", 0, "/Game/Maps/Boats/TestBoat_LevelInstance_#.TestBoat:PersistentLevel.Door_1", "2", from = 1 })')
+    assert game.eval('d.states[1]') == 2
+    game.clock += 1
+    game.run('SENT = {} d.DoorStateDesired = 0 doors.flush()')
+    assert game.eval('SENT[1]') == "doorstate|/Game/Maps/Boats/TestBoat_LevelInstance_#.TestBoat:PersistentLevel.Door_1|0"
+
+
+def test_a_door_that_is_not_here_is_never_looked_up_by_path(game):
+    _setup(game, me=2)
+    game.run('LOOKED = 0 local f = StaticFindObject StaticFindObject = function(p) if not p:find("BP_DoorBase", 1, true) then LOOKED = LOOKED + 1 end return f(p) end')
+    game.run('doors.handle({ "doorstate", 0, "/Game/A.Gone", "2", from = 1 })')
+    for _ in range(10):
+        game.clock += 6
+        game.run('doors.flush()')
+    assert game.eval('LOOKED') == 0
 
 
 def test_the_ledger_holds_what_was_sent_and_received(game):

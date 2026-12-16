@@ -12,7 +12,7 @@ def _crumb(game):
 
 def _lines(game, name="coopsync_main.crumb.log"):
     p = pathlib.Path(game.root) / "ue4ss" / "Mods" / "CoopSync" / name
-    return p.read_text(encoding="utf-8").splitlines() if p.exists() else []
+    return [l.rstrip(" ") for l in p.read_text(encoding="utf-8").splitlines()] if p.exists() else []
 
 
 def test_start_rotates_last_run_to_prev(game):
@@ -262,3 +262,72 @@ def test_never_throws_without_a_file(game):
     game.clock += 10
     c.at("y")
     c.done("tick")
+
+
+def test_hook_line_is_written_over_in_place(game):
+    c = _crumb(game)
+    c.frameIn()
+    c.frameOut()
+    n = len(_lines(game))
+    for _ in range(50):
+        c.hookIn("OnTakeAnyDamageHandler")
+        assert _lines(game)[-1] == "hook OnTakeAnyDamageHandler: inne"
+        c.hookOut("OnTakeAnyDamageHandler")
+        assert _lines(game)[-1] == "hook OnTakeAnyDamageHandler: klar"
+        c.frameIn()
+        c.frameOut()
+        assert _lines(game)[-1] == "bildruta: klar"
+    # Hooks and frames share the one line.
+    assert len(_lines(game)) == n
+
+
+def test_a_crash_in_a_hook_names_it(game):
+    c = _crumb(game)
+    c.frameIn()
+    c.frameOut()
+    c.hookIn("K2_DestroyActor")
+    assert _lines(game)[-1] == "hook K2_DestroyActor: inne"
+
+
+def test_a_hook_inside_the_frame_gives_the_frame_back(game):
+    c = _crumb(game)
+    c.frameIn()
+    c.hookIn("BlueprintUpdateAnimation")
+    assert _lines(game)[-1] == "hook BlueprintUpdateAnimation: inne"
+    c.hookOut("BlueprintUpdateAnimation")
+    assert _lines(game)[-1] == "bildruta: inne"
+    c.frameOut()
+    assert _lines(game)[-1] == "bildruta: klar"
+
+
+def test_a_hook_during_a_tick_part(game):
+    c = _crumb(game)
+    c.at("del npc")
+    c.hookIn("K2_DestroyActor")
+    c.hookOut("K2_DestroyActor")
+    c.close("del npc")
+    c.done("tick")
+    out = _lines(game)
+    assert out[-4:] == [out[-4], "hook K2_DestroyActor: klar", "klar del npc", "ok tick"]
+    assert out[-4].endswith("del npc")
+
+
+def test_a_long_name_keeps_the_width(game):
+    c = _crumb(game)
+    c.hookIn("x" * 200)
+    c.hookOut("x" * 200)
+    c.frameIn()
+    p = pathlib.Path(game.root) / PATH
+    raw = p.read_text(encoding="utf-8").splitlines()
+    assert len(raw[-1]) == game.eval("require('crumb').SLOT_WIDTH")
+
+
+def test_main_wraps_every_hook():
+    root = pathlib.Path(__file__).resolve().parent.parent
+    main = (root / "mod" / "CoopSync" / "Scripts" / "main.lua").read_text(encoding="utf-8")
+    w = main[main.index("local function crumbed("):]
+    w = w[:w.index("RegisterHook = function(")]
+    assert w.index("hookIn(tag)") < w.index("pcall(fn, ...)") < w.index("hookOut(tag)") < w.index("error(r[2], 0)")
+    r = main[main.index("RegisterHook = function("):]
+    r = r[:r.index("\nend\n")]
+    assert "crumbed(short, fn)" in r and "crumbed(short .. \" (after)\", post)" in r

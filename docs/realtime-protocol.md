@@ -56,6 +56,17 @@ latest wins. All of them use `rt.lua`; no module has its own ordering or clock.
   steadier when the stamps are uneven. When lines stop, the boat runs on for up
   to 0.3 s and then comes to a stop instead of jumping.
 
+### Sent less often when nobody is near
+
+`tiers.lua` maps the distance to the nearest other player (from their last `pos`,
+no game call) to a rate: under 40 m everything as above. Past that, creatures and
+parked vehicles go on every 2nd, 4th or 8th lane run; the own body and a carried
+crate every 2nd to 4th interval (0.13 s at most); a driven vehicle on every 4th run
+at most; a boat every 0.1 s instead of every tick. Each cap is what its receivers
+can take: the 0.16 s playback delay, the 0.3 s after which another stream may take
+a crate over, three boat states within 0.6 s, a driver heard of within 1 s. Things
+that fall or land are not thinned by distance, nor is a flown drone.
+
 ## States: what something is now
 
 Switches, machines on/off, cable direction, socket mode, doors, paint, terminals,
@@ -71,6 +82,62 @@ The socket mode is new as a state (`sockst|key|socket|mode`). The old press
 (`sockact`) is still sent for a socket whose mode cannot be read after it.
 
 Cables keep their own settling rules: two ends and an owner are more than one value.
+
+### The shared object store
+
+`net.lua` keeps the word that counts for every such object, whichever module it
+belongs to: kind and object -> number, slot, the fields after the object as they
+stand on the wire, when it was set here. One store, one rule. It also keeps a digest
+per kind as the entries change (count and the XOR of a 32-bit FNV-1a hash per entry),
+so comparing two games' stores costs no walk.
+
+The store must hold the game's real word at all times, since the next guest's world
+is compared with it. So a change is noted also while the host is alone and no line
+goes out; and a line for one player (the host's snapshot at a join) that says another
+value than the noted one is a change with a new number, not the old word again. A
+leaver's state lines waiting at a guest that is still loading are kept (`inbox.lua`):
+that guest's store took the word when the line came, so its world must get it too.
+
+What is still outside it: the streams (each has an owner of its own: who holds a
+crate, who steers a boat), the cables, the blueprints and who runs a machine. They
+move in as they are reworked; a new state kind belongs into `STATE_KEY`.
+
+### Comparing and mending (drift.lua)
+
+Every 10 s the host sends each guest its digests, `sum|<build>|<machines>|<one per
+store kind, in net.STATE_KINDS order>`, `-` for a domain that changed in the last
+5 s. A guest compares them with its own; three mismatches in a row with both sides
+at rest count as drift.
+
+- `heal|*` (guest to host, once its world has settled, every 30 s until answered):
+  the store as it stands. Answered per kind with `healset|<kind>|<part>|<parts>|
+  <entries>|p`. What the guest has no word on is in the save it loaded: noted with
+  its version, not done again. Until this has come a kind is not compared.
+- `heal|<domain>` (guest to host, when the domain has drifted; at most 3 times per
+  drift, 30 s apart): answered with `healset|<domain>|<part>|<parts>|<entries>`,
+  entries as `key=value;key=value` with `%`, `;`, `|`, `=` and line ends written as
+  `%XX`, at most 16000 characters a line.
+- The guest then goes through the entries. A store kind by the store's rule: the
+  host's word, when it is the newer one, is handed to the modules as a line from the
+  host; the guest's own word, when it is newer or the host has none, is said again
+  with the version it has (it never reached the host). `machines` takes the host's
+  owner; an owner only the guest knows is said again without its job, `mclaim|<id>`
+  (guest to host): the host takes it when nobody has the machine and tells everyone
+  (`mown`), or answers the asker with the owner it has.
+- Blueprints (`build`, entries `<key>=1`): what the guest lacks it asks for,
+  `bpask|<key>|<key>|...` (guest to host, several lines above 16000 characters), and
+  the host answers each key it can describe with `bp` (and `bplook`) to the asker
+  only; an unknown key is logged and not answered. Such a `bp` ends with the placer's
+  slot, taken only from the host: the copy or ghost belongs to that player. A
+  guest's own blueprint the host lacks is announced again; a ghost or copy the host
+  lacks is removed; a blueprint from the save is never removed by a repair.
+
+### Joining
+
+`hello` (guest) and `welcome` (host) end with `WIRE_SIG` and the build id
+(`lobby.BUILD`, written by `package.py` from the version and every script). The host
+answers a guest of another message set with `refused|wire|...` and one of another
+build with `refused|build|<release> <build>|<sig>`; nobody is let in with a warning.
 
 ## Levels
 
@@ -116,7 +183,7 @@ say first.
 Whether a C++ mod works here at all is tested by `native/`: shared memory between the
 game and a Python process, outside the game 18 us there and back. It uses the Lua
 functions UE4SS v4.0.0 exports itself (LuaMadeSimple) and brings no Lua copy of its own,
-which is what can freeze the game (UE4SS issue 1476). It ran in the game on 2026-12-11 (solo host, 12 minutes, beside CoopSync 0.3.30): 238,464 lines sent, none lost or changed, calls from a hook worked, and it survived death, the pause menu, a world reload and a normal quit. Not tested: hours of running, other players' machines. When it is built in, the DLL goes into the `CoopSync` mod folder itself, with the files as the fallback; there is no second mod.
+which is what can freeze the game (UE4SS issue 1476). It ran in the game on 2026-12-11 (solo host, 12 minutes, beside CoopSync 0.3.30): 238,464 lines sent, none lost or changed, calls from a hook worked, and it survived death, the pause menu, a world reload and a normal quit. Not tested: hours of running, other players' machines. Since 0.3.32 it is built in: the DLL is `CoopSync/dlls/main.dll`, the link to coopnet moves to the memory once both sides can, and the files stay the fallback (`native/README.md`); there is no second mod.
 The message rules above do not depend on the transport.
 
 ## Timers that stay
@@ -133,3 +200,63 @@ looked at.
 5. Anchors lifting when the lever is pushed on.
 6. The `memory:` lines: how long a portion and a full collection take in the game.
 7. What the part lines name when a tick takes over 100 ms.
+
+## The Exodus rocket (rocket.lua)
+
+- `rkhatch|path|index|0/1[|c]`: a fuel hatch (index 1-3) or the door (4) as it is
+  now, from any player, through the host to everyone. The receiver runs the game's
+  own toggle and keeps quiet about that flag for 3 s; a toggle that does not take is
+  set with the timeline setters. Two players crossing: the host sends its own state
+  again with `c`, which every game takes.
+- `rkst|path|launchState|counting[|bits|s]`: the host's console state, to everyone
+  when it changes, to one guest in answer to `rkact`, and as a snapshot (`bits`: the
+  four flags as `0`/`1`, last field `s`) to a guest that said `ready`.
+- `rkact|path|launch/abort/start`: a guest's console press, to the host only. The
+  host makes the same call on its rocket; a guest still apart from the host's state
+  after 1.5 s (3 s after its own press) is brought to it, once per host state.
+- Modules: an actor with several module components (the rocket's methane, oxygen
+  and electricity) keys each one as `<actor key>~<component name>` in `charge`,
+  `chargeback`, `mstate` and `mstates`; an actor with one module keeps the plain key.
+- `gear|list|layer|pose`: two fields after the list. `layer` is the class path of the
+  hand weapon's `EquipmentAnimationBlueprint` (`-` for none), `pose` the
+  `EVoyageEquipmentPoseType` number the sender's own linked layer has (`-` unread).
+  The receiver links that class into the puppet's mesh and writes `PoseType`,
+  `ADSAmount`, `Pitch` and `Yaw` into it after each of its updates; no layer unlinks.
+- pos field 16 (flags): `A` while the sender aims down the sights (its weapon layer's
+  `ADSAmount` over 0.5); the puppet eases its `ADSAmount` to 1 or 0.
+- `shot|sound|n[|m|trigger]`: `m` marks a MetaSound (`AbilityMetaSound`), played as one
+  voice per shooter at its puppet's `hand_r`, `trigger` (`-` none) set on it per shot
+  and the voice stopped 3 s after the last one. Without `m`, a one-shot sound as before.
+- `fx|system|loc|rot[|socket|relLoc|relRot]`: the muzzle flash also relative to the
+  bone the weapon hangs on; the receiver attaches it to the shooter's puppet there
+  and uses the world place only without those fields or a puppet. Ballistic guns send
+  it when their ammunition drops, other guns on a new sound component.
+
+## Vehicles (vehicles.lua)
+
+- `veh` fields 12-14 (gyro only, empty otherwise): 12 the relative rotation `p:y:r` of
+  `TiltControlComp`, `PropellerRotatorComp`, `SteeringComp`, `SteeringWheelComp`,
+  `PropellerMesh`, `BackPropellerMesh` (`-` for one it lacks; the last two appended);
+  13 per spinning part (`PropellerRotatorComp`, `PropellerMesh`, `BackPropellerMesh`)
+  `nx:ny:nz:rate`, the local axis and deg/s measured by the sender between two
+  following frames (`-` none yet); 14 is sent empty and ignored (it carried
+  `PropellerVelocity:CommandedTilt`, the gyro's flight inputs: written into the copy
+  they tilted the rotor on top of field 12 and flew the gyro after the driver got
+  out). The copy sets its parts every frame (through the DLL) and turns a spinning
+  part itself by the rate, taking only its swing (tilt) from the samples.
+- `vrest|key|x|y|z|p|y|r`: the host's place of a vehicle at rest. To a guest that
+  said `ready` (every vehicle nobody drives, with a `vdur` each), and to everyone
+  when one nobody owns came to rest more than 10 cm or 2 degrees from what was
+  last told. A guest places its copy unless it moves it, someone drives it, or the
+  owner's `veh` lines came within the last 2 s; one not loaded yet waits.
+- `vdur` is also sent by the host for a vehicle nobody owns.
+- The gyro's anchor is a hook line (`BP_ModuleCable_Hook_C`) from a gyro mooring
+  socket with its other end loose; `vehicles.anchorOf(a, b)` names the vehicle for
+  `power.lua`.
+
+- `npcfx|key|c|component|1/0`, `npcfx|key|s|id|asset|component|socket|x,y,z|p,y,r`,
+  `npcfx|key|x|id` (npcfx.lua): a creature's attack effects, from the game that
+  runs it to everyone. `c` switches one of the creature's own Niagara components
+  (by name) on the copy; `s` spawns the asset on the copy's component of that name
+  at the socket and relative pose (`-` as component: relative to the actor, in the
+  world); `x` ends a spawned one.

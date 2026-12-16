@@ -26,3 +26,35 @@ def test_a_drone_alone_is_too_little(game):
     # A few things used up or dropped since: no restore.
     assert game.eval("inv.loadedTooLittle(3, 4)") is False
     assert game.eval("inv.loadedTooLittle(1, 2)") is False
+
+
+def test_the_host_is_never_put_back(game):
+    """User 2026-12-13: put back at every load, the vault part failed each time
+    and a save right after the load held the near empty player again. The
+    game alone keeps the host's things; the copy stays as a backup."""
+    game.run(INV)
+    game.run('ROLE = "host"')
+    game.run('writef("host_inventory_W.txt", %r)' % COPY)
+    game.run('for _ = 1, 30 do tick(1) end')
+    assert game.eval('next(PACK.slots) == nil') is True
+    assert game.eval('next(EQUIP.slots) == nil') is True
+    # Not written over with the near empty player, later either.
+    game.run('for _ = 1, 5 do tick(30) end')
+    assert game.eval('readf("host_inventory_W.txt")') == COPY
+    assert game.eval('readf("host_inventory_W.txt.bak")') == COPY
+
+
+
+def test_a_save_without_the_player_character_gets_the_copy_back(game):
+    """User 2026-12-14: a world saved after a death and the mod's respawn
+    held no player character (the game's NotPersistent tag); the load gave a
+    new, empty player and prog.lua added the skills again. The game has none
+    of the things then: the carried ones go back, the vault does not."""
+    game.run(INV)
+    game.run('ROLE = "host"')
+    game.run('package.loaded.prog = { playerMissing = true }')
+    game.run('writef("host_inventory_W.txt", %r)' % COPY)
+    game.run('for _ = 1, 30 do tick(1) end')
+    assert game.eval('next(PACK.slots) ~= nil') is True
+    assert game.eval('readf("host_inventory_W.txt.putback")') is None
+    assert any("held no player character" in l for l in game.eval("logs").values())

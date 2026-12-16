@@ -11,6 +11,7 @@
 -- attributes are set one by one instead.
 local M = {}
 local T = require("text")
+local native = require("native")
 local net = require("net")
 local log = require("log")
 
@@ -55,6 +56,36 @@ local function letGo(p, when)
         return g:GrabRelease()
     end)
     if ok and res ~= nil then log.debug("death: dropped what was held (%s): %s", when, tostring(res)) end
+end
+
+-- The body is only taken as "alive" when it is a walking character: no
+-- ragdoll, its capsule colliding, not sitting in a seat or a vehicle, moving
+-- as walking, falling or swimming. After deaths while sailing the revived
+-- character had its capsule without collision (profile Custom, collision 0,
+-- read live 2026-12-15): it fell through the deck, could not swim and fell
+-- out of the world; the 22:05 revive the same day was fine. The state the
+-- revive puts back was taken once per character at the first look, whatever
+-- the character was doing then. nil when normal, else why not.
+function M.notNormal(p)
+    if p.Mesh:IsSimulatingPhysics(FName("None")) then return "ragdoll" end
+    local ce = p.CapsuleComponent:GetCollisionEnabled()
+    if ce == 0 then return "capsule without collision" end
+    local parent = p:GetAttachParentActor()
+    if parent and parent:IsValid() then return "attached to " .. parent:GetClass():GetFName():ToString() end
+    local mode = p.CharacterMovement.MovementMode
+    if not (mode == 1 or mode == 2 or mode == 3 or mode == 4) then return "movement mode " .. tostring(mode) end
+    return nil
+end
+
+-- One line on the body's collision, for the log.
+function M.bodyLine(p)
+    local cap, mesh = p.CapsuleComponent, p.Mesh
+    local tags = {}
+    pcall(function() p.Tags:ForEach(function(_, v) tags[#tags + 1] = v:get():ToString() end) end)
+    return string.format("capsule %d (%s), mesh %s (%s), movement %s, tags %s",
+        cap:GetCollisionEnabled(), cap:GetCollisionProfileName():ToString(),
+        mesh:IsSimulatingPhysics(FName("None")) and "ragdoll" or "animated", mesh:GetCollisionProfileName():ToString(),
+        tostring(p.CharacterMovement.MovementMode), table.concat(tags, ","))
 end
 
 local function capture(p)
@@ -104,7 +135,7 @@ local function knownBoat()
 end
 
 local function mainBoat()
-    local ok, locs = pcall(FindObjects, 0, "VoyageLocatorComponent", "", 0, 0x10, false)
+    local ok, locs = pcall(native.all, "VoyageLocatorComponent", 0x10)
     for _, l in ipairs((ok and locs) or {}) do
         local okO, o = pcall(function()
             if l.properties.Name:ToString() ~= "Mainboat" then return nil end
@@ -226,6 +257,44 @@ local function setAttr(s, t, fn)
     if v then s:SetAttributeValue(t, v, true) end
 end
 
+-- Takes the tag "NotPersistent" off the actor's Tags (TArray<FName>).
+-- Returns whether it was there.
+function M.unNotPersistent(p)
+    local keep, had = {}, false
+    p.Tags:ForEach(function(_, v)
+        local name = v:get():ToString()
+        if name == "NotPersistent" then had = true else keep[#keep + 1] = name end
+    end)
+    if not had then return false end
+    p.Tags:Empty()
+    for i, name in ipairs(keep) do p.Tags[i] = FName(name) end
+    log("death: the character was tagged NotPersistent, tag removed (saved again)")
+    return true
+end
+
+-- The living body's collision and mesh as taken (capture), put back.
+function M.restoreBody(p, b)
+    local cap, mesh = p.CapsuleComponent, p.Mesh
+    step("physics", function() mesh:SetSimulatePhysics(false) end)
+    step("attached", function() mesh:K2_AttachToComponent(p.MeshSmoother, FName("None"), 0, 0, 0, true) end)
+    step("meshplats", function() mesh:K2_SetRelativeLocationAndRotation(b.meshLoc, b.meshRot, false, {}, false) end)
+    step("meshprofil", function() mesh:SetCollisionProfileName(FName(b.meshProfile), true) end)
+    step("kapselprofil", function() cap:SetCollisionProfileName(FName(b.capProfile), true) end)
+    step("capsule", function() cap:SetCollisionEnabled(b.capEnabled) end)
+    step("kapselsvar", function() for ch = 0, 31 do cap:SetCollisionResponseToChannel(ch, b.capResp[ch]) end end)
+    -- Ladders use the second cylinder; after a death it stayed as the ragdoll
+    -- left it and ladders no longer worked.
+    if b.cyl then
+        local cyl = p.CollisionCylinderPhysical
+        step("cylinderprofil", function() cyl:SetCollisionProfileName(FName(b.cyl.profile), true) end)
+        step("cylinder", function() cyl:SetCollisionEnabled(b.cyl.enabled) end)
+        step("cylindersvar", function() for ch = 0, 31 do cyl:SetCollisionResponseToChannel(ch, b.cyl.resp[ch]) end end)
+    end
+    -- Death turns on the damage glitch post process (the red around the
+    -- screen); a living player has it off.
+    if b.postEnabled ~= nil then step("efterbehandling", function() p.PlayerPostProcess.bEnabled = b.postEnabled end) end
+end
+
 local function revive(p)
     local s = survival(p)
     if s then
@@ -265,32 +334,21 @@ local function revive(p)
     -- timeline, a low-pass that leaves footsteps, monsters and tools silent.
     step("ragdoll", function() p:SetRagdoll(false) end)
     step("alive", function() p:OnAliveChangedDelegate_Event(p, true) end)
+    -- Death tags the character "NotPersistent" (the persistent subsystem's
+    -- SetActorNonPersistent: the game only offers loading a save after it).
+    -- Left on, no save after the revive held the player character at all, and
+    -- the next load gave a new, empty one (user 2026-12-14, saves dumped:
+    -- the character in the save before the death, in none after; tag seen on
+    -- the revived pawn).
+    step("persistent", function() M.unNotPersistent(p) end)
     step("ljudfilter", function()
         p.Audio_Death_Filter:Stop()
         p.Audio_Death_Filter:SetPlaybackPosition(0, true, true)
         p.Audio_DeathFilter_Type:SetFilterCutoffFrequency(20000)
     end)
     local b = alive
-    if not b then log("death: no saved body state") return end
-    local cap, mesh = p.CapsuleComponent, p.Mesh
-    step("physics", function() mesh:SetSimulatePhysics(false) end)
-    step("attached", function() mesh:K2_AttachToComponent(p.MeshSmoother, FName("None"), 0, 0, 0, true) end)
-    step("meshplats", function() mesh:K2_SetRelativeLocationAndRotation(b.meshLoc, b.meshRot, false, {}, false) end)
-    step("meshprofil", function() mesh:SetCollisionProfileName(FName(b.meshProfile), true) end)
-    step("kapselprofil", function() cap:SetCollisionProfileName(FName(b.capProfile), true) end)
-    step("capsule", function() cap:SetCollisionEnabled(b.capEnabled) end)
-    step("kapselsvar", function() for ch = 0, 31 do cap:SetCollisionResponseToChannel(ch, b.capResp[ch]) end end)
-    -- Ladders use the second cylinder; after a death it stayed as the ragdoll
-    -- left it and ladders no longer worked.
-    if b.cyl then
-        local cyl = p.CollisionCylinderPhysical
-        step("cylinderprofil", function() cyl:SetCollisionProfileName(FName(b.cyl.profile), true) end)
-        step("cylinder", function() cyl:SetCollisionEnabled(b.cyl.enabled) end)
-        step("cylindersvar", function() for ch = 0, 31 do cyl:SetCollisionResponseToChannel(ch, b.cyl.resp[ch]) end end)
-    end
-    -- Death turns on the damage glitch post process (the red around the
-    -- screen); a living player has it off.
-    if b.postEnabled ~= nil then step("efterbehandling", function() p.PlayerPostProcess.bEnabled = b.postEnabled end) end
+    if not b then log.error("death: no normal body state taken before the death, the collision stays as the death left it") return end
+    M.restoreBody(p, b)
     -- Death turns off the character's own tick, where ladder climbing runs.
     step("tick", function() p:SetActorTickEnabled(true) end)
     step("movement", function() p.CharacterMovement:Activate(false) p.CharacterMovement:SetMovementMode(1, 0) end)
@@ -368,6 +426,9 @@ local function respawn(where)
         end)
     end
     dead, buttons, hoverWas, hudAddr = false, {}, nil, nil
+    if alive then M.watch = { from = os.clock(), fixes = 0, fixedAt = -100 } end
+    local okL, line = pcall(M.bodyLine, p)
+    log.debug("death: body after the revive: %s", okL and line or tostring(line))
     log("death: respawned (%s) at %s", where,
         dest and string.format("%.0f %.0f %.0f", dest.X, dest.Y, dest.Z) or "same place")
 end
@@ -489,11 +550,48 @@ function M.suicide()
     return "ok"
 end
 
+-- After a revive the body is checked for WATCH.SECONDS: undone (capsule
+-- collision not what was put back, or the mesh a ragdoll again) it is logged
+-- with the tags and put back, at most WATCH.FIXES times, once a second. The
+-- fall through the deck began within 6 s of the revive (23:57:05 -> 23:57:11,
+-- 2026-12-14); 30 s also covers the game's own delayed death steps. Any undo is
+-- logged, so a longer one shows in the report.
+M.WATCH = { SECONDS = 30, FIXES = 5 }
+function M.watchBody(p)
+    local w = M.watch
+    if not w then return end
+    local t = os.clock()
+    if t - w.from > M.WATCH.SECONDS then
+        M.watch = nil
+        local okL, line = pcall(M.bodyLine, p)
+        log.debug("death: body %d s after the revive: %s", M.WATCH.SECONDS, okL and line or tostring(line))
+        return
+    end
+    local b = alive
+    if not b or t - w.fixedAt < 1 or w.fixes >= M.WATCH.FIXES then return end
+    local ok, undone = pcall(function()
+        if p.Mesh:IsSimulatingPhysics(FName("None")) then return "ragdoll again" end
+        -- In a seat or a vehicle the game sets the capsule itself.
+        local parent = p:GetAttachParentActor()
+        if parent and parent:IsValid() then return nil end
+        local mode = p.CharacterMovement.MovementMode
+        if not (mode == 1 or mode == 2 or mode == 3 or mode == 4) then return nil end
+        if p.CapsuleComponent:GetCollisionEnabled() ~= b.capEnabled then return "capsule collision changed" end
+    end)
+    if not (ok and undone) then return end
+    w.fixes, w.fixedAt = w.fixes + 1, t
+    local okL, line = pcall(M.bodyLine, p)
+    log.warn("death: %.1f s after the revive the body was undone (%s): %s; put back (%d)", t - w.from, undone,
+        okL and line or tostring(line), w.fixes)
+    M.restoreBody(p, b)
+end
+
 function M.init(logFn, localPCFn, puppetFnArg)
     log, localPC, puppetFn = log.of(logFn), localPCFn, puppetFnArg
 end
 
 function M.reset()
+    M.watch, M.notTakenWhy = nil, nil
     alive, aliveFor, startPos, dead, buttons, hoverWas, pending, hudAddr = nil, nil, nil, false, {}, nil, nil, nil
     builtFor = nil
 end
@@ -508,9 +606,18 @@ function M.tick()
         if dead then dead, buttons, hudAddr = false, {}, nil end
         local a = p:GetAddress()
         if aliveFor ~= a then
-            alive, aliveFor = capture(p), a
-            startPos = startPos or vec(p:K2_GetActorLocation())
+            local okN, why = pcall(M.notNormal, p)
+            if okN and not why then
+                alive, aliveFor = capture(p), a
+                startPos = startPos or vec(p:K2_GetActorLocation())
+                local okL, line = pcall(M.bodyLine, p)
+                log.debug("death: living body taken: %s", okL and line or tostring(line))
+            elseif M.notTakenWhy ~= tostring(why) then
+                M.notTakenWhy = tostring(why)
+                log.debug("death: living body not taken yet: %s", tostring(why))
+            end
         end
+        M.watchBody(p)
         return
     end
     if not dead then

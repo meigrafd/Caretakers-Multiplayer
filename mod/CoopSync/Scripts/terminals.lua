@@ -21,7 +21,7 @@ local function scan()
         pcall(function()
             local full = a:GetFullName():match("%S+%s+(%S+)")
             local id = boxes.idOfActor(a)
-            if id then terms[#terms + 1] = { path = full, id = id } end
+            if id then terms[#terms + 1] = { path = full, id = id, a = a } end
         end)
     end
 end
@@ -36,8 +36,12 @@ function M.tick()
     if now() - lastPoll < POLL_EVERY then return end
     lastPoll = now()
     if now() - lastScan >= SCAN_EVERY then lastScan = now() scan() end
+    -- The actor the scan found, not a lookup by its path: for some terminals
+    -- the path is never found (1-3 lookups that found nothing in every poll,
+    -- 15-30 ms each while the DLL's answers are still checked, 2026-12-15),
+    -- and their style was never sent.
     for _, t in ipairs(terms) do
-        local a = StaticFindObject(t.path)
+        local a = t.a
         if a and a:IsValid() then
             local okS, style = pcall(function() return a.StyleIndex end)
             if okS and type(style) == "number" then
@@ -61,8 +65,14 @@ function M.handle(msg)
     if not (a and a:IsValid() and style) then log.warn("terminal: %s does not exist here", tostring(msg[3])) return true end
     local localId = boxes.idOfActor(a) or msg[3]
     known[localId] = style
-    a.StyleIndex = style
-    local ok, err = pcall(function() a:OnStyleChanged(style) end)
+    -- The game's own setter (AVoyageModuleTerminalActor::ApplyStyle), as a
+    -- player's press does (stock-take 2026-12-14); the field and the event
+    -- where it is missing.
+    local ok, err = pcall(function() a:ApplyStyle(style) end)
+    if not ok or a.StyleIndex ~= style then
+        a.StyleIndex = style
+        ok, err = pcall(function() a:OnStyleChanged(style) end)
+    end
     if ok then
         log.debug("terminal: %s style %d from player %s: %s", localId, style, tostring(msg.from), "ok")
     else

@@ -14,6 +14,21 @@ lupa = pytest.importorskip("lupa.lua54")
 SCRIPTS = pathlib.Path(__file__).resolve().parent.parent / "mod" / "CoopSync" / "Scripts"
 
 
+def wire_sig():
+    """M.WIRE_SIG as lobby.lua has it now."""
+    import re as _re
+    src = (SCRIPTS / "lobby.lua").read_text(encoding="utf-8")
+    return _re.search(r'M\.WIRE_SIG = "([0-9a-f]+)"', src).group(1)
+
+
+def build_id():
+    """M.BUILD as lobby.lua reads it: package.py's buildid.lua, "dev" without it."""
+    import re as _re
+    f = SCRIPTS / "buildid.lua"
+    m = f.exists() and _re.search(r'return "(\w+)"', f.read_text(encoding="ascii"))
+    return m.group(1) if m else "dev"
+
+
 class Game:
     """A Lua state whose working directory looks like the game's Win64 folder."""
 
@@ -40,6 +55,9 @@ class Game:
         return self.lua.execute(src)
 
     def write_in(self, text, name="in.log"):
+        # "@WIRE@": lobby.lua's WIRE_SIG and BUILD, which hello and welcome carry last.
+        if "@WIRE@" in text:
+            text = text.replace("@WIRE@", wire_sig() + "|" + build_id())
         with open(self.io / name, "ab") as f:
             f.write(text.encode("utf-8"))
 

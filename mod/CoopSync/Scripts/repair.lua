@@ -15,6 +15,7 @@ local POLL_EVERY = 0.5
 local RISE = 0.5            -- durability units counted as a repair
 
 local log = require("log")
+local native = require("native")
 local net, localPC, now, props, boxes
 local near = {}             -- module component path -> last durability seen
 local lastScan, lastPoll = -100, -100
@@ -59,7 +60,13 @@ local scanPass              -- { list, i, found, pos, at }
 -- and what one finds and the other not is logged once per module
 -- ("lagning-ab"). Used instead of the walk only once a session has shown
 -- that the two agree ('primary'; 'off' stops it).
-local OVERLAP_MODE = "shadow"
+-- 'off' since 2026-12-15: 71 minutes of a session at three players (reports
+-- 20261214) gave the answer. In every scan the overlap missed modules the
+-- walk found, and in 78-87 % it had some the walk did not: the two do not
+-- agree, so the overlap cannot replace the walk. Kept running it cost a
+-- second query of 4-5 ms (up to 15) every 5 s in each game with the debug
+-- log on.
+local OVERLAP_MODE = "off"
 local KSL = "/Script/Engine.Default__KismetSystemLibrary"
 local abLogged = {}
 
@@ -173,7 +180,7 @@ local function scan()
         local p = pawn:K2_GetActorLocation()
         -- 0x30: no class defaults or templates (see boxes.scan); the name check stays.
         if now() - tmplAt >= TMPL_SECONDS or now() < tmplAt then tmpl, tmplN, tmplAt = {}, 0, now() end
-        local ok, comps = pcall(FindObjects, 0, "VoyageModuleComponent", "", 0, 0x30, false)
+        local ok, comps = pcall(native.all, "VoyageModuleComponent", 0x30)
         scanPass = { list = (ok and comps) or {}, i = 1, found = {}, pos = { X = p.X, Y = p.Y, Z = p.Z }, at = now(), ms = 0 }
     end
     local P = scanPass
@@ -207,7 +214,7 @@ local function poll()
                     if id then
                         net.send("rep", props.wire(id), string.format("%.2f", d))
                         if log.debugOn then
-                            log.debug("repair: %s %.1f -> %.1f of %.1f, sent", c:GetOwner():GetFName():ToString(), last, d,
+                            log.debug("repair: %s %.1f -> %.1f of %.1f, sent", require("alive").class(c:GetOwner()) or "?", last, d,
                                 c:GetMaxDurability())
                         end
                     end

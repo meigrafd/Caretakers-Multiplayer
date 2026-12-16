@@ -20,6 +20,7 @@
 -- yet).
 local M = {}
 local log = require("log")
+local native = require("native")
 local anim = require("anim")
 
 local BOX_CLASS = "/Game/Blueprints/Interactives/Containers/BP_Inventory_PlayerBox_Small.BP_Inventory_PlayerBox_Small_C"
@@ -74,7 +75,7 @@ end
 
 local function boxesNow()
     local set = {}
-    local ok, comps = pcall(FindObjects, 0, "VoyageBaseInventoryComponent", "", 0, 0x10, false)
+    local ok, comps = pcall(native.all, "VoyageBaseInventoryComponent", 0x10)
     for _, c in ipairs((ok and comps) or {}) do
         pcall(function()
             local o = c:GetOwner()
@@ -93,7 +94,7 @@ end
 -- that cannot see the class never leaves a summoned box nobody knows of.
 local fastOk = false
 local function boxesFast()
-    local ok, list = pcall(FindAllOf, "BP_Inventory_PlayerBox_Small_C")
+    local ok, list = pcall(native.all, "BP_Inventory_PlayerBox_Small_C")
     if not ok then return nil end
     local set = {}
     for _, o in ipairs(list or {}) do
@@ -172,7 +173,9 @@ local function makeBox(id, puppet)
     end
     log.debug("buddy's backpack: crate for player %d searched with %s in %.1f ms", id, how, (os.clock() - c0) * 1000)
     if not made then log.error("buddy's backpack: crate for player %d could not be created", id) return true end
-    -- Never saved into the world, never pushed around.
+    -- Never saved into the world, never pushed around. The game is told first
+    -- (stock-take 2026-12-14), then its save component goes.
+    require("persist").keepOut(made)
     local pc = made:GetComponentByClass(StaticFindObject(PERSIST_CLASS))
     if pc and pc:IsValid() then pcall(function() pc:K2_DestroyComponent(made) end) end
     pcall(function() made.RootComponent:SetSimulatePhysics(false) end)
@@ -485,25 +488,9 @@ end
 -- (Comp0 in ItemDataMap, 106 = 106 on the bench), yet put on, its module started at 0;
 -- an own backpack kept its fuel (user 2026-11-25). A worn item's module that starts
 -- empty is filled once from its slot data, a second after it appears.
-local RESOURCES = { Electricity = 0, Petrol = 1, Oil = 2, SaltWater = 3, FreshWater = 4, Methane = 10,
-    Oxygen = 11, Diesel = 16 }
 local WORN_DELAY = 1
-
-local function amountsIn(hex)
-    local out = {}
-    for name, v in pairs(RESOURCES) do
-        local marker = ("EModuleResourceType::" .. name):gsub(".", function(c) return string.format("%02x", c:byte()) end)
-        local i = hex:find(marker .. "00", 1, true)
-        if i then
-            local h = hex:sub(i + #marker + 2, i + #marker + 17)
-            local b = {}
-            for x in h:gmatch("%x%x") do b[#b + 1] = tonumber(x, 16) end
-            local ok, amount = pcall(function() return string.unpack("<d", string.char(table.unpack(b))) end)
-            if ok and amount == amount and amount > 0 and amount < 1e7 then out[v] = amount end
-        end
-    end
-    return out
-end
+-- The amounts in a slot's map: inv.lua reads them for the guest's file too.
+local function amountsIn(hex) return require("inv").amountsIn(hex) end
 
 local function slotAmounts(daName)
     local pc = localPC()

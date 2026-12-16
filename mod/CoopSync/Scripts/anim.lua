@@ -7,6 +7,9 @@ local M = {}
 local log = require("log")
 local assets = require("assets")
 local net
+-- Taken at load, before main.lua puts its logging pcall in place: a hook on a
+-- function a class does not have is expected to fail (hookEquip), no error.
+local rawPcall = pcall
 
 local DIR = "/Game/Characters/Mannequins/Animations/"
 local ASSETS = {
@@ -48,6 +51,14 @@ end
 -- reliable and relayed to every player, and every receiver dropped it while
 -- pos lines came (P15); it is no longer sent. Only montages (amon) are.
 local gearMod
+-- Half way into the sights counts as aiming: the flag flips once per change
+-- of mind, in the middle of the game's own blend.
+local ADS_ON = 0.5
+local function adsOf(inst)
+    if not (inst and inst:IsValid()) then return nil end
+    local v = inst.ADSAmount
+    return type(v) == "number" and v or nil
+end
 
 local function flagsOf(ai)
     local f = ""
@@ -64,7 +75,16 @@ local function flagsOf(ai)
         local okG, gear = pcall(require, "gear")
         gearMod = okG and gear or nil
     end
-    if gearMod and gearMod.weaponInHand then f = f .. "G" end
+    if gearMod and gearMod.weaponInHand then
+        f = f .. "G"
+        -- Aiming down the sights: the weapon's own arm layer (gear.lua
+        -- handLayerInst) blends ADSAmount from 0 to 1. Sent as a flag, so the
+        -- pos line changes only when aiming starts or ends; the puppet eases
+        -- it (equipLayer). One read per pos line while a weapon is held.
+        local inst = gearMod.handLayerInst
+        local okA, ads = pcall(adsOf, inst)
+        if okA and ads and ads > ADS_ON then f = f .. "A" end
+    end
     return f == "" and "-" or f
 end
 
@@ -127,6 +147,18 @@ function M.fields(pawn, addr)
         whole(ai.ClimbLadderSpeed), ai
 end
 
+-- Where the player aims (user 2026-12-14: the others saw a weapon held, never
+-- where it pointed). The character's anim blueprint turns the spine and arms to
+-- its Pitch and Yaw (ABP_Manny_New, from the controller, which a puppet lacks).
+-- The sender reads the values its own game computed, the receiver writes the
+-- same into its puppet's anim instance (M.applyPawn): whatever the blueprint
+-- does with them, the puppet does alike. Whole degrees as text, nil unread.
+function M.aim(ai)
+    local ok, p, y = pcall(function() return ai.Pitch, ai.Yaw end)
+    if not (ok and type(p) == "number" and type(y) == "number") then return nil, nil end
+    return string.format("%d", math.floor(p + 0.5)), string.format("%d", math.floor(y + 0.5))
+end
+
 -- ai: the anim instance M.fields read this frame, or nil to look it up here.
 function M.send(pawn, ai)
     if not ai then
@@ -178,6 +210,9 @@ local lastLog = 0
 -- (2026-12-01, since 0.2.26). The frame only finds what is loaded; the rest is
 -- loaded by M.load from the mod loop.
 local toLoad = {}   -- path -> cache key
+-- The weapons' arm pose layers (M.setEquip): class or function path -> true
+-- once hooked (or tried), and class path -> true while it waits to be loaded.
+local equipHooked, equipWanted = {}, {}
 
 local function find(cacheKey, path)
     local a = cache[cacheKey]
@@ -229,6 +264,8 @@ function M.load()
         local a = assets.want(path)
         if a then cache[path] = a end
     end
+    -- Arm pose layers that came in: their update hooked (M.setEquip).
+    if next(equipWanted) then M.hookWanted() end
 end
 
 -- The state that came with the position the puppet is placed at this frame.
@@ -509,7 +546,7 @@ end
 -- (M.newState), vel its shown movement in its own frame (cm/s), delay how far
 -- behind the other player it is shown, seated and show as for M.apply; skc
 -- the character's body mesh (peers.lua p.skc, its Mesh).
-function M.applyPawn(st, puppet, vel, delay, seated, show, skc)
+function M.applyPawn(st, puppet, vel, delay, seated, show, skc, veh)
     local t = realTime()
     local ai = st.pawnAiObj
     if not (ai and t - st.pawnAiAt < AI_KEEP and t >= st.pawnAiAt and ai:IsValid()) then
@@ -537,6 +574,10 @@ function M.applyPawn(st, puppet, vel, delay, seated, show, skc)
         end
         st.action, st.actionSt = nil, nil
     end
+    pcall(M.seatWind, st, puppet, seated, t)
+    -- A seated driver's body does not move by itself (in its own game it has no
+    -- speed either): the vehicle's speed on it was heard as a fall.
+    if seated then vel = nil end
     -- In the world frame from the puppet's own axes: p.velWorld cannot stand
     -- in, on a boat it is in the deck's frame.
     local still = not vel or vel.fwd * vel.fwd + vel.right * vel.right + vel.up * vel.up < VEL_STILL * VEL_STILL
@@ -567,10 +608,20 @@ function M.applyPawn(st, puppet, vel, delay, seated, show, skc)
         o.IsSwimming, o.IsDiving = hasFlag(want, "W"), hasFlag(want, "D")
         o.IsClimbingLadder, o.IsUsingLadder, o.ClimbLadderSpeed = hasFlag(want, "L"), hasFlag(want, "L"), want.ladder
         o.IsAlive, o.CraftWeight = not hasFlag(want, "X"), hasFlag(want, "B") and 1 or 0
+        o.Pitch, o.Yaw = want.aimP, want.aimY
     end
-    if seated ~= (st.seatedPlaying or false) then
-        st.seatedPlaying = seated
-        if seated then
+    pcall(M.equipLayer, st, skc or puppet.Mesh, want, t)
+    -- With the weapon's layer linked the body blueprint is told an item is in
+    -- the hand (it looks for one in the puppet's own empty holster); without
+    -- one, its own value stands.
+    local ov = overrides[addr]
+    if ov then ov.bHasActiveSlotActor = st.eqInst and true or nil end
+    M.seatLayer(st, puppet, skc or puppet.Mesh, seated and veh or nil)
+    -- The vehicle's own layer shows the seat; the idle only without one.
+    local idle = seated and not st.seatLayer
+    if idle ~= (st.seatedPlaying or false) then
+        st.seatedPlaying = idle
+        if idle then
             local a = asset("seated")
             if a then pcall(function() ai:PlaySlotAnimationAsDynamicMontage(a, FName(SEAT_SLOT), 0.2, 0.2, 1.0, 100000, -1.0, 0.0) end)
             else st.seatedPlaying = false end
@@ -580,11 +631,216 @@ function M.applyPawn(st, puppet, vel, delay, seated, show, skc)
     end
 end
 
+-- The wind of a fall (user 2026-12-15, heard from a guest on the jet ski): every
+-- character carries it as a loop on a sound component of its own, made by the
+-- game's blueprint, louder with the character's speed. Silent while the player
+-- sits in a vehicle, as loud as before when out of it. Looked for again every
+-- WIND_AGAIN s while seated: the blueprint may make it later than the puppet.
+local WIND_SOUND, WIND_AGAIN = "MTS_Pla_Fol_Falling_WindLoop", 2
+function M.seatWind(st, puppet, seated, t)
+    local w = st.wind
+    if not seated then
+        if not w then return end
+        st.wind = nil
+        if w.comp and w.comp:IsValid() then pcall(function() w.comp:SetVolumeMultiplier(w.volume) end) end
+        return
+    end
+    local addr = puppet:GetAddress()
+    if w and w.addr == addr and (w.comp or (t - w.at < WIND_AGAIN and t >= w.at)) then return end
+    w = { addr = addr, at = t }
+    st.wind = w
+    local ok, err = pcall(function()
+        for _, e in ipairs(puppet:K2_GetComponentsByClass(StaticFindObject("/Script/Engine.AudioComponent")) or {}) do
+            local c = e.get and e:get() or e
+            local s = c and c:IsValid() and c.Sound
+            if s and s:IsValid() and s:GetFName():ToString() == WIND_SOUND then
+                w.volume = c.VolumeMultiplier
+                c:SetVolumeMultiplier(0)
+                w.comp = c
+                log.debug("puppet: wind of a fall silent while seated")
+                return
+            end
+        end
+    end)
+    if not ok then require("faults").fold("seat-wind", "puppet wind error", err) end
+end
+
+-- The seat pose from the vehicle itself (user 2026-12-14): the game links the
+-- vehicle's anim class (AVoyageVehiclePawn::PossessedVehicleAnimationBlueprint,
+-- read only) into the driver's mesh as a layer and the character points at the
+-- vehicle (AVoyageBaseCharacter::PossessedVehicle). The puppet gets the same, so
+-- every vehicle, also one added later, shows its own seat; nothing per vehicle
+-- in the mod. Without a class (or when linking fails) the seated idle of the
+-- jet ski is played as before. veh nil: the layer goes again.
+function M.seatLayer(st, puppet, mesh, veh)
+    local addr = veh and veh:IsValid() and veh:GetAddress() or nil
+    if addr == st.seatVeh then return end
+    st.seatVeh = addr
+    if st.seatLayer then
+        local old = st.seatLayer
+        st.seatLayer = nil
+        pcall(function() mesh:UnlinkAnimClassLayers(old) end)
+        pcall(function() puppet.PossessedVehicle = nil end)
+    end
+    if not addr then return end
+    local ok, err = pcall(function()
+        local abp = veh.PossessedVehicleAnimationBlueprint
+        if not (abp and abp:IsValid()) then return end
+        puppet.PossessedVehicle = veh
+        mesh:LinkAnimClassLayers(abp)
+        st.seatLayer = abp
+    end)
+    log("puppet: seat pose in %s: %s", veh:GetClass():GetFName():ToString(),
+        st.seatLayer and st.seatLayer:GetFName():ToString() or (ok and "no class of its own, the seated idle" or tostring(err)))
+end
+
+-- The arms' pose for the weapon in the other player's hand (user 2026-12-14:
+-- the rifle hung low at the hip, never raised). The game links the weapon's
+-- own anim class (AVoyageEquipmentActor::EquipmentAnimationBlueprint, a child
+-- of ABP_Equipment_Base) into the character's mesh as a layer; the sender
+-- sends its class path and pose type with the gear line (gear.lua) and the
+-- puppet links the same class, as for the seat (M.seatLayer). The layer reads
+-- the pose type, aim and sights from the equipment and controller a puppet
+-- lacks, so the same values are written over its own after each update of
+-- the layer (ABP_Equipment_Base: PoseType, ADSAmount, Pitch, Yaw), by the
+-- hook M.load puts on its BlueprintUpdateAnimation.
+--
+-- Loading and hooking are done from the mod loop (M.load), never in the frame:
+-- the frame only links a class that is already in.
+local EQUIP_BASE = "ABP_Equipment_Base_C"
+local EQUIP_UPDATE = ":BlueprintUpdateAnimation"
+-- Classes up from the weapon's own to ABP_Equipment_Base; deeper is no
+-- equipment layer of this game (each weapon's is a direct child, else one
+-- level more).
+local EQUIP_DEPTH = 4
+-- How fast the puppet's arms go into and out of the sights: the flag comes
+-- when the sender is half way (ADS_ON), the rest is eased over about this
+-- many seconds, the order of the game's own blend (in-game check).
+local ADS_EASE = 0.08
+
+-- From gear.lua (mod loop): this player's arm pose layer (nil: none) and pose
+-- type. The class is asked for in the background here.
+function M.setEquip(id, path, pose)
+    local st = id and M.stateOf(id)
+    if not st then return end
+    st.eqPose = pose
+    if st.eqPath == path then return end
+    st.eqPath = path
+    if path then
+        if not (cache[path] and cache[path]:IsValid()) and not assets.failed(path) then toLoad[path] = path end
+        if not equipHooked[path] then equipWanted[path] = true end
+        log.debug("puppet: arm pose layer %s for player %s", path:match("[^.]+$") or path, tostring(id))
+    end
+end
+
+-- The BlueprintUpdateAnimation functions to hook for a layer class: the class's
+-- own (if it has one) and ABP_Equipment_Base's, by the class chain's paths.
+local function hookEquip(path, cls)
+    equipHooked[path], equipWanted[path] = true, nil
+    local c, chain, base = cls, {}, nil
+    for _ = 1, EQUIP_DEPTH do
+        if not (c and c:IsValid()) then break end
+        local name = c:GetFName():ToString()
+        chain[#chain + 1] = c:GetFullName():match("%S+%s+(%S+)")
+        if name == EQUIP_BASE then base = chain[#chain] break end
+        local okS, super = pcall(function() return c:GetSuperStruct() end)
+        c = okS and super or nil
+    end
+    -- Not an equipment layer of this game: nothing hooked (a hook further up
+    -- would be on every anim instance's update).
+    if not base then
+        log.warn("puppet: arm pose layer %s is no %s, not hooked", path, EQUIP_BASE)
+        return
+    end
+    -- The leaf's own (a child that overrides the update) and the base's: a
+    -- class that has no function of its own fails here once, in the mod loop.
+    local tried = { chain[1], base }
+    if tried[1] == tried[2] then tried[2] = nil end
+    for _, p in ipairs(tried) do
+        local fn = p .. EQUIP_UPDATE
+        if not equipHooked[fn] then
+            equipHooked[fn] = true
+            local ok = rawPcall(RegisterHook, fn, writeOverride, writeOverride)
+            log.debug("puppet: arm pose hook on %s: %s", fn:match("[^/]+$") or fn, ok and "on" or "none")
+        end
+    end
+end
+
+local function hookWanted()
+    for path in pairs(equipWanted) do
+        local cls = cache[path]
+        if cls and cls:IsValid() then
+            local ok, err = pcall(hookEquip, path, cls)
+            if not ok then log.error("puppet: arm pose hook for %s: %s", path, tostring(err)) end
+        elseif not toLoad[path] then
+            -- Would not load (M.load logged it): asked again with the next line.
+            equipWanted[path] = nil
+        end
+    end
+end
+M.hookWanted = hookWanted
+
+-- Every frame, for one puppet character: the layer linked or unlinked as
+-- wanted, its instance kept (asked again every AI_KEEP s), and the values
+-- written by the hook brought up to date.
+function M.equipLayer(st, mesh, want, t)
+    local path = st.eqPath
+    if path ~= st.eqLinkedPath then
+        if st.eqCls then
+            local old = st.eqCls
+            pcall(function() mesh:UnlinkAnimClassLayers(old) end)
+        end
+        if st.eqAi then overrides[st.eqAi] = nil end
+        st.eqCls, st.eqInst, st.eqAi, st.eqLinkedPath = nil, nil, nil, nil
+        if not path then return end
+        local cls = cache[path]
+        -- Still loading (M.load takes it in), or it would not load: no link.
+        if not (cls and cls:IsValid()) then return end
+        local ok, err = pcall(function() mesh:LinkAnimClassLayers(cls) end)
+        st.eqLinkedPath = path
+        if ok then st.eqCls, st.eqInstAt = cls, -100 end
+        if ok then log.debug("puppet: arm pose %s linked", path:match("[^.]+$") or path)
+        else log.error("puppet: arm pose %s not linked: %s", path, tostring(err)) end
+    end
+    local cls = st.eqCls
+    if not cls then return end
+    local inst = st.eqInst
+    if not (inst and t - st.eqInstAt < AI_KEEP and t >= st.eqInstAt and inst:IsValid()) then
+        st.eqInstAt = t
+        local okI, got = pcall(function() return mesh:GetLinkedAnimLayerInstanceByClass(cls) end)
+        inst = (okI and got and got:IsValid()) and got or nil
+        local addr = inst and inst:GetAddress()
+        if st.eqAi and st.eqAi ~= addr then overrides[st.eqAi] = nil end
+        st.eqInst, st.eqAi = inst, addr
+        if not inst then return end
+    end
+    local o = overrides[st.eqAi]
+    if not o then
+        o = {}
+        overrides[st.eqAi] = o
+    end
+    -- Into the sights and out, eased from the flag.
+    local target = (want and hasFlag(want, "A")) and 1 or 0
+    local ads = st.eqAds or 0
+    if ads ~= target then
+        local dt = math.max(0, t - (st.eqAdsAt or t))
+        ads = ads + (target - ads) * (1 - math.exp(-dt / ADS_EASE))
+        if math.abs(target - ads) < 0.01 then ads = target end
+    end
+    st.eqAds, st.eqAdsAt = ads, t
+    o.ADSAmount, o.PoseType = ads, st.eqPose
+    o.Pitch, o.Yaw = want and want.aimP, want and want.aimY
+end
+
 -- A new puppet character for this player, or the player gone.
 function M.resetPawn(st)
     if not st then return end
     if st.pawnAi then overrides[st.pawnAi] = nil end
+    if st.eqAi then overrides[st.eqAi] = nil end
+    -- The layer went with the old mesh; the wanted class (eqPath) stays.
+    st.eqCls, st.eqInst, st.eqAi, st.eqLinkedPath, st.eqAds = nil, nil, nil, nil, nil
     st.pawnAi, st.seatedPlaying, st.action, st.actionSt = nil, false, nil, nil
+    st.seatVeh, st.seatLayer, st.wind = nil, nil, nil
     st.pawnAiObj, st.pawnAiAt, st.pawnWant, st.velAt, st.velStill = nil, -100, nil, -100, nil
 end
 

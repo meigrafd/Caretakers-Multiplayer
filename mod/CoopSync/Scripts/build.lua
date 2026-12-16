@@ -9,6 +9,11 @@
 -- Up to eight players: bp, bplook, bpgone and built go to everyone; materials
 -- are asked of ONE player at a time (needmat to that player, givemat back to
 -- the asker), or every player near would give the full amount.
+--
+-- The keys of the blueprints here are compared with the host's (drift.lua's
+-- "build" domain) and mended by M.heal, further down: a guest asks the host
+-- for the blueprints it lacks (bpask) and the host says each again to that
+-- guest alone, with the placer's slot as a last field of bp.
 local M = {}
 local log = require("log")
 
@@ -26,6 +31,13 @@ local ghostOwner = {}       -- key -> slot of the player whose blueprint the gho
 -- key of an own blueprint must never be in here: when it is, two games made
 -- the same key (props' maker tags) and a bpgone/built for it is about theirs.
 local placers = {}
+-- Host only, for a guest that asks for a blueprint again (M.heal): the bp
+-- line a ghost was made from (key -> its fields from the item on; a real copy
+-- keeps them in its entry, f.said), and the look each blueprint of another
+-- player was last given (key -> r, g, b, fade as they came). Neither can be
+-- read back from the ghost. Dropped with the blueprint.
+local ghostSaid = {}
+local heardLook = {}
 
 -- The own slot (net.me; the host is always 1).
 local function mySlot()
@@ -108,6 +120,22 @@ local function describe(fab)
         loc = { X = v.X, Y = v.Y, Z = v.Z }, rot = Rot(RotP(r) or 0, r.Yaw or 0, r.Roll or 0),
         near = actorsNear(v), mount = { mountOf(fab) },
     }
+end
+
+-- A blueprint's bp line from the item on (item, place, yaw, the seven mount
+-- fields), from its entry; nil when the entry does not hold all of it.
+-- Where it is now when that is known: on a boat that has moved since, the
+-- place it was put at is somewhere in the water.
+local function bpLine(f)
+    local at = f.at or f.loc
+    if not (f.item and at and f.rot and f.mount) then return nil end
+    return { f.item, string.format("%.1f", at.X), string.format("%.1f", at.Y), string.format("%.1f", at.Z),
+        string.format("%.2f", f.rot.Yaw), table.unpack(f.mount, 1, 7) }
+end
+
+-- The same fields of a bp line that came.
+local function saidLine(m)
+    return { table.unpack(m, 4, 15) }
 end
 
 -- The module class for an item, learnt from an earlier finished build. The
@@ -222,7 +250,7 @@ local function destroyLocal(path)
     if not (a and a:IsValid()) then return end
     local id = idOf(a)
     if id then props.suppressGone(id) end
-    a:K2_DestroyActor()
+    require("persist").destroy(a)
 end
 
 -- Remote blueprints -----------------------------------------------------------
@@ -384,6 +412,9 @@ local function realCopy(key, itemPath, loc, rot, m, from)
         f = { loc = wl, near = okN and near or {}, mount = { "-", "0", "0", "0", "0", "0", "0" } }
     end
     f.key, f.item, f.copy, f.owner = key, itemPath, true, from
+    -- The placer's own words rather than what the copy says of itself: its
+    -- description may have failed (above), and the mount is the placer's.
+    if props.isHost then f.said = saidLine(m) end
     fabs[path] = f
     -- The copy is a saved actor with a save id of its own that no other game
     -- knows. When the player here builds or removes it the game destroys it,
@@ -433,6 +464,8 @@ local function showGhost(key, itemPath, loc, rot, m, from)
     if not cls then return end
     local a = summon(cls)
     if not a then log.error("build: ghost for %s could not be created", key) return end
+    -- Never saved (stock-take 2026-12-14): the game is told, then the component goes.
+    require("persist").keepOut(a)
     local pc = persistOf(a)
     if pc then pcall(function() pc:K2_DestroyComponent(a) end) end
     pcall(function() a:SetActorEnableCollision(false) end)
@@ -452,6 +485,7 @@ local function showGhost(key, itemPath, loc, rot, m, from)
     end)
     if not okM then log.error("build: ghost material: %s", tostring(errM)) end
     ghosts[key], ghostOwner[key] = pathOf(a), from
+    if props.isHost then ghostSaid[key] = saidLine(m) end
     claim(ghosts[key])
     log.debug("build: ghost %s for blueprint %s from %s (%s)", pathOf(a), key, who(from), itemPath)
 end
@@ -459,7 +493,7 @@ end
 local function removeGhost(key)
     local a = ghosts[key] and StaticFindObject(ghosts[key])
     if a and a:IsValid() then a:K2_DestroyActor() end
-    ghosts[key], ghostOwner[key] = nil, nil
+    ghosts[key], ghostOwner[key], ghostSaid[key] = nil, nil, nil
 end
 
 -- Blueprints that went out of this game far from the player: the world
@@ -470,6 +504,7 @@ local dormant = {}
 local WITNESS = 3000        -- cm: only a player this close saw a blueprint go
 
 local function removeRemote(key, why)
+    heardLook[key] = nil
     if ghosts[key] then removeGhost(key) end
     for _, f in pairs(dormant) do
         -- As below: an own one under a key another player made too stays.
@@ -642,6 +677,7 @@ local function sendBuilt(f, a, id)
     local cls = pathOf(a:GetClass())
     local v, r = a:K2_GetActorLocation(), a:K2_GetActorRotation()
     if f.item then M.learn(f.item, cls) end
+    heardLook[f.key] = nil
     props.markOwn(id)
     net.send("built", f.key, cls, string.format("%.1f", v.X), string.format("%.1f", v.Y), string.format("%.1f", v.Z),
         string.format("%.2f", RotP(r) or 0), string.format("%.2f", r.Yaw or 0), string.format("%.2f", r.Roll or 0),
@@ -717,6 +753,7 @@ local function vanished(path, f)
     -- No module from the hook: the blueprint was removed. Guessing "a new
     -- actor with a save id where it stood" took the player standing there,
     -- and the other game summoned a second player character (2026-11-15).
+    heardLook[f.key] = nil
     net.send("bpgone", f.key)
     log.debug("build: my blueprint %s removed", f.key)
 end
@@ -777,8 +814,7 @@ local function poll()
                 else
                     local rawId = idOf(fab)
                     if rawId then props.markOwn(rawId) f.key = props.wire(rawId) end
-                    net.send("bp", f.key, f.item, string.format("%.1f", f.loc.X), string.format("%.1f", f.loc.Y),
-                        string.format("%.1f", f.loc.Z), string.format("%.2f", f.rot.Yaw), table.unpack(f.mount))
+                    net.send("bp", f.key, table.unpack(bpLine(f)))
                     log.debug("build: new blueprint %s (%s, id %s)", path, f.item, f.key)
                 end
             end
@@ -975,6 +1011,23 @@ local function guestAsksSaved(f, at, givers)
     return now() - f.electSince >= ELECT_WAIT
 end
 
+-- Only the player at the blueprint asks for it: the host asked for every
+-- blueprint from the save while a guest stood within GIVE_RANGE of it, from
+-- anywhere, so the guest building there gave its materials away into the
+-- host's backpack, where nothing used them (user 2026-12-13). Now this player
+-- must be within ASK_RANGE and no other player nearer: that one is building.
+local ASK_RANGE = 500       -- cm from the blueprint
+
+-- Pure: may a player mine cm from the blueprint ask, with the others at
+-- the distances in theirs?
+function M.mayAsk(mine, theirs)
+    if not mine or mine > ASK_RANGE then return false end
+    for _, d in ipairs(theirs or {}) do
+        if d < mine then return false end
+    end
+    return true
+end
+
 local function askForMaterials()
     if now() - lastNeed < NEED_SECONDS then return end
     lastNeed = now()
@@ -996,9 +1049,14 @@ local function askForMaterials()
             local givers = {}
             local okN, at = pcall(function() return fab:K2_GetActorLocation() end)
             if fab and fab:IsValid() and okN and at then
+                local okM, mine = pcall(function() return dist(localPC().Pawn:K2_GetActorLocation(), at) end)
+                local closer = {}
                 for _, o in ipairs(others) do
-                    if dist(o.loc, at) <= GIVE_RANGE then givers[#givers + 1] = o.slot end
+                    local d = dist(o.loc, at)
+                    if d <= GIVE_RANGE then givers[#givers + 1] = o.slot end
+                    closer[#closer + 1] = d
                 end
+                if not (okM and M.mayAsk(mine, closer)) then givers = {} end
             end
             -- Nobody there: the wait before a guest asks starts anew when
             -- someone comes (guestAsksSaved is not reached without givers).
@@ -1238,9 +1296,174 @@ function M.ledger()
     return all, ghosts
 end
 
+-- The repair (drift.lua's M.HEAL) --------------------------------------------
+-- drift.lua finds that the blueprint keys here are not the host's and hands
+-- each key that differs to M.heal; this game is a guest then.
+--
+-- A key the host has and this game lacks (take): a blueprint cannot be made
+-- from its key, so the keys of one repair are collected and asked of the
+-- host in one line, "bpask|key|key|...". The host says each one it can
+-- describe to the asker alone, as the bp line of the first time (and bplook
+-- when the look is known), with the placer's slot as a sixteenth field, so
+-- the copy or ghost made here belongs to the player it belonged to the first
+-- time. It is shown through the bp handler like any other: a key that has
+-- come meanwhile, or asked for twice, makes nothing (showGhost).
+--   What the host says again: its own blueprint and one from the save (from
+--   the entry), a real copy and a ghost of another player's (the line they
+--   were made from), each also when parked. What it does not: a key it has
+--   no entry for (built or removed meanwhile) and an entry without an item;
+--   both are logged and nothing is guessed.
+--   A blueprint whose placer is the asker is not shown there: it went out of
+--   that game (built or removed with the line lost, or unloaded before it
+--   had a save id), and a copy of it would stand next to the original when
+--   that loads again. It stays reported.
+--
+-- A key only this game has (extra):
+--   a blueprint placed here: its bp never reached the host, so it is said
+--     again to everyone, as the first time (who has it makes nothing);
+--   anything else (a ghost, a real copy, one from the save): it is gone at
+--     the host and the bpgone or built for it was lost, so it goes here as a
+--     bpgone from the host would take it. A blueprint placed here is never
+--     removed so (removeRemote keeps it).
+-- A finished blueprint leaves the ledger in every game (the builder's poll
+-- drops it, built removes it in the others), so it is never asked back; in
+-- the seconds a builder waits for its module's save id (waitingId) the key
+-- is still elsewhere, and is not asked for from here.
+--
+-- M.heal.PART: characters of keys in one bpask; more go in several lines.
+-- coopnet takes no line above 256 KB, and drift.lua sends its entries in
+-- lines of this length (HEAL.PART): over a thousand keys.
+local asks = {}
+
+-- This game's entry for a key, a loaded one before a parked one. own: only
+-- a blueprint placed here.
+local function entryOf(key, own)
+    for _, f in pairs(fabs or {}) do
+        if f.key == key and not (own and (f.copy or f.fromSave)) then return f end
+    end
+    for _, f in pairs(dormant) do
+        if f.key == key and not f.removed and not (own and (f.copy or f.fromSave)) then return f end
+    end
+end
+
+-- Host: one blueprint again for the guest that lacks it.
+local function sayAgain(to, key)
+    local f = entryOf(key)
+    local line, placer
+    if f then
+        line = f.said or bpLine(f)
+        if f.copy then placer = f.owner
+        elseif not f.fromSave then placer = mySlot() end
+    elseif ghosts[key] then
+        line, placer = ghostSaid[key], ghostOwner[key]
+    else
+        log("build: player %d asks for blueprint %s, which is not here (any more): not said", to, key)
+        return false
+    end
+    if not line then
+        log("build: blueprint %s cannot be described for player %d (no item or place known here), not said", key, to)
+        return false
+    end
+    -- Without a placer (one from the save, a copy whose placer has left) it
+    -- is the host's, as the sender of the line.
+    net.sendTo(to, "bp", key, line[1], line[2], line[3], line[4], line[5], line[6], line[7], line[8], line[9],
+        line[10], line[11], line[12], placer)
+    local own, heard = sentLook[key], heardLook[key]
+    if own then
+        local r, g, b, fade = own:match("^(.-)|(.-)|(.-)|(.-)$")
+        if r then net.sendTo(to, "bplook", key, r, g, b, fade) end
+    elseif heard then
+        net.sendTo(to, "bplook", key, heard[1], heard[2], heard[3], heard[4])
+    end
+    return true
+end
+
+local function answerAsk(msg)
+    local to = tonumber(msg.from)
+    if not (props.isHost and to) then return end
+    -- Before the first complete list the entries here are not all there.
+    if not M.firstDone then
+        log("build: player %d asks for blueprints before they are listed here, not answered", to)
+        return
+    end
+    local said, n = 0, 0
+    for i = 3, #msg do
+        n = n + 1
+        if sayAgain(to, msg[i]) then said = said + 1 end
+    end
+    log("build: player %d asked for %d blueprints it lacks, %d said again", to, n, said)
+end
+
+M.heal = {
+    PART = 16000,
+    -- A text when the keys here are not the ones to compare yet. The host's
+    -- id map names the blueprints from the save, and poll renames them up to
+    -- POLL_SECONDS after the name has come: until then such a blueprint has
+    -- an old key here (it would be removed as "only here") and lacks its new
+    -- one (it would be asked for, and a copy made next to it).
+    ready = function()
+        if not M.firstDone then return "the blueprints here are not listed yet" end
+        if props.idsReady and not props.idsReady() then return "the host's names have not all come" end
+        for _, t in ipairs({ fabs or {}, dormant }) do
+            for _, f in pairs(t) do
+                if f.fromSave and f.raw and props.wire(f.raw) ~= f.key then
+                    return "a blueprint from the save is being renamed"
+                end
+            end
+        end
+        asks = {}
+        return nil
+    end,
+    take = function(key)
+        for _, w in pairs(waitingId) do
+            if w.f.key == key then error("being finished here, its built line is on the way") end
+        end
+        asks[#asks + 1] = key
+    end,
+    extra = function(key)
+        local f = entryOf(key, true)
+        if not f then
+            -- A blueprint that came with the save is a real one of the game's,
+            -- and what is from the save is told from what this player just
+            -- placed by the first poll alone: one placed in the second before
+            -- it would count as saved. A repair never destroys such a
+            -- blueprint; it stays, and stays reported.
+            local any = entryOf(key)
+            if any and any.fromSave then error("from the save and not at the host: kept") end
+            removeRemote(key, "not at the host any more")
+            log("build: blueprint %s is not at the host any more, removed here", key)
+            return
+        end
+        local line = bpLine(f)
+        if not line then error("my blueprint has no item, it cannot be announced") end
+        net.send("bp", key, table.unpack(line))
+        -- Its look goes again with the next change of look (sendLooks).
+        sentLook[key] = nil
+        log("build: my blueprint %s is not at the host, said again", key)
+    end,
+    done = function()
+        local keys = asks
+        asks = {}
+        local part, len = {}, 0
+        for _, key in ipairs(keys) do
+            if len > 0 and len + #key + 1 > M.heal.PART then
+                net.sendHost("bpask", table.unpack(part))
+                part, len = {}, 0
+            end
+            part[#part + 1] = key
+            len = len + #key + 1
+        end
+        if #part > 0 then
+            net.sendHost("bpask", table.unpack(part))
+            log("build: asked the host for %d blueprints that are not here", #keys)
+        end
+    end,
+}
+
 function M.reset()
     fabs, ghosts, M.firstDone = nil, {}, false
     ghostOwner, placers = {}, {}
+    ghostSaid, heardLook, asks = {}, {}, {}
     sentLook = {}
     spawnedBy, waitingId = {}, {}
     describeTried, recentRemote, dormant = {}, {}, {}
@@ -1253,12 +1476,32 @@ local function num(s) return tonumber(s) or 0 end
 function M.handle(msg)
     local kind = msg[1]
     if kind == "bp" then
-        if msg.from and msg[3] then placers[msg[3]] = msg.from end
+        -- 16: the placer, when the host says a blueprint again for a repair
+        -- (M.heal). Only the host's word is taken for it.
+        local from = msg.from
+        local placer = msg.from == net.HOST and tonumber(msg[16]) or nil
+        if placer and placer ~= msg.from then
+            if placer == mySlot() then
+                log("build: the host still has my blueprint %s, which is gone here; not shown", tostring(msg[3]))
+                return true
+            end
+            from = placer
+        end
+        if from and msg[3] then placers[msg[3]] = from end
         local ok, err = pcall(showGhost, msg[3], msg[4], { X = num(msg[5]), Y = num(msg[6]), Z = num(msg[7]) },
-            Rot(0, num(msg[8]), 0), msg, msg.from)
+            Rot(0, num(msg[8]), 0), msg, from)
         if not ok then log.error("build error (ghost): %s", tostring(err)) end
         return true
+    elseif kind == "bpask" then
+        local ok, err = pcall(answerAsk, msg)
+        if not ok then log.error("build error (ask): %s", tostring(err)) end
+        return true
     elseif kind == "bplook" then
+        if props.isHost and msg[3] then
+            local l = heardLook[msg[3]] or {}
+            l[1], l[2], l[3], l[4] = msg[4], msg[5], msg[6], msg[7]
+            heardLook[msg[3]] = l
+        end
         local ok, err = pcall(applyLook, msg[3], num(msg[4]), num(msg[5]), num(msg[6]), num(msg[7]))
         if not ok then log.error("build error (color): %s", tostring(err)) end
         return true

@@ -103,12 +103,16 @@ local function breeds(path) return path and path:find("Growth", 1, true) ~= nil 
 local function hostOnly(path) return breeds(path) or (path and path:find("Night", 1, true) ~= nil) end
 
 local log = require("log")
+local native = require("native")
 local net, localPC, now, isHost, puppetFn
 local lastScan, startedAt = -100, nil
 local known = {}              -- host: key -> true (sent to every guest, or adopted from one)
 local joiners = {}            -- host: slot -> { key -> true }: a new guest and what it has been sent
 local adopted = {}            -- host: the last particles made for guests { tpl, loc, t, key, from }
 local eggHitAt = {}           -- host: sack path -> { t, from } of the last hit a guest sent
+-- Sack path -> true once a full destroy from another game was done here. A
+-- field: the chunk is near Lua's limit of 200 locals.
+M.fullDone = {}
 local copies = {}             -- guest: host key -> local key
 local hostOf = {}             -- guest: local key -> host key
 local pending = {}            -- guest: host key -> { tpl, loc, vel, rot, sleeping, t }
@@ -354,6 +358,31 @@ local function spawn(h, p)
     if ok and k and k ~= 0 then return k end
 end
 
+-- May particles be killed in this scan? KillParticle writes the key into a list
+-- without checking its size (game file, 5d318b0). The handler makes the list as
+-- long as its active particles at the start of its tick, and never shorter
+-- again. Before the first such tick there is none: a guest whose world had no
+-- particle yet crashed as it joined, when the copies made a moment before were
+-- removed again (user 2026-12-15). So: only while there are no more active ones
+-- than a scan of an earlier frame saw (the handler has ticked with that many
+-- since; not by the clock, two of the mod's ticks can fall into one long
+-- frame). Else the next scan does it.
+M.room = { max = 0 }
+function M.canKill(h)
+    local r = M.room
+    local ok, n, f = pcall(function()
+        return #h.ActiveParticles, StaticFindObject("/Script/Engine.Default__KismetSystemLibrary"):GetFrameCount()
+    end)
+    if not ok or type(n) ~= "number" or type(f) ~= "number" then
+        if not r.told then r.told = true log.error("swarm: the active creatures cannot be counted, none is removed: %s", tostring(n)) end
+        return false
+    end
+    -- Two frames on: whether the handler ticks before or after the mod.
+    if r.seen and f >= r.at + 2 then r.max, r.seen = math.max(r.max, r.seen), nil end
+    if n > r.max and not r.seen then r.seen, r.at = n, f end
+    return n > 0 and n <= r.max
+end
+
 -- Host ---------------------------------------------------------------------
 
 local function hostScan(h)
@@ -361,7 +390,14 @@ local function hostScan(h)
     local near = keysAround(h, areas, RADIUS, lists)
     -- The guests' kills (swk), here where the key was just found alive. The
     -- other guests are told: their copies must go too.
-    for k, from in pairs(kills) do
+    local may = M.canKill(h)
+    -- Copies of the leader before this game came to lead (M.setRole).
+    for k in pairs(M.leftover) do
+        if near[k] and may then pcall(function() h:KillParticle(k) end) end
+        near[k] = nil
+    end
+    if may then M.leftover = {} end
+    for k, from in pairs(may and kills or {}) do
         if known[k] and near[k] then
             known[k], readAt[k], lastPos[k], sentPos[k], near[k] = nil, nil, nil, nil, nil
             M.slept[k] = nil
@@ -370,7 +406,7 @@ local function hostScan(h)
             log.debug("swarm: animal %d killed by player %s", k, tostring(from))
         end
     end
-    kills = {}
+    if may then kills = {} end
     -- A particle's fields read once per scan, however many joiners get it:
     -- with several joining at once each read them all again (P6).
     local memo = {}
@@ -459,7 +495,7 @@ end
 local SPAWNER_CLASSES = { "VoyageSwarmSpawnerActor", "BP_Night_Swarm_Spawner_C", "LogicAction_BugSpawner_C" }
 local function stopSpawners()
     for _, cls in ipairs(SPAWNER_CLASSES) do
-        for _, s in ipairs(FindObjects(0, cls, "", 0, 0x10, false) or {}) do
+        for _, s in ipairs(native.all(cls, 0x10) or {}) do
             pcall(function()
                 if not s:IsValid() then return end
                 local p = pathOf(s)
@@ -482,7 +518,7 @@ local function resumeSpawners()
             if s and s:IsValid() then s:SetActorTickEnabled(true) n = n + 1 end
         end)
     end
-    spawnersStopped, spawnerPlaces = {}, {}
+    spawnersStopped, spawnerPlaces, M.sackSeen = {}, {}, {}
     if n > 0 then log("swarm: %d own spawners running again", n) end
 end
 
@@ -491,6 +527,63 @@ local function killLocal(h, k)
     selfKilling = true
     pcall(function() h:KillParticle(k) end)
     selfKilling = false
+end
+
+-- The place of an egg sack hit or burst here: what hatches there is the
+-- sack's, like a stopped spawner's (nearSpawner). The host's sack hatches its
+-- own, which come as copies. Sent as this player's doing, every creature of a
+-- sack was there twice, and each one killed was filled up by the sack and went
+-- out again (user 2026-12-15).
+M.sackSeen = {}
+function M.sackPlace(egg, path)
+    if isHost or M.sackSeen[path] then return end
+    local l = egg:K2_GetActorLocation()
+    M.sackSeen[path] = true
+    spawnerPlaces[#spawnerPlaces + 1] = { X = l.X, Y = l.Y, Z = l.Z, sack = true }
+end
+
+-- A copy that died with nobody named as the killer. The game writes the
+-- instigator of every hit over the last one's, also an empty one, so a creature
+-- this player shot could die nameless: the host was not told, its creature
+-- lived, and the copy was made again a moment later (user 2026-12-15; loot of
+-- the dead ones lay 3 m from the shooter). Such a death is this player's when
+-- one of its shots went off just before (SHOT_BEFORE: the bolt's flight;
+-- SHOT_AFTER: the shot is seen by the ammunition, read once a tick) and the
+-- creature was where the player aims (AIM_CM beside the line, or AIM_SLOPE of
+-- the distance). Any other nameless death stays the host's to decide: copies
+-- also die by themselves.
+M.KILL = { SHOT_BEFORE = 1.5, SHOT_AFTER = 0.5, AIM_CM = 300, AIM_SLOPE = 0.17, LINES = 20, PER = 10 }
+M.nameless, M.diedAt = {}, {}
+M.lines = { at = -100, n = 0 }
+local function offAim(l)
+    local pc = localPC()
+    local c, r = pc.PlayerCameraManager:GetCameraLocation(), pc:GetControlRotation()
+    local yaw, pitch = math.rad(r.Yaw), math.rad(r.Pitch)
+    local fx, fy, fz = math.cos(pitch) * math.cos(yaw), math.cos(pitch) * math.sin(yaw), math.sin(pitch)
+    local x, y, z = l.X - c.X, l.Y - c.Y, l.Z - c.Z
+    local along = x * fx + y * fy + z * fz
+    return along, math.sqrt(math.max(0, x * x + y * y + z * z - along * along))
+end
+-- The nameless deaths since the last scan; before copies are made again.
+function M.judgeDeaths()
+    local shots = package.loaded.shots
+    local K = M.KILL
+    for _, e in ipairs(M.nameless) do
+        local since = shots and shots.lastAt and e.t - shots.lastAt
+        local mine = since and e.along and since <= K.SHOT_BEFORE and since >= -K.SHOT_AFTER
+            and e.along > 0 and e.off <= math.max(K.AIM_CM, e.along * K.AIM_SLOPE) or false
+        if mine then myKills[#myKills + 1] = e.hk else M.diedAt[e.hk] = e.t end
+        -- At most LINES in PER seconds: a swarm dies in bunches.
+        if now() - M.lines.at > K.PER then M.lines = { at = now(), n = 0 } end
+        M.lines.n = M.lines.n + 1
+        if M.lines.n <= K.LINES then
+            log.debug("swarm: copy %s died, killer not named, %s, my last shot %s: %s", e.hk,
+                e.along and string.format("%.1f m ahead and %.1f m beside my aim", e.along / 100, e.off / 100) or "place unknown",
+                since and string.format("%.1f s before", since) or "never", mine and "my kill" or "left to the host")
+        end
+    end
+    M.nameless = {}
+    for hk, t in pairs(M.diedAt) do if now() - t > 30 then M.diedAt[hk] = nil end end
 end
 
 local deathLogged = 0
@@ -508,7 +601,11 @@ local function onDeath(ctx, key)
             mine = pc and (o:GetAddress() == pc:GetAddress() or (pc.Pawn and o:GetAddress() == pc.Pawn:GetAddress()))
         end
     end)
-    if deathLogged < 20 then
+    if who == "-" then
+        local e = { hk = hk, t = now() }
+        pcall(function() e.along, e.off = offAim(ctx:get():GetParticle(k).Location) end)
+        M.nameless[#M.nameless + 1] = e
+    elseif deathLogged < 20 then
         deathLogged = deathLogged + 1
         log.debug("swarm: copy %s died, damaged by %s%s", hk, who, mine and " (me)" or "")
     end
@@ -570,8 +667,9 @@ local function hookEggs()
         if not eggHooked[n] and fn and fn:IsValid() then
             local ok, err = pcall(RegisterHook, target, function(ctx, dmg, _, instigator)
                 pcall(function()
-                    if byAnotherController(instigator) then return end
                     local path = pathOf(ctx:get())
+                    M.sackPlace(ctx:get(), path)
+                    if byAnotherController(instigator) then return end
                     local mine = byMe(instigator)
                     for _, e in ipairs(eggHits) do
                         if e[1] == path then e[3] = e[3] or mine return end
@@ -615,7 +713,8 @@ local function hookBurst()
             if not isHost then return end
             local okF, f = pcall(function() return full:get() end)
             net.send("swed", pathOf(egg), (okF and f) and "1" or "0")
-            log.debug("swarm: egg sack %s burst, sent to the guests", pathOf(egg):match("[^.]+$"))
+            log.debug("swarm: egg sack %s %s, sent to the guests", pathOf(egg):match("[^.]+$"),
+                (okF and f) and "fully destroyed" or "burst")
         end)
     end)
     if ok then log.debug("swarm: burst hook %s", "ok") else log.error("swarm: burst hook %s", tostring(err)) end
@@ -623,7 +722,7 @@ end
 
 local function nearSpawner(x, y, z)
     for _, c in ipairs(spawnerPlaces) do
-        if (c.X - x) ^ 2 + (c.Y - y) ^ 2 + (c.Z - z) ^ 2 <= SPAWNER_RADIUS ^ 2 then return true end
+        if (c.X - x) ^ 2 + (c.Y - y) ^ 2 + (c.Z - z) ^ 2 <= SPAWNER_RADIUS ^ 2 then return true, c.sack end
     end
     return false
 end
@@ -652,16 +751,17 @@ local function guestScan(h)
     end
     local me = myPlace()
     local around = keysAround(h, centres(), GUEST_RADIUS)
+    local may = M.canKill(h)
     -- What the host's lines took away (swd, a duplicate swa): killed here,
     -- where the key was just found alive. A key that is a copy again by now
     -- (handed out anew) stays.
     for k in pairs(retire) do
         if not hostOf[k] then
-            if around[k] then killLocal(h, k) end
+            if around[k] and may then killLocal(h, k) end
             around[k] = nil
         end
     end
-    retire = {}
+    if may then retire = {} end
     hookDeath()
     hookEggs()
     for _, e in ipairs(eggHits) do
@@ -670,6 +770,7 @@ local function guestScan(h)
         log.debug("swarm: hit egg sac %s (%.1f), to host", e[1]:match("[^.]+$"), e[2] or 0)
     end
     eggHits = {}
+    M.judgeDeaths()
     for _, hk in ipairs(myKills) do
         local k = copies[hk]
         if k then hostOf[k] = nil end
@@ -697,6 +798,7 @@ local function guestScan(h)
     -- Own particles: at load the game's (removed); later the guest's doing
     -- (sent to the host once, adopted when it answers).
     local baseline = now() - startedAt < BASELINE_SECONDS
+    local hatched = 0
     for k in pairs(around) do
         if not hostOf[k] and not sentOwn[k] then
             local ok, fields = pcall(particleFields, h, k)
@@ -706,17 +808,20 @@ local function guestScan(h)
                 local d = math.sqrt((x - me.X) ^ 2 + (y - me.Y) ^ 2 + (z - me.Z) ^ 2)
                 -- Another guest nearer to it does not matter: the host sorts
                 -- out one thing sent by two guests (SAME_RADIUS).
-                caused = d <= CAUSED_RADIUS and not nearSpawner(x, y, z)
+                local spawners, sack = nearSpawner(x, y, z)
+                caused = d <= CAUSED_RADIUS and not spawners
+                if sack then hatched = hatched + 1 end
             end
             if caused then
                 sentOwn[k] = now()
                 net.sendTo(M.boss(), "swg", tostring(k), table.unpack(fields))
                 log.debug("swarm: own animal %s (%s) to host", tostring(k), tostring(fields[1]):match("([^/.]+)$"))
-            else
+            elseif may then
                 killLocal(h, k)
             end
         end
     end
+    if hatched > 0 then log.debug("swarm: %d own animals of an egg sack removed, the host's come as copies", hatched) end
     for k, t in pairs(sentOwn) do
         if hostOf[k] then
             sentOwn[k] = nil
@@ -724,8 +829,8 @@ local function guestScan(h)
             -- No answer: the particle goes. Forgotten only, a late answer was
             -- ignored, the host's creature came as a copy (swn) beside this
             -- one, and this one was sent again as one more real creature.
-            sentOwn[k] = nil
-            if around[k] then killLocal(h, k) end
+            if around[k] and may then killLocal(h, k) end
+            if may or not around[k] then sentOwn[k] = nil end
         end
     end
     -- The host's positions (swp), last of all: nothing above reads a key this
@@ -752,7 +857,7 @@ local function guestScan(h)
             -- Woken at the host while the copy here was made asleep: made
             -- again awake (M.slept).
             local wake = want.awake and p.sleeping and k and around[k]
-            if (wake or (off > DRIFT and now() - (remadeAt[hk] or -100) > REMAKE_GAP)) and withinReach(want) then
+            if (may or not k) and (wake or (off > DRIFT and now() - (remadeAt[hk] or -100) > REMAKE_GAP)) and withinReach(want) then
                 remadeAt[hk] = now()
                 if want.awake and p.sleeping then
                     p.sleeping = false
@@ -764,7 +869,15 @@ local function guestScan(h)
                 end
                 p.loc = want
                 local nk = spawn(h, p)
-                if nk then copies[hk], hostOf[nk] = nk, hk remade = remade + 1 end
+                if nk then
+                    copies[hk], hostOf[nk] = nk, hk
+                    remade = remade + 1
+                    local died = M.diedAt[hk]
+                    if died then
+                        M.diedAt[hk] = nil
+                        log.debug("swarm: copy %s made again, it died here %.1f s ago and lives at the host", hk, now() - died)
+                    end
+                end
             end
         end
     end
@@ -799,13 +912,15 @@ function M.setRole(leader, leaderSlot)
     -- A follower's copies of the old leader's creatures go, also when it
     -- comes to lead itself: kept, they were nobody's any more, stood still
     -- in the handler and showed as glowing streaks (user 2026-12-08).
-    if not isHost then
-        local h = handler()
-        if h then for k in pairs(hostOf) do killLocal(h, k) end end
-    end
+    -- By the next scan, which has them alive: a follower's takes them for its
+    -- own from loading, a leader's has them in leftover. Not here: a copy made
+    -- a moment ago is not in the handler's lists yet (M.canKill).
+    local old = {}
+    if not isHost and leader then for k in pairs(hostOf) do old[k] = true end end
     if leader then pcall(resumeSpawners) end
     isHost = leader
     M.reset()
+    M.leftover = old
     if leader then log("swarm: leading the zone, own creatures") else log("swarm: following player %s", tostring(leaderSlot)) end
 end
 
@@ -814,12 +929,14 @@ function M.joined(slot)
     if isHost then joiners[slot] = {} end
 end
 
+M.leftover = {}
 function M.reset()
+    M.fullDone, M.leftover, M.room = {}, {}, { max = 0 }
     lastScan, startedAt, known, copies, hostOf, pending = -100, nil, {}, {}, {}, {}
     M.slept = {}
     sentOwn, myKills, spawnersStopped, handlerPath = {}, {}, {}, nil
     eggHits = {}
-    spawnerPlaces = {}
+    spawnerPlaces, M.sackSeen, M.nameless, M.diedAt = {}, {}, {}, {}
     meta, killedAt, remadeAt, wanted, retire, kills = {}, {}, {}, {}, {}, {}
     joiners, adopted, eggHitAt, reach, handlerTry = {}, {}, {}, nil, -100
     readAt, lastPos, scanNo, sentPos = {}, {}, 0, {}
@@ -958,11 +1075,26 @@ function M.handle(msg)
         local farLeader = net.me == net.HOST and msg.from ~= net.HOST and z ~= nil and z.leaderOf(msg.from) == msg.from
         if not farLeader and (isHost or msg.from ~= M.boss()) then return true end
         local egg = StaticFindObject(msg[3])
-        if not (egg and egg:IsValid()) then log.debug("swarm: burst egg sack %s is not here", tostring(msg[3])) return true end
+        if not (egg and egg:IsValid()) then
+            log.debug("swarm: burst egg sack %s is not here", tostring(msg[3]))
+            -- From a far zone: kept until the sack's area is loaded here (pending.lua).
+            if farLeader then require("pending").add("swed", msg[3], msg[4] == "1" and "1" or "0") end
+            return true
+        end
+        -- Burst is not gone: the sack grows again (EggRegenerationTimer) until it is
+        -- fully destroyed. A full destroy that came after the burst was dropped
+        -- here as "already destroyed", the host's sack grew back and was saved
+        -- whole (user 2026-12-14: destroyed sacks back after load; one sack
+        -- burst twice 27 s apart at the host on 2026-12-13).
+        local full = msg[4] == "1"
+        -- Before it bursts: its hatchlings are looked at by the next scan.
+        pcall(M.sackPlace, egg, msg[3])
         local okD, done = pcall(function() return egg.EggSackInfo.bDestroyed end)
-        if okD and done then return true end
-        local ok, err = pcall(function() egg:DestroyEgg(msg[4] == "1") end)
-        log.debug("swarm: egg sack %s burst at player %s: %s", msg[3]:match("[^.]+$"), tostring(msg.from), ok and "burst here" or tostring(err))
+        if okD and done and (not full or M.fullDone[msg[3]]) then return true end
+        if full then M.fullDone[msg[3]] = true end
+        local ok, err = pcall(function() egg:DestroyEgg(full) end)
+        log.debug("swarm: egg sack %s %s at player %s: %s", msg[3]:match("[^.]+$"), full and "fully destroyed" or "burst",
+            tostring(msg.from), ok and "done here" or tostring(err))
         return true
     elseif kind == "swk" then
         if not isHost then return true end
@@ -975,5 +1107,20 @@ function M.handle(msg)
     end
     return false
 end
+
+
+-- pending.lua: a sack burst or destroyed in a far zone, now that it may be
+-- loaded here. True when done (or nothing is left to do).
+require("pending").register("swed", function(path, full)
+    local egg = StaticFindObject(path)
+    if not (egg and egg:IsValid()) then return false end
+    full = full == "1"
+    local okD, done = pcall(function() return egg.EggSackInfo.bDestroyed end)
+    if okD and done and not full then return true end
+    egg:DestroyEgg(full)
+    if full then M.fullDone[path] = true end
+    log("swarm: egg sack %s %s in a far zone, done here now that it is loaded", path:match("[^.]+$"), full and "destroyed" or "burst")
+    return true
+end)
 
 return M

@@ -30,6 +30,7 @@ STATE_CONNECTED = 3
 # peer on every loop (2.5 ms), and the numbers change on Steam's own beat.
 STATUS_CACHE = 0.010
 CONFIG_SEND_BUFFER_SIZE = 9     # k_ESteamNetworkingConfig_SendBufferSize
+CONFIG_SEND_RATE_MIN = 10       # k_ESteamNetworkingConfig_SendRateMin
 CONFIG_SEND_RATE_MAX = 11       # k_ESteamNetworkingConfig_SendRateMax
 CONFIG_SCOPE_GLOBAL = 1
 CONFIG_TYPE_INT32 = 1
@@ -38,6 +39,17 @@ CONFIG_TYPE_INT32 = 1
 # finds what the line takes below this; coopnet's file pump slows the
 # transfers once game lines queue (coopnet.py, FILE_*).
 SEND_RATE_MAX = 4 * 1024 * 1024
+# Raising the maximum alone changed nothing: Steam does not estimate here, it
+# sends at SendRateMin, 262144 B/s by default. Every link's status said "rate
+# 262144 B/s" and every world went at 165-168 KB/s whoever got it, with no
+# resend and no cut (reports 20261214: 21 s for a world of 3.5 MB). So the
+# minimum is what sets the speed. 2 MB/s: a world of 4-6 MB in about 3 s.
+# A slow uplink is not flooded by this: the file pump hands Steam no new
+# chunk while 160 KB to a player are unacknowledged (coopnet.IN_FLIGHT_BYTES),
+# so a transfer goes as fast as the acknowledgements come back, as it did at
+# 256 KB/s on a line slower than that. Game lines are a few KB/s and do not
+# come near either rate.
+SEND_RATE_MIN = 2 * 1024 * 1024
 PERSONA_OFFLINE = 0
 FRIEND_RELATIONSHIP = 3   # k_EFriendRelationshipFriend
 FRIEND_FLAG_IMMEDIATE = 4
@@ -139,9 +151,11 @@ class SteamLink:
         self.status_cache = {}      # addr -> [read at, LinkStatus, bytes sent since]
         self.has_status = hasattr(dll, "SteamAPI_ISteamNetworkingMessages_GetSessionConnectionInfo")
         self.set_global_int(CONFIG_SEND_RATE_MAX, SEND_RATE_MAX)
+        self.set_global_int(CONFIG_SEND_RATE_MIN, SEND_RATE_MIN)
         # The first real session shows whether the 512 KB send buffer (the
         # documented default) holds for the game's DLL.
         log.info(f"Steam SendBufferSize {self.send_buffer_size()}, "
+              f"SendRateMin {self.get_global_int(CONFIG_SEND_RATE_MIN)}, "
               f"SendRateMax {self.get_global_int(CONFIG_SEND_RATE_MAX)}")
         # One buffer for both receive calls: they run in the 2 ms loop, and a new
         # 64-pointer array each time was a thousand allocations a second.
@@ -327,6 +341,16 @@ class SteamLink:
         if not extra:
             return ls
         return LinkStatus(ls.connected, ls.state, ls.pending + extra, ls.queued + extra, ls.queue_time, ls.send_rate)
+
+    def fresh_status(self, addr):
+        """link_status read from Steam now. For the file pump: with the cache
+        it sent one burst up to FILE_QUEUED (15 chunks) and then saw its own
+        bytes as still queued until the cache ran out 10 ms later, while
+        Steam had sent them long before: about 1.1 MB/s where the link took
+        1.4 (tried against a model of the link, 2026-12-15). One call into
+        Steam per loop and joiner."""
+        self.status_cache.pop(addr, None)
+        return self.link_status(addr)
 
     def pending(self, addr):
         """Bytes to addr not acknowledged yet."""

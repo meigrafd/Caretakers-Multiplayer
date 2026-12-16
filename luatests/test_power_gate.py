@@ -401,3 +401,20 @@ def test_reset_forgets_the_held_state_last_sent(game):
         power.reset()
     ''')
     assert game.eval('next(findUp("heldSent"))') is None
+
+
+def test_a_loose_end_is_put_on_the_surface_under_the_sent_point(game):
+    # A gyro's anchor hook lay 20 cm inside the deck in the copies: only the
+    # line going into the floor was seen (read live 2026-12-14).
+    game.run('''
+    power = require("power")
+    DECK = 390
+    local ksl = { LineTraceSingle = function(_, _, from, to) return to.Z <= DECK and from.Z >= DECK end }
+    local was = StaticFindObject
+    StaticFindObject = function(p) if p:find("KismetSystemLibrary") then return ksl end return was and was(p) end
+    p = power.onSurface({}, { X = 1, Y = 2, Z = 370 })
+    q = power.onSurface({}, { X = 1, Y = 2, Z = 9000 })
+    ''')
+    z = game.eval("p.Z")
+    assert 390 + 18 - 2 <= z <= 390 + 18 + 2
+    assert game.eval("q.Z") == 9000          # nothing below in reach: as sent

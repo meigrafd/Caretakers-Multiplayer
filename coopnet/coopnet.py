@@ -1,8 +1,9 @@
-"""Bridge between the CoopSync Lua mod (two append-only files) and the other player.
+"""Bridge between the CoopSync Lua mod and the other player.
 
-Lua writes lines to out.log and reads in.log. Most lines are passed through to
-the peer as they are; `sendfile|<file>|<name>` sends a whole save, which the
-other side writes into the save folder and announces with `savefile|<path>`.
+Lua writes lines to out.log and reads in.log; with the mod's DLL both move to
+shared memory (ring.py). Most lines are passed through to the peer as they
+are; `sendfile|<file>|<name>` sends a whole save, which the other side writes
+into the save folder and announces with `savefile|<path>`.
 """
 import argparse
 import collections
@@ -15,6 +16,7 @@ import zipfile
 
 import modpack
 import report
+import ring
 import rudp
 import saves
 import session
@@ -30,6 +32,8 @@ DEFAULT_SAVEDIR = os.path.join(os.environ.get("LOCALAPPDATA", ""), "Voyage", "Sa
 # chunk refused by a full buffer came back in bursts.
 RESEND_AFTER = 10.0
 GUARD_EVERY = 2.0
+# Lines from the game that could not be read are logged this many times a run.
+BAD_LINES_LOGGED = 20
 CHUNKS_PER_LOOP = 200   # upper bound per loop, whatever the gates allow
 # Per player: no new chunk while the link has more than FILE_QUEUED bytes not
 # yet sent, FILE_QUEUE_TIME s of queue, or IN_FLIGHT_BYTES unacknowledged.
@@ -53,6 +57,17 @@ FILE_ADAPT_STEP = 0.25
 FILE_FREE_AFTER = 5.0
 FILE_BURST = 32 * 1024
 ROTATE_BYTES = 32 << 20
+# The shared memory of the mod's DLL (ring.py): looked for every RING_TRY while
+# not open, and its name checked every RING_CHECK while open (a game started
+# again names a new one). Lines for the game go in pieces of RING_PIECE; what
+# the ring has no room for waits, up to RING_WAIT_MAX bytes (the game stalled).
+RING_TRY = 0.5
+RING_CHECK = 2.0
+RING_PIECE = 256 * 1024
+RING_WAIT_MAX = 64 << 20
+# A guest's bug report at a host that keeps them: at most this many chunks
+# (about 50 MB), so a broken header cannot make the host hold more.
+REPORT_MAX_CHUNKS = 64000
 # Loop cadence. In a session, or just after any traffic, the loop comes round
 # every BUSY_SLEEP: the bench showed host-direct p50 7.6 -> 19 ms at 5 ms.
 # Otherwise (menus, single player, a host waiting for joiners with nothing
@@ -77,6 +92,16 @@ MOD_FILE = modpack.STAGE.encode()
 # nothing; resending on them only doubled what was in flight.
 LOST_STATES = (4, 5)
 DISK_FULL = (112, 39)   # Windows: ERROR_DISK_FULL, ERROR_HANDLE_DISK_FULL
+
+
+def game_lines(data):
+    """The game's lines out of what it wrote: cut at the line feed and nowhere
+    else. bytes.splitlines also cuts at a lone carriage return (and five more
+    bytes), and a field a guest sent that the host's mod sends on (a swarm
+    creature's, swarms.lua) came out as a line of its own: "\rsave|0|delete|
+    <world>" inside it ran as the host's own command, and "\rsteam|0" ended
+    coopnet (found by reading, tried in memory, 2026-12-15)."""
+    return [line for line in data.split(b"\n") if line]
 
 
 def disk_full(e):
@@ -302,6 +327,7 @@ class Outgoing:
 
 class Bridge:
     def __init__(self, io_dir, link, savedir, lan=None):
+        self.bad_lines = 0
         self.link = link
         # Game traffic goes over Steam (or the bench's UDP) unless the mod
         # hosts or joins on the LAN; friend-list traffic always uses link.
@@ -317,6 +343,16 @@ class Bridge:
         self.out_file = None
         self.out_pending = None     # the out file net.lua said it moved on to
         self.open_out()
+        # The shared memory (ring.py): open, read (the mod writes to it) and
+        # written (coopnet writes to it), each on its own.
+        self.ring = None
+        self.ring_in = self.ring_out = False
+        self.ring_wait = collections.deque()
+        self.ring_wait_bytes = 0
+        self.ring_rest = b""
+        self.ring_try_at = self.ring_check_at = 0.0
+        self.ring_dropped = 0
+        self.try_ring(time.monotonic())
         self.last_activity = float("-inf")
         self.rx = transfer.Receiver(savedir)
         # io_dir is ue4ss/Mods/CoopSync/io/<name>: Mods is three levels up from it.
@@ -355,6 +391,17 @@ class Bridge:
         kinds = {"SteamLink": "steam", "LanLink": "lan", "UdpLink": "udp", "NoSteamLink": "none"}
         self.reporter = report.Sender(report.load_webhook(), report.Paths(io_dir, os.environ.get("LOCALAPPDATA", "")), time.time(),
                                       transport=lambda: kinds.get(type(self.game).__name__, type(self.game).__name__))
+        # Development: report_dir.txt names a folder for the bug reports. This
+        # game's own go there, and as host it tells its guests (!caps), whose
+        # reports then come here as files (file_packet) instead of to Discord.
+        self.reporter.local_dir = report.load_local_dir(self.reporter.paths.mod_dir)
+        if self.reporter.local_dir:
+            self.session.own_caps = session.CAPS + (session.REPORT_CAP,)
+            log.info(f"bug reports are kept in {self.reporter.local_dir}")
+        s = self.session
+        self.reporter.to_host = lambda: (s.role == "guest" and s.host_addr is not None
+                                         and session.REPORT_CAP in s.host_caps)
+        self.rx_reports = {}        # host: addr -> transfer.Receiver of that guest's reports
 
     def in_name(self, index):
         return os.path.join(self.io_dir, "in.log" if index == 0 else f"in.{index}.log")
@@ -409,10 +456,77 @@ class Bridge:
         except OSError:
             pass
 
+    def try_ring(self, now):
+        """Opens the mod's shared memory once the mod has named it, and goes
+        over to it: coopnet's lines go there after the marker in in.log; the
+        mod's come from there after its marker in out.log, or at once when it
+        writes there already (this coopnet started after the game had)."""
+        if self.ring is not None:
+            if now < self.ring_check_at:
+                return
+            self.ring_check_at = now + RING_CHECK
+            if ring.read_name(self.io_dir) == self.ring.name:
+                return
+            log.info(f"the game's shared memory changed, leaving {self.ring.name}")
+            self.leave_ring()
+        if now < self.ring_try_at:
+            return
+        self.ring_try_at = now + RING_TRY
+        name = ring.read_name(self.io_dir)
+        if name is None:
+            return
+        try:
+            shared = ring.Shared(name)
+        except OSError:
+            return
+        if not shared.ready:
+            shared.close()
+            return
+        self.ring, self.ring_check_at = shared, now + RING_CHECK
+        # What a coopnet before this one left unread is old.
+        shared.to_peer.skip()
+        self.ring_in = bool(shared.word(ring.W_GAME_WRITES))
+        shared.set_word(ring.W_PEER_READS, 1)
+        self.to_lua([ring.MARKER])
+        self.ring_out = True
+        shared.set_word(ring.W_PEER_WRITES, 1)
+        log.info(f"shared memory {name}: coopnet writes there, reads there {'now' if self.ring_in else 'after the mod says'}")
+
+    def leave_ring(self):
+        if self.ring is None:
+            return
+        self.ring.close()
+        self.ring, self.ring_in, self.ring_out, self.ring_rest = None, False, False, b""
+        self.ring_wait.clear()
+        self.ring_wait_bytes = 0
+
+    def flush_ring(self):
+        """Lines that waited for room in the ring, oldest first."""
+        while self.ring_wait and self.ring.to_game.write(self.ring_wait[0]):
+            self.ring_wait_bytes -= len(self.ring_wait.popleft())
+
+    def sleep(self, seconds):
+        """The loop's pause; with the shared memory it ends as soon as the game wrote."""
+        if self.ring is not None:
+            self.ring.wait(seconds * 1000)
+        else:
+            time.sleep(seconds)
+
     def to_lua(self, lines):
         if not lines:
             return
         data = b"".join(line + b"\n" for line in lines)
+        if self.ring_out:
+            for piece in ring.split_lines(data, RING_PIECE):
+                self.ring_wait.append(piece)
+                self.ring_wait_bytes += len(piece)
+            while self.ring_wait_bytes > RING_WAIT_MAX:
+                self.ring_wait_bytes -= len(self.ring_wait.popleft())
+                self.ring_dropped += 1
+                if self.ring_dropped == 1 or self.ring_dropped % 100 == 0:
+                    log.warn(f"the game reads nothing: {self.ring_dropped} pieces of lines dropped")
+            self.flush_ring()
+            return
         if self.in_file is None:
             self.in_file = open(self.in_path, "ab")
         self.in_file.write(data)
@@ -433,6 +547,11 @@ class Bridge:
         # The size comes from an open handle: os.path.getsize reads the
         # directory entry, which Windows updates late while the game holds the
         # file open, and messages waited up to 2 s.
+        if self.ring_in:
+            data = self.ring_rest + self.ring.to_peer.read()
+            end = data.rfind(b"\n") + 1
+            self.ring_rest = data[end:]
+            return game_lines(data[:end])
         if self.out_pending is not None and not self.switch_out():
             return []
         if self.out_file is None:
@@ -447,7 +566,7 @@ class Bridge:
         data = f.read(size - self.out_offset)
         end = data.rfind(b"\n") + 1
         self.out_offset += end
-        lines = data[:end].splitlines()
+        lines = game_lines(data[:end])
         # net.lua moves on to out.<n>.log past ROTATE_BYTES (as in.log does
         # here): its last line in the old file says which. Only coopnet's
         # own form counts (sequence 0, no @ prefix): no game line looks so.
@@ -455,6 +574,13 @@ class Bridge:
             if line.startswith(b"rotate|0|") and line[9:].isdigit():
                 self.out_pending = int(line[9:])
                 self.switch_out()
+                return lines[:i]
+            # The mod's last line in the file: the rest comes from the ring.
+            if line == ring.MARKER and self.ring is not None:
+                self.ring_in = True
+                self.out_file.close()
+                self.out_file = None
+                log.info("the mod writes to the shared memory now")
                 return lines[:i]
         return lines
 
@@ -488,6 +614,8 @@ class Bridge:
 
     def control(self, args):
         """steam|<seq>|<cmd>|... from Lua; returns lines for Lua."""
+        if not args:
+            return []
         link, cmd = self.link, args[0]
         s = self.session
         was = (s.role, s.link, s.host_addr)
@@ -622,6 +750,8 @@ class Bridge:
         return [f"steam|0|error|unknown command {cmd}"]
 
     def save_command(self, args):
+        if not args:
+            return []
         cmd = args[0]
         if cmd == "list":
             return [f"save|0|world|{n}|{int(t)}" for n, t in self.saves.worlds()] + ["save|0|listdone"]
@@ -815,8 +945,50 @@ class Bridge:
             self.outgoing.append(Outgoing(lines, name, addr, slot, now))
         log.info(f"sending {path} as {name} to {[s for _, s in targets]}")
 
+    def send_reports(self):
+        """A guest's bug reports to its host, which keeps them (report.py)."""
+        for name, data in self.reporter.take_files():
+            s = self.session
+            if s.role != "guest" or s.host_addr is None:
+                log.warn(f"{name} not sent: no host any more")
+                continue
+            self.outgoing.append(Outgoing(transfer.Chunks(None, name, data), name, s.host_addr, session.HOST_SLOT,
+                                          time.monotonic()))
+
+    def report_packet(self, addr, pkt, parsed):
+        """A chunk of a guest's bug report at a host that keeps them."""
+        tid, i, n = parsed
+        slot = self.session.slot_of(addr)
+        if slot is None or n > REPORT_MAX_CHUNKS:
+            return
+        self.session.send_control(addr, f"fileack|{tid}|{i}".encode())
+        rx = self.rx_reports.get(addr)
+        if rx is None:
+            rx = self.rx_reports[addr] = transfer.Receiver(self.reporter.local_dir)
+        try:
+            done = rx.feed(pkt)
+        except (transfer.Failed, ValueError, KeyError, IndexError) as e:
+            log.error(f"a bug report of player {slot} could not be kept: {e}")
+            return
+        if done:
+            # Every game names its report by its role: several guests' reports
+            # of one request get the slot in their name.
+            base, ext = os.path.splitext(done)
+            final = f"{base}-p{slot}{ext}"
+            try:
+                os.replace(done, final)
+            except OSError:
+                final = done
+            log.info(f"bug report of player {slot} kept in {final}")
+
     def file_packet(self, addr, pkt):
         """A `file|` or `fileack|` line from a player of the session."""
+        if pkt.startswith(b"file|") and self.session.role == "host":
+            parsed = transfer.parse(pkt)
+            fname = pkt.split(b"|", 6)[5] if parsed else b""
+            if parsed and self.reporter.local_dir and report.FILE_RE.fullmatch(fname.decode("utf-8", "replace")):
+                self.report_packet(addr, pkt, parsed)
+            return
         if pkt.startswith(b"file|"):
             # Only a guest takes a file, only from its host, and only the
             # world copy or, after the player's yes (modpack|want), the mod
@@ -953,6 +1125,9 @@ class Bridge:
                 if o.name == modpack.STAGE:
                     lua_lines.append(f"modpack|0|sent|{o.slot}".encode("utf-8"))
                     continue
+                if report.FILE_RE.fullmatch(o.name):
+                    log.info(f"{o.name} is at the host")
+                    continue
                 lua_lines.append(f"filesent|0|{o.name}|{o.slot}".encode("utf-8"))
                 took = max(0.001, now - o.started)
                 log.info(f"{o.name} to player {o.slot} done in {took:.1f} s ({o.src.size / took / 1024:.0f} KB/s), "
@@ -961,11 +1136,12 @@ class Bridge:
                 continue
             if self.session.slot_of(o.addr) != o.slot:
                 self.outgoing.remove(o)
-                if o.name != modpack.STAGE:
+                if o.name != modpack.STAGE and not report.FILE_RE.fullmatch(o.name):
                     lua_lines.append(f"fileerror|0|player left|{o.slot}".encode("utf-8"))
         if not self.outgoing:
             return
-        status = getattr(self.game, "link_status", None)
+        # Steam's numbers read now, not from the cache (fresh_status).
+        status = getattr(self.game, "fresh_status", None) or getattr(self.game, "link_status", None)
         # The host's uplink also carries every player's game traffic: the
         # files are capped only once it is full (measured), and at most
         # file_rate if that is set.
@@ -1068,17 +1244,29 @@ class Bridge:
         a file going either way, the updater at work, or traffic of any kind
         within ACTIVE_HOLD."""
         s = self.session
-        return bool(s.peers or s.host_addr is not None or self.outgoing or self.rx.pending
+        return bool(s.peers or s.host_addr is not None or self.outgoing or self.rx.pending or self.ring_wait
                     or (self.rx_mods is not None and self.rx_mods.pending)
                     or (self.updater is not None and self.updater.busy)
                     or now - self.last_activity < ACTIVE_HOLD)
 
     def step(self):
+        now = time.monotonic()
+        self.try_ring(now)
+        if self.ring_wait:
+            self.flush_ring()
         lines = self.read_lua()
         if lines:
             self.last_activity = time.monotonic()
         for line in lines:
-            self.from_lua(line)
+            try:
+                self.from_lua(line)
+            except (IndexError, ValueError, KeyError, TypeError) as e:
+                # A local command with a field missing or one that is no
+                # number: said and passed over. It ended coopnet, and with it
+                # the session for everyone when this is the host.
+                self.bad_lines += 1
+                if self.bad_lines <= BAD_LINES_LOGGED:
+                    log.error(f"line from the game not understood ({e!r}): {line[:120]!r}")
         lua_lines = []
         if self.session.link is not self.link:
             # No session on this link (idle, or playing on the LAN): Steam's
@@ -1114,6 +1302,7 @@ class Bridge:
         if self.updater:
             lua_lines.extend(self.updater.take_events())
         lua_lines.extend(self.reporter.take_events())
+        self.send_reports()
         if self.session.outbox:
             self.session.flush()
         if self.lan:
@@ -1261,7 +1450,7 @@ def main():
             log.error(f"{removed} old crash files removed (the 2 newest are kept)")
     except OSError as e:
         log.error(f"the last run's logs could not be saved: {e}")
-    pending = bridge.reporter.pending() if bridge.reporter.webhook else b"report|0|disabled"
+    pending = bridge.reporter.pending() if bridge.reporter.enabled() else b"report|0|disabled"
     if pending:
         bridge.to_lua([pending])
     # Next to the built exe: <mod>\coopnet\coopnet.exe; the source folder has no update.ini.
@@ -1305,10 +1494,11 @@ def main():
                     except (OSError, ValueError) as e:
                         log.info(f"link {s.slot_of(a)}: {e!r}")
             last_report = now
-        # Each loop is a file seek and a socket poll; 2 ms keeps the wait
-        # between the game and the link short without busy-looping. Nothing
-        # going on: 20 ms (see BUSY_SLEEP).
-        time.sleep(BUSY_SLEEP if bridge.busy(time.monotonic()) else IDLE_SLEEP)
+        # Each loop is a file seek (or a look into the shared memory) and a
+        # socket poll; 2 ms keeps the wait between the game and the link short
+        # without busy-looping, and with the shared memory a line from the
+        # game ends the wait at once. Nothing going on: 20 ms (see BUSY_SLEEP).
+        bridge.sleep(BUSY_SLEEP if bridge.busy(time.monotonic()) else IDLE_SLEEP)
 
 
 if __name__ == "__main__":

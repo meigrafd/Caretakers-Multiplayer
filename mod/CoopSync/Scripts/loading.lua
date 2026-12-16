@@ -14,6 +14,7 @@ local CAM_DIST, AIM_UP = 2400, 150
 local START_PITCH, MIN_PITCH, MAX_PITCH = -23, -70, -5
 
 local log = require("log")
+local native = require("native")
 local localPC, console
 local active, done, aimed = false, false, false
 local lastAngleLog = 0
@@ -37,7 +38,7 @@ local function findBoat(now)
     boatPath = nil
     if now - lastSearch < 1 then return nil end
     lastSearch = now
-    local ok, locs = pcall(FindObjects, 0, "VoyageLocatorComponent", "", 0, 0x10, false)
+    local ok, locs = pcall(native.all, "VoyageLocatorComponent", 0x10)
     for _, l in ipairs((ok and locs) or {}) do
         local okO, o = pcall(function()
             if l.properties.Name:ToString() ~= "Mainboat" then return nil end

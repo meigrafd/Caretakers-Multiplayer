@@ -34,6 +34,14 @@
 --            Its own setting since 2026-12-09; before, the zone range was used
 --            for it too. Last in the hset line: a host without it sends one
 --            field less, and a guest takes the default.
+--   boatsafe protect the boat at rest (boat.lua; user 2026-12-14): while it lies
+--            at anchor or moored, it takes no damage at all (the damage guard,
+--            mines and creatures included) and its
+--            rocking is damped (calmHull). On by default (user 2026-12-14,
+--            after it rocked a lot). Last in the hset line: a host without it
+--            sends one field less, and a guest takes the default. File key
+--            "protectBoatAtRest"; the first test build's "noBoatDamageAtRest"
+--            (default off) is not read, so every host starts with it on.
 --
 -- The host keeps its values in its state.json ("hostSettings", store.lua), like the
 -- player name (lobby.lua). They go to the guests as "hset" when one changes
@@ -70,10 +78,10 @@ M.FRESH = 2
 -- save, a hitch) is not the guest's silence: a 10 s freeze counts as 1 s.
 M.STEP_MAX = 1
 
-M.DEFAULTS = { debuglog = false, hints = true, ping = 0, silence = 0, max = MAX_PLAYERS, skills = true, autosave = 10, savenote = true, zone = 300, autokeep = 5, respawn = 300 }
+M.DEFAULTS = { debuglog = false, hints = true, ping = 0, silence = 0, max = MAX_PLAYERS, skills = true, autosave = 10, savenote = true, zone = 300, autokeep = 5, respawn = 300, boatsafe = true }
 -- The order of the hset fields and of the page's rows.
-local KEYS = { "debuglog", "hints", "ping", "silence", "max", "skills", "autosave", "savenote", "zone", "autokeep", "respawn" }
-local function isBool(key) return key == "debuglog" or key == "hints" or key == "skills" or key == "savenote" end
+local KEYS = { "debuglog", "hints", "ping", "silence", "max", "skills", "autosave", "savenote", "zone", "autokeep", "respawn", "boatsafe" }
+local function isBool(key) return key == "debuglog" or key == "hints" or key == "skills" or key == "savenote" or key == "boatsafe" end
 -- The names in state.json ("hostSettings", store.lua); the short keys stay the
 -- code's and the hset line's.
 M.FILE_KEYS = {
@@ -88,6 +96,7 @@ M.FILE_KEYS = {
     zone = "zoneRangeMeters",
     autokeep = "autosavesKept",
     respawn = "respawnRangeMeters",
+    boatsafe = "protectBoatAtRest",
 }
 
 local log = require("log")
@@ -464,6 +473,7 @@ function M.label(key)
     if key == "zone" then return T("hs_zone", cur.zone) end
     if key == "autokeep" then return T("hs_autokeep", cur.autokeep) end
     if key == "respawn" then return T("hs_respawn", cur.respawn) end
+    if key == "boatsafe" then return T("hs_boatsafe", onOff(cur.boatsafe)) end
     if key == "drift" then return T("hs_drift", driftWord()) end
     if key == "parked" then return T("hs_parked", parkedWord()) end
     if key == "retry" then return T("hs_retry") end
@@ -477,11 +487,11 @@ M.driftWord, M.parkedWord = driftWord, parkedWord
 
 -- For the bug report: one line.
 function M.describe()
-    return string.format("debug %s, hints %s, ping %s, silence %s, max %d, skills %s, autosave %s, zone %d m, %d autosaves kept, respawn %d m%s",
+    return string.format("debug %s, hints %s, ping %s, silence %s, max %d, skills %s, autosave %s, zone %d m, %d autosaves kept, respawn %d m, boat protected at rest %s%s",
         cur.debuglog and "on" or "off", cur.hints and "on" or "off",
         cur.ping == 0 and "off" or (cur.ping .. " ms"), cur.silence == 0 and "off" or (cur.silence .. " s"),
         cur.max, cur.skills and "shared" or "own", cur.autosave == 0 and "off" or (cur.autosave .. " min"),
-        cur.zone, cur.autokeep, cur.respawn, fromHost and " (from the host)" or "")
+        cur.zone, cur.autokeep, cur.respawn, cur.boatsafe and "on" or "off", fromHost and " (from the host)" or "")
 end
 
 return M

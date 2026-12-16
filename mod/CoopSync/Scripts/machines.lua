@@ -33,7 +33,9 @@
 local M = {}
 -- At most one heavy scan per tick (slots.lua): the fabricator walk is one.
 local slots = require("slots")
+local native = require("native")
 local log = require("log")
+local recrun = require("recrun")
 
 local FAB_CLASS = "/Script/Voyage.VoyageFabricatorComponent"
 local INV_CLASS = "/Script/Voyage.VoyageBaseInventoryComponent"
@@ -381,7 +383,7 @@ local machines = {}         -- { actor = path, out = output inventory path, fab 
 local function scan()
     lastScan = now()
     machines, machinePaths = {}, {}
-    local ok, comps = pcall(FindObjects, 0, "VoyageFabricatorComponent", "", 0, 0x10, false)
+    local ok, comps = pcall(native.all, "VoyageFabricatorComponent", 0x10)
     for _, c in ipairs((ok and comps) or {}) do
         pcall(function()
             local owner = c:GetOwner()
@@ -582,27 +584,129 @@ end
 
 function M.init(netModule, logFn, localPCFn, nowFn, propsModule, boxesModule, host)
     net, log, localPC, now, props, boxes, isHost = netModule, log.of(logFn), localPCFn, nowFn, propsModule, boxesModule, host
+    recrun.init(netModule, nowFn, propsModule, boxesModule and boxesModule.idOfActor)
 end
 
 function M.reset()
     machinePaths, machines, lastScan, jobOwner, jobKey, jobAt, said = {}, {}, -100, {}, {}, {}, {}
     Q.seen, Q.expected, Q.at = {}, {}, -100
+    recrun.reset()
 end
 
 -- For drift.lua: who runs which machine, by path, with each one's wire id and
 -- when its owner was last set. Read only.
 function M.ledger() return jobOwner, jobKey, jobAt end
 
+-- drift.lua's repair. take: the host's word on who runs the machine (its
+-- wire id), as its mown line. extra: an owner only this game knows. That is
+-- a claim of this game's own that never reached the host (fabq, recin), and
+-- it came with a job: given up here, the job's output would be thrown away
+-- in this game and made in none; said again as fabq it would be queued
+-- twice. So the claim alone is said again, "mclaim|<wire id>": the host
+-- takes it when nobody has the machine there and tells everyone (mown), or
+-- answers with the owner it has. An entry without a wire id cannot be named
+-- to the host and is left.
+M.heal = {
+    take = function(id, slot)
+        local n = tonumber(slot)
+        if not n then error("no slot") end
+        local pc = props.findById(id)
+        local owner = pc and pc:IsValid() and pc:GetOwner()
+        if not (owner and owner:IsValid()) then error("the machine is not here") end
+        setOwner(owner, n, id)
+    end,
+    extra = function(id)
+        for path in pairs(jobOwner) do
+            if jobKey[path] == id then
+                net.sendHost("mclaim", id)
+                return
+            end
+        end
+        error("claimed here only and without an id (" .. tostring(id) .. "), left as it is")
+    end,
+}
+
+-- How many sounds a recycler plays: the boat's recycler was louder for a
+-- guest while it worked, not for the host (user 2026-12-14), and nothing in
+-- the logs said why. Logged when the count changes; two recyclers at most,
+-- every 2 s, a component list each: well under a millisecond.
+-- A fabricator's working sound was not heard by the host playing alone (user
+-- 2026-12-15) and the log held nothing about it. Its two audio components
+-- play MTS_Sys_Fabricator all the time, idle too (read live), so the count
+-- says nothing there: logged is the blueprint's own IsPrinting when it
+-- changes, with the job, the pause and how far the player is. Read only for
+-- BP_Module_Fabricator_C, whose header declares the fields.
+local voices = { at = -100, last = {} }
+local function fabricatorVoice(m, a)
+    if a:GetClass():GetFName():ToString() ~= "BP_Module_Fabricator_C" then return end
+    local fab = StaticFindObject(m.fab)
+    if not (fab and fab:IsValid()) then return end
+    local text = tostring(a.IsPrinting) .. ":" .. tostring(fab.bPaused)
+    if voices.last[m.actor] == text then return end
+    local first = voices.last[m.actor] == nil
+    voices.last[m.actor] = text
+    if first and a.IsPrinting ~= true then return end       -- an idle one at the first look says nothing
+    local far = -1
+    pcall(function()
+        local p, l = localPC().Pawn:K2_GetActorLocation(), a:K2_GetActorLocation()
+        far = math.sqrt((p.X - l.X) ^ 2 + (p.Y - l.Y) ^ 2 + (p.Z - l.Z) ^ 2) / 100
+    end)
+    log.debug("machines: fabricator %s printing %s (job %d, paused %s, emitter plays %s, ejector plays %s, %.0f m from me, runs here: %s)",
+        m.actor:match("[^.]+$") or m.actor, tostring(a.IsPrinting), fab.CurrentFabricationId, tostring(fab.bPaused),
+        tostring(a.AudioEmitter:IsPlaying()), tostring(a.AudioEjector:IsPlaying()), far, tostring(runsJobAt(m.actor)))
+end
+local function watchVoices()
+    if not log.debugOn or now() - voices.at < 2 then return end
+    voices.at = now()
+    local cls = StaticFindObject("/Script/Engine.AudioComponent")
+    if not (cls and cls:IsValid()) then return end
+    for _, m in ipairs(machines) do
+        if m.fab then
+            pcall(function()
+                local a = StaticFindObject(m.actor)
+                if a and a:IsValid() then fabricatorVoice(m, a) end
+            end)
+        end
+        if m.recycler then
+            pcall(function()
+                local a = StaticFindObject(m.actor)
+                if not (a and a:IsValid()) then return end
+                local playing, names = 0, {}
+                for _, e in ipairs(a:K2_GetComponentsByClass(cls) or {}) do
+                    local c = e.get and e:get() or e
+                    if c:IsValid() and c:IsPlaying() then
+                        playing = playing + 1
+                        local snd = c.Sound
+                        names[#names + 1] = (snd and snd:IsValid()) and snd:GetFName():ToString() or c:GetFName():ToString()
+                    end
+                end
+                local text = playing .. ":" .. table.concat(names, ",")
+                if voices.last[m.actor] ~= text then
+                    voices.last[m.actor] = text
+                    log.debug("machines: recycler %s plays %d sound(s): %s (runs here: %s)",
+                        m.actor:match("[^.]+$") or m.actor, playing, table.concat(names, ", "), tostring(runsJobAt(m.actor)))
+                end
+            end)
+        end
+    end
+end
+
 function M.tick()
     listen()
     arm()
     emptyOutputs()
     watchQueues()
+    watchVoices()
+    recrun.tick(machines, runsJobAt)
 end
 
 function M.handle(msg)
     local kind = msg[1]
-    if kind ~= "recin" and kind ~= "fabq" and kind ~= "fabx" and kind ~= "mown" then return false end
+    if kind == "recrun" then
+        if msg.from and msg.from ~= mine() then recrun.handle(msg, runsJobAt) end
+        return true
+    end
+    if kind ~= "recin" and kind ~= "fabq" and kind ~= "fabx" and kind ~= "mown" and kind ~= "mclaim" then return false end
     -- A claim or a job always has a sender, and never this game: applied to
     -- its own machine it would give the machine away and queue the job twice.
     if not msg.from or msg.from == mine() then return true end
@@ -611,6 +715,25 @@ function M.handle(msg)
         msg.leftStamp = stamp
     elseif msg.leftStamp ~= stamp then
         log.debug("machines: %s for %s dropped, the player has left", kind, tostring(msg[3]))
+        return true
+    end
+    -- A claim said again by a guest's repair (M.heal): only the host answers.
+    if kind == "mclaim" then
+        if not isHost then return true end
+        local id = msg[3]
+        local has = id and said[tostring(id)]
+        if has and has ~= msg.from then
+            -- Somebody else's by the host's word: that word once more, to the asker.
+            net.sendTo(msg.from, "mown", id, has)
+            return true
+        end
+        if id then
+            log("machines: %s claims %s again (its claim had not come here)", who(msg.from), tostring(id))
+            confirm(id, msg.from)
+            local pc = props.findById(id)
+            local owner = pc and pc:IsValid() and pc:GetOwner()
+            if owner and owner:IsValid() then setOwner(owner, msg.from, id) end
+        end
         return true
     end
     -- Host: a claim is settled as it arrives, once (settled: a parked claim

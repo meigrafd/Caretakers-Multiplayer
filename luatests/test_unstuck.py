@@ -28,6 +28,7 @@ ROOT = {
 BOATPAWN = {
     RootComponent = ROOT,
     IsValid = function() return true end,
+    GetAddress = function() return 0x1000 end,
     GetClass = function() return { GetFName = function() return { ToString = function() return "BP_Boat_Barge_C" end } end } end,
     IsA = function(_, c) return c == CLASS end,
     GetComponentByClass = function() return nil end,

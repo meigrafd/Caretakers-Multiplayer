@@ -282,3 +282,94 @@ def test_separate_guest_keeps_the_start_skills_and_their_items(game):
     _poll(game)
     _poll(game, 6)
     assert game.eval('VAULT.n["/Game/I/GunA.GunA"]') == 1
+
+
+# A skill given back at a join is not unlocked again: the game's AddSkill
+# begins the skill's quest, shows a note for each tool of the skill and one for
+# what the vault lacked, whatever its flag says (2026-12-15).
+GAME_ADD = """
+QUEST = { IsValid = function() return true end }
+NOQUEST = { IsValid = function() return false end }
+for _, s in ipairs(ASSETS.VoyageSkill) do s.Unlock = { QuestOnUnlock = NOQUEST } end
+ASSETS.VoyageSkill[3].Unlock.QuestOnUnlock = QUEST
+NOTES, BEGUN, NOTIFIED = {}, 0, 0
+function VAULT:AddItems(map, _, notify)
+    for it, k in pairs(map) do self.n[it.path] = (self.n[it.path] or 0) + k end
+    if notify then NOTIFIED = NOTIFIED + 1 end
+    return 1
+end
+function likeTheGame(ps)
+    ps.SkillToolUnlockMessageListIndex, ps.SkillVaultUnlockMessageListIndex = 1, 2
+    ps.PaintSetVaultUnlockMessageListIndex, ps.ScanVaultUnlockMessageListIndex, ps.DiscoveryMessageListIndex = 2, 2, 0
+    function ps:AddSkill(s)
+        if FAIL == s.path then error("threw") end
+        self.held[s.path] = true
+        local new = 0
+        s.Items:ForEach(function(_, e)
+            local it = e:get()
+            if VAULT:GetNumItems(it) == 0 then VAULT.n[it.path] = 1 new = new + 1 end
+            if self.SkillToolUnlockMessageListIndex >= 0 then NOTES[#NOTES + 1] = "tool " .. it.path end
+        end)
+        if new > 0 and self.SkillVaultUnlockMessageListIndex >= 0 then NOTES[#NOTES + 1] = "vault" end
+        local q = s.Unlock.QuestOnUnlock
+        if q and q:IsValid() then BEGUN = BEGUN + 1 end
+        return true
+    end
+    -- The state's fields are written through the controller's wrapper.
+    setmetatable(PC, nil)
+    return ps
+end
+function localPC() PC.PlayerState = PS return PC end
+"""
+
+
+def _guest_file(game):
+    (game.io / "progression_host_World1.txt").write_text(
+        "cap=40\nskill=/Game/S/A.A\nskill=/Game/S/C.C\nvault=/Game/I/GunA.GunA\n"
+        "vault=/Game/I/GunC.GunC\nvault=/Game/I/Scanned.Scanned\n", encoding="utf-8")
+
+
+def _quiet(game):
+    assert game.eval("#NOTES") == 0 and game.eval("BEGUN") == 0 and game.eval("NOTIFIED") == 0
+    # All as it was for what is learned in play.
+    assert game.eval("PS.SkillToolUnlockMessageListIndex") == 1 and game.eval("PS.SkillVaultUnlockMessageListIndex") == 2
+    assert game.eval("PS.DiscoveryMessageListIndex") == 0
+    assert game.eval("ASSETS.VoyageSkill[3].Unlock.QuestOnUnlock == QUEST")
+
+
+def test_own_skills_come_back_without_notes_and_quests(game):
+    _guest_file(game)
+    _prog(game)
+    game.run(GAME_ADD)
+    # The host holds A; C and the scanned item are this guest's own.
+    game.run('MODE.skills = false PS = likeTheGame(newPS({ "/Game/S/A.A" }, {}, 5, 0)) VAULT.n = { ["/Game/I/GunA.GunA"] = 1 }')
+    _poll(game)
+    _poll(game, 6)
+    assert _held(game) == ["/Game/S/A.A", "/Game/S/C.C"]
+    assert game.eval('VAULT.n["/Game/I/GunC.GunC"]') == 1 and game.eval('VAULT.n["/Game/I/Scanned.Scanned"]') == 1
+    _quiet(game)
+    # Learned in play: the note and the quest as always.
+    game.run('PS.held = {} PS:AddSkill(BY_PATH["/Game/S/C.C"], true)')
+    assert game.eval("#NOTES") == 1 and game.eval("BEGUN") == 1
+
+
+def test_an_emptied_vault_is_filled_without_notes_and_quests(game):
+    _prog(game)
+    game.run(GAME_ADD)
+    game.run('LOBBY.role = function() return "host" end')
+    game.run('PS = likeTheGame(newPS({ "/Game/S/A.A", "/Game/S/C.C" }, {}, 5, 0)) VAULT.n = {}')
+    _poll(game)
+    assert _held(game) == ["/Game/S/A.A", "/Game/S/C.C"]
+    assert game.eval('VAULT.n["/Game/I/GunC.GunC"]') == 1
+    _quiet(game)
+
+
+def test_a_call_that_throws_leaves_notes_and_quest_as_they_were(game):
+    _guest_file(game)
+    _prog(game)
+    game.run(GAME_ADD)
+    game.run('FAIL = "/Game/S/C.C" MODE.skills = false PS = likeTheGame(newPS({ "/Game/S/A.A" }, {}, 5, 0))'
+             ' VAULT.n = { ["/Game/I/GunA.GunA"] = 1 }')
+    _poll(game)
+    _poll(game, 6)
+    _quiet(game)

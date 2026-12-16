@@ -20,6 +20,9 @@ net = { HOST = 1, me = 3 }
 function net.send() end
 function net.sendTo() end
 boat = require("boat")
+-- The anchor lift while moored is the mod's own mooring (before 2026-12-14);
+-- with the game mooring there is none: test_boat_game_moors.py.
+boat.gameMoors = false
 boat.init(net, function(fmt, ...) logs[#logs + 1] = string.format(fmt, ...) end, function() return {} end,
     function() return clock end, false)
 -- Every function reachable from the module's own, by upvalue name.

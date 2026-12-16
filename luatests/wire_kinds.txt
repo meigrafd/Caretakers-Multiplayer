@@ -1,6 +1,6 @@
 # The wire kinds lobby.lua's M.WIRE_SIG was taken from (luatests/test_protocol.py).
 # Written by the test with COOPSYNC_UPDATE_WIRE=1; not by hand.
-# version 0.5.4-mp8
+# version 0.5.5-mp8
 recv amon
 recv anim
 recv bclaim
@@ -15,12 +15,14 @@ recv boxq
 recv boxr
 recv boxs
 recv bp
+recv bpask
 recv bpgone
 recv bplook
 recv bugreport
 recv built
 recv cable
 recv cdir
+recv cdoor
 recv cflow
 recv charge
 recv chargeback
@@ -41,7 +43,10 @@ recv give
 recv givemat
 recv gone
 recv gotmat
+recv heal
+recv healset
 recv hello
+recv hoop
 recv hostbye
 recv hostmove
 recv hsaved
@@ -54,6 +59,7 @@ recv lamp
 recv letgo
 recv liftpos
 recv lvl
+recv mclaim
 recv mod
 recv modget
 recv modhash
@@ -69,10 +75,12 @@ recv mstates
 recv needmat
 recv npc
 recv npcbite
+recv npcfx
 recv npchit
 recv npchp
 recv npcown
 recv npcs
+recv npcspring
 recv onback
 recv paint
 recv phone
@@ -97,9 +105,15 @@ recv queststart
 recv questtask
 recv ready
 recv recin
+recv recrun
+recv refused
 recv rep
 recv report
 recv rest
+recv ring
+recv rkact
+recv rkhatch
+recv rkst
 recv roster
 recv rotate
 recv sackp
@@ -127,6 +141,7 @@ recv update
 recv vault
 recv vdur
 recv veh
+recv vrest
 recv welcome
 recv weld
 recv wfx
@@ -149,12 +164,14 @@ send boxq
 send boxr
 send boxs
 send bp
+send bpask
 send bpgone
 send bplook
 send bugreport
 send built
 send cable
 send cdir
+send cdoor
 send cflow
 send charge
 send chargeback
@@ -171,7 +188,10 @@ send give
 send givemat
 send gone
 send gotmat
+send heal
+send healset
 send hello
+send hoop
 send hostbye
 send hostmove
 send hsaved
@@ -183,6 +203,7 @@ send lamp
 send letgo
 send liftpos
 send lvl
+send mclaim
 send mod
 send modget
 send modhash
@@ -197,10 +218,12 @@ send mstates
 send needmat
 send npc
 send npcbite
+send npcfx
 send npchit
 send npchp
 send npcown
 send npcs
+send npcspring
 send onback
 send paint
 send phone
@@ -225,9 +248,14 @@ send queststart
 send questtask
 send ready
 send recin
+send recrun
+send refused
 send rep
 send report
 send rest
+send rkact
+send rkhatch
+send rkst
 send roster
 send sackp
 send same
@@ -253,6 +281,7 @@ send update
 send vault
 send vdur
 send veh
+send vrest
 send welcome
 send weld
 send wfx

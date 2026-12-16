@@ -81,7 +81,8 @@ def test_host_sends_per_guest_with_its_join_cutoff(game):
     d.tick()
     sums = _sums(game, 2)
     assert len(sums) == 1
-    _, kind, _, b, doors, machines = sums[0]
+    # After these come the digests of net.lua's store, one per kind.
+    _, kind, _, b, doors, machines = sums[0][:6]
     assert b == "0:00000000"
     # Door1 was last changed before slot 2 joined: its save has it, its ledger not.
     assert doors == "1:%08x" % d.fnv("/Game/A.Door2=0")
@@ -235,7 +236,7 @@ def test_digests_agree_between_host_and_guest_for_the_same_ledgers(game):
     for _ in range(d.CONFIRM + 1):
         _feed(game, net, d, host)
     st = d.status()
-    assert st["state"] == "ok" and st["mismatches"] == 0 and st["checks"] == 3 * (d.CONFIRM + 1)
+    assert st["state"] == "ok" and st["mismatches"] == 0 and st["checks"] == 3 * (d.CONFIRM + 1)   # the store's kinds wait for the host's store
 
 
 def test_build_counts_a_key_once_and_machines_name_an_own_early_claim(game):
@@ -250,7 +251,9 @@ def test_build_counts_a_key_once_and_machines_name_an_own_early_claim(game):
     game.run("OWNER_AT['/m'] = os.clock()")
     d.tick()
     f = _sums(game, 2)[-1]
-    assert f[3] == "2:%08x" % (d.fnv("k1") ^ d.fnv("k2"))
+    # Folded as entries ("key=1"), so the repair can send them (M.fold).
+    assert f[3] == "2:%08x" % (d.fnv("k1=1") ^ d.fnv("k2=1"))
+    assert f[3] == d.fold(d.entries("build"))
     # The slot when known; the path when the wire id is not.
     assert f[5] == "1:%08x" % d.fnv("/m=1")
 
@@ -373,7 +376,8 @@ def test_main_and_the_ledgers_are_wired():
     assert "sum" not in frame
     assert 'if msg[1] == "sum" then drift.apply(msg) return end' in main
     for call in ("drift.saw(id)", "drift.forget(id)", "drift.reset()", "drift.worldLeft()", 'timed("drift", drift.tick)',
-                 "build = build.ledger, doors = doors.ledger, machines = machines.ledger"):
+                 "build = build.ledger, machines = machines.ledger", "heal = { build = build.heal, machines = machines.heal }",
+                 'if msg[1] == "heal" then drift.healAsked(msg) return end', 'if msg[1] == "healset" then drift.healSet(msg) return end'):
         assert call in main, call
     # The settle gate comes first: a guest still loading compares nothing.
     assert main.index('if role == "guest" and not guestSettled(inWorld)') < main.index('if msg[1] == "sum"')

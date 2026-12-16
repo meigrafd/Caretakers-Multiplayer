@@ -163,8 +163,9 @@ def test_coming_to_lead_kills_the_copies_of_the_old_leaders_swarm(game):
     game.run(GUEST)
     game.run('swn("907", 1000) scan()')
     assert game.eval('copyAt(1000) ~= nil') is True
-    game.run('swarms.setRole(true, 2)')
-    assert game.eval('copyAt(1000)') is None
+    game.run('swarms.setRole(true, 2) scan() scan()')
+    assert game.eval('copyAt(1000)') is None and game.eval('crashes') == 0
+    assert not any(l.startswith("swn|") for l in game.eval('sent').values())   # never told as this game's
 
 
 def test_a_place_belongs_to_the_zone_of_the_player_nearest_to_it(game):

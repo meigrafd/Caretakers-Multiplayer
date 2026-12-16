@@ -107,6 +107,15 @@ local function gaitMoved(a, b)
     return math.abs(x - y) > M.GAIT_STEP
 end
 
+-- The aim (fields 18-19) sends a line when it turned by AIM_STEP degrees.
+M.AIM_STEP = 2
+local function aimMoved(a, b)
+    if a == b then return false end
+    local x, y = tonumber(a), tonumber(b)
+    if not (x and y) then return true end
+    return math.abs(wrapYaw(x - y)) >= M.AIM_STEP
+end
+
 -- p: the gate state (M.newPos). e: this frame's pose { x, y, z, yaw, key,
 -- wx, wy, wz, g1..g5 } (key "" off a deck, g* the gait strings or nil).
 function M.newPos()
@@ -124,7 +133,7 @@ function M.pos(g, e, now)
         changed = keyChanged or math.abs(e.x - s.x) >= M.POS_MOVE or math.abs(e.y - s.y) >= M.POS_MOVE
             or math.abs(e.z - s.z) >= M.POS_MOVE or math.abs(wrapYaw(e.yaw - s.yaw)) >= M.POS_TURN
             or e.g4 ~= s.g4 or gaitMoved(e.g1, s.g1) or gaitMoved(e.g2, s.g2) or gaitMoved(e.g3, s.g3)
-            or gaitMoved(e.g5, s.g5)
+            or gaitMoved(e.g5, s.g5) or aimMoved(e.g6, s.g6) or aimMoved(e.g7, s.g7)
         deckMoving = e.key ~= "" and (math.abs(e.wx - s.wx) >= M.POS_MOVE or math.abs(e.wy - s.wy) >= M.POS_MOVE
             or math.abs(e.wz - s.wz) >= M.POS_MOVE)
     end
@@ -139,7 +148,7 @@ function M.pos(g, e, now)
     if send then
         s = s or {}
         s.x, s.y, s.z, s.yaw, s.key, s.wx, s.wy, s.wz = e.x, e.y, e.z, e.yaw, e.key, e.wx, e.wy, e.wz
-        s.g1, s.g2, s.g3, s.g4, s.g5 = e.g1, e.g2, e.g3, e.g4, e.g5
+        s.g1, s.g2, s.g3, s.g4, s.g5, s.g6, s.g7 = e.g1, e.g2, e.g3, e.g4, e.g5, e.g6, e.g7
         g.last = s
     end
     return send, preroll

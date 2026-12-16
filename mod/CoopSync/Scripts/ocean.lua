@@ -22,6 +22,7 @@ local OWN_DROP_RADIUS = 500    -- drops.lua handles what a player drops
 local GUEST_GRACE = 5          -- a copy of the host's loot gets linked within this
 
 local log = require("log")
+local native = require("native")
 local net, localPC, now, props, isHost
 local worldSince, lastScan, lastAreas = nil, -100, -100
 local part = require("parts").new("ocean")   -- time per part of the tick
@@ -34,7 +35,7 @@ local stoppedAreas = {}
 -- (bench 2026-12-01), so 2an saw almost none. The host sends the place of the
 -- sacks it sent once a second; the guest's copy has no physics and follows.
 local SACK_SECONDS, SACK_MOVE = 1, 20
-local sentSacks = {}           -- host: wire id -> actor path
+local sentSacks = {}           -- host: wire id -> { path, h = DLL handle or nil }
 local sackSent = {}            -- host: wire id -> last place sent
 local sackFollow = {}          -- guest: wire id -> { comp, from, to, t0, span }
 local lastSacks = -100
@@ -55,7 +56,7 @@ local MAX_CHECKS = 300
 
 local function loot()
     local c0 = os.clock()
-    local ok, found = pcall(FindObjects, 0, "VoyageDynamicMeshActor", "", 0, 0x10, false)
+    local ok, found = pcall(native.all, "VoyageDynamicMeshActor", 0x10)
     local c1, checked = os.clock(), 0
     local list = {}
     local persistCls = StaticFindObject(PERSIST_CLASS)
@@ -113,7 +114,7 @@ end
 local function isLinked(id) return props.isCopy(id) end
 
 local function stopAreas()
-    local ok, found = pcall(FindObjects, 0, "VoyageOceanTrashArea", "", 0, 0x10, false)
+    local ok, found = pcall(native.all, "VoyageOceanTrashArea", 0x10)
     for _, a in ipairs((ok and found) or {}) do
         pcall(function()
             if a:IsValid() and a.MaxToSpawnActive ~= 0 then
@@ -129,7 +130,7 @@ end
 
 -- A game that comes to lead a zone (zone.lua): its stopped areas spawn again.
 local function resumeAreas()
-    local ok, found = pcall(FindObjects, 0, "VoyageOceanTrashArea", "", 0, 0x10, false)
+    local ok, found = pcall(native.all, "VoyageOceanTrashArea", 0x10)
     for _, a in ipairs((ok and found) or {}) do
         pcall(function()
             local name = a:GetFName():ToString()
@@ -161,7 +162,7 @@ end
 -- A leader stops the areas that lie in another zone and lets them go again
 -- once they are its own.
 local function zoneAreas()
-    local ok, found = pcall(FindObjects, 0, "VoyageOceanTrashArea", "", 0, 0x10, false)
+    local ok, found = pcall(native.all, "VoyageOceanTrashArea", 0x10)
     for _, a in ipairs((ok and found) or {}) do
         pcall(function()
             if not a:IsValid() then return end
@@ -200,7 +201,9 @@ local function hostScan(baseline)
                 local l, r = x.actor:K2_GetActorLocation(), x.actor:K2_GetActorRotation()
                 props.markOwn(x.id)
                 if props.worldIds then props.worldIds[x.id] = true end
-                if x.sack then sentSacks[props.wire(x.id)] = x.actor:GetFullName():match("%S+%s+(%S+)") end
+                if x.sack then
+                    sentSacks[props.wire(x.id)] = { path = x.actor:GetFullName():match("%S+%s+(%S+)"), h = native.keep(x.actor) }
+                end
                 net.send("drop", props.wire(x.id), x.item:GetFullName():match("%S+%s+(%S+)"), f1(l.X), f1(l.Y), f1(l.Z),
                     f1(RotP(r)), f1(r.Yaw), f1(r.Roll), 1, "w")
                 sent = sent + 1
@@ -235,7 +238,7 @@ local function guestSacks(baseline, items)
                 known[x.id] = true
                 props.suppressGone(x.id)
                 log.debug("world: own egg sac (id %s) is not the host's, removed", x.id)
-                x.actor:K2_DestroyActor()
+                require("persist").destroy(x.actor)
             end
         end)
         if not okG then sackFault("egg-sack-guest", errG) end
@@ -257,7 +260,7 @@ local function guestScan(baseline)
                     suspects[x.id] = nil
                     props.suppressGone(x.id)
                     if log.debugOn then log.debug("world: own item %s (id %s) does not exist on host, removed", x.item:GetFName():ToString(), x.id) end
-                    pcall(function() x.actor:K2_DestroyActor() end)
+                    pcall(function() require("persist").destroy(x.actor) end)
                 end
             end
         end
@@ -268,9 +271,13 @@ local function sendSacks()
     if now() - lastSacks < SACK_SECONDS then return end
     lastSacks = now()
     local parts = {}
-    for id, path in pairs(sentSacks) do
-        local a = StaticFindObject(path)
+    for id, e in pairs(sentSacks) do
+        -- By handle: a sack gone with its area was looked up by path once
+        -- more, 25 ms for a path not found, 200 times an evening (2026-12-14).
+        local a
+        if e.h then a = native.get(e.h) else a = StaticFindObject(e.path) end
         if not (a and a:IsValid()) then
+            native.release(e.h)
             sentSacks[id], sackSent[id] = nil, nil
         else
             local l = a:K2_GetActorLocation()
@@ -351,6 +358,7 @@ end
 
 function M.reset()
     worldSince, lastScan, lastAreas, known, suspects, stoppedAreas, sackPaths, itemCache = nil, -100, -100, {}, {}, {}, {}, {}
+    for _, e in pairs(sentSacks) do native.release(e.h) end
     sentSacks, sackSent, sackFollow, lastSacks = {}, {}, {}, -100
 end
 

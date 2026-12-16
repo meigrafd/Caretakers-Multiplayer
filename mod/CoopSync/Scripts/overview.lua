@@ -201,7 +201,7 @@ local function build(slot)
     -- This game's world no longer agrees with the host's (drift.lua): only a
     -- guest compares, so only its own row can say it. Shown whatever
     -- drift.hints says: the list is opened on purpose, the hint is not.
-    if slot == net.me and #drift.status().drifting > 0 then parts[#parts + 1] = T("drift_mark") end
+    if slot == net.me and #drift.status().stuck > 0 then parts[#parts + 1] = T("drift_mark") end
     return table.concat(parts, "  ")
 end
 

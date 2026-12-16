@@ -51,6 +51,19 @@ def mod_version():
     raise RuntimeError("M.VERSION not found in lobby.lua")
 
 
+def wire_sig():
+    """lobby.lua's M.WIRE_SIG: the host refuses a hello without the same one."""
+    text = (SCRIPTS / "lobby.lua").read_text(encoding="utf-8")
+    for line in text.splitlines():
+        line = line.strip()
+        if line.startswith("M.WIRE_SIG") and '"' in line:
+            return line.split('"')[1]
+    raise RuntimeError("M.WIRE_SIG not found in lobby.lua")
+
+
+WIRE_SIG = wire_sig()
+
+
 GAME_MODS = pathlib.Path("steamapps", "common", "Voyage", "Voyage", "Binaries", "Win64", "ue4ss", "Mods", "mods.txt")
 
 
@@ -271,7 +284,7 @@ class Bot:
         if self.state == "joining" and now - self.last_hello >= HELLO_EVERY:
             self.last_hello = now
             self.send("steam", "join", f"lan:{self.host}")
-            self.send("hello", self.version, self.mods, self.name, dest=1)
+            self.send("hello", self.version, self.mods, self.name, WIRE_SIG, dest=1)
         if self.state == "loading" and now >= self.load_done:
             self.state = "playing"
             self.send("ready")

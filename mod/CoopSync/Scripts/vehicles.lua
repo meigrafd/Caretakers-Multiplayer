@@ -35,6 +35,7 @@ local SETTLED_RECHECK = 2
 local PHYSICS_RECHECK = 2
 
 local log = require("log")
+local native = require("native")
 local net, localPC, now, boat
 local vehicles = {}         -- key -> path
 local owner = {}            -- key -> "me" | slot of the player who owns it
@@ -70,10 +71,59 @@ local function pathOf(obj)
     return obj:GetFullName():match("%S+%s+(%S+)")
 end
 
+-- A vehicle built this session (the gyrocopter, user 2026-12-13) has another
+-- save id in each game: keyed by its bare id, the host's v-…3054 and the
+-- guests' v-…2920 and v-…1296 were three vehicles, so nobody saw another sit
+-- in it, fly it or fold its rotor. Keyed by props.wire, as cables and drops
+-- are: the builder's tagged id (h-…) in every game. One from the save keeps
+-- its bare id, the same everywhere.
+local props
+function M.keyFor(id)
+    if not id or id == 0 then return nil end
+    local raw = tostring(id)
+    if props == nil then
+        local ok, p = pcall(require, "props")
+        props = ok and p or false
+    end
+    if props and props.wire then
+        local ok, w = pcall(props.wire, raw)
+        if ok and w then raw = w end
+    end
+    return "v" .. raw
+end
+
+-- The gyro's anchor (user 2026-12-14: placed in one game, not seen in the
+-- other). It is no item of its own: the gyro has two mooring sockets
+-- (MooringSocketA/B, UModuleSocketComponent), and its anchor is a hook line
+-- (BP_ModuleCable_Hook_C, a ModulesConnectCable with bMooringCable) from one
+-- of them whose other end, the hook, lies in the world, plugged into nothing.
+-- power.lua sends it as any cable (socket key "i<id>#MooringSocket|-"), but
+-- the copy's check for mooring lines removed it 5 s later because it "never
+-- got into both sockets" (host log 2026-12-14, every gyro hook of both
+-- guests), and laying it took the boat over ("mooring ..., I steer now").
+-- power.lua asks these two to tell such a line from a boat's mooring line.
+-- Socket key ("i" .. wired id .. "#" .. name, power.lua) -> the vehicle's key
+-- (the same wired id, M.keyFor) when it is a vehicle known here, else nil.
+function M.vehicleOfSocket(sock)
+    if type(sock) ~= "string" then return nil end
+    local id = sock:match("^i([^#]+)#")
+    local key = id and ("v" .. id)
+    if key and vehicles[key] then return key end
+    return nil
+end
+
+-- A vehicle's anchor: one end in a vehicle's socket, the other loose ("-").
+-- The vehicle's key, or nil.
+function M.anchorOf(sockA, sockB)
+    if sockA == "-" and sockB ~= "-" then return M.vehicleOfSocket(sockB) end
+    if sockB == "-" and sockA ~= "-" then return M.vehicleOfSocket(sockA) end
+    return nil
+end
+
 local function keyOf(a)
     local pc = a:GetComponentByClass(StaticFindObject(PERSIST_CLASS))
     local id = pc and pc:IsValid() and pc.PersistentUniqueId
-    if id and id ~= 0 then return "v" .. tostring(id) end
+    return M.keyFor(id)
 end
 
 local function isA(a, className)
@@ -85,7 +135,7 @@ local function scan()
     lastScan = now()
     local fresh = {}
     local boatCls, droneCls = StaticFindObject(BOAT_CLASS), StaticFindObject(DRONE_CLASS)
-    local ok, found = pcall(FindObjects, 0, "VoyageVehiclePawn", "", 0, 0x10, false)
+    local ok, found = pcall(native.all, "VoyageVehiclePawn", 0x10)
     for _, a in ipairs((ok and found) or {}) do
         pcall(function()
             if not a:IsValid() then return end
@@ -175,6 +225,408 @@ local function markTaken(key, a, drives, who)
 end
 
 local function f1(v) return string.format("%.1f", v or 0) end
+local wrap                   -- defined with lerp below
+
+-- The gyrocopter's controls (user 2026-12-14): the driver tilted the rotor and
+-- turned the wheel, the others saw them still. The game moves these parts from
+-- the driver's input, which only the driver's game has; the copy got the hull's
+-- pose only. The driver sends each part's relative rotation (field 12 of veh,
+-- "p:y:r" per part, "-" for one it lacks), the copies put their parts there.
+-- Header-declared fields of AVoyageVehicleGyroCopter, read only.
+-- The rotor (user 2026-12-14, again): the others saw the hull tilt but not the
+-- rotor disc, and the rotor turned wrongly. Which of the rotor's components
+-- carries the disc tilt and which the spin the header does not say, so the
+-- propeller meshes are sent too (appended: an older reader takes the first
+-- four), and the spin is taken out of the 25 Hz samples (below, M.SPIN).
+M.PARTS = { "TiltControlComp", "PropellerRotatorComp", "SteeringComp", "SteeringWheelComp", "PropellerMesh", "BackPropellerMesh" }
+M.GYRO_CLASS = "/Script/Voyage.VoyageVehicleGyroCopter"
+local gyroOf = {}            -- key -> true/false once looked at (cleared in M.reset)
+
+-- A part's component per actor address, read once (a property read costs
+-- 20-75 us from Lua; the copy's parts are set every frame). false: it has none.
+local compsOf = {}           -- actor address -> { [i] = component | false }
+local function partComp(a, addr, i)
+    local list = compsOf[addr]
+    if not list then
+        list = {}
+        compsOf[addr] = list
+    end
+    local c = list[i]
+    if c == nil or (c and not c:IsValid()) then
+        local ok, got = pcall(function() return a[M.PARTS[i]] end)
+        c = ok and got and got:IsValid() and got or false
+        list[i] = c
+    end
+    return c or nil
+end
+
+-- Spin. A rotor turning faster than 180 degrees per 40 ms (4500 deg/s) is
+-- aliased by 25 Hz samples, and the shortest-way interpolation of a part's
+-- Euler angles turned it backwards or jerked it at the wrap. The driver's game
+-- measures each spinning part's turn between two following frames (well under
+-- 180 degrees there) and sends its axis and rate (field 13 of veh); the copies
+-- turn the part themselves every frame by that rate, and take only the rest of
+-- its rotation (the tilt, if that part carries it) from the samples
+-- (swing-twist below). Indices into M.PARTS of the parts that may spin.
+M.SPIN = { 2, 5, 6 }
+-- Two reads more than this apart (a hitch) could hold a wrapped turn above
+-- 3600 deg/s: the measurement waits for the next line's pair of frames.
+M.SPIN_PAIR_MAX = 0.05
+
+local RAD, HALF = math.pi / 180, math.pi / 360
+
+-- FRotator -> FQuat and back, as the engine does (UnrealMath.cpp), degrees.
+function M.quat(p, y, r)
+    local sp, cp = math.sin(p * HALF), math.cos(p * HALF)
+    local sy, cy = math.sin(y * HALF), math.cos(y * HALF)
+    local sr, cr = math.sin(r * HALF), math.cos(r * HALF)
+    return { cr * sp * sy - sr * cp * cy, -cr * sp * cy - sr * cp * sy, cr * cp * sy - sr * sp * cy, cr * cp * cy + sr * sp * sy }
+end
+
+local function norm180(a) return (a + 180) % 360 - 180 end
+
+function M.rotOf(q)
+    local x, y, z, w = q[1], q[2], q[3], q[4]
+    local sing = z * x - w * y
+    local yaw = math.atan(2 * (w * z + x * y), 1 - 2 * (y * y + z * z)) / RAD
+    if sing < -0.4999995 then return -90, yaw, norm180(-yaw - 2 * math.atan(x, w) / RAD) end
+    if sing > 0.4999995 then return 90, yaw, norm180(yaw - 2 * math.atan(x, w) / RAD) end
+    return math.asin(2 * sing) / RAD, yaw, math.atan(-2 * (w * x + y * z), 1 - 2 * (x * x + y * y)) / RAD
+end
+
+-- a * b: b first, then a (FQuat's order).
+local function qmul(a, b)
+    return { a[4] * b[1] + a[1] * b[4] + a[2] * b[3] - a[3] * b[2],
+        a[4] * b[2] - a[1] * b[3] + a[2] * b[4] + a[3] * b[1],
+        a[4] * b[3] + a[1] * b[2] - a[2] * b[1] + a[3] * b[4],
+        a[4] * b[4] - a[1] * b[1] - a[2] * b[2] - a[3] * b[3] }
+end
+local function qconj(q) return { -q[1], -q[2], -q[3], q[4] } end
+
+-- The local turn from rotation 0 to rotation 1 (relative rotations, the part
+-- turned in its own frame): unit axis and degrees, or nil when it did not turn.
+function M.turnOf(r0, r1)
+    local d = qmul(qconj(M.quat(r0[1], r0[2], r0[3])), M.quat(r1[1], r1[2], r1[3]))
+    if d[4] < 0 then d = { -d[1], -d[2], -d[3], -d[4] } end
+    local s = math.sqrt(d[1] * d[1] + d[2] * d[2] + d[3] * d[3])
+    if s < 1e-7 then return nil end
+    return { d[1] / s, d[2] / s, d[3] / s }, 2 * math.atan(s, d[4]) / RAD
+end
+
+-- q = swing * twist, twist about the unit axis n: the swing and the twist's angle.
+function M.swingTwist(q, n)
+    local dot = q[1] * n[1] + q[2] * n[2] + q[3] * n[3]
+    local len = math.sqrt(dot * dot + q[4] * q[4])
+    if len < 1e-9 then return q, 0 end
+    local t = { n[1] * dot / len, n[2] * dot / len, n[3] * dot / len, q[4] / len }
+    return qmul(q, qconj(t)), 2 * math.atan(dot, q[4]) / RAD
+end
+
+-- The axis a part spins about is fixed in its own frame; the driver's game
+-- measures it anew from every pair of frames. Running down after the driver
+-- got out (slow turns) the tilt's own changes were most of the measured turn:
+-- the axis swung around, the copy took the spin for tilt and the rotor flailed
+-- and hit the deck (user 2026-12-14, twice). The copy keeps the first axis
+-- measured at a clear spin (snapped to the part's nearest own axis), and of
+-- later measurements only the turn about it.
+M.SPIN_LOCK_RATE = 360       -- deg/s: a turn this fast is the spin, not the tilt
+M.SPIN_SNAP = 0.9            -- a measured axis this close to a part's own axis is that axis
+function M.snapAxis(n)
+    local best, bi = 0, 0
+    for i = 1, 3 do
+        if math.abs(n[i]) > best then best, bi = math.abs(n[i]), i end
+    end
+    if best < M.SPIN_SNAP then return { n[1], n[2], n[3] } end
+    local out = { 0, 0, 0 }
+    out[bi] = n[bi] < 0 and -1 or 1
+    return out
+end
+-- locked: the axis kept so far (or nil); s: { nx, ny, nz, rate } measured.
+-- Returns the axis to keep and the rate about it (nil, nil: no spin yet).
+function M.lockSpin(locked, s)
+    if not locked then
+        if math.abs(s[4]) < M.SPIN_LOCK_RATE then return nil, nil end
+        locked = M.snapAxis(s)
+    end
+    local dot = s[1] * locked[1] + s[2] * locked[2] + s[3] * locked[3]
+    return locked, s[4] * dot
+end
+
+local function axisAngle(n, deg)
+    local s = math.sin(deg * HALF)
+    return { n[1] * s, n[2] * s, n[3] * s, math.cos(deg * HALF) }
+end
+
+local function nlerp(a, b, k)
+    local sign = (a[1] * b[1] + a[2] * b[2] + a[3] * b[3] + a[4] * b[4]) < 0 and -1 or 1
+    local q = { a[1] + (sign * b[1] - a[1]) * k, a[2] + (sign * b[2] - a[2]) * k, a[3] + (sign * b[3] - a[3]) * k, a[4] + (sign * b[4] - a[4]) * k }
+    local l = math.sqrt(q[1] * q[1] + q[2] * q[2] + q[3] * q[3] + q[4] * q[4])
+    return { q[1] / l, q[2] / l, q[3] / l, q[4] / l }
+end
+
+-- The pose of a spinning part: the swing between two samples, turned by phase
+-- about the axis. p0/p1 are { p, y, r } samples, n the unit axis.
+function M.spinPose(p0, p1, k, n, phase)
+    local s0 = M.swingTwist(M.quat(p0[1], p0[2], p0[3]), n)
+    local s1 = M.swingTwist(M.quat(p1[1], p1[2], p1[3]), n)
+    return M.rotOf(qmul(nlerp(s0, s1, k), axisAngle(n, phase)))
+end
+
+-- The driver's own measurement: rotations read at the frame after a line was
+-- sent and at the frame after that (M.frame), the result sent with the next line.
+local probe                  -- { key, t, rots } between the two frames, or { key } waiting for the first
+local spinBy = {}            -- key -> { [j] = { nx, ny, nz, rate } } by M.SPIN index, last measured
+
+local function spinText(key)
+    if not gyroOf[key] then return "" end
+    local list, out = spinBy[key] or {}, {}
+    for j = 1, #M.SPIN do
+        local s = list[j]
+        out[j] = s and string.format("%.3f:%.3f:%.3f:%.1f", s[1], s[2], s[3], s[4]) or "-"
+    end
+    return table.concat(out, ",")
+end
+
+-- "nx:ny:nz:rate,-,..." -> { [j] = { nx, ny, nz, rate } }, or nil for an empty field.
+function M.parseSpin(txt)
+    if not txt or txt == "" then return nil end
+    local out, j = {}, 0
+    for part in (txt .. ","):gmatch("([^,]*),") do
+        j = j + 1
+        local x, y, z, r = part:match("^(-?[%d.]+):(-?[%d.]+):(-?[%d.]+):(-?[%d.]+)$")
+        if x then
+            x, y, z = tonumber(x), tonumber(y), tonumber(z)
+            local l = math.sqrt(x * x + y * y + z * z)
+            if l > 1e-6 then out[j] = { x / l, y / l, z / l, tonumber(r) } end
+        end
+    end
+    return out
+end
+
+local function readSpinRots(a)
+    local addr, rots = a:GetAddress(), {}
+    for j, i in ipairs(M.SPIN) do
+        local c = partComp(a, addr, i)
+        if c then
+            local ok, r = pcall(function() return c.RelativeRotation end)
+            if ok and r then rots[j] = { RotP(r), r.Yaw, r.Roll } end
+        end
+    end
+    return rots
+end
+
+-- Sender, every frame: the two reads of a probe (nothing when none is due).
+local function measureSpin(a, t)
+    if not probe.t then
+        probe.t, probe.rots = t, readSpinRots(a)
+        return
+    end
+    local dt = t - probe.t
+    if dt <= 0 then return end
+    local p = probe
+    probe = nil
+    if dt > M.SPIN_PAIR_MAX then return end
+    local rots = readSpinRots(a)
+    local list = spinBy[p.key]
+    if not list then list = {} spinBy[p.key] = list end
+    for j in ipairs(M.SPIN) do
+        local r0, r1 = p.rots[j], rots[j]
+        if r0 and r1 then
+            local n, deg = M.turnOf(r0, r1)
+            local last = list[j]
+            -- Standing still: the axis stays, the rate is 0 (the copy's phase holds).
+            if n then list[j] = { n[1], n[2], n[3], deg / dt }
+            elseif last then list[j] = { last[1], last[2], last[3], 0 } end
+        end
+    end
+end
+
+-- Field 14 of veh carried the driver's rotor state (PropellerVelocity,
+-- CommandedTilt), written into the copy for its own Tick. Both are the
+-- gyro's flight inputs, not its pose (user 2026-12-14): the copy tilted its
+-- rotor on top of the sent part poses, far more than the game does, and after
+-- the driver got out the game that took the gyro over flew it with the
+-- inputs left in it, hitting boat and gyro. The parts' poses (field 12) and
+-- the spin (field 13) show the rotor; field 14 stays on the wire, empty.
+function M.parseState(txt)
+    if not txt or txt == "" then return nil end
+    local v, p, y, r = txt:match("^(-?[%d.]+):(-?[%d.]+):(-?[%d.]+):(-?[%d.]+)$")
+    if not v then return nil end
+    return { tonumber(v), tonumber(p), tonumber(y), tonumber(r) }
+end
+
+local function partsText(key, a)
+    if gyroOf[key] == nil then gyroOf[key] = isA(a, M.GYRO_CLASS) end
+    if not gyroOf[key] then return "" end
+    local addr = a:GetAddress()
+    local out = {}
+    for i in ipairs(M.PARTS) do
+        local ok, txt = pcall(function()
+            local c = partComp(a, addr, i)
+            local r = c and c.RelativeRotation
+            return r and string.format("%.1f:%.1f:%.1f", RotP(r), r.Yaw, r.Roll) or "-"
+        end)
+        out[i] = ok and txt or "-"
+    end
+    return table.concat(out, ",")
+end
+
+-- The seated pose (user 2026-12-14): the others saw a player sit in the gyro
+-- otherwise than the driver did. The puppet plays one seated idle (the jet ski's)
+-- in every vehicle; the game links the vehicle's own anim class into the
+-- driver's mesh (AVoyageVehiclePawn::PossessedVehicleAnimationBlueprint). Read
+-- only, logged once per drive, so the next evening's log names what the puppet
+-- should show.
+function M.logSeatPose(key)
+    pcall(function()
+        local a = actorOf(key)
+        if not a then return end
+        local abp = a.PossessedVehicleAnimationBlueprint
+        local cls = a:GetClass():GetFName():ToString()
+        -- (The own pawn is the vehicle now: its Mesh has no GetAnimInstance,
+        -- the call failed every drive, 2026-12-14.)
+        log("vehicle %s (%s): seat anim class %s", key, cls,
+            abp and abp:IsValid() and abp:GetFullName() or "none")
+    end)
+end
+
+-- "p:y:r,-,..." -> { [i] = { p, y, r } } (nil where "-"), or nil for an empty field.
+function M.parseParts(txt)
+    if not txt or txt == "" then return nil end
+    local out, i = {}, 0
+    for part in (txt .. ","):gmatch("([^,]*),") do
+        i = i + 1
+        local p, y, r = part:match("^(-?[%d.]+):(-?[%d.]+):(-?[%d.]+)$")
+        if p then out[i] = { tonumber(p), tonumber(y), tonumber(r) } end
+    end
+    return out
+end
+
+-- The copy's own Tick poses these parts too (from its idle state): set only
+-- on a change, a part the game had put back stayed there, and the driver's
+-- tilt was not seen. So every frame while a line is followed, through the DLL
+-- (0.25 us); from Lua (20-75 us a call, docs/native-plan.md) still only on a
+-- change of more than 0.05 degrees (per copy, by address).
+local partsSet = {}          -- copy address -> { [i] = { p, y, r } } last set from Lua
+local spinOf = {}            -- copy address -> { [i] = { phase, at } } of its spinning parts
+local spinIndex = {}         -- M.PARTS index -> M.SPIN index
+local tiltCheckAt = {}       -- copy address -> when its tilt part was last checked (debug)
+for j, i in ipairs(M.SPIN) do spinIndex[i] = j end
+
+local function setPart(a, addr, i, p, y, r)
+    local c = partComp(a, addr, i)
+    if not c then return end
+    if native.set(c, "relativeRotation", 0, 0, 0, p, y, r, true) then return end
+    local last = partsSet[addr]
+    if not last then last = {} partsSet[addr] = last end
+    local l = last[i]
+    if l and math.abs(l[1] - p) < 0.05 and math.abs(l[2] - y) < 0.05 and math.abs(l[3] - r) < 0.05 then return end
+    last[i] = { p, y, r }
+    pcall(function() c:K2_SetRelativeRotation(Rot(p, y, r), false, {}, true) end)
+end
+
+-- c0/c1: the parts of the two samples around the shown moment, k between them;
+-- s1: the newer sample's spins (or nil), t: this frame's time.
+local function placeParts(a, c0, c1, k, s1, t)
+    local addr = a:GetAddress()
+    for i in ipairs(M.PARTS) do
+        local b = c1[i]
+        if b then
+            local f = c0 and c0[i] or b
+            local j = spinIndex[i]
+            local s = j and s1 and s1[j]
+            local spins = s and spinOf[addr]
+            if s and not spins then spins = {} spinOf[addr] = spins end
+            local n, rate
+            if s then n, rate = M.lockSpin(spins[i] and spins[i].axis, s) end
+            if n then
+                local sp = spins[i]
+                if not sp then
+                    -- Starts where the sample has it: no jump when the spin begins.
+                    local _, tw = M.swingTwist(M.quat(b[1], b[2], b[3]), n)
+                    sp = { phase = tw, at = t, axis = n }
+                    spins[i] = sp
+                end
+                sp.phase = (sp.phase + rate * math.max(t - sp.at, 0)) % 360
+                sp.at = t
+                local ok, p, y, r = pcall(M.spinPose, f, b, k, n, sp.phase)
+                if ok then setPart(a, addr, i, p, y, r) end
+            else
+                setPart(a, addr, i, f[1] + wrap(b[1] - f[1]) * k, f[2] + wrap(b[2] - f[2]) * k, f[3] + wrap(b[3] - f[3]) * k)
+            end
+        end
+    end
+    -- Debug, every 2 s: does the rotor tilt part keep what was set, or does
+    -- the copy's own Tick move it on (the tilt seen too strong, 2026-12-14)?
+    local b = c1[1]
+    if b and log.debugOn and t - (tiltCheckAt[addr] or -100) >= 2 then
+        tiltCheckAt[addr] = t
+        pcall(function()
+            local r = partComp(a, addr, 1).RelativeRotation
+            local d = math.max(math.abs(wrap(RotP(r) - b[1])), math.abs(wrap(r.Yaw - b[2])), math.abs(wrap(r.Roll - b[3])))
+            if d > 1 then
+                log.debug("vehicle: rotor tilt part at %.1f %.1f %.1f, the driver's %.1f %.1f %.1f (moved on here)",
+                    RotP(r), r.Yaw, r.Roll, b[1], b[2], b[3])
+            end
+        end)
+    end
+end
+
+-- The forklift's fork (user 2026-12-15): how high it is and how it is tilted were
+-- in the driver's game only. Every forklift's own Tick puts mast, carriage and fork
+-- where ForkOffset and ForkTiltOffset say, also one nobody sits in (game file,
+-- 5d42370): the driver sends the two (field 15 of veh, "offset:tilt"; field 10 of
+-- vrest), the copies set them with the game's setters.
+local forkOf = {}            -- key -> true/false once looked at
+local forkSet = {}           -- copy address -> { offset, tilt, at } last set
+M.FORK_STEP = 0.05
+-- Set again this often while followed, whatever moved the copy's fork meanwhile (its lever).
+M.FORK_AGAIN = 0.5
+
+local function isFork(key, a)
+    if forkOf[key] == nil then forkOf[key] = isA(a, require("forkload").CLASS) end
+    return forkOf[key]
+end
+
+local function forkText(key, a)
+    if not isFork(key, a) then return "" end
+    local ok, txt = pcall(function() return string.format("%.1f:%.2f", a.ForkOffset, a.ForkTiltOffset) end)
+    return ok and txt or ""
+end
+
+function M.parseFork(txt)
+    local o, t = (txt or ""):match("^(-?[%d.]+):(-?[%d.]+)$")
+    o, t = tonumber(o), tonumber(t)
+    return o and t and { o, t } or nil
+end
+
+local function setFork(a, o, tilt, t)
+    local addr = a:GetAddress()
+    local s = forkSet[addr]
+    if s and math.abs(s[1] - o) < M.FORK_STEP and math.abs(s[2] - tilt) < M.FORK_STEP and t - s.at < M.FORK_AGAIN then return end
+    if not s then s = {} forkSet[addr] = s end
+    s[1], s[2], s.at = o, tilt, t
+    a:SetForkOffset(o)
+    a:SetForkTiltOffset(tilt)
+end
+
+-- Engine sound and light of jet ski, gyro and forklift (ridden.lua): field 16 of veh.
+local ridden = require("ridden")
+local kinds = {}             -- key -> its kind there, false for none, once looked at
+
+local function kindOf(key, a)
+    if kinds[key] == nil then kinds[key] = ridden.kindOf(a, isA) end
+    return kinds[key]
+end
+
+local function stateText(key, a, t)
+    local kind = kindOf(key, a)
+    if not kind then return "" end
+    local ok, txt = pcall(ridden.text, kind, key, a, t)
+    if ok then return txt end
+    require("faults").fold("ridden-text", "vehicle state error", txt)
+    return ""
+end
 
 local function send(key, a)
     local l, r = a:K2_GetActorLocation(), a:K2_GetActorRotation()
@@ -195,8 +647,17 @@ local function send(key, a)
     -- lost or congested end left a copy frozen in an in-between pose.
     local ends = (still >= REST_SECONDS and (not s or s.still < REST_SECONDS)) or (s and s.drv == "1" and drv == "0")
     local fn = ends and net.sendSure or net.send
+    local parts = partsText(key, a)
+    local spin, state = "", ""
+    if parts ~= "" then
+        -- Also after the driver got out: the rotor runs down while the lines go on.
+        spin = spinText(key)
+        -- The next turn is measured over the frames after this line (one
+        -- vehicle at a time: the spins kept are that vehicle's).
+        if not probe then probe = { key = key } end
+    end
     fn("veh", key, f1(l.X), f1(l.Y), f1(l.Z), f1(RotP(r)), f1(r.Yaw), f1(r.Roll), drv,
-        string.format("%.3f", t))
+        string.format("%.3f", t), parts, spin, state, forkText(key, a), stateText(key, a, t))
 end
 
 -- Condition: the gyro was "all broken" in one game only (user 2026-12-01). A vehicle's
@@ -224,7 +685,10 @@ local function sendDurability()
             local last = durSeen[key]
             durSeen[key] = d
             local echo = durSet[key] and math.abs(d - durSet[key]) < DUR_STEP
-            if last and math.abs(d - last) >= DUR_STEP and not echo and owner[key] == "me" then
+            -- The host speaks for one nobody owns (damaged lying about, user
+            -- 2026-12-14: broken in one game only, never driven since).
+            local mine = owner[key] == "me" or (owner[key] == nil and net.isHost())
+            if last and math.abs(d - last) >= DUR_STEP and not echo and mine then
                 durSet[key] = nil
                 net.send("vdur", key, f1(d))
             end
@@ -232,10 +696,12 @@ local function sendDurability()
     end
 end
 
+-- False when the vehicle is not here (yet): the caller keeps the value.
 local function setDurability(key, want)
+    if not want then return true end
     local a = actorOf(key)
     local m = a and moduleOf(a)
-    if not (m and want) then return end
+    if not m then return false end
     local cur = m:GetDurability()
     if cur > want + DUR_STEP then
         StaticFindObject("/Script/Engine.Default__GameplayStatics"):ApplyDamage(a, cur - want, nil, nil, nil)
@@ -245,16 +711,170 @@ local function setDurability(key, want)
     durSet[key] = want
     durSeen[key] = m:GetDurability()
     log.debug("vehicle %s: condition %.1f from the other, here now %.1f", key, want, durSeen[key])
+    return true
 end
 
-local function wrap(a) return (a + 180) % 360 - 180 end
+-- Where a vehicle rests and its condition, host's word (user 2026-12-14): a
+-- parked gyro stood elsewhere in the host's game until a guest sat in it, and
+-- a guest who joined again found it broken while it was whole at the host. A
+-- vehicle nobody drives sent nothing, so a joining game kept its save's
+-- place and condition, and one moved by the world alone (pushed, carried, a
+-- wave) moved in each game on its own.
+--   * The host answers a guest's "ready" with every vehicle's place (vrest,
+--     unless someone drives it: that one comes in veh lines) and condition
+--     (vdur), to that guest.
+--   * The host watches the vehicles nobody owns; one that came to rest
+--     (REST_SPEED for REST_SECONDS, as the owner's end line) somewhere else
+--     than last told goes to everyone.
+--   * A guest puts its copy there unless it is moving it itself, someone sits
+--     in it, or the owner's lines are still coming (the owner's end line then
+--     says where it rests, to the host as well).
+-- What arrives before the vehicle is known here (the world still loading) is
+-- kept until it is, a newer value replacing it.
+M.REST_CHECK = 1             -- s between the host's looks at the vehicles nobody owns
+-- A resting body's own jitter is well under this, and a wire value is a tenth:
+-- closer than this a copy is where the host has it.
+M.REST_NEAR_CM, M.REST_NEAR_DEG = 10, 2
+local restWatch = {}         -- host: key -> { l, still, at, told = { l, r } }
+local restAt = -100
+local joiners = {}           -- host: slot -> true, guests that said "ready"
+local pendRest, pendDur = {}, {}
+
+local function poseOf(a)
+    local l, r = a:K2_GetActorLocation(), a:K2_GetActorRotation()
+    return { X = l.X, Y = l.Y, Z = l.Z }, { RotP(r), r.Yaw, r.Roll }
+end
+
+local function near(l0, r0, l1, r1)
+    local d = math.sqrt((l0.X - l1.X) ^ 2 + (l0.Y - l1.Y) ^ 2 + (l0.Z - l1.Z) ^ 2)
+    if d > M.REST_NEAR_CM then return false end
+    for i = 1, 3 do
+        if math.abs(wrap(r0[i] - r1[i])) > M.REST_NEAR_DEG then return false end
+    end
+    return true
+end
+
+-- The fields of a vrest after its kind.
+local function restFields(key, l, r, fork)
+    return key, f1(l.X), f1(l.Y), f1(l.Z), f1(r[1]), f1(r[2]), f1(r[3]), fork
+end
+
+local function someoneDrives(key, t)
+    if key == driving then return true end
+    local d = peerDrives[key]
+    return d ~= nil and t - d.at < SEAT_TIMEOUT
+end
+
+local function answerJoiners(t)
+    for slot in pairs(joiners) do
+        joiners[slot] = nil
+        local n = 0
+        for key in pairs(vehicles) do
+            local a = actorOf(key)
+            if a then
+                if not someoneDrives(key, t) then
+                    local l, r = poseOf(a)
+                    net.sendTo(slot, "vrest", restFields(key, l, r, forkText(key, a)))
+                    n = n + 1
+                end
+                local m = moduleOf(a)
+                if m then net.sendTo(slot, "vdur", key, f1(m:GetDurability())) end
+            end
+        end
+        log("vehicles: place of %d and condition sent to player %d", n, slot)
+    end
+end
+
+local function watchRest(t)
+    if t - restAt < M.REST_CHECK then return end
+    restAt = t
+    for key in pairs(vehicles) do
+        local a = owner[key] == nil and not someoneDrives(key, t) and actorOf(key)
+        if a then
+            local l, r = poseOf(a)
+            local w = restWatch[key]
+            if not w then
+                -- The first look: what the guests have from the save or the last
+                -- line; told only once it has moved here.
+                restWatch[key] = { l = l, still = REST_SECONDS, at = t, told = { l = l, r = r } }
+            else
+                local d = math.sqrt((l.X - w.l.X) ^ 2 + (l.Y - w.l.Y) ^ 2 + (l.Z - w.l.Z) ^ 2)
+                if d / math.max(t - w.at, 0.001) < REST_SPEED then w.still = w.still + (t - w.at) else w.still = 0 end
+                w.l, w.at = l, t
+                if w.still >= REST_SECONDS and not near(l, r, w.told.l, w.told.r) then
+                    w.told = { l = l, r = r }
+                    net.send("vrest", restFields(key, l, r, forkText(key, a)))
+                    log.debug("vehicle %s: came to rest without an owner, place sent", key)
+                end
+            end
+        else
+            restWatch[key] = nil
+        end
+    end
+end
+
+-- Guest: true when done with (placed, or not to be placed), false to keep it.
+local function applyRest(key, d)
+    local t = now()
+    if someoneDrives(key, t) then return true end
+    if owner[key] == "me" and sent[key] and sent[key].still < REST_SECONDS then return true end
+    local rem = remote[key]
+    if rem and rem.heard and t - rem.heard < REST_SECONDS then return true end
+    local a = actorOf(key)
+    if not a then return false end
+    if d.f and isFork(key, a) then pcall(setFork, a, d.f[1], d.f[2], t) end
+    local l, r = poseOf(a)
+    if near(l, r, d.l, d.r) then return true end
+    -- An old buffer of a former owner would put it back (M.frame rechecks).
+    remote[key] = nil
+    local okM, errM = pcall(boat.moveActor, a, d.l, Rot(d.r[1], d.r[2], d.r[3]))
+    log.debug("vehicle %s: placed where the host has it at rest (%.0f cm off): %s", key,
+        math.sqrt((l.X - d.l.X) ^ 2 + (l.Y - d.l.Y) ^ 2 + (l.Z - d.l.Z) ^ 2), okM and "ok" or tostring(errM))
+    return true
+end
+
+local function applyPending()
+    for key, d in pairs(pendRest) do
+        if vehicles[key] then
+            local ok, done = pcall(applyRest, key, d)
+            if not ok or done then pendRest[key] = nil end
+        end
+    end
+    for key, want in pairs(pendDur) do
+        if vehicles[key] then
+            local ok, done = pcall(setDurability, key, want)
+            if not ok or done then pendDur[key] = nil end
+        end
+    end
+end
+
+wrap = function(a) return (a + 180) % 360 - 180 end
 
 local function lerp(a, b, k) return a + (b - a) * k end
+
+-- Sound and light come from the player this game follows: while that one sits in
+-- it, and for a kind that runs down afterwards until its lines have ended.
+local RUN_DOWN = 1           -- s without a line: ended (they come every SEND_EVERY, thinned far away)
+local function follows(key, kind)
+    if key == driving then return false end
+    local d, rem = peerDrives[key], remote[key]
+    if d then return owner[key] == d.id end
+    return kind.after == true and rem ~= nil and owner[key] == rem.from and rem.heard ~= nil and now() - rem.heard < RUN_DOWN
+end
 
 -- Every frame: copies of vehicles another player owns.
 function M.frame()
     local t = now()
     local frameT = boat and boat.frameNow and boat.frameNow() or t
+    if probe then
+        local pa = owner[probe.key] == "me" and actorOf(probe.key)
+        if pa then
+            local okM, errM = pcall(measureSpin, pa, frameT)
+            if not okM then probe = nil log.error("vehicle spin: %s", tostring(errM)) end
+        else
+            probe = nil
+        end
+    end
     for key, rem in pairs(remote) do
         -- With several vehicles followed, one standing where its owner left
         -- it is not looked up and placed again every frame.
@@ -273,9 +893,23 @@ function M.frame()
             local loc = { X = lerp(p0.l.X, p1.l.X, k), Y = lerp(p0.l.Y, p1.l.Y, k), Z = lerp(p0.l.Z, p1.l.Z, k) }
             local rot = Rot(RotP(p0.r) + wrap(RotP(p1.r) - RotP(p0.r)) * k, p0.r.Yaw + wrap(p1.r.Yaw - p0.r.Yaw) * k, p0.r.Roll + wrap(p1.r.Roll - p0.r.Roll) * k)
             pcall(boat.moveActor, a, loc, rot)
+            if p1.c then placeParts(a, p0.c, p1.c, k, p1.s, frameT) end
+            if p1.f then
+                local f0 = p0.f or p1.f
+                local okF, errF = pcall(setFork, a, lerp(f0[1], p1.f[1], k), lerp(f0[2], p1.f[2], k), t)
+                if not okF then require("faults").fold("vehicle-fork", "vehicle fork error", errF) end
+            end
+            local kind = p1.j and kindOf(key, a)
+            if kind and follows(key, kind) then
+                local dt = p1.st - p0.st
+                local speed = dt > 0 and math.sqrt((p1.l.X - p0.l.X) ^ 2 + (p1.l.Y - p0.l.Y) ^ 2 + (p1.l.Z - p0.l.Z) ^ 2) / dt or 0
+                local okJ, errJ = pcall(ridden.show, kind, key, a, p1.j, speed, t)
+                if not okJ then require("faults").fold("ridden-show", "vehicle show error", errJ) end
+            end
             if show >= rem.buf[#rem.buf].st then rem.settled = t end
         end
     end
+    ridden.release(follows)
 end
 
 -- Does the player in this slot sit in a vehicle (a veh of its own with driving
@@ -288,6 +922,17 @@ function M.peerSeated(id)
     end
     for _, at in pairs(seatedAt) do if t - at < 1 then return true end end
     return false
+end
+
+-- The vehicle the player in this slot sits in (its veh lines say so, the last
+-- within a second), or nil. anim.lua takes the seat pose from it.
+function M.seatOf(id)
+    local t = now()
+    id = tonumber(id) or id
+    for key, d in pairs(peerDrives) do
+        if d.id == id and t - d.at < 1 then return actorOf(key) end
+    end
+    return nil
 end
 
 -- A player has gone. What it owned is nobody's again: each game lets its
@@ -330,7 +975,14 @@ function M.reset()
     physicsChecked, taken, seatedAt = {}, {}, {}
     durSeen, durSet, durAt = {}, {}, -100
     handles = {}
+    gyroOf, partsSet = {}, {}
+    forkOf, forkSet = {}, {}
+    require("forkload").reset()
+    kinds = {}
+    ridden.reset()
     laneRun, watchers = 0, {}
+    compsOf, spinOf, spinBy, probe = {}, {}, {}, nil
+    restWatch, restAt, joiners, pendRest, pendDur = {}, -100, {}, {}, {}
 end
 
 -- veh lines sent (main.lua's 5 s diagnosis reads and clears it).
@@ -346,11 +998,19 @@ M.lines = 0
 -- change, and the reliable rest line (send decides that by the time since the
 -- last line, so it still comes once the vehicle has been still REST_SECONDS).
 -- Without the player registry (offline tests) nothing is thinned.
+-- The driven vehicle went out on every lane run (25 lines a second) also
+-- with every other player a kilometre off. Far from all of them it goes on
+-- every DRIVEN_FAR_STEP-th run at most: 0.16 s between lines, well inside the
+-- 1 s in which the others must hear of a driver (peerSeated, seatOf) and
+-- SEAT_TIMEOUT; the receivers' interpolation widens with the gap (interp.lua).
+M.DRIVEN_FAR_STEP = 4
 M.thinned = 0               -- veh steps skipped by the tiers (main.lua's diagnosis)
 
 local function onThisRun(key, s, ws)
-    if not ws or not s or key == driving then return true end
+    if not ws or not s then return true end
     local every = tiers.every(M.peers.minDist2(ws, s.l.X, s.l.Y, s.l.Z))
+    -- The driven one too, but never past DRIVEN_FAR_STEP.
+    if key == driving and every > M.DRIVEN_FAR_STEP then every = M.DRIVEN_FAR_STEP end
     if tiers.due(laneRun, key, every) then return true end
     M.thinned = M.thinned + 1
     return false
@@ -358,6 +1018,13 @@ end
 
 function M.sendOwned()
     laneRun = laneRun + 1
+    -- What the own fork lifts (gated in there), from this lane: this module's tick
+    -- comes round too seldom for something that moves.
+    local lifter = driving and owner[driving] == "me" and package.loaded.props and actorOf(driving)
+    if lifter and isFork(driving, lifter) then
+        local okL, errL = pcall(require("forkload").look, lifter, now(), package.loaded.props)
+        if not okL then require("faults").fold("fork-load", "fork load error", errL) end
+    end
     local ws = M.peers and M.peers.watchers and M.peers.watchers(watchers) or nil
     for key, who in pairs(owner) do
         if who == "me" then
@@ -395,6 +1062,7 @@ function M.tick()
     local t = now()
     if mine ~= driving then
         log("vehicle: %s", mine and ("I drive " .. mine) or ("left " .. tostring(driving)))
+        if mine then M.logSeatPose(mine) end
         local d = mine and peerDrives[mine]
         if d and t - d.at < 2 then log.warn("vehicle %s: I got stuck, player %d is sitting in it", mine, d.id) end
         -- Left a vehicle whose copy was marked taken when this player got in
@@ -416,6 +1084,16 @@ function M.tick()
     end
     local okD, errD = pcall(sendDurability)
     if not okD then log.error("vehicle condition: %s", tostring(errD)) end
+    if net.isHost() then
+        local okR, errR = pcall(watchRest, t)
+        if not okR then log.error("vehicle rest: %s", tostring(errR)) end
+        if next(joiners) then
+            local okJ, errJ = pcall(answerJoiners, t)
+            if not okJ then joiners = {} log.error("vehicle join answer: %s", tostring(errJ)) end
+        end
+    elseif next(pendRest) or next(pendDur) then
+        applyPending()
+    end
     -- A driver that fell silent without leaving its seat (its game crashed or
     -- hangs): the seat is given free. Its next line, if it comes, takes it again.
     for key, d in pairs(peerDrives) do
@@ -451,9 +1129,31 @@ local function accepts(key, from, drives, t)
 end
 
 function M.handle(msg)
+    if msg[1] == "ready" then
+        -- A guest's world has settled (power.lua sends it): the host answers
+        -- with every vehicle's place and condition on its next tick. Not
+        -- consumed: handlers later in main.lua's chain answer it too.
+        if net.isHost() and msg.from and msg.from ~= net.HOST then joiners[msg.from] = true end
+        return false
+    end
     if msg[1] == "vdur" then
-        local ok, err = pcall(setDurability, msg[3], tonumber(msg[4]))
-        if not ok then log.error("vehicle condition: %s", tostring(err)) end
+        local key, want = msg[3], tonumber(msg[4])
+        local ok, done = pcall(setDurability, key, want)
+        if not ok then log.error("vehicle condition: %s", tostring(done)) end
+        if ok and not done and key then pendDur[key] = want end
+        return true
+    end
+    if msg[1] == "vrest" then
+        -- Only the host's word, and never in the host's own game.
+        if net.isHost() or msg.from ~= net.HOST then return true end
+        local key = msg[3]
+        local x, y, z = tonumber(msg[4]), tonumber(msg[5]), tonumber(msg[6])
+        if not (key and x and y and z) then return true end
+        local d = { l = { X = x, Y = y, Z = z }, r = { tonumber(msg[7]) or 0, tonumber(msg[8]) or 0, tonumber(msg[9]) or 0 },
+            f = M.parseFork(msg[10]) }
+        local ok, done = pcall(applyRest, key, d)
+        if not ok then log.error("vehicle rest: %s", tostring(done)) end
+        if ok and not done then pendRest[key] = d else pendRest[key] = nil end
         return true
     end
     if msg[1] ~= "veh" then return false end
@@ -508,7 +1208,8 @@ function M.handle(msg)
         n = 0
         interp.reset(rem.ip)
     end
-    rt.keep(rem.buf, { st = st, l = l, r = r }, 20)
+    rt.keep(rem.buf, { st = st, l = l, r = r, c = M.parseParts(msg[12]), s = M.parseSpin(msg[13]), f = M.parseFork(msg[15]), j = ridden.parse(msg[16]) }, 20)
+    rem.heard = t
     -- The gap counts for the delay only inside a run of motion (interp.lua):
     -- the lines of a vehicle coming to rest (REST_SECONDS) are no stream rate.
     -- Near this player the base delay. Tenth degrees on the wire:

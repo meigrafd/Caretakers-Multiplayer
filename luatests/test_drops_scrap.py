@@ -8,6 +8,8 @@ HOOK = SETUP.replace("RegisterHook = function() end",
                      "hooks = {}\nRegisterHook = function(name, fn) hooks[name] = fn end") + '''
 MINE = "/Game/Items/DA_Item_SeaMine.DA_Item_SeaMine"
 objects[MINE] = item(MINE)
+PART = "/Game/Items/DA_Part_BatteryCell.DA_Part_BatteryCell"
+objects[PART] = item(PART)
 moved = 0
 function pawn:K2_GetComponentsByClass() moved = moved + 1 return {} end
 function pawn:CollectActor() return false end
@@ -40,7 +42,7 @@ def test_a_world_piece_is_left_to_the_game(game):
 def test_a_copy_is_kept_from_scrapping(game):
     game.run(HOOK)
     game.run('''
-        mine = looseItem("Copy", MINE, 10)
+        mine = looseItem("Copy", PART, 10)
         props.claimedPaths["/Game/L.L:PersistentLevel.Copy"] = true
         scrap(mine)
     ''')
@@ -50,7 +52,7 @@ def test_a_copy_is_kept_from_scrapping(game):
 def test_an_own_drop_is_kept_from_scrapping(game):
     game.run(HOOK)
     game.run('''
-        mine = looseItem("Drop", MINE, 10)
+        mine = looseItem("Drop", PART, 10)
         props.sentDrops[mine.id] = true
         scrap(mine)
     ''')
@@ -76,6 +78,19 @@ def test_a_copy_of_a_world_piece_is_left_to_the_game(game):
         mine = looseItem("Copy", MINE, 10)
         props.claimedPaths["/Game/L.L:PersistentLevel.Copy"] = true
         props.worldLoot["/Game/L.L:PersistentLevel.Copy"] = true
+        scrap(mine)
+    ''')
+    assert game.eval('moved') == 0
+
+
+def test_a_sea_mine_copy_not_known_as_a_world_piece_is_left_to_the_game(game):
+    """User 2026-12-13, the third time: dismantled at the guest, the host's
+    mine (a copy, h- id) went into the guest's backpack as two 200 kg mines."""
+    game.run(HOOK)
+    game.run('''
+        mine = looseItem("Copy", MINE, 10)
+        props.claimedPaths["/Game/L.L:PersistentLevel.Copy"] = true
+        props.sentDrops[mine.id] = true
         scrap(mine)
     ''')
     assert game.eval('moved') == 0

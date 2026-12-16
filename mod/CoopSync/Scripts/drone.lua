@@ -140,7 +140,8 @@ end
 local function clear(d)
     for _, s in ipairs(d.shown) do
         local c = partOf(s)
-        if c then pcall(function() c:K2_DestroyComponent(c) end) end
+        -- The owner as the argument: given anything else UE refuses ("May not destroy component").
+        if c then pcall(function() c:K2_DestroyComponent(c:GetOwner()) end) end
     end
     d.shown = {}
     d.placedTarget, d.placedOn = nil, nil

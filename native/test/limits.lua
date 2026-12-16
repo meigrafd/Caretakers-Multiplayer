@@ -1,4 +1,5 @@
--- Edges of the ring; test.py answers with an echo after the line "go".
+-- Edges of the ring; test.py answers with an echo after the line "go"
+-- (it opens the memory by the name printed before).
 local function all(want)
     local got, until_ = {}, CoopNativeTime() + 5e6
     local size = 0
@@ -8,6 +9,15 @@ local function all(want)
     end
     return table.concat(got)
 end
+assert(CoopNativeSend("x") == false and CoopNativeRecv() == nil, "not open yet")
+for _, bad in ipairs({ "", "a b", "a/b", string.rep("t", 33), 5 }) do
+    assert(CoopNativeOpen(bad) == nil, "a bad tag opened: " .. tostring(bad))
+end
+local name = CoopNativeOpen("limits")
+assert(name and name:match("^CoopSync%.%d+%.limits$"), "name " .. tostring(name))
+assert(CoopNativeOpen("limits") == name, "opened again under another name")
+assert(CoopNativePeer() == 0, "a peer before there is one")
+print("name " .. name)
 assert(CoopNativeRecv() == nil, "nothing came, yet there is text")
 assert(CoopNativeSend() == false and CoopNativeSend(nil) == false and CoopNativeSend({}) == false, "no text")
 assert(CoopNativeSend(string.rep("x", 1048577)) == false, "larger than the ring")

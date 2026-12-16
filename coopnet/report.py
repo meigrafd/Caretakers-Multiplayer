@@ -1,6 +1,10 @@
 """Bug reports: the logs of the last session are copied when the game closes
 (the next start overwrites UE4SS.log), and a report is packed, cleaned of
-personal details and posted to a Discord webhook."""
+personal details and posted to a Discord webhook.
+
+For development a host can keep the reports itself: report_dir.txt in the
+CoopSync folder names a folder. Its own reports are saved there, and its
+guests send theirs to it as a file (session.REPORT_CAP) instead of to Discord."""
 import glob
 import hashlib
 import io
@@ -37,6 +41,9 @@ USER_REL_RE = re.compile(r"(?<![A-Za-z0-9_])[\\/]+users[\\/]+" + NAME, re.I)
 HOME_RE = re.compile(r"(?:[A-Za-z]:)?[\\/]+(?:var[\\/]+)?home[\\/]+" + NAME, re.I)
 SID_RE = re.compile(r"7656119\d{10}")
 CRASH_ID_RE = re.compile(r"<(MachineId|LoginId|EpicAccountId|UserName|ComputerName|MachineName|UserDescription)>[^<]*</\1>")
+LOCAL_FILE = "report_dir.txt"
+# The file name a report has in a folder and on its way to the host.
+FILE_RE = re.compile(r"report-[\w-]{1,40}-\w{1,20}\.zip")
 IP_RE = re.compile(r"(?<![\d.])(?!0\.0\.0\.0|127\.)(?:\d{1,3}\.){3}\d{1,3}(?![\d.])")
 
 
@@ -234,10 +241,11 @@ def scrub(text, names, own=None):
     return text
 
 
-def build_zip(src_dir, names):
+def build_zip(src_dir, names, extra=()):
     """The report as a zip of the text files, each scrubbed, and the names of
     the other files, which stay on this computer: a minidump holds the profile
-    path and more (ASCII and UTF-16) that scrub() never sees."""
+    path and more (ASCII and UTF-16) that scrub() never sees. extra: more
+    (name, bytes) for the zip, already clean."""
     texts, kept = [], []
     for root, _, files in os.walk(src_dir):
         for name in sorted(files):
@@ -257,9 +265,36 @@ def build_zip(src_dir, names):
                 kept.append(arc)
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
-        for arc, data in texts:
+        for arc, data in list(texts) + list(extra):
             z.writestr(arc, data)
     return buf.getvalue(), sorted(kept)
+
+
+def load_local_dir(mod_dir):
+    """The folder report_dir.txt in the CoopSync folder names, made if need be;
+    None without the file (every player's normal case)."""
+    try:
+        with open(os.path.join(mod_dir, LOCAL_FILE), encoding="utf-8-sig") as f:
+            path = f.read().strip().strip('"')
+    except (OSError, ValueError):
+        return None
+    if not path:
+        return None
+    try:
+        os.makedirs(path, exist_ok=True)
+    except OSError as e:
+        log.error(f"the report folder of {LOCAL_FILE} cannot be made: {e}")
+        return None
+    return path
+
+
+def save_local(folder, name, data):
+    final = os.path.join(folder, name)
+    tmp = final + ".part"
+    with open(tmp, "wb") as f:
+        f.write(data)
+    os.replace(tmp, final)
+    return final
 
 
 def load_webhook():
@@ -297,8 +332,15 @@ class Sender:
     """report|<seq>|send|<id>|<now|last>|<names>|<header>|<text> and
     report|<seq>|dismiss and report|<seq>|names|<a,b> from Lua; answers report|0|sent|failed|disabled."""
 
-    def __init__(self, webhook, paths, session_start, post=http_post, spawn=_thread, clock=time.monotonic, transport=lambda: "?"):
+    def __init__(self, webhook, paths, session_start, post=http_post, spawn=_thread, clock=time.monotonic, transport=lambda: "?",
+                 local_dir=None):
         self.webhook, self.paths, self.session_start = webhook, paths, session_start
+        # Where reports are kept instead of posted (load_local_dir), and the
+        # question whether this game's host keeps them (set by coopnet): then
+        # a report goes there as a file, handed over by take_files().
+        self.local_dir = local_dir
+        self.to_host = lambda: False
+        self.files = []
         self.transport = transport
         self.post, self.spawn, self.clock = post, spawn, clock
         self.events, self.lock = [], threading.Lock()
@@ -319,6 +361,15 @@ class Sender:
     def take_events(self):
         with self.lock:
             out, self.events = self.events, []
+        return out
+
+    def enabled(self):
+        return bool(self.webhook or self.local_dir or self.to_host())
+
+    def take_files(self):
+        """Reports for the host: [(file name, zip bytes)]."""
+        with self.lock:
+            out, self.files = self.files, []
         return out
 
     def _info_path(self):
@@ -372,7 +423,7 @@ class Sender:
         rid, which, names, header, text = args[1], args[2], args[3], args[4], "|".join(args[5:])
         if not re.fullmatch(r"[\w-]{1,40}", rid):
             return
-        if not self.webhook:
+        if not self.enabled():
             self._event("report|0|disabled")
             return
         if rid in self.done_ids:
@@ -407,17 +458,26 @@ class Sender:
                         run = prev.get("time")
                         info = dict(info, names=info.get("names", []) + prev.get("names", []))
                 names = names + [n for n in sorted(self.names) + info.get("names", []) if n not in names]
-                data, kept = build_zip(src, names)
-            role = (re.search(r"role=(\w+)", header) or [None, self.paths.io_name])[1]
-            content = (f"**Bug report {rid}** ({which}, crash: {'yes' if info.get('crashed') else 'no'})\n"
-                       f"{scrub(header, names)} net={self.transport()} {environment(self.paths)} {platform()} {gamepads()}\n> {scrub(text.strip(), names) or '(no text)'}")
-            if prev:
-                content += f"\nPrevious run in prev/ (crash: {'yes' if prev.get('crashed') else 'no'})"
+                role = (re.search(r"role=(\w+)", header) or [None, self.paths.io_name])[1]
+                content = (f"**Bug report {rid}** ({which}, crash: {'yes' if info.get('crashed') else 'no'})\n"
+                           f"{scrub(header, names)} net={self.transport()} {environment(self.paths)} {platform()} {gamepads()}\n> {scrub(text.strip(), names) or '(no text)'}")
+                if prev:
+                    content += f"\nPrevious run in prev/ (crash: {'yes' if prev.get('crashed') else 'no'})"
+                # The message goes into the zip too: a report kept in a folder has no Discord post.
+                data, kept = build_zip(src, names, [("message.txt", content.encode("utf-8"))])
             if kept:
                 content += f"\nNot sent (kept on this computer): {', '.join(kept)}"
-            body, ctype = multipart({"content": content[:2000], "allowed_mentions": {"parse": []}},
-                                    f"report-{rid}-{role}.zip", data)
-            self.post(self.webhook, body, ctype)
+            name = f"report-{rid}-{role}.zip"
+            if self.local_dir:
+                where = save_local(self.local_dir, name, data)
+                log.info(f"bug report {rid} saved in {where}")
+            elif self.to_host():
+                with self.lock:
+                    self.files.append((name, data))
+                log.info(f"bug report {rid} goes to the host")
+            else:
+                body, ctype = multipart({"content": content[:2000], "allowed_mentions": {"parse": []}}, name, data)
+                self.post(self.webhook, body, ctype)
         except Exception as e:  # network, disk, Discord: the player only needs to know it failed
             self.done_ids.discard(rid)
             self.last_send = None

@@ -138,3 +138,14 @@ def test_a_piece_that_does_not_load_is_not_waited_for(game):
     game.run("poll()")
     assert game.eval("made") == 0
     assert game.eval("ASKED") == 1
+
+def test_the_scope_laser_beam_and_its_hit_dot_stay_off_the_list(game):
+    # They changed length each frame: 502 rebuilds in 15 minutes, and the
+    # weapon's own meshes waited behind them (2026-12-14).
+    game.run(SETUP)
+    game.run('''
+    function asset(n) return { GetFName = function() return { ToString = function() return n end } end } end
+    ''')
+    assert game.eval('gear.skipped(asset("SM_Weapon_Scope_Beam"))') is True
+    assert game.eval('gear.skipped(asset("SM_Weapon_Scope_Laser_Hit"))') is True
+    assert game.eval('gear.skipped(asset("SM_Weapon_Scope_Optical"))') is False

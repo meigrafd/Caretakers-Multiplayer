@@ -85,7 +85,7 @@ def test_host_shows_who_came_and_went(game):
     lobby, net = _host_in_world(game)
     n = _notice(game)
     n.tick(0, True)
-    game.write_in("steam|0|peer|2|a\n2>hello|1|x||Anna\n")
+    game.write_in("steam|0|peer|2|a\n2>hello|1|x||Anna|@WIRE@\n")
     game.run("pump() pump()")
     n.tick(1, True)
     assert _shown(game) == []             # connected, still waiting for the world
@@ -106,7 +106,7 @@ def test_a_player_who_leaves_before_the_world_came_gets_no_note(game):
     lobby, net = _host_in_world(game)
     n = _notice(game)
     n.tick(0, True)
-    game.write_in("steam|0|peer|2|a\n2>hello|1|x||Anna\n")
+    game.write_in("steam|0|peer|2|a\n2>hello|1|x||Anna|@WIRE@\n")
     game.run("pump() pump()")
     game.write_in("steam|0|peerleft|2|bye\n")
     game.run("pump() pump()")
@@ -119,7 +119,7 @@ def test_guest_names_players_from_the_roster_but_not_itself(game):
     lobby, net = _lobby(game)
     n = _notice(game)
     lobby.join("76561190000000001")
-    game.write_in("steam|0|slot|3|8\n1>welcome|1|x||Vard|3|8\n1>roster|2|1|0|Vard|2|5|Anna|3|6|Me\n")
+    game.write_in("steam|0|slot|3|8\n1>welcome|1|x||Vard|3|8|@WIRE@\n1>roster|2|1|0|Vard|2|5|Anna|3|6|Me\n")
     game.run("pump()")
     n.tick(0, False)                       # still arriving: those already there say nothing
     n.tick(1, True)

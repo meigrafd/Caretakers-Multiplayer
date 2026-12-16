@@ -150,19 +150,34 @@ local function poll(weapon)
     for i = 1, n do vis[i] = nil end
 end
 
--- Muzzle flashes of the projectile weapons. Each shot adds a sound component
--- to the held weapon (bolt sniper, 2026-11-18); the flash itself is a Niagara
+-- Muzzle flashes of the projectile weapons. A shot is the ammunition going
+-- down (ballistic guns), else a sound component added to the held weapon
+-- (bolt sniper, 2026-11-18); the flash itself is a Niagara
 -- system spawned loose in the world, so at a shot the effect next to the
--- weapon is looked up once per weapon class (a walk over all objects) and
--- remembered with its place relative to the weapon.
+-- weapon is looked for once per weapon class and remembered with its place
+-- relative to the weapon (fixed by the weapon's mesh): one search per gun
+-- type for the whole session.
+--
+-- Where: the C++ part hears from the engine of every Niagara component made
+-- (native.watchNew, from the moment a gun is drawn), and at the shot only the
+-- newest of those are looked at, a few microseconds. Without the DLL the walk
+-- over every Niagara component in the world is left, 60 to 110 ms in one
+-- frame (host alone, 2026-12-14), so then:
+--  * a class with nothing found at two shots FX_RETRY s apart is not searched
+--    again (the flamethrower: its flame goes by "wfx" instead). Two, not one,
+--    for a first shot whose flash was not yet spawned.
+-- Either way only guns (BP_Weapon_*): the tools (BP_Equipment_*) have no
+-- muzzle and add sounds all the time they grind.
 local AUDIO_CLASS = "/Script/Engine.AudioComponent"
-local FX_RELEARN = 20
+local NIAGARA_CLASS = "/Script/Niagara.NiagaraComponent"
+local FX_RETRY = 20
+local MAX_MISSES = 2
+local native = require("native")
+local flashMark = nil      -- mark of the new Niagara components (native), nil: no DLL / not watching
 local held, heldSounds = nil, -1
 local flashOf = {}         -- weapon class -> { path, loc, rot (relative to the weapon), t }
--- A tool without a muzzle (the dismantle tool) adds sounds all the time it grinds,
--- each taken for a shot, and the search through every Niagara component in the
--- world ran almost every frame: 60 ms per frame at the host (2026-11-20).
 local noFlashUntil = {}    -- weapon class -> time before which no new search
+local misses = {}          -- weapon class -> searches that found nothing
 -- Flashes spawned here for other players' shots (component path -> time): one
 -- of those next to the own weapon must not be learnt as the own flash.
 local othersFlash = {}
@@ -190,7 +205,8 @@ local function heldWeapon()
     for i, path in ipairs(paths) do
         local a = hand.actors[i]
         if not (a and a:IsValid()) then
-            a = StaticFindObject(path)
+            a = gear.weaponActors and gear.weaponActors[i]
+            if a == nil then a = StaticFindObject(path) end
             hand.actors[i] = a
         end
         if a and a:IsValid() and a.RootComponent:GetAttachSocketName():ToString():find("hand", 1, true) then
@@ -205,7 +221,13 @@ local function learnFlash(a, cls)
     local wt = a:GetTransform()
     local wl = a:K2_GetActorLocation()
     local best, bestD
-    for _, c in ipairs(FindObjects(0, "NiagaraComponent", "", 0, 0x10, false) or {}) do
+    local candidates
+    if flashMark then
+        flashMark, candidates = native.newSince(flashMark, 12)
+    else
+        candidates = FindObjects(0, "NiagaraComponent", "", 0, 0x10, false) or {}
+    end
+    for _, c in ipairs(candidates) do
         pcall(function()
             if not c:IsValid() then return end
             local sys = c:GetAsset()
@@ -227,19 +249,67 @@ local function learnFlash(a, cls)
     end
 end
 
+-- A ballistic gun's shot is its ammunition going down (CurrentAmmoCount, one
+-- read a frame): the bolt gun plays its shots on one MetaSound that stays on
+-- the weapon, and no new sound component came per shot, so no flash went out
+-- (user 2026-12-14). Other guns: a new sound component, as before. A drop by
+-- more than this in one frame is no shot (shots.lua MAX_SHOTS).
+local BALLISTIC_CLASS = "/Script/Voyage.VoyageWeaponBallistic"
+local MAX_AMMO_DROP = 10
+local heldAmmo = nil  -- the held ballistic gun's ammunition last frame, nil: not ballistic
+
+local function isBallistic(a)
+    local cls = classOf(BALLISTIC_CLASS)
+    local ok, yes = pcall(function() return cls ~= nil and cls:IsValid() and a:IsA(cls) end)
+    return ok and yes == true
+end
+
+-- Every frame while a ballistic gun is held: no closure per call.
+local function readAmmo(a) return a.CurrentAmmoCount end
+local function ammoOf(a)
+    local ok, n = pcall(readAmmo, a)
+    return ok and type(n) == "number" and n or nil
+end
+
+local heldGun = nil   -- class name of the held weapon when it is a gun with a muzzle, false otherwise
 local function pollShots(a)
-    if not a then held, heldSounds = nil, -1 return end
-    local n = #(a:K2_GetComponentsByClass(classOf(AUDIO_CLASS)) or {})
+    if not a then held, heldSounds, heldGun, heldAmmo = nil, -1, nil, nil return end
     local addr = a:GetAddress()
-    if held ~= addr then held, heldSounds = addr, n return end
-    if n <= heldSounds then heldSounds = n return end
-    heldSounds = n
-    local cls = a:GetClass():GetFName():ToString()
-    if cls:find("Electric", 1, true) then return end
+    if held ~= addr then
+        held = addr
+        local cls = require("alive").class(a) or ""
+        heldGun = not cls:find("Electric", 1, true) and cls:find("^BP_Weapon_") and cls or false
+        heldAmmo = heldGun and isBallistic(a) and ammoOf(a) or nil
+        -- Only a gun's sounds are counted: the dismantle tool adds sound and
+        -- effect components all the time it grinds, and their list was read
+        -- every frame for nothing (2026-12-14). A ballistic gun's are not read.
+        heldSounds = (heldGun and not heldAmmo) and #(a:K2_GetComponentsByClass(classOf(AUDIO_CLASS)) or {}) or -1
+        -- A gun whose flash is not known yet: hear of new effects from now on.
+        if heldGun and not flashOf[heldGun] and not flashMark then flashMark = native.watchNew(classOf(NIAGARA_CLASS)) end
+        return
+    end
+    if not heldGun then return end
+    if heldAmmo then
+        local n = ammoOf(a)
+        if not n then return end
+        local was = heldAmmo
+        heldAmmo = n
+        if n >= was or was - n > MAX_AMMO_DROP then return end
+    else
+        local n = #(a:K2_GetComponentsByClass(classOf(AUDIO_CLASS)) or {})
+        if n <= heldSounds then heldSounds = n return end
+        heldSounds = n
+    end
+    local cls = heldGun
     local f = flashOf[cls]
-    if (not f or now() - f.t > FX_RELEARN) and now() >= (noFlashUntil[cls] or 0) then
+    local fast = flashMark ~= nil
+    if not f and (fast or ((misses[cls] or 0) < MAX_MISSES and now() >= (noFlashUntil[cls] or 0))) then
         learnFlash(a, cls)
-        if not flashOf[cls] then noFlashUntil[cls] = now() + FX_RELEARN end
+        if not flashOf[cls] and not fast then
+            misses[cls] = (misses[cls] or 0) + 1
+            noFlashUntil[cls] = now() + FX_RETRY
+            if misses[cls] >= MAX_MISSES then log.debug("lightning: %s has no muzzle flash, not searched again", cls) end
+        end
         f = flashOf[cls]
     end
     if not f then return end
@@ -248,14 +318,28 @@ local function pollShots(a)
     local l = kml:TransformLocation(wt, f.loc)
     local r = kml:TransformRotation(wt, f.rot)
     -- UE4SS 4.0 returns a rotator's pitch as "pitch" (Yaw and Roll as named).
-    net.send("fx", f.path, v3(l), string.format("%.1f,%.1f,%.1f", r.pitch or RotP(r) or 0, r.Yaw or 0, r.Roll or 0))
+    local function rot(x) return string.format("%.1f,%.1f,%.1f", x.pitch or RotP(x) or 0, x.Yaw or 0, x.Roll or 0) end
+    -- Also relative to the bone the weapon hangs on (as wfx): the other game
+    -- fastens the flash to the puppet's weapon there. In world space alone it
+    -- flashed where the shooter stood, ahead of the puppet shown behind it
+    -- (user 2026-12-14). An older game reads only the world place.
+    local okS, socket, sl, sr = pcall(function()
+        local root = a.RootComponent
+        local sock = root:GetAttachSocketName():ToString()
+        local st = root:GetAttachParent():GetSocketTransform(FName(sock), 0)
+        return sock, kml:InverseTransformLocation(st, l), kml:InverseTransformRotation(st, r)
+    end)
+    if okS and socket and sl and sr then
+        net.send("fx", f.path, v3(l), rot(r), socket, v3(sl), rot(sr))
+    else
+        net.send("fx", f.path, v3(l), rot(r))
+    end
 end
 
 -- Effects on the held weapon (the flamethrower's flame, smoke and heat haze
 -- are Niagara components on it, 2026-11-20): each one switching on or off
 -- is sent with its place relative to the hand bone; the other game runs the
 -- same system attached to the puppet's hand.
-local NIAGARA_CLASS = "/Script/Niagara.NiagaraComponent"
 -- Firing adds components of its own (the flame jet was not among those on the
 -- weapon when drawn, 2026-11-20), so the list is read again now and then.
 local FX_RESCAN = 0.3
@@ -263,23 +347,40 @@ local FX_RESCAN = 0.3
 -- kept so that a player who comes later can be told what is running.
 local fxHeld, fxComps, fxOn, fxScanAt = nil, {}, {}, -100
 
+-- An effect component of the held weapon: by its DLL handle (native.keep),
+-- by path only without the DLL. The path lookup of a spent effect took about
+-- 5 ms each, and every frame looked up every one (169 ms, 2026-12-14).
+local function fxComp(f)
+    if f.h then return native.get(f.h) end
+    return StaticFindObject(f.path)
+end
+
+local function releaseFx()
+    for _, f in ipairs(fxComps) do native.release(f.h) end
+end
+
 local function pollWeaponFx(a)
     local addr = a and a:GetAddress()
     if addr ~= fxHeld then
         for key in pairs(fxOn) do net.send("wfx", key, "0") end
+        releaseFx()
         fxHeld, fxComps, fxOn, fxScanAt = addr, {}, {}, -100
         if not a then return end
     end
     if not a then return end
+    local r0 = os.clock()
     if now() - fxScanAt >= FX_RESCAN then
         fxScanAt = now()
         -- Grinding makes new effect components and drops old ones; the list grew
         -- without end while the dismantle tool was used (2026-11-20).
         local alive = {}
         for _, f in ipairs(fxComps) do
-            local c = StaticFindObject(f.path)
+            local c = fxComp(f)
             if c and c:IsValid() then alive[#alive + 1] = f
-            elseif fxOn[f.key] then net.send("wfx", f.key, "0") fxOn[f.key] = nil end
+            else
+                native.release(f.h)
+                if fxOn[f.key] then net.send("wfx", f.key, "0") fxOn[f.key] = nil end
+            end
         end
         fxComps = alive
         local seen = {}
@@ -288,13 +389,14 @@ local function pollWeaponFx(a)
             local c = e.get and e:get() or e
             local p = pathOf(c)
             if not seen[p] then
-                fxComps[#fxComps + 1] = { key = c:GetFName():ToString(), path = p }
+                fxComps[#fxComps + 1] = { key = c:GetFName():ToString(), path = p, h = native.keep(c) }
                 log.debug("weapon effects: %s gets %s", a:GetClass():GetFName():ToString(), c:GetFName():ToString())
             end
         end
     end
+    M.parts.fxScan = (os.clock() - r0) * 1000
     for _, f in ipairs(fxComps) do
-        local c = StaticFindObject(f.path)
+        local c = fxComp(f)
         local on = c and c:IsValid() and c:IsActive() and c:IsVisible()
         if on and not fxOn[f.key] then
             local sys = c:GetAsset()
@@ -349,7 +451,8 @@ end
 local function destroyAll(paths)
     for _, path in pairs(paths) do
         local c = StaticFindObject(path)
-        if c and c:IsValid() then pcall(function() c:K2_DestroyComponent(c) end) end
+        -- The owner as the argument: given anything else UE refuses ("May not destroy component").
+        if c and c:IsValid() then pcall(function() c:K2_DestroyComponent(c:GetOwner()) end) end
     end
 end
 
@@ -421,8 +524,24 @@ local function playFx(msg)
     for n in (msg[4] or ""):gmatch("[^,]+") do l[#l + 1] = tonumber(n) or 0 end
     for n in (msg[5] or ""):gmatch("[^,]+") do r[#r + 1] = tonumber(n) or 0 end
     if #l < 3 or #r < 3 then return end
-    local c = StaticFindObject("/Script/Niagara.Default__NiagaraFunctionLibrary"):SpawnSystemAtLocation(localPC(), sys,
-        { X = l[1], Y = l[2], Z = l[3] }, { pitch = r[1], Pitch = r[1], Yaw = r[2], Roll = r[3] }, { X = 1, Y = 1, Z = 1 }, true, true, 0, false)
+    local lib = StaticFindObject("/Script/Niagara.Default__NiagaraFunctionLibrary")
+    -- On the shooter's puppet, at its weapon's bone (fields 6-8), as showFx
+    -- does for the flame: the flash goes with the puppet shown, not where the
+    -- shooter stood when the line left. Without them (an older game) or a
+    -- puppet, in the world as before.
+    local c
+    local puppet = msg[6] and msg.from and puppetOf(msg.from)
+    if puppet then
+        local sl, sr = nums(msg[7] or ""), nums(msg[8] or "")
+        if #sl >= 3 and #sr >= 3 then
+            c = lib:SpawnSystemAttached(sys, anim.mesh(puppet), FName(msg[6]), { X = sl[1], Y = sl[2], Z = sl[3] },
+                { pitch = sr[1], Pitch = sr[1], Yaw = sr[2], Roll = sr[3] }, 0, true, true, 0, true)
+        end
+    end
+    if not c then
+        c = lib:SpawnSystemAtLocation(localPC(), sys,
+            { X = l[1], Y = l[2], Z = l[3] }, { pitch = r[1], Pitch = r[1], Yaw = r[2], Roll = r[3] }, { X = 1, Y = 1, Z = 1 }, true, true, 0, false)
+    end
     -- Remembered for a few seconds: learnFlash must not take it for the own
     -- weapon's flash when the two players stand close together.
     pcall(function()
@@ -444,7 +563,7 @@ local function showFx(st, puppet, key)
         st.fx, st.fxFor = {}, addr
     end
     local old = st.fx[key] and StaticFindObject(st.fx[key])
-    if old and old:IsValid() then pcall(function() old:K2_DestroyComponent(old) end) end
+    if old and old:IsValid() then pcall(function() old:K2_DestroyComponent(old:GetOwner()) end) end
     st.fx[key] = nil
     local w = st.want[key]
     if not w then return end
@@ -672,6 +791,13 @@ function M.handle(msg)
 end
 
 -- Called every frame from the position sending.
+M.parts = {}
+function M.slowInfo()
+    local p = M.parts
+    return string.format("hand %.0f, rays %.0f, shots %.0f, fx %.0f (rescan %.0f); %d effects, %d sounds, %d rays",
+        p.hand or 0, p.rays or 0, p.shots or 0, p.fx or 0, p.fxScan or 0, p.fxComps or 0, p.sounds or 0, p.rayCount or 0)
+end
+
 function M.frame()
     -- The held weapon is looked up once for all three polls. With nothing in
     -- the hand and nothing shown, none of them has anything to do; with a
@@ -680,7 +806,11 @@ function M.frame()
     -- Errors are folded (faults.lua), each poll under its own key: this runs
     -- every frame, and a lasting error was a log line each time.
     local faults = require("faults")
+    local c0 = os.clock()
+    M.parts.fxScan = 0
     local okH, weapon = pcall(heldWeapon)
+    local c1 = os.clock()
+    local c2, c3, c4 = c1, c1, c1
     if not okH then
         faults.fold("zap:hand", "shot error", weapon)
         weapon = nil
@@ -689,18 +819,28 @@ function M.frame()
         local ok, err = pcall(poll, weapon)
         if not ok then faults.fold("zap:rays", "lightning error", err) rays, raysFor = {}, nil end
     end
+    c2 = os.clock()
+    c3, c4 = c2, c2
     if okH then
         if weapon or held ~= nil then
             local okS, errS = pcall(pollShots, weapon)
             if not okS then faults.fold("zap:shots", "shot error", errS) held = nil end
         end
+        c3 = os.clock()
         if weapon or fxHeld ~= nil then
             local okF, errF = pcall(pollWeaponFx, weapon)
             if not okF then faults.fold("zap:fx", "weapon effect error", errF) fxHeld = nil end
         end
+        c4 = os.clock()
     else
         held, fxHeld = nil, nil
     end
+    -- Where a slow frame went (main.lua logs it with "pos slow"): the 60 to
+    -- 130 ms frames with the dismantle tool (2026-12-14) came on with the
+    -- muzzle flash search left out for tools, so it was not that search.
+    local p = M.parts
+    p.hand, p.rays, p.shots, p.fx = (c1 - c0) * 1000, (c2 - c1) * 1000, (c3 - c2) * 1000, (c4 - c3) * 1000
+    p.fxComps, p.sounds, p.rayCount = #fxComps, heldSounds, #rays
     local t = now()
     for _, st in pairs(rx) do
         if st.hideAt > 0 and t >= st.hideAt then
@@ -721,7 +861,8 @@ M.drawPending = drawPending
 function M.reset()
     rays, lastRefresh, wasVisible, raysFor, lastGeo = {}, -100, false, nil, nil
     hand.at, hand.weapon, hand.list, hand.actors = -100, nil, nil, {}
-    held, heldSounds = nil, -1
+    held, heldSounds, flashMark, heldGun, heldAmmo = nil, -1, nil, nil, nil
+    releaseFx()
     fxHeld, fxComps, fxOn, fxScanAt = nil, {}, {}, -100
     -- What was drawn went with the world.
     rx, othersFlash = {}, {}

@@ -32,6 +32,7 @@ function frozen(name, x, tags, cls)
     function a:GetAddress() return addr end
     function a:K2_GetActorLocation() return { X = x, Y = 0, Z = 0 } end
     function a:GetActorEnableCollision() return true end
+    function a:IsActorBeingDestroyed() return self.dying == true end
     function a:GetFullName() return "BP " .. name end
     ACTORS[#ACTORS + 1] = a
     return a
@@ -73,3 +74,12 @@ def test_level_props_far_pieces_and_moving_ones_stay(game):
         function mov:K2_GetActorLocation() x = x + 50 return { X = x, Y = 0, Z = 0 } end''')
     game.run('run(60)')
     assert table(game.eval('replaced')) == []
+
+
+def test_a_piece_already_removed_is_left(game):
+    """Picked up, it is found until the next garbage collection, frozen and
+    fastened to nothing (host logs 2026-12-14/15)."""
+    game.run(FROZEN)
+    game.run('bag = frozen("Bag", 300, { "PersistentRuntimeSpawned", "Restored" }) bag.dying = true run(60)')
+    assert table(game.eval('replaced')) == []
+    assert game.eval('bag.RootComponent.phys') is False

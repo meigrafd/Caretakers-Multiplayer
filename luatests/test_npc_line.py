@@ -379,3 +379,160 @@ def test_a_copy_the_game_is_destroying_is_not_moved(game):
     assert g.consoled[1] == "summon BP_NPC_Shark_C"
     assert game.eval('before') >= 1
     assert game.eval('#moved') == game.eval('before')
+
+
+def test_a_copy_is_shown_dead_once_when_the_owner_says_so(game):
+    # User 2026-12-14: the laser shark dead at the host swam on at a guest.
+    # The game's death visuals only (no damage, no second loot), once.
+    g = _guest(game)
+    game.run('''
+        package.loaded.boat = { moveActor = function() end }
+        StaticFindObject = function(path) return copy end
+        npc.handle({ "npcs", "5", "id7", from = 1 })
+        npc.handle({ "npc", "7", "id7", "/Game/NPC/BP_NPC_Shark.BP_NPC_Shark_C", "20", "0", "0", "0.0", "0", "100.000", "100", "0", from = 1 })
+        clock = 101 npc.tick() npc.sendStreams()
+        copy = makeShark(9)
+        shown = 0
+        function copy:OnVisualizeDeath() shown = shown + 1 end
+        found = { copy }
+        clock = 102.1 npc.tick() npc.sendStreams()
+        npc.handle({ "npchp", "9", "id7", "0", from = 1 })
+        npc.handle({ "npchp", "10", "id7", "0", from = 1 })
+    ''')
+    assert game.eval('shown') == 1
+
+
+HANDLE_RUN = '''
+    logged = {}
+    local nat = require("native")
+    nat.keep = function(a) return { a = a } end
+    nat.get = function(h) if handleAlive then return h.a end end
+    nat.release = function() end
+    package.loaded.boat = { moveActor = function() end }
+    StaticFindObject = function(path) if copy and copy:GetFullName():match("%S+%s+(%S+)") == path then return copy end end
+    npc.handle({ "npcs", "5", "id7", from = 1 })
+    npc.handle({ "npc", "7", "id7", "/Game/NPC/BP_NPC_Shark.BP_NPC_Shark_C", "20", "0", "0", "0.0", "0", "100.000", "100", "0", from = 1 })
+    clock = 101 npc.tick() npc.sendStreams()
+    copy = makeShark(9)
+    found = { copy }
+    clock = 102.1 npc.tick() npc.sendStreams()
+    -- Its path stops answering, and the lookup by address does not find it either.
+    function copy:GetFullName() return "BP_NPC_Shark_C /Game/Map.Map:PersistentLevel.Shark-584548759" end
+    StaticFindObject = function() return nil end
+    found = {}
+    clock = 104 npc.tick() npc.sendStreams()
+    clock = 106 npc.tick() npc.sendStreams()
+'''
+
+
+def test_a_copy_is_followed_by_its_handle_when_its_path_fails(game):
+    """Copies were lost 34 and 42 times in a quarter of an hour and summoned
+    anew each time (reports 20261214-235907); the lookup by address never
+    found one. The DLL's handle follows the copy whatever its name."""
+    g = _guest(game)
+    game.run('handleAlive = true' + HANDLE_RUN)
+    assert g.consoled[1] == "summon BP_NPC_Shark_C" and g.consoled[2] is None
+
+
+def test_a_copy_the_game_removed_is_logged_with_its_age(game):
+    g = _guest(game)
+    game.run('handleAlive = false' + HANDLE_RUN)
+    assert g.consoled[2] == "summon BP_NPC_Shark_C"
+
+
+DLL_AT_PLACE = '''
+    logged = {}
+    local nat = require("native")
+    nat.spawnOn = true
+    nat.spawn = function(context, class, loc, rot, settings)
+        spawnX, spawnY, spawnZ, spawnSettings = loc.X, loc.Y, loc.Z, settings
+        return makeShark(9)
+    end
+    cls = { IsValid = function() return true end, GetAddress = function() return 7 end }
+    StaticFindObject = function(path)
+        if path == "/Game/NPC/BP_NPC_Shark.BP_NPC_Shark_C" then return cls end
+    end
+    npc.handle({ "npcs", "5", "id7", from = 1 })
+    npc.handle({ "npc", "7", "id7", "/Game/NPC/BP_NPC_Shark.BP_NPC_Shark_C", "20", "0", "0", "0.0", "0", "100.000", "100", "0", from = 1 })
+    clock = 101 npc.tick() npc.sendStreams()
+'''
+
+
+def test_a_copy_is_made_by_the_dll_at_the_creatures_place(game):
+    """The DLL makes the copy at the host's creature's place, with
+    InitialLifeSpan 0 in before it begins play: summoned as before it was
+    made in front of the player, hidden, and moved half a second later."""
+    g = _guest(game)
+    game.run(DLL_AT_PLACE)
+    # No summon in front of the player.
+    assert g.consoled[1] is None
+    assert game.eval('spawnX') == 20 and game.eval('spawnY') == 0 and game.eval('spawnZ') == 0
+    assert game.eval('spawnSettings') == "InitialLifeSpan:f32=0"
+
+
+DLL_NONE = '''
+    logged = {}
+    local nat = require("native")
+    nat.spawnOn = true
+    nat.spawn = function(context, class, loc, rot, settings) return nil, "the game made no actor" end
+    cls = { IsValid = function() return true end, GetAddress = function() return 7 end }
+    StaticFindObject = function(path)
+        if path == "/Game/NPC/BP_NPC_Shark.BP_NPC_Shark_C" then return cls end
+    end
+    npc.handle({ "npcs", "5", "id7", from = 1 })
+    npc.handle({ "npc", "7", "id7", "/Game/NPC/BP_NPC_Shark.BP_NPC_Shark_C", "20", "0", "0", "0.0", "0", "100.000", "100", "0", from = 1 })
+    clock = 101 npc.tick() npc.sendStreams()
+'''
+
+
+def test_a_copy_is_summoned_when_the_dll_makes_none(game):
+    """The DLL made no actor of the copy: summoned in front of the player as
+    before, and adopted half a second later when it appears."""
+    g = _guest(game)
+    game.run(DLL_NONE)
+    assert g.consoled[1] == "summon BP_NPC_Shark_C"
+
+
+DLL_ENDED = '''
+    logged = {}
+    spawns = 0
+    local nat = require("native")
+    nat.spawnOn = true
+    nat.keep = function(a) return { a = a } end
+    nat.get = function(h) return h.a end
+    nat.release = function() end
+    nat.unwatchEnd = function() end
+    nat.watchEnd = function(a, fn) endFn = fn return 1 end
+    nat.spawn = function(context, class, loc, rot, settings)
+        spawns = spawns + 1
+        return makeShark(9)
+    end
+    cls = { IsValid = function() return true end, GetAddress = function() return 7 end }
+    StaticFindObject = function(path)
+        if path == "/Game/NPC/BP_NPC_Shark.BP_NPC_Shark_C" then return cls end
+    end
+    npc.handle({ "npcs", "5", "id7", from = 1 })
+    npc.handle({ "npc", "7", "id7", "/Game/NPC/BP_NPC_Shark.BP_NPC_Shark_C", "20", "0", "0", "0.0", "0", "100.000", "100", "0", from = 1 })
+    clock = 101 npc.tick() npc.sendStreams()
+'''
+
+
+def test_a_copy_the_game_ended_is_made_anew_after_a_wait(game):
+    """A copy the game ends (watchEnd) is forgotten at once and made anew
+    after RETRY_FIRST s, twice as long after each end in a row: a copy the
+    game ends at once would be made every tick otherwise."""
+    g = _guest(game)
+    game.run(DLL_ENDED)
+    assert game.eval('spawns') == 1
+    game.run('endFn(0, "Pawn.Pawn:ReceiveTick | Voyage+1")')
+    # Not within the first wait (RETRY_FIRST is 2 s).
+    game.run('clock = 102.1 npc.tick() npc.sendStreams()')
+    assert game.eval('spawns') == 1
+    game.run('clock = 103.5 npc.tick() npc.sendStreams()')
+    assert game.eval('spawns') == 2
+    game.run('endFn(0, "Pawn.Pawn:ReceiveTick | Voyage+1")')
+    # The wait grew: twice as long after an end in a row.
+    game.run('clock = 105 npc.tick() npc.sendStreams()')
+    assert game.eval('spawns') == 2
+    game.run('clock = 107.6 npc.tick() npc.sendStreams()')
+    assert game.eval('spawns') == 3

@@ -17,6 +17,7 @@
 --   friends          steamId -> { name, state } (friends.lua)
 --   guestPositions   host world key -> where this player was as a guest (spot.lua)
 --   guestProgression host world key -> own skills etc. as a guest (prog.lua)
+--   npcDead          world -> save id -> time: creatures killed in a far zone (npc.lua)
 --   puppets          the other players' puppets, for a hot reload (peers.lua)
 --
 -- Written whole on every change, through a .tmp file: a crash between

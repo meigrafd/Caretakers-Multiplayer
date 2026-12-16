@@ -28,6 +28,7 @@ local SKEL_CLASS = "/Script/Engine.SkeletalMeshComponent"
 local STATIC_CLASS = "/Script/Engine.StaticMeshComponent"
 
 local lastPoll, lastSent, sent = -100, -100, nil
+local sentLayer, sentPose = nil, nil   -- the arm pose fields sent with `sent`
 -- slot -> what that player wears:
 --   wanted     the list it last sent
 --   shownFor   address of the puppet the list was put on, shownList that list
@@ -82,6 +83,22 @@ end
 -- relative to the bone its chain hangs on. Cables are power.lua's.
 local EQUIP_CLASS = "/Script/Voyage.VoyageEquipmentActor"
 
+M.CFG = M.CFG or {}
+-- Meshes left off the list, by a part of their asset name. The scope's laser
+-- beam and its hit dot change length and place every frame the weapon moves:
+-- each change was a new list, sent again and built anew on the puppets (502
+-- rebuilds in 15 minutes in a guest's log, 2026-12-14), and they took the
+-- two places a pass (GEAR_PER_PASS) the weapon's own meshes waited for.
+M.CFG.SKIP_MESHES = { "Scope_Beam", "Scope_Laser_Hit" }
+local function skipped(asset)
+    local name = asset:GetFName():ToString()
+    for _, part in ipairs(M.CFG.SKIP_MESHES) do
+        if name:find(part, 1, true) then return true end
+    end
+    return false
+end
+M.skipped = skipped
+
 local function anchorSocket(a, body)
     -- The attached actor itself can be gone by now: every call on it threw.
     if not alive.of(a) then return nil end
@@ -100,8 +117,45 @@ end
 M.weaponInHand = false
 -- The equipment in a hand socket (shots.lua reads its ammunition), or nil.
 M.handPath = nil
+-- The actors themselves beside their paths (weaponActors[i] is weaponPaths[i]):
+-- shots.lua and zap.lua looked the paths up again, and these paths are not
+-- found by the game (13 ms a miss, several a second, 2026-12-14).
+M.handActor = nil
+M.weaponActors = {}
+
+-- The arms' pose for the weapon in the hand (user 2026-12-14: another player's
+-- rifle hung low at the hip, never raised to aim). The character's anim
+-- blueprint (ABP_Manny_New) takes the arm pose from a layer the equipment
+-- brings: AVoyageEquipmentActor::EquipmentAnimationBlueprint, a child of
+-- ABP_Equipment_Base, linked into the character's mesh. Only the meshes were
+-- copied to the puppet, never that layer. Its class goes with the gear line
+-- (anim.setEquip links it on the puppet), and with it the pose type the own
+-- linked layer computed (EVoyageEquipmentPoseType: the puppet's layer has no
+-- equipment actor to read it from). The own layer instance is kept for
+-- anim.lua, which reads its ADSAmount for the pos line's flags.
+M.handLayer, M.handLayerClass, M.handLayerInst, M.handPose = nil, nil, nil, nil
+local layerLogged = {}
+local function handLayer(body, a)
+    local cls = a and alive.of(a) and a.EquipmentAnimationBlueprint
+    if not (cls and alive.of(cls)) then
+        M.handLayer, M.handLayerClass, M.handLayerInst, M.handPose = nil, nil, nil, nil
+        return
+    end
+    M.handLayer, M.handLayerClass = pathOf(cls), cls
+    local inst = body:GetLinkedAnimLayerInstanceByClass(cls)
+    if not alive.of(inst) then inst = nil end
+    M.handLayerInst = inst
+    local pose = inst and inst.PoseType
+    M.handPose = type(pose) == "number" and string.format("%d", pose) or nil
+    if not layerLogged[M.handLayer] then
+        layerLogged[M.handLayer] = true
+        log.debug("equipment: arm pose %s, own layer %s, pose type %s", M.handLayer:match("[^.]+$") or M.handLayer,
+            inst and "found" or "not found", tostring(M.handPose))
+    end
+end
 local function weaponEntries(pawn, out)
-    local inHand, handPath = false, nil
+    local inHand, handPath, handActor = false, nil, nil
+    local actors = {}
     local body = pawn.Mesh
     local kml = StaticFindObject(KML)
     local equipCls = StaticFindObject(EQUIP_CLASS)
@@ -118,8 +172,11 @@ local function weaponEntries(pawn, out)
             local socket = anchorSocket(a, body)
             if not socket then return end
             local isEquip = equipCls and a:IsA(equipCls)
-            if isEquip then weaponPaths[#weaponPaths + 1] = pathOf(a) end
-            if isEquip and socket:find("hand", 1, true) then inHand, handPath = true, handPath or pathOf(a) end
+            if isEquip then
+                weaponPaths[#weaponPaths + 1] = pathOf(a)
+                actors[#weaponPaths] = a
+            end
+            if isEquip and socket:find("hand", 1, true) and not handPath then inHand, handPath, handActor = true, pathOf(a), a end
             local st = body:GetSocketTransform(FName(socket), 0)
             for _, e in ipairs(a:K2_GetComponentsByClass(StaticFindObject(MESH_CLASS)) or {}) do
                 pcall(function()
@@ -131,7 +188,7 @@ local function weaponEntries(pawn, out)
                     elseif c:IsA(StaticFindObject(STATIC_CLASS)) then
                         kind, asset = "S", c.StaticMesh
                     end
-                    if not (kind and asset and asset:IsValid()) then return end
+                    if not (kind and asset and asset:IsValid()) or skipped(asset) then return end
                     local l = kml:InverseTransformLocation(st, c:K2_GetComponentLocation())
                     local r = kml:InverseTransformRotation(st, c:K2_GetComponentRotation())
                     -- Scale relative to the bone: the badge's world scale sat
@@ -146,8 +203,13 @@ local function weaponEntries(pawn, out)
             end
         end)
     end
-    M.weaponPaths = weaponPaths
-    M.weaponInHand, M.handPath = inHand, handPath
+    M.weaponPaths, M.weaponActors = weaponPaths, actors
+    M.weaponInHand, M.handPath, M.handActor = inHand, handPath, handActor
+    local okL, errL = pcall(handLayer, body, handActor)
+    if not okL then
+        M.handLayer, M.handLayerClass, M.handLayerInst, M.handPose = nil, nil, nil, nil
+        log.debug("equipment: arm pose of the weapon not read: %s", tostring(errL))
+    end
 end
 
 -- The body to read: main.lua sets it (the character, also while a drone is flown).
@@ -179,7 +241,8 @@ end
 local function removeAdded(path)
     if type(path) ~= "string" then return end
     local c = StaticFindObject(path)
-    if c and c:IsValid() then pcall(function() c:K2_DestroyComponent(c) end) end
+    -- The owner as the argument: given anything else UE refuses ("May not destroy component").
+    if c and c:IsValid() then pcall(function() c:K2_DestroyComponent(c:GetOwner()) end) end
 end
 
 local IDENTITY = { Translation = { X = 0, Y = 0, Z = 0 }, Rotation = { X = 0, Y = 0, Z = 0, W = 1 }, Scale3D = { X = 1, Y = 1, Z = 1 } }
@@ -299,7 +362,10 @@ function M.tick()
     if now() - lastPoll < POLL_SECONDS then return end
     lastPoll = now()
     local list = ownList()
-    if list and (list ~= sent or now() - lastSent >= KEEPALIVE) then
+    -- The arm pose layer and its pose type as two more fields (an older
+    -- game reads only the list).
+    local layer, pose = M.handLayer or "-", M.handPose or "-"
+    if list and (list ~= sent or layer ~= sentLayer or pose ~= sentPose or now() - lastSent >= KEEPALIVE) then
         -- Only what changed: the whole list each time was the biggest part of a report's log.
         if list ~= sent and log.debugOn then
             local function names(l)
@@ -313,8 +379,8 @@ function M.tick()
             table.sort(diff)
             log.debug("equipment: %s", #diff > 0 and table.concat(diff, " ") or "same, new order")
         end
-        sent, lastSent = list, now()
-        net.send("gear", list == "" and "-" or list)
+        sent, lastSent, sentLayer, sentPose = list, now(), layer, pose
+        net.send("gear", list == "" and "-" or list, layer, pose)
         told = {}
         for _, id in ipairs(M.peers and M.peers.ids() or {}) do told[id] = true end
     end
@@ -326,6 +392,9 @@ function M.tick()
             if not w then return end
             local ok, err = pcall(showOnPuppet, w, puppet)
             if not ok then log.error("equipment error: %s", tostring(err)) end
+            -- Again each poll: a puppet (and its anim state) made after the
+            -- line came gets the arm pose too; a comparison while unchanged.
+            if anim.setEquip then anim.setEquip(id, w.layer, w.pose) end
         end)
     end
 end
@@ -354,7 +423,7 @@ end
 local function resendTo(id)
     if not id or sent == nil or told[id] then return end
     told[id] = true
-    net.sendTo(id, "gear", sent == "" and "-" or sent)
+    net.sendTo(id, "gear", sent == "" and "-" or sent, sentLayer or "-", sentPose or "-")
 end
 
 -- A player left: what its puppet wore goes, and the slot starts empty for
@@ -396,11 +465,20 @@ function M.handle(msg)
         worn[id] = w
     end
     w.wanted = (msg[3] == "-" or not msg[3]) and "" or msg[3]
+    -- The arm pose layer (a class path) and pose type; none from an older game.
+    local layer = msg[4]
+    w.layer = (type(layer) == "string" and layer:find("^/")) and layer or nil
+    w.pose = w.layer and tonumber(msg[5]) or nil
+    if anim.setEquip then anim.setEquip(id, w.layer, w.pose) end
     return true
 end
 
 function M.reset()
     lastPoll, lastSent, sent, told = -100, -100, nil, {}
+    sentLayer, sentPose = nil, nil
+    -- The own equipment went with the world: no stale actors for shots/zap.
+    M.handActor, M.weaponActors = nil, {}
+    M.handLayer, M.handLayerClass, M.handLayerInst, M.handPose = nil, nil, nil, nil
     -- The puppets went with the world. The lists stand, as before: the others
     -- send theirs again only if their world was loaded anew too.
     for _, w in pairs(worn) do

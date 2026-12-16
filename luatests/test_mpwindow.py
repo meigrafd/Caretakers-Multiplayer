@@ -160,7 +160,9 @@ def test_title_menu_opens_the_window_in_title_mode():
     # Closed by the player: back to the main page; closed to join or host: the
     # page stays, so a join that ends opens the window again.
     assert 'why == "close" or why == "esc"' in menu
-    assert "windowFailed or lobby.isConnecting() or (windowStarted and lobby.role())" in menu
+    assert "if windowFailed or lobby.isConnecting() then return end" in menu
+    # Not while a role is left over from the world just left (user 2026-12-14).
+    assert "if lobby.role() then" in menu
 
 
 def test_title_window_pages_and_their_buttons():

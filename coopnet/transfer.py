@@ -21,9 +21,11 @@ class Chunks:
     encoded when it is sent. Building all of them up front blocked coopnet's
     loop for about 25 ms for a large world."""
 
-    def __init__(self, path, name):
-        with open(path, "rb") as f:
-            self.data = f.read()
+    def __init__(self, path, name, data=None):
+        if data is None:
+            with open(path, "rb") as f:
+                data = f.read()
+        self.data = data
         self.digest = hashlib.sha1(self.data).hexdigest()
         self.tid = uuid.uuid4().hex[:8]
         self.safe = os.path.basename(name.replace("\\", "/"))

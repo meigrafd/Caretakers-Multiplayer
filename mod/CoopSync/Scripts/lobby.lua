@@ -35,6 +35,20 @@ local store = require("store")
 -- from the fabricator queue watch (machines.lua), a guest's queue the game did
 -- not report to the QueueItem hook; queststart, a quest that became active
 -- (quests.lua).
+-- 0.5.5-mp8: ring, coopnet's marker that its lines come through the DLL's
+-- shared memory from now on (net.lua); it never crosses between games.
+-- Also veh field 12, the gyrocopter's control parts (vehicles.lua), and pos
+-- fields 18-19, the aim (anim.aim); an older game ignores them. hset has a
+-- last field, boatsafe (hostset.lua; an older host's line without it reads as on).
+-- Also npcfx, a creature's attack effects (npcfx.lua); rkhatch, rkst, rkact, the Exodus rocket's hatches, door and console
+-- (rocket.lua); vrest, where a vehicle nobody drives rests (vehicles.lua) and
+-- veh fields 13-14 (rotor spin and state); npc field 13, a ball robot's form
+-- (npc.lua); gear's layer and pose fields, shot's MetaSound fields and fx's
+-- socket fields (gear.lua, shots.lua, zap.lua); a power module key
+-- <actor>~<component> on actors with several modules (power.lua). Also hoop,
+-- the basketball score (hoop.lua), cdoor, a container's door (cdoors.lua),
+-- recrun, the pace of a recycler at work (recrun.lua), and
+-- npcspring, a trap a guest set off, npc field 14, npcbite field 9 (npc.lua).
 -- Raise it once per release that changes the wire, in the smallest step (user
 -- 2026-12-06: after 0.5.2-mp8 came 0.5.3-mp8, never a jump like 0.6),
 -- not again for further changes before that release: a kind added, removed
@@ -44,10 +58,17 @@ local store = require("store")
 -- switches debug output (hostset.lua debuglog) instead of the echo of every
 -- line: a 0.3.0 game still reads it as its echo, which only shows or hides
 -- lines in its UE4SS console, so the two still play together.
-M.VERSION = "0.5.4-mp8"
+M.VERSION = "0.5.5-mp8"
 -- Hash of the kinds sent and handled (luatests/wire_kinds.txt). Only the test
 -- reads it: a reminder to raise VERSION, not something compared on the wire.
-M.WIRE_SIG = "73edd8db333a0817"
+M.WIRE_SIG = "fdedd5902a52a010"
+-- Which build of the mod this is (package.py: the version and every script).
+-- Two builds with the same message kinds still act differently, and played
+-- together that showed as bugs nobody could explain (analysis 2026-12-14; on
+-- that evening the host had a newer build than its guests more than once).
+-- The host lets in only its own build. "dev": run from the sources.
+M.BUILD = select(2, pcall(require, "buildid"))
+if type(M.BUILD) ~= "string" or M.BUILD == "" or M.BUILD:find("[^%w]") then M.BUILD = "dev" end
 -- Up to eight players: the host and seven guests (coopnet/session.py gives
 -- every game a slot, the host 1 and guests 2..MAX_PLAYERS from maxplayers.lua).
 M.MAX_PLAYERS = MAX_PLAYERS
@@ -238,7 +259,7 @@ M.status, M.me, M.code, M.modWarning = "", nil, nil, nil
 -- One-off messages ("Deleted x", "Invite copied") fade after a few seconds;
 -- progress messages stay until something replaces them.
 local STATUS_SECONDS = 6
-local STICKY = { kicked = true, full = true, disk_full = true, join_timeout = true, joining = true, reconnecting = true, waiting = true, receiving = true, loading = true, loading_host = true, creating = true }
+local STICKY = { kicked = true, full = true, wire_differs = true, disk_full = true, join_timeout = true, joining = true, reconnecting = true, waiting = true, receiving = true, loading = true, loading_host = true, creating = true }
 local statusAt, statusSticky = 0, false
 
 local function status(key, ...)
@@ -987,6 +1008,21 @@ local function holdAutosave(on)
     end)
 end
 
+-- The mod's release as shown in the menu, "dev" from the sources.
+function M.release()
+    local ok, r = pcall(require, "release")
+    return ok and type(r) == "string" and r or "dev"
+end
+
+-- The host's game does not fit ours (WIRE_SIG or BUILD): leave, and say so.
+function M.wireDiffers(hostVersion, hostSig)
+    log.warn("the host's build does not fit ours: host %s protocol %s, here %s %s protocol %s: leaving", tostring(hostVersion), tostring(hostSig),
+        M.release(), M.BUILD, M.WIRE_SIG)
+    joining, rejoinPeer = false, nil
+    leave()
+    status("wire_differs", tostring(hostVersion))
+end
+
 leave = function()
     log("multiplayer ended: guard off, role %s reset", tostring(role))
     holdAutosave(false)
@@ -1235,7 +1271,9 @@ function M.tick()
         -- Repeated with every hello: coopnet may have started after the first one.
         net.send("steam", "join", joinPeer)
         -- To the host only: the others have no use for our mod list.
-        net.sendHost("hello", M.VERSION, readModList(), M.playerName)
+        -- WIRE_SIG last: VERSION stays the same until a release while the
+        -- kinds change, so two builds of one VERSION can still not fit.
+        net.sendHost("hello", M.VERSION, readModList(), M.playerName, M.WIRE_SIG, M.BUILD)
     end
 
     if not (role and inWorldSince and os.time() - inWorldSince > 10) then return end
@@ -1341,12 +1379,28 @@ function M.handle(msg)
         if role == "host" and from and from ~= net.HOST then
             -- A guest coming back after a world change starts its drift
             -- comparison over (drift.lua says when it is one).
+            -- Another set of message kinds (WIRE_SIG): the two games would
+            -- not understand each other's lines, which showed as odd bugs
+            -- with only a warning (analysis 2026-12-14). Not let in; a
+            -- guest without the field is older than this check.
+            if msg[6] ~= M.WIRE_SIG then
+                log.warn("player %s refused: protocol %s, ours %s (version %s)", tostring(from), tostring(msg[6]), M.WIRE_SIG, tostring(msg[3]))
+                net.sendTo(from, "refused", "wire", M.VERSION, M.WIRE_SIG)
+                return true
+            end
+            -- The same kinds but another build (M.BUILD): not let in either.
+            -- A guest without the field is older than this check.
+            if msg[7] ~= M.BUILD then
+                log.warn("player %s refused: build %s, ours %s (version %s)", tostring(from), tostring(msg[7]), M.BUILD, tostring(msg[3]))
+                net.sendTo(from, "refused", "build", M.release() .. " " .. M.BUILD, M.WIRE_SIG)
+                return true
+            end
             pcall(function() require("drift").hello(from) end)
             local p = setPlayer(from, msg[5], nil, nil)
             p.mods = compareMods(msg[4], msg[3])
             rebuildWarning()
             -- Only to the one who asked: any welcome ends a guest's hello.
-            net.sendTo(from, "welcome", M.VERSION, readModList(), M.playerName, from, M.playerLimit)
+            net.sendTo(from, "welcome", M.VERSION, readModList(), M.playerName, from, M.playerLimit, M.WIRE_SIG, M.BUILD)
             -- The host's settings (hostset.lua) to the one who came, and its
             -- kick counters start over: it is loading a world again.
             pcall(function() require("hostset").hello(from) end)
@@ -1363,7 +1417,20 @@ function M.handle(msg)
             rosterDirty = true
         end
         return true
+    elseif kind == "refused" then
+        if joining and fromHost then M.wireDiffers(msg[4], msg[5]) end
+        return true
     elseif kind == "welcome" then
+        -- A host older than the check in "hello" lets anyone in.
+        if joining and fromHost and msg[8] ~= M.WIRE_SIG then
+            M.wireDiffers(msg[3], msg[8])
+            return true
+        end
+        -- A host older than the build check lets any build in.
+        if joining and fromHost and msg[9] ~= M.BUILD then
+            M.wireDiffers(tostring(msg[3]) .. " " .. tostring(msg[9] or "?"), msg[8])
+            return true
+        end
         if joining and fromHost then
             -- Let in: the world transfer that follows takes as long as it
             -- takes, the join clock is done.

@@ -175,7 +175,9 @@ function ACTOR:IsValid() return true end
 function ACTOR:GetThrottleActual() return self.thr end
 upval(boat.claim, "boats")[K] = ACTOR
 -- Moored, with a hold already: the take holds the boat without a game call.
--- (Which line holds which boat: test_boat_lines.py.)
+-- (Which line holds which boat: test_boat_lines.py.) The mod's own mooring
+-- hold (before 2026-12-14); with the game mooring: test_boat_game_moors.py.
+boat.gameMoors = false
 boat.moored = true
 function boat.linesOf() return { "line" } end
 upval(boat.claim, "hold")[K] = { x = 0 }

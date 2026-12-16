@@ -1,7 +1,6 @@
--- Drift detection (needle idea 7): do the worlds still agree? Detection only,
--- nothing is repaired here. A repair would have to add what is missing for
--- one domain at a time and never delete; that is for later, once a report
--- shows which domain really drifts.
+-- Drift detection (needle idea 7): do the worlds still agree? And the repair
+-- when they do not (M.HEAL, further down): the guest asks, the host sends
+-- what its ledger holds, and the guest takes it.
 --
 -- Each game folds the Lua ledgers that already exist into a cheap digest per
 -- domain, "count:xor" of 32-bit FNV-1a hashes, with no game call at all:
@@ -9,7 +8,11 @@
 --             real copies by key, ghosts of others' blueprints), in the
 --             placer's or the host's names through props.wire;
 --   doors     doors.lua's lastState, path = state;
---   machines  machines.lua's jobOwner, the machine's wire id = slot that runs it.
+--   machines  machines.lua's jobOwner, the machine's wire id = slot that runs it;
+--   and one domain for each kind of net.lua's shared object store (switch,
+--             doorstate, sockst, paint, ...): object = its fields and version.
+--             These need no ledger in their module, and net.lua keeps their
+--             digest as the entries change (no walk to fold them).
 -- XOR makes the order of a Lua table walk irrelevant; the count catches the
 -- one case XOR cannot (a key twice cancels out).
 --
@@ -47,8 +50,14 @@ M.STALE = 35
 -- default; a host setting (hostset.lua sets it, on a guest from the host's hset).
 M.hints = true
 
+-- Set by M.init: "build", "doors" (when a doors ledger is given; the game
+-- compares doors through the store's "doorstate"), "machines", then the
+-- store's kinds. The same list in every game of one build, in this order on
+-- the wire.
 M.DOMAINS = { "build", "doors", "machines" }
-local SHORT = { build = "builds", doors = "doors", machines = "machines" }
+local SHORT = setmetatable({ build = "builds", doors = "doors", machines = "machines" }, { __index = function(_, k) return k end })
+-- The store's kinds among the domains.
+local STATE = {}
 
 local net, src
 local function noop() end
@@ -82,6 +91,23 @@ local function norm(v)
     return tostring(v)
 end
 
+-- A blueprint has nothing to compare but its key: every entry has this value,
+-- so the digest folds "key=1" like every other entry (M.fold) and the repair
+-- can send the keys as entries.
+local HERE = "1"
+-- key -> the hash of its entry: the digest is folded every second, and the
+-- entry string would be put together anew for each key each time. Started
+-- over when it grows, as the cache above.
+local keyHash, keyHashN = {}, 0
+local function buildHash(k)
+    local h = keyHash[k]
+    if h then return h end
+    h = fnv(k .. "=" .. HERE)
+    if keyHashN >= CACHE_MAX then keyHash, keyHashN = {}, 0 end
+    keyHash[k], keyHashN = h, keyHashN + 1
+    return h
+end
+
 local seenKeys = {}
 local function buildDigest()
     local fabs, ghosts = src.build()
@@ -91,7 +117,7 @@ local function buildDigest()
     end
     for k in pairs(ghosts or {}) do seenKeys[k] = true end
     local n, x = 0, 0
-    for k in pairs(seenKeys) do n, x = n + 1, x ~ fnv(k) end
+    for k in pairs(seenKeys) do n, x = n + 1, x ~ buildHash(k) end
     return fmt(n, x)
 end
 
@@ -122,6 +148,87 @@ local function machinesDigest(cutoff)
 end
 
 local DIGEST = { build = buildDigest, doors = doorsDigest, machines = machinesDigest }
+
+-- The entries a digest folds, key -> value, for the repair: the same walk
+-- as the digest's (luatests/test_drift_heal.py folds them and compares).
+local ENTRIES = {
+    -- No cutoff: the build ledger lists everything that is there (see the top).
+    build = function()
+        local fabs, ghosts = src.build()
+        local out = {}
+        for _, f in pairs(fabs or {}) do
+            if f.key and f.key ~= "" then out[f.key] = HERE end
+        end
+        for k in pairs(ghosts or {}) do out[k] = HERE end
+        return out
+    end,
+    doors = function(cutoff)
+        local state, at = src.doors()
+        local out = {}
+        for path, st in pairs(state or {}) do
+            if not cutoff or (at and (at[path] or -math.huge) >= cutoff) then out[path] = norm(st) end
+        end
+        return out
+    end,
+    machines = function(cutoff)
+        local owner, keyOf, at = src.machines()
+        local me = net.me
+        local out = {}
+        for path, slot in pairs(owner or {}) do
+            if not cutoff or (at and (at[path] or -math.huge) >= cutoff) then
+                if slot == "me" then slot = me or "?" end
+                out[(keyOf and keyOf[path]) or path] = tostring(slot)
+            end
+        end
+        return out
+    end,
+}
+function M.entries(d, cutoff) return ENTRIES[d] and ENTRIES[d](cutoff) end
+
+-- A kind of net.lua's store as a domain: its digest, its entries, and its
+-- repair, which is the store's own rule (net.stateTake): the host's word is
+-- handed to the modules as a line from the host when it counts, and this
+-- game's is said again when it is the newer one or the host has none.
+local stateHeal = {}
+local function addState(kind)
+    STATE[kind] = true
+    DIGEST[kind] = function(cutoff) return fmt(net.stateDigest(kind, cutoff)) end
+    ENTRIES[kind] = function(cutoff) return net.stateEntries(kind, cutoff) end
+    stateHeal[kind] = {
+        take = function(key, text)
+            local r = net.stateTake(kind, key, text)
+            if r == "newer" then
+                net.stateResend(kind, key)
+            elseif type(r) == "table" then
+                if not src.handle then error("no handler") end
+                src.handle(r)
+            elseif r == nil then
+                error("not an entry")
+            end
+        end,
+        extra = function(key) net.stateResend(kind, key) end,
+    }
+end
+
+-- Who repairs a domain here, nil for one that is not repaired.
+local function healer(d)
+    if not M.HEAL.on then return nil end
+    if STATE[d] then return stateHeal[d] end
+    return M.HEAL.DOMAINS[d] and src.heal and src.heal[d] or nil
+end
+
+-- An entry's key and value in a line of entries ("k=v;k=v" in one field).
+local function esc(x)
+    return (x:gsub("[%%;|=\r\n]", function(c) return string.format("%%%02X", c:byte()) end))
+end
+local function unesc(x)
+    return (x:gsub("%%(%x%x)", function(h) return string.char(tonumber(h, 16)) end))
+end
+function M.fold(entries)
+    local n, x = 0, 0
+    for k, v in pairs(entries) do n, x = n + 1, x ~ fnv(k .. "=" .. v) end
+    return fmt(n, x)
+end
 
 -- This game's digests (all entries), and when each last changed.
 local last, changedAt = {}, {}
@@ -154,10 +261,227 @@ local function quiet(d, t)
     return t - (changedAt[d] or -math.huge) >= M.QUIET
 end
 
+-- The repair (analysis 2026-12-14: "the checksums only detect").
+--
+-- A guest whose domain has drifted (CONFIRM comparisons in a row, both sides
+-- at rest) asks the host: "heal|<domain>". The host answers with the entries
+-- its digest for that guest folds, "healset|<domain>|<part>|<parts>|k=v;k=v",
+-- when its own ledger is at rest (else not at all: the guest asks again).
+-- The guest compares them with its own entries, one rule for every domain:
+--   an entry the host has, missing or different here: the host's is taken
+--     (src.heal[domain].take), as if its line had just come;
+--   an entry only this game has: this game's change never reached the host,
+--     and is handed to the domain again (src.heal[domain].extra).
+-- Then the comparison goes on as before and says "matches host again".
+-- A domain may also give ready() (a text when it cannot be repaired right
+-- now: nothing is taken, the next ask tries again) and done() (called after
+-- the last entry of one repair: build.lua asks for all its keys in one line).
+--   EVERY: between two asks for one domain. An answer is applied within a
+--     second, and the next comparison that counts comes after QUIET and
+--     SEND_EVERY at most (15 s): asked sooner, the result of the repair
+--     before would not be known yet.
+--   TRIES: asks per drift. What a repair cannot mend (an object that is not
+--     loaded here) would be asked for ever; after these the warning stands
+--     as it did before the repair, with the entries that differ in the log.
+--   PART: characters of entries in one line; more go in several lines.
+--     coopnet takes no line above 256 KB (session.LINE_MAX); this is a
+--     sixteenth of it, about a hundred doors.
+--   DOMAINS: the ledger domains repaired (the store's kinds always are).
+--     The builds too: a blueprint cannot be made from its key alone, so
+--     build.lua asks the host for the blueprint behind each key it lacks.
+--
+-- The store's kinds are compared whole, with no cutoff for a guest that came
+-- later: once its world has settled, a guest asks for the host's store as it
+-- stands ("heal|*", answered per kind with "healset|...|p"), and from then on
+-- both have every entry. Asked again every EVERY s until it has come; a kind
+-- is not compared before.
+M.HEAL = { on = true, EVERY = 30, TRIES = 3, PART = 16000, DOMAINS = { build = true, doors = true, machines = true } }
+local healAt, healTries, healParts = {}, {}, {}
+local heals = 0
+local active    -- defined further down, next to compare
+-- Guest: the store's kinds that have come from the host, and when it was last asked.
+local primed, primeAt = {}, -math.huge
+
+local function primeAsk(t)
+    if not M.HEAL.on or t - primeAt < M.HEAL.EVERY then return end
+    for _, d in ipairs(M.DOMAINS) do
+        if STATE[d] and not primed[d] then
+            primeAt = t
+            log.debug("drift: asking the host for its object store")
+            net.sendHost("heal", "*")
+            return
+        end
+    end
+end
+
+local function healAsk(d, t)
+    local H = M.HEAL
+    if not healer(d) then return end
+    if (healTries[d] or 0) >= H.TRIES or t - (healAt[d] or -math.huge) < H.EVERY then return end
+    healAt[d], healTries[d] = t, (healTries[d] or 0) + 1
+    healParts[d] = nil
+    log("drift: asking the host for its %s (repair %d of %d)", SHORT[d], healTries[d], H.TRIES)
+    net.sendHost("heal", d)
+end
+
+-- Host: a guest asks for a domain's entries.
+-- prime: the store as it stands for a guest that has just come (see below).
+local function sendEntries(slot, d, prime)
+    -- The store's kinds whole: the guest has them whole too. A ledger from
+    -- when the guest came (see the top).
+    local ok, entries = pcall(ENTRIES[d], (not STATE[d]) and joinedAt[slot] or nil)
+    if not ok then return end
+    local parts, cur, len, n = {}, {}, 0, 0
+    for k, v in pairs(entries) do
+        local e = esc(k) .. "=" .. esc(v)
+        if len > 0 and len + #e + 1 > M.HEAL.PART then
+            parts[#parts + 1] = table.concat(cur, ";")
+            cur, len = {}, 0
+        end
+        cur[#cur + 1] = e
+        len = len + #e + 1
+        n = n + 1
+    end
+    parts[#parts + 1] = table.concat(cur, ";")
+    for i, p in ipairs(parts) do net.sendTo(slot, "healset", d, i, #parts, p, prime and "p" or nil) end
+    return n
+end
+
+function M.healAsked(msg)
+    local slot, d = tonumber(msg.from), msg[3]
+    if not (isHost() and slot and joinedAt[slot] and M.HEAL.on) then return end
+    if d == "*" then
+        local n = 0
+        for _, kind in ipairs(M.DOMAINS) do
+            if STATE[kind] then n = n + (sendEntries(slot, kind, true) or 0) end
+        end
+        log("drift: sent player %d the object store as it stands (%d entries)", slot, n)
+        return
+    end
+    if not ((STATE[d] or M.HEAL.DOMAINS[d]) and ENTRIES[d]) then return end
+    local t = now()
+    sample(t)
+    -- A ledger is sent at rest only. The store's entries carry their version:
+    -- whatever is on its way still counts by the same rule when it comes.
+    if not STATE[d] and not quiet(d, t) then
+        log.debug("drift: player %d asks for %s while they change here, not answered", slot, SHORT[d])
+        return
+    end
+    local n = sendEntries(slot, d)
+    if n then log("drift: sent player %d the %d %s entries for a repair", slot, n, SHORT[d]) end
+end
+
+-- Guest: a part of the host's entries; applied when all have come.
+function M.healSet(msg)
+    if msg.from ~= net.HOST or isHost() then return end
+    local d, i, n = msg[3], tonumber(msg[4]), tonumber(msg[5])
+    local h = healer(d)
+    if not (h and ENTRIES[d] and i and n and i >= 1 and i <= n) then return end
+    local p = healParts[d]
+    if i == 1 or not p or p.n ~= n then
+        p = { n = n, got = 0, host = {} }
+        healParts[d] = p
+    end
+    for e in (msg[6] or ""):gmatch("[^;]+") do
+        local k, v = e:match("^([^=]*)=(.*)$")
+        if k then p.host[unesc(k)] = unesc(v) end
+    end
+    p.got = p.got + 1
+    if p.got < n then return end
+    healParts[d] = nil
+    local t = now()
+    -- Asked when the names here were final (compare runs only then), but the
+    -- answer may find a world that has just been left and loaded anew: on
+    -- keys the host's id map will still change, every entry would look wrong.
+    if not active(t) then
+        log.debug("drift: the host's %s came before this world compares, not taken", SHORT[d])
+        return
+    end
+    local ok, mine = pcall(ENTRIES[d])
+    if not ok then return end
+    if msg[7] == "p" then
+        if not STATE[d] then return end
+        -- The store as it stood when this game came: what is not here is in
+        -- the save this world was loaded from, so it is only noted, with its
+        -- version, and not done again (a level said an hour ago would be set
+        -- back). What is here and differs was missed since: taken by the rule.
+        local noted, taken = 0, 0
+        for k, v in pairs(p.host) do
+            if mine[k] == nil then
+                if net.statePrime(d, k, v) then noted = noted + 1 end
+            elseif mine[k] ~= v then
+                if pcall(h.take, k, v) then taken = taken + 1 end
+            end
+        end
+        local again = 0
+        for k in pairs(mine) do
+            if p.host[k] == nil and pcall(h.extra, k) then again = again + 1 end
+        end
+        primed[d] = true
+        changedAt[d] = t
+        if noted + taken + again > 0 then
+            log("drift: %s from the host's store: %d noted, %d taken, %d only here and said again", SHORT[d], noted, taken, again)
+        end
+        return
+    end
+    -- Changing here right now: the next ask takes it up.
+    if last[d] ~= nil and last[d] ~= M.fold(mine) then changedAt[d] = t end
+    if not STATE[d] and not quiet(d, t) then
+        log.debug("drift: the host's %s came while they change here, left for the next round", SHORT[d])
+        healTries[d] = math.max((healTries[d] or 1) - 1, 0)
+        return
+    end
+    -- The try counts: a domain that is never ready is not asked for ever.
+    if h.ready then
+        local okR, why = pcall(h.ready)
+        if not okR or why then
+            log("drift: %s cannot be repaired now (%s), left for the next round", SHORT[d], tostring(why))
+            return
+        end
+    end
+    local taken, again, failed = 0, 0, 0
+    for k, v in pairs(p.host) do
+        if mine[k] ~= v then
+            local okT, err = pcall(h.take, k, v)
+            if okT then taken = taken + 1 else failed = failed + 1 log.error("drift: %s entry %s=%s not taken: %s", SHORT[d], k, v, tostring(err)) end
+            log.debug("drift: %s %s is %s at the host, %s here", SHORT[d], k, v, tostring(mine[k]))
+        end
+    end
+    for k, v in pairs(mine) do
+        if p.host[k] == nil then
+            local okE, err = pcall(h.extra, k, v)
+            if okE then again = again + 1 else failed = failed + 1 log.error("drift: %s entry %s=%s not handed on: %s", SHORT[d], k, v, tostring(err)) end
+            log.debug("drift: %s %s=%s is only here", SHORT[d], k, v)
+        end
+    end
+    if h.done then
+        local okD, err = pcall(h.done)
+        if not okD then log.error("drift: %s repair not finished: %s", SHORT[d], tostring(err)) end
+    end
+    heals = heals + 1
+    changedAt[d] = t
+    log("drift: %s repaired from the host: %d taken, %d only here and handed on again, %d failed", SHORT[d], taken, again, failed)
+    pcall(require("bugreport").note, string.format("%s repaired from the host (%d taken, %d only here)", SHORT[d], taken, again))
+end
+
 -- sources: { build = fn -> fabs, ghosts; doors = fn -> lastState, stateAt;
--- machines = fn -> jobOwner, jobKey, jobAt; idsReady = fn -> bool }.
+-- machines = fn -> jobOwner, jobKey, jobAt; idsReady = fn -> bool;
+-- heal = { <domain> = { take = fn(key, value), extra = fn(key, value),
+-- ready = fn -> nil or why not, done = fn } } }.
+-- handle = fn(fields): a line from the host handed to the modules (the
+-- store's repair). The store's kinds come from the net module.
 function M.init(netModule, logFn, sources)
     net, log, src = netModule, log.of(logFn), sources
+    local d = { "build" }
+    if src.doors then d[#d + 1] = "doors" end
+    d[#d + 1] = "machines"
+    if net.stateDigest then
+        for _, kind in ipairs(net.STATE_KINDS or {}) do
+            d[#d + 1] = kind
+            addState(kind)
+        end
+    end
+    M.DOMAINS = d
 end
 
 -- Host: a player joined (lobby.onPlayer); the first time counts. On a first
@@ -202,15 +526,23 @@ function M.forget(slot)
     if slot then joinedAt[slot], savedAt[slot] = nil, nil end
 end
 
+local sums = {}
 local function sendAll(t)
-    local b = quiet("build", t) and last.build or "-"
-    local dq, mq = quiet("doors", t), quiet("machines", t)
+    local n = #M.DOMAINS
     for slot, at in pairs(joinedAt) do
-        local okD, d = true, "-"
-        if dq then okD, d = pcall(doorsDigest, at) end
-        local okM, m = true, "-"
-        if mq then okM, m = pcall(machinesDigest, at) end
-        net.sendTo(slot, "sum", b or "-", okD and d or "-", okM and m or "-")
+        for i, d in ipairs(M.DOMAINS) do
+            local v = "-"
+            if quiet(d, t) then
+                if d == "build" then
+                    v = last.build or "-"
+                else
+                    local ok, x = pcall(DIGEST[d], (not STATE[d]) and at or nil)
+                    if ok then v = x end
+                end
+            end
+            sums[i] = v
+        end
+        net.sendTo(slot, "sum", table.unpack(sums, 1, n))
     end
 end
 
@@ -229,7 +561,7 @@ function M.tick()
     end
 end
 
-local function active(t)
+function active(t)
     if not armedAt or t - armedAt < M.ARM_DELAY then return false end
     local ok, ready = pcall(src.idsReady or function() return true end)
     return ok and ready == true
@@ -245,6 +577,8 @@ local function compare(d, theirs, t)
     -- streak stays where it was, so a drift that a busy host keeps hiding
     -- still shows once it is calm.
     if not theirs or theirs == "-" then return end
+    -- The store's kinds are compared once the host's store has come (M.HEAL).
+    if STATE[d] and not primed[d] then return end
     local ok, mine = pcall(DIGEST[d])
     if not ok then return end
     -- Changed since the last sample: as if it changed now.
@@ -259,17 +593,19 @@ local function compare(d, theirs, t)
             pcall(require("bugreport").note, SHORT[d] .. " agrees with the host again")
         end
         e.streak, e.drifting = 0, false
+        healTries[d], healAt[d] = nil, nil
         return
     end
     mismatches = mismatches + 1
     e.streak = e.streak + 1
-    if e.drifting then return end
+    if e.drifting then healAsk(d, t) return end
     log.debug("drift: %s differs from host (host %s, here %s), %d in a row", SHORT[d], theirs, mine, e.streak)
     if e.streak >= M.CONFIRM then
         e.drifting, e.since = true, t
         episodes = episodes + 1
         log.warn("drift: %s has drifted apart from host (%d comparisons in a row)", SHORT[d], e.streak)
         pcall(require("bugreport").note, SHORT[d] .. " has drifted apart from the host")
+        healAsk(d, t)
     end
 end
 
@@ -279,6 +615,7 @@ function M.apply(msg)
     local t = now()
     heardAt = t
     if not active(t) then return end
+    primeAsk(t)
     for i, d in ipairs(M.DOMAINS) do compare(d, msg[2 + i], t) end
 end
 
@@ -286,14 +623,17 @@ end
 function M.worldLeft()
     last, changedAt, dom = {}, {}, {}
     sampledAt, sentAt, armedAt, heardAt = -100, -100, nil, -100
+    healAt, healTries, healParts = {}, {}, {}
+    primed, primeAt = {}, -math.huge
 end
 
 -- The session is over.
 function M.reset()
     M.worldLeft()
     joinedAt, savedAt = {}, {}
-    checks, mismatches, episodes = 0, 0, 0
+    checks, mismatches, episodes, heals = 0, 0, 0, 0
     cache, cacheN = {}, 0
+    keyHash, keyHashN = {}, 0
 end
 
 -- The domains drifting now, in DOMAINS order.
@@ -305,14 +645,26 @@ local function drifting()
     return out
 end
 
+-- The drifting domains the player is told about: those no repair is under
+-- way for (not repaired at all, or every try used up). A drift that is being
+-- mended is gone within half a minute, and a hint for it would only alarm.
+local function stuck()
+    local out = {}
+    for _, d in ipairs(drifting()) do
+        if not healer(d) or (healTries[d] or 0) >= M.HEAL.TRIES then out[#out + 1] = d end
+    end
+    return out
+end
+
 -- For the overview, the settings and the report:
 -- { state = "host" | "wait" | "ok" | "drift" | "none", drifting = {domains},
+--   stuck = {the drifting domains shown to the player},
 --   checks, mismatches, episodes, guests (host) }.
 -- "none": no digest heard for STALE s (the host is not sending, or this is
 -- not a session); "wait": the world is too fresh or the id map not in yet.
 function M.status()
     local t = now()
-    local s = { drifting = drifting(), checks = checks, mismatches = mismatches, episodes = episodes }
+    local s = { drifting = drifting(), stuck = stuck(), checks = checks, mismatches = mismatches, episodes = episodes }
     if net and isHost() then
         local n = 0
         for _ in pairs(joinedAt) do n = n + 1 end
@@ -333,10 +685,18 @@ end
 -- player is to be told (M.hints), else nil.
 function M.hint()
     if not M.hints then return nil end
-    local d = drifting()
+    local d = stuck()
     if #d == 0 then return nil end
     local names = {}
-    for i, k in ipairs(d) do names[i] = T("drift_" .. k) end
+    local said = {}
+    for _, k in ipairs(d) do
+        -- The store's kinds are not named one by one: doors, or "switches and devices".
+        local key = (k == "doorstate" and "drift_doors") or (STATE[k] and "drift_states") or ("drift_" .. k)
+        if not said[key] then
+            said[key] = true
+            names[#names + 1] = T(key)
+        end
+    end
     return table.concat(names, ", ")
 end
 
@@ -344,9 +704,9 @@ end
 function M.describe()
     local s = M.status()
     if s.state == "host" then
-        return string.format("host, sending totals to %d guests every %d s; here %s", s.guests, M.SEND_EVERY,
-            table.concat({ "builds " .. tostring(last.build), "doors " .. tostring(last.doors),
-                "machines " .. tostring(last.machines) }, ", "))
+        local here = {}
+        for i, d in ipairs(M.DOMAINS) do here[i] = SHORT[d] .. " " .. tostring(last[d]) end
+        return string.format("host, sending totals to %d guests every %d s; here %s", s.guests, M.SEND_EVERY, table.concat(here, ", "))
     end
     local parts = {}
     for _, d in ipairs(M.DOMAINS) do
@@ -356,7 +716,7 @@ function M.describe()
                 e.drifting and "DRIFTED" or (e.streak > 0 and "differs" or "ok"), e.host, e.here, e.streak)
         end
     end
-    local head = string.format("%s, %d comparisons, %d deviations, %d times drifted", s.state, s.checks, s.mismatches, s.episodes)
+    local head = string.format("%s, %d comparisons, %d deviations, %d times drifted, %d repairs", s.state, s.checks, s.mismatches, s.episodes, heals)
     if #parts == 0 then return head end
     return head .. "; " .. table.concat(parts, "; ")
 end

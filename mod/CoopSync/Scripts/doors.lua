@@ -21,7 +21,6 @@ local POS_EVERY = 0.06
 local PER_TICK = 40
 -- A door somebody else moved this recently is theirs to move.
 local DRIVE_SECONDS = 0.5
-local MISSING_RETRY = 3
 
 local log = require("log")
 local net
@@ -40,13 +39,23 @@ local ownSentAt = {}        -- path -> when this game last sent a position
 -- when it has come. Dropped, the door stayed wrong in this game and, on the
 -- host, in the save every later guest loads.
 local wanted = {}           -- path -> { state = text, pos = number }
-local lastRetry = -100
 local leaveHooked = false
 
 local function now() return os.clock() end
 
-local function pathOf(door)
+local function rawPathOf(door)
     return door:GetFullName():match("%S+%s+(%S+)")
+end
+
+-- A door on a boat lies in a level instance whose number grows with every
+-- world loaded in the same game run, so its path differed from game to game:
+-- "door missing here: ...TestBoat_LevelInstance_3..." in every game of a
+-- session, the state never came, and each game looked the path up again
+-- every 3 s for the rest of the session at 14-19 ms a time (370 lookups at
+-- the host, reports 20261214). On the wire and in every table here the
+-- number is left out, as power.lua does for the boat's sockets.
+local function pathOf(door)
+    return (rawPathOf(door):gsub("_LevelInstance_%d+%.", "_LevelInstance_#."))
 end
 
 -- DoorStateDesired: 0 closed, 1 opening, 2 open, 3 closing.
@@ -73,6 +82,7 @@ local function rescan()
             local d = doors[path]
             if d and d.a:IsValid() and d.a:GetAddress() == a:GetAddress() then return end
             doors[path] = entry(a, path)
+            missing[path] = nil
         end)
     end
     order = {}
@@ -203,7 +213,7 @@ local function liftTick(t)
         for _, a in ipairs(FindAllOf("MovingPlatform_C") or {}) do
             pcall(function()
                 if not a:IsValid() or a:GetFullName():find("Default__", 1, true) then return end
-                local path = pathOf(a)
+                local path = rawPathOf(a)
                 seen[path] = true
                 local l = lifts[path]
                 if not (l and l.a:IsValid() and l.a:GetAddress() == a:GetAddress()) then
@@ -279,17 +289,14 @@ local function setTarget(d, pos, t)
     d.quiet = t + QUIET
 end
 
+-- A door is known from the list of all doors (rescan, every 5 s). One that
+-- is not in it is not loaded here; its state waits in `wanted` and is set
+-- when a later list has the door. No lookup by path: one that finds nothing
+-- is the dearest call there is, and it was made for every state received and
+-- again every 3 s for every door waited for.
 local function findDoor(path)
     local d = doors[path]
     if d and d.a:IsValid() then return d end
-    local a = StaticFindObject(path)
-    if a and a:IsValid() then
-        d = entry(a, path)
-        doors[path] = d
-        order[#order + 1] = path
-        missing[path] = nil
-        return d
-    end
     if not missing[path] then
         missing[path] = true
         log.debug("door missing here: %s", path)
@@ -298,14 +305,12 @@ local function findDoor(path)
 end
 
 -- Doors that were not here when their state came.
-local function retryWanted(t)
-    if t - lastRetry < MISSING_RETRY then return end
-    lastRetry = t
+local function retryWanted()
+    local t = now()
     for path, w in pairs(wanted) do
-        local a = StaticFindObject(path)
-        if a and a:IsValid() then
+        local d = findDoor(path)
+        if d then
             wanted[path] = nil
-            local d = findDoor(path)
             pcall(function()
                 if w.state then setState(d, w.state, t) end
                 if w.pos then setTarget(d, w.pos, t) end
@@ -318,8 +323,11 @@ end
 function M.flush()
     local t = now()
     liftTick(t)
-    if next(wanted) ~= nil then retryWanted(t) end
-    if t - scanAt > 5 then rescan() end
+    -- After the list of doors was read again: the only time one can have come.
+    if t - scanAt > 5 then
+        rescan()
+        if next(wanted) ~= nil then retryWanted() end
+    end
     local n = #order
     if n == 0 then return end
     for _, d in pairs(doors) do
@@ -416,12 +424,12 @@ end
 function M.reset()
     doors, order, scanAt, cursor, missing = {}, {}, -100, 1, {}
     lifts, liftScan, liftAt, liftOwn, liftWant = {}, -100, 0, {}, {}
-    lastState, driver, ownSentAt, wanted, lastRetry = {}, {}, {}, {}, -100
+    lastState, driver, ownSentAt, wanted = {}, {}, {}, {}
     stateAt = {}
 end
 
--- For drift.lua: the doors' states as this game knows them and when each was
--- last set. Read only.
+-- The doors' states as this game knows them and when each was last set. Read
+-- only. (drift.lua compares doors through net.lua's store by now.)
 function M.ledger() return lastState, stateAt end
 
 return M

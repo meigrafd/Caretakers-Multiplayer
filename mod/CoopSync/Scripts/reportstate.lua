@@ -10,26 +10,25 @@ local vehicles = require("vehicles")
 local faults = require("faults")
 local latency = require("latency")
 local drift = require("drift")
+local alive = require("alive")
 
 local localPC, peers, roleFn, levelFn
 local WINDOW_MODES = { [0] = "fullscreen", [1] = "borderless", [2] = "windowed" }
 local GRAB = "/Script/Voyage.PhysicsGrabComponent"
-
-local function className(o) return o:GetClass():GetFName():ToString() end
 
 local function heldClass(pawn)
     local g = pawn:GetComponentByClass(StaticFindObject(GRAB))
     if not (g and g:IsValid() and g:IsGrabbing()) then return nil end
     local c = g.GrabbedComponent:Get()
     local o = c and c:IsValid() and c:GetOwner()
-    return o and o:IsValid() and className(o) or "?"
+    return alive.class(o) or "?"
 end
 
 -- The own player as short words; each change is noted for the report.
 local function playerState()
     local pawn = localPC().Pawn
     if not (pawn and pawn:IsValid()) then return { pawn = "none" } end
-    local st = { pawn = className(pawn) }
+    local st = { pawn = alive.class(pawn) or "none" }
     pcall(function() st.held = heldClass(pawn) end)
     pcall(function()
         -- EMovementMode: 3 falling, 4 swimming (IsSwimming is not callable through UE4SS).
@@ -37,7 +36,8 @@ local function playerState()
         st.swim = mode == 4 or nil
         st.fall = mode == 3 or nil
         local mb = pawn.BasedMovement.MovementBase
-        st.on = mb and mb:IsValid() and className(mb:GetOwner()) or nil
+        -- The ground's owner may be gone while the ground is not (alive.lua).
+        st.on = alive.of(mb) and alive.class(mb:GetOwner()) or nil
     end)
     st.weapon = gear.weaponInHand and true or nil
     return st

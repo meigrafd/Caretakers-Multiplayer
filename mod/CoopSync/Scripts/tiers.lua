@@ -41,6 +41,16 @@ function M.near(d2)
     return d2 ~= nil and d2 == d2 and d2 < M.TIERS[1].d * M.TIERS[1].d
 end
 
+-- For a sender paced by time instead of lane runs (the own body, a carried
+-- crate, a boat): the factor on its interval, never above `cap`. The cap is
+-- the sender's to give: what its receivers can take without a stream looking
+-- dead to them (each caller says which of their limits it comes from).
+function M.step(d2, cap)
+    local e = M.every(d2)
+    if cap and e > cap then return cap end
+    return e
+end
+
 -- A small stable hash of a key (the same in every game and every session),
 -- kept per key: the senders ask for it every lane run.
 local hashes, nHashes = {}, 0

@@ -186,8 +186,11 @@ class DatagramLink:
                 # A burst from strangers must not push out a player's channel
                 # (its frames in flight would be lost): only idle channels of
                 # addresses outside the session make room.
+                # What a stranger sent ahead of its turn does not make its
+                # channel one in use: 256 addresses with one such frame each
+                # kept the table full and a joining player out.
                 idle = [a for a, c in self.channels.items()
-                        if not self.protected(a) and not c.pending() and not c.held]
+                        if not self.protected(a) and not c.pending()]
                 if not idle:
                     return None
                 del self.channels[min(idle, key=lambda a: self.channels[a].used)]
@@ -328,6 +331,10 @@ class DatagramLink:
         epoch, seq, base = parts[0], int(parts[1]), int(parts[2])
         if base > seq:
             return
+        # No sender makes a piece longer than PIECE; one that is comes from
+        # elsewhere and gets no channel.
+        if len(frame) > PIECE:
+            return
         ch = self._channel(addr, now)
         if ch is None:
             return
@@ -349,7 +356,11 @@ class DatagramLink:
         if seq < ch.expected:
             return
         if seq > ch.expected:
-            if len(ch.held) < HELD_MAX:
+            # A sender has at most WINDOW frames in flight, and `base` has
+            # moved `expected` to its oldest: a number further ahead is not
+            # from a sender of ours. Kept, 2048 of them at 64 KB made 123 MB
+            # for one address (tried, 2026-12-15).
+            if seq - ch.expected < WINDOW and len(ch.held) < HELD_MAX:
                 ch.held[seq] = (flag, frame)
             return
         self._deliver(ch, addr, flag, frame, out)

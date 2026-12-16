@@ -92,3 +92,18 @@ def test_a_sound_not_loaded_stays_silent(game):
 def test_other_kinds_are_not_taken(game):
     game.run(SETUP)
     assert game.eval("""shots.handle({ 'gear', '1', 'x', from = 2 })""") is False
+
+def test_the_weapon_in_hand_comes_from_gear_without_a_lookup(game):
+    game.run(SETUP)
+    game.run('GEAR.handActor = WEAPON OBJECTS["/Game/L.L:PersistentLevel.Rifle"] = nil '
+             'shots.tick() WEAPON.CurrentAmmoCount = 29 shots.tick()')
+    assert game.eval('#SENT') == 1
+
+
+def test_a_gone_weapon_from_gear_is_not_looked_up(game):
+    game.run(SETUP)
+    game.run('looked = 0 local sfo = StaticFindObject '
+             'StaticFindObject = function(p) if p == GEAR.handPath then looked = looked + 1 end return sfo(p) end '
+             'GEAR.handActor = { IsValid = function() return false end } '
+             'for i = 1, 10 do shots.tick() end')
+    assert game.eval('looked') == 0 and game.eval('#SENT') == 0

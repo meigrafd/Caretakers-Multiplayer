@@ -132,3 +132,26 @@ def test_a_guest_ignores_hits_and_lists_from_other_guests(game):
     game.run('hit(3, 10, true)')
     assert game.eval('#damage') == 0
     assert game.eval('npc.handle({ "npcs", "1", "id9", from = 3 })') is True
+
+
+def test_a_creatures_shot_at_a_puppet_goes_to_that_player(game):
+    # The laser shark (user 2026-12-14): its beam hit the guest's puppet in
+    # the host's game, the guest took nothing. Hits summed, sent with the tick.
+    _host(game)
+    game.run('d3 = doll(3, 1500) toSlot = {}')
+    game.run('shark.Controller.CurrentTarget = d3 function d3:IsValid() return true end')
+    assert game.eval('npc.puppetShot(d3, 4)') is True
+    assert game.eval('npc.puppetShot(d3, 6)') is True
+    assert game.eval('#toSlot') == 0
+    game.run('npc.sendShots()')
+    assert list(game.eval('toSlot').values()) == ["3>npcbite|id7|10.0|0.0|0.0|-100.0|3"]
+
+
+def test_a_puppet_hit_while_no_creature_is_after_it_is_not_sent(game):
+    _host(game)
+    game.run('d3 = doll(3, 1500) toSlot = {}')
+    assert game.eval('npc.puppetShot(d3, 4)') is True        # a puppet: never an NPC hit
+    game.run('npc.sendShots()')
+    assert game.eval('#toSlot') == 0
+    game.run('other = { GetAddress = function() return 99 end }')
+    assert game.eval('npc.puppetShot(other, 4)') is False

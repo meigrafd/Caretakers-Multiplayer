@@ -261,7 +261,9 @@ function newPuppet(addr)
         function l:K2_AttachToComponent(c) self.parent = c end
         function l:K2_SetRelativeLocationAndRotation() end
         function l:SetVisibility(v) self.on = v end
-        function l:K2_DestroyComponent() self.gone = true DESTROYED[#DESTROYED + 1] = self end
+        function l:GetOwner() return self.puppet end
+        -- UE destroys a component only when given its owner.
+        function l:K2_DestroyComponent(o) if o ~= self.puppet then return end self.gone = true DESTROYED[#DESTROYED + 1] = self end
         for _, f in ipairs({ "SetMobility", "SetIntensity", "SetOuterConeAngle", "SetInnerConeAngle",
             "SetAttenuationRadius", "SetLightColor" }) do l[f] = function() end end
         MADE[#MADE + 1] = l

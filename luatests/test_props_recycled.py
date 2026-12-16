@@ -117,8 +117,9 @@ def test_a_watched_piece_still_there_rests_and_is_awaited(game):
     assert rests
     assert not game.eval("props.watching(%s)" % HID)
     assert game.eval("props.awaiting(%s)" % HID)
-    # The game's weld while awaited is still passed on.
-    game.run("welded = true clock = clock + 0.05 pcall(props.tick)")
+    # The game's weld while awaited is still passed on: looked for every
+    # REST_TICKS-th tick (10), not every tick.
+    game.run("welded = true for _ = 1, 10 do clock = clock + 0.05 pcall(props.tick) end")
     assert not game.eval("props.awaiting(%s)" % HID)
 
 
@@ -127,7 +128,8 @@ def test_an_awaited_piece_destroyed_is_not_touched(game):
     for _ in range(12):
         game.run("clock = clock + 0.05 pcall(props.tick)")
     assert game.eval("props.awaiting(%s)" % HID)
-    game.run("alive = false clock = clock + 0.05 pcall(props.tick)")
+    # Seen at the next look (every REST_TICKS-th tick), and never touched.
+    game.run("alive = false for _ = 1, 10 do clock = clock + 0.05 pcall(props.tick) end")
     assert game.eval("touched") == 0
     assert not game.eval("props.awaiting(%s)" % HID)
 
@@ -183,6 +185,7 @@ def test_a_box_next_to_a_destroyed_watch_does_not_touch_it(game):
             IsSimulatingPhysics = function() return false end }
         local box = { bHidden = false, RootComponent = root }
         function box:IsValid() return true end
+        function box:GetAddress() return 502 end
         function box:GetFullName() return "BP_Inventory_PlayerBox_C /Game/L.L:Box1" end
         function box:GetClass() return { GetFName = function() return { ToString = function() return "BP_Inventory_PlayerBox_C" end } end } end
         function box:ActorHasTag() return true end

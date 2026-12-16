@@ -512,6 +512,8 @@ end
 -- For the offline tests: the "mp" page as when the window cannot be built.
 function M.noWindow() windowFailed = true end
 
+local waitLogged = false
+
 -- The window on the "mp" page, over the hidden menu. Not while a join runs
 -- or a world of this game loads.
 local function windowTick(menu)
@@ -521,7 +523,20 @@ local function windowTick(menu)
         windowFailed, windowStarted = false, false
         return
     end
-    if windowFailed or lobby.isConnecting() or (windowStarted and lobby.role()) then return end
+    if windowFailed or lobby.isConnecting() then return end
+    -- A role on the title screen: a host start (windowStarted), or the world
+    -- just left while multiplayer ends (a few seconds). main.lua resets the
+    -- world's parts on each tick of that, the window with them: it opened
+    -- and closed 15 times and never showed (user 2026-12-14). It opens once
+    -- the role has ended; the "mp" page waits for it.
+    if lobby.role() then
+        if not windowStarted and not waitLogged then
+            waitLogged = true
+            log("Multiplayer window: waits until the world left has ended")
+        end
+        return
+    end
+    waitLogged = false
     mpwindow.open(menu, nil, "title")
     windowFailed = not mpwindow.isOpen()
 end

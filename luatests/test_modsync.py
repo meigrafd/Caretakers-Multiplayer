@@ -39,7 +39,7 @@ def _host(game):
 def _hello(game, lobby, *slots):
     text = ""
     for s in slots:
-        text += "steam|0|peer|%d|udp:%d\n%d>hello|1|%s||P%d\n" % (s, s, s, lobby.VERSION, s)
+        text += "steam|0|peer|%d|udp:%d\n%d>hello|1|%s||P%d|@WIRE@\n" % (s, s, s, lobby.VERSION, s)
     game.write_in(text)
     game.run("pump()")
 

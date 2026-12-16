@@ -19,6 +19,8 @@ coopnet's own:
     !kicked           host -> guest: the host removed you (kick); do not rejoin
     !ka               keep-alive, both ways
     !caps|z1          both ways: this coopnet reads wire.py's frames
+    !caps|...|rep     host: this coopnet keeps bug reports itself (a guest sends
+                      its report there as a file instead of to Discord)
     !file|... !fileack|...   save file transfer (see transfer.py)
 
 A guest marks a line the mod wants sent reliably whatever its kind (`@<d>R|`
@@ -78,6 +80,9 @@ ZIP = b"\x01"
 NO_ZIP = (b"hello|", b"welcome|")
 # What this coopnet reads beyond the base protocol (!caps).
 CAPS = (wire.CAP,)
+# A host that keeps bug reports in a folder of its own (report.local_dir).
+REPORT_CAP = b"rep"
+KNOWN_CAPS = CAPS + (REPORT_CAP,)
 # Host with two or more guests: frames to one guest at most this often (60 a
 # second), sooner once a frame is full or a coopnet line waits. With one
 # guest (two players), and on a guest's single link, nothing waits: it saved
@@ -230,6 +235,7 @@ class Session:
         self.who_at = {}
         self.version = ""
         self.on_file = None         # callback(addr, line): a !file / !fileack line
+        self.own_caps = CAPS        # what this coopnet announces (!caps)
         self.relayed = 0
         self.held = {}              # addr -> OrderedDict(key -> (when held, line)), reliable lines waiting
         self.congested = set()      # addrs whose gate is closed
@@ -847,7 +853,9 @@ class Session:
                 self._bad_frame(addr, now, "broken")
                 return
         for line in frame.split(b"\n"):
-            if not line:
+            if not line or b"\r" in line:
+                # No game line has a carriage return in it (net.lua writes
+                # none); one that does is not passed on (coopnet.game_lines).
                 continue
             if line[:1] == b"!":
                 if peer is None:
@@ -857,7 +865,7 @@ class Session:
                     self._drop(peer, "bye")
                     peer = None
                 elif line.startswith(b"!caps|"):
-                    peer.caps = set(line.split(b"|")[1:]) & set(CAPS)
+                    peer.caps = set(line.split(b"|")[1:]) & set(KNOWN_CAPS)
                 elif line.startswith((b"!file|", b"!fileack|")) and self.on_file:
                     self._file(addr, line[1:])
                 continue
@@ -880,7 +888,7 @@ class Session:
                 # another build: plain frames until it announces itself again.
                 peer.caps = set()
                 self._queue(addr, b"!slot|%d|%d" % (peer.slot, self.max_players), True)
-                self._queue(addr, b"!caps|" + b"|".join(CAPS), True)
+                self._queue(addr, b"!caps|" + b"|".join(self.own_caps), True)
             tag = b"%d" % peer.slot
             if dest == b"*" or dest == b"1":
                 lua.append(tag + b">" + payload)
@@ -923,7 +931,9 @@ class Session:
                 self._bad_frame(addr, now, "broken")
                 return
         for line in frame.split(b"\n"):
-            if not line:
+            if not line or b"\r" in line:
+                # No game line has a carriage return in it (net.lua writes
+                # none); one that does is not passed on (coopnet.game_lines).
                 continue
             if line[:1] == b"!":
                 if line.startswith(b"!slot|"):
@@ -936,9 +946,9 @@ class Session:
                         self.slot = slot
                         self._event(f"steam|0|slot|{slot}|{most}")
                     # Answered every time: the host forgets it on each hello.
-                    self._queue(addr, b"!caps|" + b"|".join(CAPS), True)
+                    self._queue(addr, b"!caps|" + b"|".join(self.own_caps), True)
                 elif line.startswith(b"!caps|"):
-                    self.host_caps = set(line.split(b"|")[1:]) & set(CAPS)
+                    self.host_caps = set(line.split(b"|")[1:]) & set(KNOWN_CAPS)
                 elif line == b"!full":
                     self._event("steam|0|joinfull")
                 elif line == b"!who":

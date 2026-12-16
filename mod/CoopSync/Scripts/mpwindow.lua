@@ -611,6 +611,7 @@ local SETTINGS = {
     { key = "skills", label = "mp_skills", d = "mp_d_skills" },
     { key = "zone", label = "mp_zone", d = "mp_d_zone" },
     { key = "respawn", label = "mp_respawn", d = "mp_d_respawn" },
+    { key = "boatsafe", label = "mp_boatsafe", d = "mp_d_boatsafe", toggle = true },
     { sec = "mp_sec_save" },
     { key = "autosave", label = "mp_autosave", d = "mp_d_autosave" },
     { key = "savenote", label = "mp_savenote", d = "mp_d_savenote", toggle = true, indent = true },

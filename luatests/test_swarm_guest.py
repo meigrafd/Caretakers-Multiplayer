@@ -16,6 +16,19 @@ local tpl = { IsValid = function() return true end, GetFullName = function() ret
 h = { IsValid = function() return true end }
 function h:GetFullName() return "VoyageSwarmHandler /Game/W.W:PersistentLevel.H" end
 function h:GetParticlesInSphere(c, r, out) for k in pairs(parts) do out[#out + 1] = k end end
+-- As the game has it: the kill list is as long as the most active particles at
+-- the start of a handler tick (one per frame); a kill past its end writes
+-- into memory that is not the list's (crashes).
+frame, room, queued, crashes = 1, 0, 0, 0
+setmetatable(h, { __index = function(_, k)
+    if k ~= "ActiveParticles" then return nil end
+    local list = {} for key in pairs(parts) do list[#list + 1] = key end
+    return list
+end })
+function nextFrame(n)
+    for _ = 1, n or 1 do frame, queued, room = frame + 1, 0, math.max(room, #h.ActiveParticles) end
+end
+KSL = { GetFrameCount = function() return frame end }
 function h:GetParticle(k)
     calls = calls + 1
     if not parts[k] then deadReads = deadReads + 1 error("freed slot") end
@@ -24,6 +37,8 @@ end
 function h:KillParticle(k)
     calls = calls + 1
     if not parts[k] then deadKills = deadKills + 1 return end
+    queued = queued + 1
+    if queued > room then crashes = crashes + 1 end
     parts[k] = nil
 end
 function h:SpawnParticle(spec)
@@ -35,6 +50,7 @@ FindObjects = function(_, cls) if cls == "VoyageSwarmHandler" then return { h } 
 StaticFindObject = function(path)
     if path == "/Game/W.W:PersistentLevel.H" then return h end
     if path == "/Game/T.T" then return tpl end
+    if path == "/Script/Engine.Default__KismetSystemLibrary" then return KSL end
 end
 RegisterHook = function() end
 local pawn = { K2_GetActorLocation = function() return v3(0, 0, 0) end }
@@ -44,7 +60,9 @@ function fakeNet.sendHost(kind, ...) sent[#sent + 1] = table.concat({ kind, ... 
 function fakeNet.sendTo(_, kind, ...) sent[#sent + 1] = table.concat({ kind, ... }, "|") end
 swarms = require("swarms")
 swarms.init(fakeNet, function() end, function() return { Pawn = pawn } end, function() return clock end, false)
-function scan() clock = clock + 0.5 swarms.tick() end
+-- The tests below are about a handler that has had many creatures already.
+swarms.room.max, room = 50, 50
+function scan() clock = clock + 0.5 nextFrame(10) swarms.tick() end
 function swn(hk, x) swarms.handle({ "swn", "1", hk, "/Game/T.T", tostring(x), "0", "0", "0", "0", "0", "0", "0", "0", "1", "0", from = 1 }) end
 function swp(hk, x) swarms.handle({ "swp", "1", hk .. "=" .. x .. ",0,0", from = 1 }) end
 function copyAt(x)

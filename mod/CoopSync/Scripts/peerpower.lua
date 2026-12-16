@@ -11,6 +11,7 @@
 -- partner so that a game watching two others can turn its copy of their cable.
 local M = {}
 local log = require("log")
+local native = require("native")
 local anim = require("anim")
 -- Dead objects answer false without a line in the report log (see alive.lua).
 local alive = require("alive")
@@ -91,7 +92,7 @@ local lastStep = -100
 local function socketOf(body, bat)
     local s = body.sockComp and StaticFindObject(body.sockComp)
     if s and s:IsValid() then return s end
-    for _, c in ipairs(FindObjects(0, "ModuleSocketComponent", "", 0, 0, false) or {}) do
+    for _, c in ipairs(native.all("ModuleSocketComponent", 0) or {}) do
         local ok, hit = pcall(function() return c:GetOwner():GetAddress() == bat:GetAddress() end)
         if ok and hit then body.sockComp = pathOf(c) return c end
     end
@@ -107,7 +108,11 @@ local function socketMesh(bat)
     for _, e in ipairs(bat:K2_GetComponentsByClass(StaticFindObject("/Script/Engine.StaticMeshComponent"))) do
         local okG, c = pcall(function() return e:get() end)
         c = (okG and c) or e
-        local ok, hit = pcall(function() return c.StaticMesh:GetFName():ToString():find("Socket", 1, true) end)
+        -- A component without a mesh gives a null one, whose name crashes (alive.lua).
+        local ok, hit = pcall(function()
+            local mesh = c.StaticMesh
+            return alive.of(mesh) and mesh:GetFName():ToString():find("Socket", 1, true)
+        end)
         if ok and hit then return c end
     end
 end
@@ -633,6 +638,9 @@ local function bodyStep(id, body, puppet)
     -- (it needs the save id for that).
     if body.made and now() - body.made > 3 then
         body.made = nil
+        -- The game is told too (stock-take 2026-12-14): a save in between
+        -- must not keep a hidden battery in the host's world.
+        require("persist").keepOut(bat)
         local pc = bat:GetComponentByClass(StaticFindObject(PERSIST_CLASS))
         if pc and pc:IsValid() then pcall(function() pc:K2_DestroyComponent(bat) end) end
     end

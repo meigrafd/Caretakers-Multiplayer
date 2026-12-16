@@ -50,6 +50,8 @@ local summaryAt
 -- Where the frame line starts while it is the file's last line (nil once
 -- anything else was written after it).
 local frameAt
+-- Hooks (and the frame hook) entered and not yet left, innermost last (see M.hookIn).
+local inside = {}
 
 local function now() return os.clock() end
 
@@ -110,6 +112,7 @@ function M.init(p)
     os.rename(p, prev)
     os.remove(oldPath)
     bytes, retryAt, wrote, inBurst, skipped, counts, summaryAt, frameAt = 0, -math.huge, false, 0, 0, {}, nil, nil
+    inside = {}
     write(string.format("-- startad %s\n", os.date("%Y-%m-%d %H:%M:%S")))
 end
 
@@ -181,18 +184,57 @@ local function frameLine(s)
     if write(s) then frameAt = at end
 end
 
+-- The in-place line names what runs now: the frame hook or any other hook
+-- (main.lua wraps RegisterHook). A crash outside the tick left "bildruta: klar"
+-- as the last line with UE4SS running mod Lua (user 2026-12-13, the same crash
+-- on 2026-12-12): one of the other hooks, but not which. Every hook writes its
+-- name over the same line on entry and exit, so the line never grows; nested
+-- (a hook inside the frame hook), the outer one is named again on exit.
+-- All in-place lines have one length, padded with spaces.
+M.SLOT_WIDTH = 63
+
+local function slotText(s)
+    if #s > M.SLOT_WIDTH then s = s:sub(1, M.SLOT_WIDTH) end
+    return s .. string.rep(" ", M.SLOT_WIDTH - #s) .. "\n"
+end
+
+-- After a name has left: the outer one still inside, or that one done.
+local function afterLeaving(name)
+    local outer = inside[#inside]
+    return slotText(outer and (outer .. ": inne") or (name .. ": klar"))
+end
+
 -- The frame hook was entered (boat.lua, every frame).
 function M.frameIn()
     if not path then return end
-    frameLine(FRAME_IN)
+    inside[#inside + 1] = "bildruta"
+    frameLine(slotText(FRAME_IN:sub(1, -2)))
 end
 
 -- The frame hook returned: the frame line closed in place, or, when the frame
 -- wrote crumbs of its own, closed with an "ok" like a tick.
 function M.frameOut()
     if not path then return end
-    if frameAt then frameLine(FRAME_OUT) end
+    if inside[#inside] == "bildruta" then inside[#inside] = nil end
+    if frameAt then frameLine(afterLeaving(FRAME_OUT:match("^(%S+):"))) end
     M.done("bildruta")
+end
+
+-- Another hook was entered (main.lua's RegisterHook wrapper): name is the
+-- hooked function's short name.
+function M.hookIn(name)
+    if not path then return end
+    local tag = "hook " .. tostring(name)
+    inside[#inside + 1] = tag
+    frameLine(slotText(tag .. ": inne"))
+end
+
+-- That hook returned (or threw).
+function M.hookOut(name)
+    if not path then return end
+    local tag = "hook " .. tostring(name)
+    if inside[#inside] == tag then inside[#inside] = nil end
+    frameLine(afterLeaving(tag))
 end
 
 -- The end of a tick or frame (where: "tick", "bildruta"). Writes "ok" only

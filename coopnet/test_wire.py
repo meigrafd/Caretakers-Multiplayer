@@ -139,7 +139,7 @@ def test_npc_line_unreliable_its_events_reliable():
     # P12: the slim npc line is a state stream; the list, the health on a
     # change (npchp), hits and owners are events.
     assert session.unreliable(b"npc|5|id7||10|0|0|0.0|0|100.000|100|0")
-    for kind in (b"npcs", b"npchp", b"npchit", b"npcown", b"npcbite"):
+    for kind in (b"npcs", b"npchp", b"npchit", b"npcown", b"npcbite", b"npcspring"):
         assert not session.unreliable(kind + b"|5|id7|0")
 
 

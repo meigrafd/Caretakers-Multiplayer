@@ -32,6 +32,7 @@ local SCAN_SECONDS, LIST_SECONDS = 2, 2
 local COPY_GRACE = 2 * LIST_SECONDS + 1
 
 local log = require("log")
+local native = require("native")
 local net, localPC, now, console, isHost
 
 -- The frame's time (boat.frameNow, upstream 0.2.37), or this module's clock
@@ -103,7 +104,8 @@ local function scan()
     -- stays for a tick or two.
     if not slots.take("npc") then return end
     lastScan = now()
-    local ok, found = pcall(FindObjects, 0, NPC_CLASS, "", 0, 0x10, false)
+    local ok, found = pcall(native.all, NPC_CLASS, 0x10)
+    if ok and found then M.removeFarDead(found) end
     local fresh = {}
     for _, a in ipairs((ok and found) or {}) do
         pcall(function()
@@ -125,7 +127,7 @@ local function scan()
     -- Gone here: the next one with this key starts over (class, gate).
     for key in pairs(npcGates) do
         if not fresh[key] and not (owner[key] and owner[key] ~= M.boss()) then
-            npcGates[key], classOf[key], classSentAt[key] = nil, nil, nil
+            npcGates[key], classOf[key], classSentAt[key], M.isBall[key], M.dataOf[key] = nil, nil, nil, nil, nil
         end
     end
     npcs = fresh
@@ -175,6 +177,15 @@ end
 M.testSet = function(t) npcs = t end   -- tests
 M.ownerOf = function(key) return ownerSlot(key) end
 M.owners = function() return owner end
+-- For npcfx.lua: the active creatures (key -> actor), and the actor here for a key.
+M.actors = function() return npcs end
+M.copyFor = function(key)
+    local p = copies[key]
+    local a = p and StaticFindObject(p)
+    if a and a:IsValid() then return a end
+    return npcs[key]
+end
+M.leads = function() return M.boss() == mySlot() end
 
 local localFor               -- defined in the guest part
 
@@ -193,8 +204,71 @@ local function int(v) return string.format("%d", math.floor((v or 0) + 0.5)) end
 local function hp(h) return string.format("%d", math.ceil(h)) end
 local function wrapDeg(a) return (a + 180) % 360 - 180 end
 
+-- The ball robots (BP_NPC_Ball_Base_ProcWalk_C: RollerBoi and its kin) roll
+-- curled up and unfold to fight. Which form is up to the native
+-- AVoyageNPCSimpleBaseCharacter (bLocked: curled; bOverrideLocked: the AI's
+-- say over it), run by the owner's AI and physics, both off on a tamed copy:
+-- the guests' copy stayed a rolling ball while the host's had unfolded, and
+-- the guests could not hurt it (only the unfolded robot takes damage; user
+-- 2026-12-14). The owner sends both flags in every npc line ("10": curled,
+-- AI not overriding; "" for any other NPC), so a guest who joins later has
+-- them with the next keepalive. bBallLocomotion is read once per key (the
+-- class does not change). Fields, not locals: the chunk is at Lua's limit.
+M.isBall = {}                -- key -> bBallLocomotion (owner side)
+function M.lockOf(key, a)
+    local b = M.isBall[key]
+    if b == nil then
+        local ok, v = pcall(function() return a.bBallLocomotion end)
+        b = ok and v == true
+        M.isBall[key] = b
+    end
+    if not b then return "" end
+    local ok, l, o = pcall(function() return a.bLocked, a.bOverrideLocked end)
+    if not ok or type(l) ~= "boolean" then return "" end
+    return (l and "1" or "0") .. (o == true and "1" or "0")
+end
+
+-- Guest: the owner's flags on the copy. Called from the frame for a placed
+-- copy (every frame near, every FAR_EVERY far), written only where they
+-- differ: two reads a frame per ball copy. The copy's own native tick may set
+-- bLocked back between two frames; that is counted and said once per key
+-- (lockFought), the in-game check of whether the frame write wins.
+M.lockFought = {}            -- key -> times the copy's bLocked was not what was last written
+function M.applyLock(key, r, a)
+    local want = r.lock
+    local l, o = want:sub(1, 1) == "1", want:sub(2, 2) == "1"
+    local ok, cl, co = pcall(function() return a.bLocked, a.bOverrideLocked end)
+    if not ok or type(cl) ~= "boolean" then return end
+    if r.lockPut and r.lockPut == want and cl ~= l then
+        local n = (M.lockFought[key] or 0) + 1
+        M.lockFought[key] = n
+        if n == 1 then log("npc: %s form set back by the game on this copy (curled %s, owner %s)", key, tostring(cl), want) end
+    end
+    if co ~= o then pcall(function() a.bOverrideLocked = o end) end
+    if cl ~= l then pcall(function() a.bLocked = l end) end
+    if r.lockPut ~= want then
+        if log.debugOn then log.debug("npc: %s %s on owner, copy follows", key, l and "curled" or "unfolded") end
+    end
+    r.lockPut = want
+end
+
 -- Fields: 3 key, 4 class path or "" (see classOf), 5-7 x y z (cm), 8 yaw,
--- 9 pitch, 10 the sender's clock, 11 health or "", 12 roll.
+-- 9 pitch, 10 the sender's clock, 11 health or "", 12 roll, 13 a ball
+-- robot's form or "" (M.lockOf), 14 the creature's data asset, with the class
+-- only (M.dataPath).
+M.dataOf = {}                -- key -> path of its UVoyageNPCData, "" for none
+function M.dataPath(key, a)
+    local p = M.dataOf[key]
+    if not p then
+        local ok, v = pcall(function()
+            local d = a.NPCComponent.NPCData
+            return d and d:IsValid() and pathOf(d) or ""
+        end)
+        p = ok and v or ""
+        M.dataOf[key] = p
+    end
+    return p
+end
 local function sendOne(key, a)
     local hs = healthSeen[key]
     if not hs or now() - hs.at >= HEALTH_EVERY then
@@ -221,12 +295,14 @@ local function sendOne(key, a)
     end
     local pitch, yaw, roll = RotP(r) or 0, r.Yaw or 0, r.Roll or 0
     local h = hs.h and hp(hs.h) or ""
+    local lk = M.lockOf(key, a)
     local s = g.last
     local changed = not s or math.abs(l.X - s.x) >= NPC_MOVE or math.abs(l.Y - s.y) >= NPC_MOVE
         or math.abs(l.Z - s.z) >= NPC_MOVE or math.abs(wrapDeg(yaw - s.yaw)) >= NPC_TURN
         or math.abs(wrapDeg(pitch - s.pitch)) >= NPC_TURN or math.abs(wrapDeg(roll - s.roll)) >= NPC_TURN or h ~= s.h
+        or lk ~= s.lk
     gate.put(g, key, "", int(l.X), int(l.Y), int(l.Z), string.format("%.1f", yaw), int(pitch),
-        string.format("%.3f", M.frameNow()), h, int(roll))
+        string.format("%.3f", M.frameNow()), h, int(roll), lk, "")
     -- NPC_TRAIL more ticks after the last change: npc lines go unreliable, and
     -- with the last moving one lost the copy stood a tick of motion short (25
     -- cm for a shark) until the keepalive.
@@ -237,10 +313,10 @@ local function sendOne(key, a)
     if not send then return end
     if now() - (classSentAt[key] or -100) >= LIST_SECONDS then
         classSentAt[key] = now()
-        g.cur[2] = classOf[key]
+        g.cur[2], g.cur[12] = classOf[key], M.dataPath(key, a)
     end
     s = s or {}
-    s.x, s.y, s.z, s.yaw, s.pitch, s.roll, s.h = l.X, l.Y, l.Z, yaw, pitch, roll, h
+    s.x, s.y, s.z, s.yaw, s.pitch, s.roll, s.h, s.lk = l.X, l.Y, l.Z, yaw, pitch, roll, h, lk
     g.last = s
     M.lines = M.lines + 1
     gate.emit(g, net.send, "npc", send, preroll)
@@ -343,9 +419,12 @@ M.peer = nil                 -- still set by main.lua (any one puppet); M.peers 
 
 local function dist(a, b) return math.sqrt((a.X - b.X) ^ 2 + (a.Y - b.Y) ^ 2 + (a.Z - b.Z) ^ 2) end
 
-local function inWater(actor)
+-- swims: false when the player is known not to swim, nil when not known. Below
+-- the sea's level is not in the sea: the halls of a sunken station are dry, and
+-- two ball robots in one never went for the guests there (user 2026-12-15).
+local function inWater(actor, swims)
     local l = actor:K2_GetActorLocation()
-    if l.Z > WATER_Z then return nil end
+    if l.Z > WATER_Z or swims == false then return nil end
     local pa = actor.RootComponent:GetAttachParent()
     if pa and pa:IsValid() then return nil end     -- on a boat's deck
     return l
@@ -361,6 +440,48 @@ local function targetOf(c)
     if okT and t and t:IsValid() then return t end
 end
 
+-- A creature's shots at a guest. They pass through the guest's puppet (it
+-- answers no projectile and the game deals it no damage, peers.lua), so none of
+-- them ever arrived (reports 2026-12-15: 58 hits on the host, none on a guest).
+-- The game counts each ability's shots (TotalNumActivations): those counted
+-- while the creature's target is a puppet go to that player, with the weapon's
+-- own damage, times the chance to hit that the weapon's spread leaves.
+-- Whether the creature can shoot at its target at all is the game's decision.
+M.SHOT = { ABILITIES = { c = "BP_WeaponAbility_Common", s = "BP_WeaponAbility_Special" }, BODY = 50 }  -- BODY: cm, a player's half width with some of the height
+M.fired = {}                 -- key -> { slot, c = count, s = count }
+-- The game adds a random vector of the length `spread` to the direction (game
+-- file, 5e2d590): the share of them that stay within BODY at this distance.
+function M.hitShare(spread, d)
+    local s = spread > 0 and M.SHOT.BODY / (spread * math.max(d, 1)) or 1
+    return s >= 1 and 1 or 1 - math.sqrt(1 - s * s)
+end
+function M.countShots(key, a, targetAddr, dolls, al)
+    local p
+    for _, q in ipairs(dolls) do if q.addr == targetAddr then p = q break end end
+    if not (targetAddr and p) then M.fired[key] = nil return end
+    local was = M.fired[key]
+    local f = { slot = p.slot }
+    M.fired[key] = f
+    for tag, field in pairs(M.SHOT.ABILITIES) do
+        pcall(function()
+            local c = a[field]
+            if not (c and c:IsValid()) then return end
+            local n = c.TotalNumActivations
+            if type(n) ~= "number" then return end
+            f[tag] = n
+            local shots = was and was.slot == p.slot and was[tag] and n - was[tag] or 0
+            if shots <= 0 then return end
+            local w = c.WeaponData
+            local dmg, spread, d = w.Attack.Damage, w.DirectionVariance, dist(al, p.at)
+            local sum = dmg * shots * M.hitShare(spread, d)
+            log.debug("npc: %s shot %d times at player %d, %.1f m, %.2f damage each, spread %.3f: %.2f sent", key, shots, p.slot,
+                d / 100, dmg, spread, sum)
+            if sum <= 0 then return end
+            net.sendTo(p.slot, "npcbite", key, string.format("%.2f", sum), f1(al.X), f1(al.Y), f1(al.Z), p.slot, tag)
+        end)
+    end
+end
+
 local function hunt()
     if now() - lastHunt < HUNT_EVERY then return end
     lastHunt = now()
@@ -373,21 +494,35 @@ local function hunt()
             if z and not z.mate(slot) then return end
             pcall(function()
                 dolls[#dolls + 1] = { slot = slot, doll = doll, addr = doll:GetAddress(), at = doll:K2_GetActorLocation(),
-                    wet = inWater(doll) }
+                    wet = inWater(doll, M.peers.swims and M.peers.swims(slot)) }
             end)
         end)
     end
     if #dolls == 0 and next(huntTarget) == nil then return end
     local me = localPC().Pawn
     local meAt = me and me:IsValid() and me:K2_GetActorLocation()
-    local ml = me and me:IsValid() and inWater(me)
+    local ml
+    if meAt then
+        -- EMovementMode 1: walking.
+        local okW, walks = pcall(function() return me.CharacterMovement.MovementMode == 1 end)
+        ml = inWater(me, not (okW and walks) and nil)
+    end
     for key, a in pairs(npcs) do
         if ownerSlot(key) ~= M.boss() then goto continue end
         pcall(function()
             if not a:IsValid() then return end
+            -- A dead one hunts nobody: the laser shark killed at 23:01 was set
+            -- on a player again every few seconds (host log 2026-12-14).
+            local hs = healthSeen[key]
+            if hs and hs.h and hs.h <= 0 then
+                huntTarget[key], lastBite[key] = nil, nil
+                return
+            end
             local al = a:K2_GetActorLocation()
             local c = a.Controller
-            local aquatic = al.Z <= WATER_Z
+            -- A ball robot walks, however deep the hall it is in lies.
+            M.lockOf(key, a)
+            local aquatic = al.Z <= WATER_Z and not M.isBall[key]
             -- The flying creatures keep 80-130 m up and 140 m off (bench 2026-11-27);
             -- neither they nor the rolling enemy have a melee ability.
             local melee = a.EnableMeleeAbility
@@ -402,6 +537,7 @@ local function hunt()
                     if p.addr == targetAddr then onDoll = true break end
                 end
             end
+            M.countShots(key, a, targetAddr, dolls, al)
             local cur = huntTarget[key]
             local best, bestD, bestProvoked, curP, curD, curProvoked
             for _, p in ipairs(dolls) do
@@ -443,7 +579,7 @@ local function hunt()
             if c and c:IsValid() then c:SetCurrentTarget(best.doll) end
             if cur ~= best.slot then
                 huntTarget[key] = best.slot
-                log.debug("npc: %s chases player %d (%.1f m, %s)", key, best.slot, bestD / 100, aquatic and "vatten" or "land")
+                log.debug("npc: %s chases player %d (%.1f m, %s)", key, best.slot, bestD / 100, aquatic and "water" or "land")
             end
             if melee and bestD <= a:GetMeleeAttackRange() + BITE_SLACK and now() - (lastBite[key] or -100) >= BITE_COOLDOWN then
                 lastBite[key] = now()
@@ -465,12 +601,15 @@ end
 -- of locals.
 M.stoppedSpawners = {}
 local function stopSpawners()
-    local ok, found = pcall(FindObjects, 0, "VoyageNPCSpawnerActor", "", 0, 0x10, false)
+    local ok, found = pcall(native.all, "VoyageNPCSpawnerActor", 0x10)
     for _, s in ipairs((ok and found) or {}) do
         pcall(function()
             if s:IsValid() and (s.MaxSpawn ~= 0 or s.ToSpawn ~= 0) then
-                M.stoppedSpawners[pathOf(s)] = M.stoppedSpawners[pathOf(s)] or { s.MaxSpawn, s.ToSpawn }
+                local p = pathOf(s)
+                local was = M.stoppedSpawners[p] or { s.MaxSpawn, s.ToSpawn }
+                M.stoppedSpawners[p] = was
                 s.MaxSpawn, s.ToSpawn = 0, 0
+                was.at, was.loc = now(), s:K2_GetActorLocation()     -- M.sprang
             end
         end)
     end
@@ -500,6 +639,15 @@ end
 -- s for SECONDS after it was tamed.
 M.SETTLE = { SECONDS = 5, EVERY = 1, at = {} }   -- at: address -> { since, next }; mirror runs once a second
 
+-- The controller's state tree is a component with a tick of its own: left on
+-- it could have a copy that has its data (M.equip) shoot by itself.
+function M.brain(c, on)
+    pcall(function()
+        local b = c.StateTreeAI
+        if b and b:IsValid() then b:SetComponentTickEnabled(on) end
+    end)
+end
+
 -- AI and physics off; the parts switched off now, nil when nothing was on.
 function M.calm(a)
     local parts = {}
@@ -508,6 +656,7 @@ function M.calm(a)
         if c and c:IsValid() and c:IsActorTickEnabled() then
             pcall(function() c:StopMovement() end)
             c:SetActorTickEnabled(false)
+            M.brain(c, false)
             parts[#parts + 1] = "ai off"
         end
     end)
@@ -557,6 +706,7 @@ local function tame(a, key)
         if c and c:IsValid() then
             pcall(function() c:StopMovement() end)
             c:SetActorTickEnabled(false)
+            M.brain(c, false)
             parts[#parts + 1] = "ai off"
         end
     end)
@@ -595,6 +745,8 @@ local function tame(a, key)
         pcall(function() a:SetActorEnableCollision(false) end)
         parts[#parts + 1] = "lifeless: no collision"
     end
+    -- Ended by the game before it was tamed (most lost copies, 2026-12-14).
+    pcall(function() if a:IsActorBeingDestroyed() then parts[#parts + 1] = "already being destroyed by the game" end end)
     if log.debugOn then log.debug("npc: %s controlled by host (%s)", key, table.concat(parts, ", ")) end
 end
 
@@ -605,7 +757,7 @@ untame = function(a, key)
     M.SETTLE.at[addr] = nil
     pcall(function()
         local c = a.Controller
-        if c and c:IsValid() then c:SetActorTickEnabled(true) end
+        if c and c:IsValid() then c:SetActorTickEnabled(true) M.brain(c, true) end
     end)
     pcall(function() a.CharacterMovement:SetComponentTickEnabled(true) end)
     for _, c in ipairs({ a.CapsuleComponent, a.Mesh }) do
@@ -638,6 +790,71 @@ end
 local COPY_RECHECK = 1
 local copyObj = {}          -- key -> { path, a, addr, at }
 
+-- A weak handle in the DLL on each copy, taken when it is made (native.keep).
+-- Copies were lost 34 and 42 times in a quarter of an hour at the guests and
+-- summoned anew each time (reports 20261214-235907): looked up by path, the
+-- copy was "no longer there" a second to a minute after it was made, and the
+-- lookup by address never found a renamed one (no "is now named" line in any
+-- report since 2026-12-12). The handle follows the actor whatever its name;
+-- when it answers nil the game has really removed the copy, and the log says
+-- so with the copy's age, instead of guessing.
+M.copyHandle = {}           -- host key -> { h, born, tag }
+function M.dropHandle(key)
+    local e = M.copyHandle[key]
+    M.copyHandle[key] = nil
+    if e then
+        native.unwatchEnd(e.tag)
+        native.release(e.h)
+    end
+end
+
+-- How a copy is made, and what happens when the game ends it.
+--
+-- Every loss of a copy fell on the game's garbage collection, every 61 s, for
+-- all copies at once, whatever their age (reports 20261214-235907: 23:54:42,
+-- 55:43, 56:44, 57:46, 58:47): the game had ended them earlier, most before
+-- they were tamed (no controller, nothing simulating at 0.5 s), and the mod
+-- learned of it only when the object was freed. Until then it took the ended
+-- actor for the copy and placed nothing (M.frame leaves an actor being
+-- destroyed alone): the guests did not see the host's creatures for up to a
+-- minute each time, 76 times in a quarter of an hour.
+--   native: the copy is made by the DLL (native.spawn) where the host's
+--     creature is, not summoned in front of the player and moved later.
+--   settings: set before the copy begins play. InitialLifeSpan 0: it lives
+--     as long as the host's does (SetLifeSpan(0) in tame came half a second
+--     after it began play). The AI is left as the game sets it and switched
+--     off by tame as before: whether a creature without any controller
+--     stays is not known.
+--   The DLL tells when a copy ends play (native.watchEnd), with the reason
+--     and the calls it happened in: the copy is forgotten at once and made
+--     anew after RETRY_FIRST s, twice as long after each end in a row, at
+--     most RETRY_MAX s (a copy the game ends at once would be made every
+--     tick otherwise; 60 s is how often a lost copy was made anew before).
+--     A copy that lived LIVED s starts the row over.
+M.COPY = { native = true, settings = "InitialLifeSpan:f32=0", RETRY_FIRST = 2, RETRY_MAX = 60, LIVED = 60 }
+M.copyEnds = {}             -- host key -> { n, wait, nextAt }
+
+function M.copyDue(key)
+    local b = M.copyEnds[key]
+    return not (b and now() < b.nextAt)
+end
+
+function M.copyEnded(key, e, reason, text)
+    if M.copyHandle[key] ~= e then return end
+    local C = M.COPY
+    local age = now() - e.born
+    local b = M.copyEnds[key] or { n = 0 }
+    b.n = age >= C.LIVED and 1 or b.n + 1
+    b.wait = math.min(C.RETRY_FIRST * 2 ^ (b.n - 1), C.RETRY_MAX)
+    b.nextAt = now() + b.wait
+    M.copyEnds[key] = b
+    log("npc: the game ended the copy of %s %.1f s after it was made (%s; in: %s); a new one in %.0f s",
+        key, age, native.END_REASON[reason] or tostring(reason), text, b.wait)
+    e.tag = nil
+    M.dropHandle(key)
+    M.forgetCopy(key)
+end
+
 -- A tamed copy the host no longer lists (its NPC died and the wreck went, or
 -- it went inactive or was removed there): placed by nobody, it stood frozen
 -- and visible for the rest of the world. Let go after COPY_GRACE: hidden,
@@ -650,6 +867,7 @@ local function release(a, key)
     tamed[addr], copyOf[addr] = nil, nil
     M.SETTLE.at[addr] = nil
     if copies[hostKey] then copies[hostKey], copyObj[hostKey] = nil, nil end
+    M.dropHandle(hostKey)
     deadKeys[hostKey] = nil
     log.debug("npc: copy of %s missing on host for %.0f s, hidden", hostKey, COPY_GRACE)
 end
@@ -688,6 +906,16 @@ localFor = function(key)
         -- off while the host's swam at the boat (user 2026-12-04). Found again
         -- by its address among the actors of its class, without touching the
         -- old handle (it may be freed).
+        local e = M.copyHandle[key]
+        local held = e and native.get(e.h)
+        if held and held:IsValid() then
+            local newPath = pathOf(held)
+            copies[key] = newPath
+            copyObj[key] = { path = newPath, a = held, addr = held:GetAddress(), at = now() }
+            copyOf[held:GetAddress()] = key
+            log.debug("npc: copy of %s followed by its handle, now %s (was %s)", key, newPath, path)
+            return held
+        end
         local found = c and copyOf[c.addr] == key and M.findByAddr(key, c.addr)
         if found then
             local newPath = pathOf(found)
@@ -696,10 +924,13 @@ localFor = function(key)
             log.debug("npc: copy of %s is now named %s", key, newPath)
             return found
         end
-        log.debug("npc: copy of %s no longer exists (%s)", key, path)
-        copyObj[key] = nil
-        copies[key] = nil
-        for addr, k in pairs(copyOf) do if k == key then copyOf[addr] = nil end end
+        if e then
+            log("npc: copy of %s was removed by the game %.1f s after it was made (%s)", key, now() - e.born, path)
+        else
+            log.debug("npc: copy of %s no longer exists (%s)", key, path)
+        end
+        M.dropHandle(key)
+        M.forgetCopy(key)
     end
     local a = npcs[key]
     if a and a:IsValid() then
@@ -712,6 +943,61 @@ localFor = function(key)
     end
 end
 
+-- The key has no copy any more: its tables, and what was kept by the old
+-- copy's address (a new actor may get that address).
+function M.forgetCopy(key)
+    copyObj[key], copies[key] = nil, nil
+    for addr, k in pairs(copyOf) do
+        if k == key then copyOf[addr], tamed[addr], M.SETTLE.at[addr] = nil, nil, nil end
+    end
+end
+
+-- A fresh copy has no health (0 of 0): that is put in by InitializeNPC with the
+-- creature's data, along with the rest (game file, 5e2e7e0); made by the mod a copy had none, so its
+-- collision was switched off (tame) and no guest could hurt it: two ball robots
+-- took damage from the host only (user 2026-12-15). Before tame: the call may
+-- give the copy another AI controller. The function belongs to an interface,
+-- which the actor does not list: called by its own path.
+M.INIT = "/Script/Voyage.VoyageNPCInterface:InitializeNPC"
+function M.initialize(a, path)      -- nil, or why it has no health
+    local ok, why = pcall(function()
+        if healthOf(a) then return nil end
+        if not path then return "the leader sent no data" end
+        local d = StaticFindObject(path)
+        if not (d and d:IsValid()) then
+            pcall(LoadAsset, path)
+            d = StaticFindObject(path)
+        end
+        local fn = StaticFindObject(M.INIT)
+        if not (d and d:IsValid()) then return "no data " .. path end
+        if not (fn and fn:IsValid()) then return "no InitializeNPC" end
+        a:CallFunction(fn, d)
+        if not healthOf(a) then return "still none after InitializeNPC" end
+        log.debug("npc: set up with %s, health %.0f", path:match("[^.]+$") or path, healthOf(a))
+    end)
+    if not ok or why then return tostring(why) end
+end
+function M.equip(key, a)
+    local why = M.initialize(a, remote[key] and remote[key].data)
+    if why then log.warn("npc: copy of %s has no health, guests cannot hurt it: %s", key, why) end
+end
+
+-- The new actor is the key's copy from now on.
+function M.adopt(key, a, how)
+    copies[key] = pathOf(a)
+    copyOf[a:GetAddress()] = key
+    M.dropHandle(key)
+    local h = native.keep(a)
+    if h then
+        local e = { h = h, born = now() }
+        M.copyHandle[key] = e
+        e.tag = native.watchEnd(a, function(reason, text) M.copyEnded(key, e, reason, text) end)
+    end
+    M.equip(key, a)
+    tame(a, key)
+    if log.debugOn then log.debug("npc: copy of %s created%s: %s", key, how or "", pathOf(a)) end
+end
+
 local function adoptSummon()
     local p = pending
     if not p or now() - p.t < 0.5 then return end
@@ -719,14 +1005,113 @@ local function adoptSummon()
     for _, a in ipairs((ok and found) or {}) do
         if a:IsValid() and not p.before[a:GetAddress()] then
             pending = nil
-            copies[p.key] = pathOf(a)
-            copyOf[a:GetAddress()] = p.key
-            tame(a, p.key)
-            if log.debugOn then log.debug("npc: copy of %s created: %s", p.key, pathOf(a)) end
+            M.adopt(p.key, a)
             return
         end
     end
     if now() - p.t > 5 then log("npc: summon %s gave no actor", p.className) pending = nil end
+end
+
+-- A copy of the host's creature r: by the DLL at the creature's place, or
+-- summoned as before (adopted half a second later by adoptSummon) when the
+-- DLL cannot.
+function M.makeCopy(key, r)
+    local className = r.class:match("%.([^%.]+)$") or r.class
+    local cls = StaticFindObject(r.class)
+    if not (cls and cls:IsValid()) then
+        pcall(LoadAsset, (r.class:gsub("_C$", "")))
+        cls = StaticFindObject(r.class)
+    end
+    local last = r.buf[#r.buf]
+    if M.COPY.native and native.spawnOn and cls and cls:IsValid() and last and last.x and last.y and last.z then
+        local okS, a, why = pcall(function()
+            return native.spawn(localPC().Pawn, cls, { X = last.x, Y = last.y, Z = last.z },
+                { Pitch = last.pitch or 0, Yaw = last.yaw or 0, Roll = last.roll or 0 }, M.COPY.settings)
+        end)
+        if okS and a and a:IsValid() then
+            log.debug("npc: creating copy of host's %s (%s) by the DLL", key, className)
+            M.adopt(key, a, why == "settings" and " by the DLL, as the game sets it" or " by the DLL")
+            return
+        end
+        if not M.copyNoted then
+            M.copyNoted = true
+            log("npc: the DLL made no copy of %s (%s); summoned as before", className, tostring(okS and why or a))
+        end
+    end
+    local before = {}
+    local ok, found = pcall(FindObjects, 0, className, "", 0, 0x10, false)
+    for _, x in ipairs((ok and found) or {}) do before[x:GetAddress()] = true end
+    pending = { key = key, className = className, before = before, t = now() }
+    console("summon " .. className)
+    log.debug("npc: creating copy of host's %s (%s)", key, className)
+end
+
+-- A trap this player set off (user 2026-12-15: laser barriers that let robots
+-- out worked for the host only). It does go off here, but the robots it made
+-- were this game's own, which the leader does not have, and were hidden within
+-- a second (reports: two here at 21:33:25, the host's at 21:33:37 when the host
+-- walked through). So the leader is told and makes them for everyone (npcspring).
+-- Only what a trap here can have made:
+--  * a walking robot: animals come from the world's spawners, which the leader
+--    runs, and slip through here before they are stopped;
+--  * within NEAR cm: the player has just walked into the trap;
+--  * not near a spawner stopped a moment ago: those are the leader's as well;
+--  * not in the first SETTLE s as a follower: that is what the save brought.
+M.SPRING = { NEAR = 4000, SPAWNER = 3000, JUST = 10, SETTLE = 30, SAME = 800 }
+M.followSince = nil
+function M.sprang(key, a)
+    local S = M.SPRING
+    M.lockOf(key, a)
+    if not M.isBall[key] or not M.followSince or now() - M.followSince < S.SETTLE then return end
+    local l, me = a:K2_GetActorLocation(), localPC().Pawn
+    if not (me and me:IsValid()) or dist(l, me:K2_GetActorLocation()) > S.NEAR then return end
+    for _, s in pairs(M.stoppedSpawners) do
+        if s.loc and now() - s.at < S.JUST and dist(l, s.loc) < S.SPAWNER then return end
+    end
+    local data = M.dataPath(key, a)
+    if data == "" then log.debug("npc: %s came out here, but has no data to tell the leader", key) return end
+    net.sendTo(M.boss(), "npcspring", pathOf(a:GetClass()), data, f1(l.X), f1(l.Y), f1(l.Z), f1(a:K2_GetActorRotation().Yaw))
+    log.debug("npc: a trap here let %s out, the leader is told", key)
+end
+
+-- Leader: a guest's trap let a robot out. Several guests in one room tell of
+-- the same robot, each its own: none is made while the one made there lives.
+M.sprung = {}                -- { x, y, class, h = native handle, key }
+function M.spring(class, data, l, yaw, from)
+    for i = #M.sprung, 1, -1 do
+        local e = M.sprung[i]
+        local a = native.get(e.h)
+        local okH, h = pcall(function() return a and a:IsValid() and healthOf(a) end)
+        if not (okH and h and h > 0) then
+            native.release(e.h)
+            table.remove(M.sprung, i)
+        elseif e.class == class and math.sqrt((e.x - l.X) ^ 2 + (e.y - l.Y) ^ 2) < M.SPRING.SAME then
+            log.debug("npc: player %s's trap: the robot there is out already (%s)", tostring(from), e.key)
+            return
+        end
+    end
+    local cls = StaticFindObject(class)
+    if not (cls and cls:IsValid()) then
+        pcall(LoadAsset, (class:gsub("_C$", "")))
+        cls = StaticFindObject(class)
+    end
+    local ok, a, why = pcall(function() return native.spawn(localPC().Pawn, cls, l, { Pitch = 0, Yaw = yaw, Roll = 0 }, "") end)
+    if not (ok and a and a:IsValid()) then
+        log.warn("npc: player %s's trap: no robot made: %s", tostring(from), tostring(ok and why or a))
+        return
+    end
+    local bad = M.initialize(a, data)
+    if bad then
+        -- Without its data it has no health and nobody could ever kill it.
+        log.warn("npc: player %s's trap: the robot could not be set up (%s), removed", tostring(from), bad)
+        M.removeActor(a)
+        return
+    end
+    local key = keyOf(a)
+    M.sprung[#M.sprung + 1] = { x = l.X, y = l.Y, class = class, h = native.keep(a), key = key }
+    -- It goes for the one who set it off.
+    if from then provokedAt[key] = { [from] = now() } end
+    log.debug("npc: player %s's trap let %s out", tostring(from), key)
 end
 
 local function mirror()
@@ -747,21 +1132,21 @@ local function mirror()
                 pcall(M.settle, a, key)
             end
             wanted[a:GetAddress()] = true
-        elseif r and r.class and not pending then
+        elseif r and r.class and not pending and M.copyDue(key) then
             -- r.class: a line with the class has come (every LIST_SECONDS).
-            local className = r.class:match("%.([^%.]+)$") or r.class
-            local before = {}
-            local ok, found = pcall(FindObjects, 0, className, "", 0, 0x10, false)
-            for _, x in ipairs((ok and found) or {}) do before[x:GetAddress()] = true end
-            if not StaticFindObject(r.class) then pcall(LoadAsset, (r.class:gsub("_C$", ""))) end
-            pending = { key = key, className = className, before = before, t = now() }
-            console("summon " .. className)
-            log.debug("npc: creating copy of host's %s (%s)", key, className)
+            M.makeCopy(key, r)
         end
     end
     for key, a in pairs(npcs) do
         if not wanted[a:GetAddress()] then
-            if tamed[a:GetAddress()] then pcall(release, a, key) else pcall(hide, a, key) end
+            if tamed[a:GetAddress()] then pcall(release, a, key)
+            else
+                if not hidden[a:GetAddress()] then
+                    local ok, err = pcall(M.sprang, key, a)
+                    if not ok then log.error("npc: own creature %s: %s", key, tostring(err)) end
+                end
+                pcall(hide, a, key)
+            end
         end
     end
 end
@@ -868,6 +1253,46 @@ local function byMe(instigator)
     return mine
 end
 
+-- Ranged attacks (user 2026-12-14): the laser shark shot at a guest's puppet
+-- in the host's game, the host saw the beam, the guest took nothing. The
+-- shark's AI fires its own weapon ability at the target the host's game has
+-- (hunt sets the puppet), so its hits land on the puppet here. Damage to a
+-- puppet while one of this game's creatures is after it goes to that player
+-- as a bite (npcbite: the amount and where it came from). Who dealt it is not
+-- read (the instigator read crashed UE4SS, 2026-12-10): a creature with that
+-- puppet as its target is the test.
+M.shotQueue = {}             -- slot -> { key, d, l } of hits not yet sent
+function M.sendShots()
+    for slot, q in pairs(M.shotQueue) do
+        net.sendTo(slot, "npcbite", q.key, f1(q.d), f1(q.l.X), f1(q.l.Y), f1(q.l.Z), slot)
+        log.debug("npc: %s hit player %d's puppet (%.1f), sent", q.key, slot, q.d)
+    end
+    M.shotQueue = {}
+end
+function M.puppetShot(a, d)
+    if not M.peers or M.boss() ~= mySlot() then return false end
+    local addr = a:GetAddress()
+    local slot
+    M.peers.each(function(id, doll)
+        if not slot and doll:GetAddress() == addr then slot = id end
+    end)
+    if not slot then return false end
+    for key, n in pairs(npcs) do
+        if ownerSlot(key) == M.boss() and n:IsValid() then
+            local c = n.Controller
+            local t = c and c:IsValid() and targetOf(c)
+            if t and t:GetAddress() == addr then
+                -- A beam hits many times a second: summed, sent with the tick.
+                local q = M.shotQueue[slot]
+                if not q then q = { key = key, d = 0 } M.shotQueue[slot] = q end
+                q.d, q.l = q.d + d, n:K2_GetActorLocation()
+                return true
+            end
+        end
+    end
+    return true
+end
+
 local function hookDamage()
     if damageHooked then return end
     damageHooked = true
@@ -889,6 +1314,7 @@ local function hookDamage()
                     return
                 end
             end
+            if M.puppetShot(a, d) then return end
             local key = keyOfCopy(pathOf(a))
             if not key then return end
             if byAnotherController(instigator) then return end
@@ -949,7 +1375,11 @@ local function followHealth(key, a, h)
         -- It goes when the host's list drops it.
         if not deadKeys[key] then
             deadKeys[key] = true
-            log.debug("npc: %s died on owner, stays as wreck", key)
+            -- Shown dead (user 2026-12-14: dead at the host, swimming on at a
+            -- guest). The game's own death visuals only (ragdoll, effect):
+            -- no damage, so no second loot (the owner's game dropped it).
+            local okV, errV = pcall(function() a:OnVisualizeDeath() end)
+            log.debug("npc: %s died on owner, stays as wreck, shown dead: %s", key, okV and "ok" or tostring(errV))
         end
         return
     end
@@ -1034,6 +1464,8 @@ function M.frame()
             local okD, dying = pcall(function() return a:IsActorBeingDestroyed() end)
             if okD and dying then a = nil end
         end
+        -- A ball robot's form (M.applyLock), not on a wreck.
+        if a and r.lock and not deadKeys[key] then M.applyLock(key, r, a) end
         local lag = a and #buf >= 1 and r.from and rt.lag(r.from, M.frameNow())
         if lag then
             pcall(function()
@@ -1096,7 +1528,7 @@ local function clearNearBoat()
                 if d < CLEAR_RADIUS then
                     log.debug("npc: shark %s %.0f m from boat at loading, removed", key, d / 100)
                     npcs[key] = nil
-                    a:K2_DestroyActor()
+                    M.removeActor(a)
                     return
                 end
             end
@@ -1148,6 +1580,91 @@ end
 
 local leaveHooked = false
 
+-- Killed in a far zone (user 2026-12-14: killed enemies were back after load).
+-- A player leading a zone of its own runs that zone's creatures in its game; the
+-- session's host, whose world is the one saved, never heard of a death there and
+-- saved the creature alive. The host keeps the save ids of those deaths per world
+-- (store "npcDead", world -> key -> os.time) and removes such a creature from its
+-- world when it finds it, as clearNearBoat removes a shark: no damage, so no
+-- second loot (the leader's game dropped it). Kept with no time limit (user
+-- 2026-12-14): a place the host comes to only weeks later must not have it
+-- back. At most FAR_DEAD_MAX, the oldest goes first; removing one twice does no
+-- harm. Fields, not locals: the chunk is at Lua's limit of 200.
+M.FAR_DEAD_MAX, M.FAR_DEAD_EVERY = 500, 10
+M.farDeadAt = -100
+-- Removed through the game's persistent subsystem (DestroyActor), which also
+-- notes the removal for the save; K2_DestroyActor alone left creatures the
+-- save still had (stock-take 2026-12-14). K2_DestroyActor where the subsystem
+-- is not there or refuses.
+function M.removeActor(a) return require("persist").destroy(a) end
+-- Dead for everyone (user 2026-12-14): every game hears each death (npchp 0 goes
+-- to all) and keeps its save id for the session. A creature with that id that
+-- still lives in this game is removed too: a guest in another zone, or one
+-- whose zone the killer's later comes to, had its own one alive. The host's
+-- list (npcDead) also outlasts the session; the guests get the host's world,
+-- saved when they join, so they need no list of their own.
+M.sessionDead = {}
+
+local function farDeadPlace()
+    local st, lobby = package.loaded.store, package.loaded.lobby
+    local world = lobby and lobby.world and lobby.world()
+    if not (st and world) then return nil end
+    return st, world
+end
+
+function M.farDead()
+    local st, world = farDeadPlace()
+    local t = st and st.getIn("npcDead", world)
+    return type(t) == "table" and t or {}
+end
+
+function M.noteFarDead(key, from)
+    if not net or net.me ~= net.HOST or from == net.HOST then return end
+    local z = package.loaded.zone
+    if not (z and z.leaderOf and z.leaderOf(from) == from) then return end
+    local st, world = farDeadPlace()
+    if not st then return end
+    local t = M.farDead()
+    if t[key] then return end
+    local n, oldest, oldestKey = 0, nil, nil
+    for k, at in pairs(t) do
+        if type(at) ~= "number" then t[k] = nil
+        else
+            n = n + 1
+            if not oldest or at < oldest then oldest, oldestKey = at, k end
+        end
+    end
+    if n >= M.FAR_DEAD_MAX and oldestKey then t[oldestKey] = nil end
+    t[key] = os.time()
+    st.setIn("npcDead", world, t)
+    log("npc: %s died in player %s's zone, kept to remove from this world", key, tostring(from))
+end
+
+function M.removeFarDead(found)
+    if not net or now() - M.farDeadAt < M.FAR_DEAD_EVERY then return end
+    M.farDeadAt = now()
+    -- A new table: the store's own must not take the session's keys.
+    local t = {}
+    if net.me == net.HOST then for k in pairs(M.farDead()) do t[k] = true end end
+    for k in pairs(M.sessionDead) do t[k] = true end
+    if next(t) == nil then return end
+    for _, a in ipairs(found) do
+        pcall(function()
+            if not a:IsValid() or a:GetFullName():find("Default__", 1, true) then return end
+            local addr = a:GetAddress()
+            -- A copy, or this game's own one standing in for a far leader's wreck: left.
+            if copyOf[addr] or tamed[addr] then return end
+            local key = keyOf(a)
+            if not t[key] then return end
+            -- Dead here as well: the game's own death (wreck, saved dead), left alone.
+            local okH, h = pcall(healthOf, a)
+            if okH and h and h <= 0 then return end
+            npcs[key] = nil
+            log("npc: %s died in another game, removed from this world (%s)", key, M.removeActor(a))
+        end)
+    end
+end
+
 function M.init(netModule, logFn, localPCFn, nowFn, consoleFn, host)
     net, log, localPC, now, console, isHost = netModule, log.of(logFn), localPCFn, nowFn, consoleFn, host
     -- init runs again for every session; the listener is added once.
@@ -1193,14 +1710,23 @@ function M.reset()
     npcs, lastScan, lastList, remote, hostList, hostListAt = {}, -100, -100, {}, nil, nil
     copies, copyOf, tamed, hidden, pending = {}, {}, {}, {}, nil
     copyObj, moverOf = {}, {}
+    for key in pairs(M.copyHandle) do M.dropHandle(key) end
+    M.copyEnds = {}
     M.SETTLE.at = {}
     owner, lastSwitch, healthSeen, deadKeys = {}, {}, {}, {}
     classOf, classSentAt, npcGates = {}, {}, {}
+    M.isBall, M.lockFought = {}, {}
+    M.dataOf, M.fired = {}, {}
+    for _, e in ipairs(M.sprung) do native.release(e.h) end
+    M.sprung, M.followSince = {}, now and now() or nil
     -- The keys are save ids, the same in the next world: who was hunted and who
     -- had hit what must not follow along.
     lastBite, huntTarget, provokedAt, fromHost, lastHit, lastHunt = {}, {}, {}, {}, {}, -100
+    M.shotQueue = {}
     clearedAt, clearSince = nil, nil
     laneRun, watchers = 0, {}
+    M.farDeadAt = -100
+    M.sessionDead = {}
 end
 
 -- npc lines sent (main.lua's 5 s diagnosis reads and clears it).
@@ -1226,15 +1752,78 @@ function M.sendStreams()
     end
 end
 
+-- Where the creatures within WHERE_CM of a player are, every WHERE_EVERY s with
+-- the debug log on: a shark attacked a guest that did not see it, while the two
+-- others did (user 2026-12-15), and no log said where it was in which game. The
+-- host: place and whom it is after. A guest: where the host has it, how far its
+-- copy here is from that, and whether the copy is shown.
+local WHERE_EVERY, WHERE_CM = 5, 10000
+M.whereAt = -100
+function M.where()
+    if not log.debugOn or now() - M.whereAt < WHERE_EVERY then return end
+    M.whereAt = now()
+    local rows = {}
+    local pawn = localPC().Pawn
+    local spots = { pawn and pawn:IsValid() and pawn:K2_GetActorLocation() or nil }
+    local names = {}
+    if isHost and M.peers then
+        M.peers.each(function(slot, doll)
+            pcall(function()
+                names[doll:GetAddress()] = slot
+                spots[#spots + 1] = doll:K2_GetActorLocation()
+            end)
+        end)
+    end
+    local function close(l)
+        for _, s in ipairs(spots) do if dist(s, l) <= WHERE_CM then return true end end
+    end
+    if isHost then
+        for key, a in pairs(npcs) do
+            pcall(function()
+                if not a:IsValid() then return end
+                local l = a:K2_GetActorLocation()
+                if not close(l) then return end
+                local c = a.Controller
+                local t = c and c:IsValid() and targetOf(c)
+                local addr = t and t:GetAddress()
+                local who = addr and (names[addr] and "player " .. names[addr]
+                    or (pawn and addr == pawn:GetAddress() and "me" or "something else")) or "nobody"
+                rows[#rows + 1] = string.format("%s at %.0f %.0f %.0f after %s%s", key, l.X, l.Y, l.Z, who, a.bHidden and ", hidden" or "")
+            end)
+        end
+    else
+        for key in pairs(hostList or {}) do
+            pcall(function()
+                local r = remote[key]
+                local b = r and r.buf[#r.buf]
+                local l = b and { X = b.x, Y = b.y, Z = b.z }
+                if not (l and close(l)) then return end
+                local a = localFor(key)
+                rows[#rows + 1] = string.format("%s at %.0f %.0f %.0f, %s%s", key, l.X, l.Y, l.Z,
+                    a and string.format("mine %.1f m off%s", dist(a:K2_GetActorLocation(), l) / 100, a.bHidden and ", HIDDEN" or "") or "NOT HERE",
+                    deadKeys[key] and ", dead" or "")
+            end)
+        end
+    end
+    if #rows > 0 then
+        table.sort(rows)
+        log.debug("npc: near the players: %s", table.concat(rows, "; "))
+    end
+end
+
 local lastMirror = -100
 function M.tick()
     scan()
+    pcall(M.where)
     if isHost then
         clearNearBoat()
         local ok, err = pcall(hunt)
         if not ok then log.error("npc chase error: %s", tostring(err)) end
         local okO, errO = pcall(decideOwners)
         if not okO then log.error("npc owner error: %s", tostring(errO)) end
+        -- The host's creatures' hits on puppets (M.puppetShot).
+        if M.peers and next(npcs) then hookDamage() end
+        if next(M.shotQueue) then M.sendShots() end
         for key, a in pairs(npcs) do
             if ownerSlot(key) ~= M.boss() and a:IsValid() then pcall(function() tame(a, key) end) end
         end
@@ -1299,6 +1888,9 @@ function M.handle(msg)
         remote[key] = r
         -- The class comes every LIST_SECONDS only (sendOne); mirror waits for it.
         if msg[4] and msg[4] ~= "" then r.class = msg[4] end
+        if msg[14] and msg[14] ~= "" then r.data = msg[14] end
+        -- A ball robot's form (M.lockOf): the newest line's, applied in the frame.
+        if msg[13] and msg[13] ~= "" then r.lock = msg[13] end
         r.t = now()
         local e = { st = st, x = tonumber(msg[5]), y = tonumber(msg[6]), z = tonumber(msg[7]),
             yaw = tonumber(msg[8]) or 0, pitch = tonumber(msg[9]) or 0, roll = tonumber(msg[12]) or 0 }
@@ -1321,6 +1913,11 @@ function M.handle(msg)
         -- The owner's health on a change, reliably (sendOne): handled on the
         -- tick. followHealth only looks the damage type up, never loads it.
         local key, h = msg[3], tonumber(msg[4])
+        if key and h and h <= 0 then
+            -- Every game: dead for everyone (user 2026-12-14), see removeFarDead.
+            if msg.from ~= net.me and key:sub(1, 2) == "id" then M.sessionDead[key] = true end
+            M.noteFarDead(key, msg.from)
+        end
         if not (key and h) or msg.from ~= ownerSlot(key) then return true end
         local r = remote[key]
         if r then r.h, r.hAt = h, now() end
@@ -1331,6 +1928,10 @@ function M.handle(msg)
         -- msg[5]: "1" the sender's own hit, "0" something else hit its copy.
         -- Without the field it counts as the sender's own (never dropped).
         if isHost then takeHit(msg[3], tonumber(msg[4]) or 0, msg.from, msg[5] ~= "0") end
+        return true
+    elseif kind == "npcspring" then
+        local l = { X = tonumber(msg[5]), Y = tonumber(msg[6]), Z = tonumber(msg[7]) }
+        if isHost and msg[3] and msg[4] and l.X and l.Y and l.Z then M.spring(msg[3], msg[4], l, tonumber(msg[8]) or 0, msg.from) end
         return true
     elseif kind == "npcbite" then
         if isHost or msg.from ~= M.boss() then return true end
@@ -1349,7 +1950,17 @@ function M.handle(msg)
             local l = pawn:K2_GetActorLocation()
             local dx, dy, dz = l.X - from.X, l.Y - from.Y, l.Z - from.Z
             local len = math.max(math.sqrt(dx * dx + dy * dy + dz * dz), 1)
-            FindFirstOf("VoyageCombatSubsystem"):DoDamage(pawn, nil, localFor(msg[3]), nil, l,
+            -- A shot (M.countShots): of the weapon's own kind of damage, as
+            -- the same weapon of the copy here has it.
+            local kind
+            local field = msg[9] and M.SHOT.ABILITIES[msg[9]]
+            if field then
+                pcall(function()
+                    local k = localFor(msg[3])[field].WeaponData.Attack.DamageTypeClass
+                    if k and k:IsValid() then kind = k end
+                end)
+            end
+            FindFirstOf("VoyageCombatSubsystem"):DoDamage(pawn, nil, localFor(msg[3]), kind, l,
                 { X = dx / len, Y = dy / len, Z = dz / len }, dmg)
         end)
         if ok then log.debug("npc: %s bit me (%.0f): %s", msg[3], dmg, "ok") else log.error("npc: %s bit me (%.0f): %s", msg[3], dmg, tostring(err)) end

@@ -59,11 +59,49 @@ def test_an_own_piece_without_an_id_gets_one_and_is_taken(game):
 
 def test_no_own_piece_near_or_another_item_makes_a_copy(game):
     _drops(game)
-    game.run('far = looseItem("Far", IRON, 400) rope = looseItem("Rope", ROPE, 110)')
+    game.run('far = looseItem("Far", IRON, 800) rope = looseItem("Rope", ROPE, 110)')
     game.run('dropm("g3x1_-5", 100, "a") tick() tick()')
     assert game.eval('#copies') == 1
     assert not game.eval('props.claimedPaths["/Game/L.L:PersistentLevel.Far"]')
     assert not game.eval('props.claimedPaths["/Game/L.L:PersistentLevel.Rope"]')
+
+
+def test_the_only_own_piece_some_metres_off_is_taken_for_a_lifted_one(game):
+    # The same grate, fallen 4.5 m apart in two games (2026-12-15).
+    _drops(game)
+    game.run('mine = looseItem("Mine", IRON, 550) dropm("g3x1_-5", 100, "a") tick() tick()')
+    assert game.eval('#copies') == 0
+    assert table(game.eval('aliases')) == ["g3x1_-5=" + game.eval('mine.id')]
+    assert _errors(game) == []
+
+
+def test_two_own_pieces_some_metres_off_are_not_guessed_at(game):
+    _drops(game)
+    game.run('a = looseItem("A", IRON, 450) b = looseItem("B", IRON, 550) dropm("g3x1_-5", 100, "a") tick() tick()')
+    assert game.eval('#copies') == 1
+    assert not game.eval('props.claimedPaths["/Game/L.L:PersistentLevel.A"]')
+    # Nor kept for later: nothing is to be removed there.
+    assert game.eval('#drops.LOOSE.lifted') == 0
+
+
+def test_the_own_piece_that_comes_after_the_lift_goes(game):
+    # Lifted while this player's game had not loaded the area.
+    _drops(game)
+    game.run('gone = {} function props.removeQuiet(a) gone[#gone + 1] = a objects[a] = nil end')
+    game.run('dropm("g3x1_-5", 100, "a") tick() tick()')
+    assert game.eval('#copies') == 1 and game.eval('#drops.LOOSE.lifted') == 1
+    game.run('props.sentDrops[copies[1].id] = true')         # the copy is known by their id
+    game.run('rope = looseItem("Rope", ROPE, 110) away = looseItem("Away", IRON, 500)')
+    game.run('drops.LOOSE.at, drops.LOOSE.lookAt = -100, -100 tick()')
+    assert game.eval('#gone') == 0
+    game.run('mine = looseItem("Mine", IRON, 130)')
+    game.run('drops.LOOSE.at, drops.LOOSE.lookAt = -100, -100 tick()')
+    assert game.eval('#gone') == 0                           # perhaps just dropped, not sent yet
+    game.run("clock = clock + 3.1")
+    game.run('drops.LOOSE.at, drops.LOOSE.lookAt = -100, -100 tick()')
+    assert game.eval('#gone') == 1 and game.eval('gone[1] == mine') is True
+    assert game.eval('#drops.LOOSE.lifted') == 0
+    assert _errors(game) == []
 
 
 def test_a_piece_the_others_know_already_is_never_taken(game):

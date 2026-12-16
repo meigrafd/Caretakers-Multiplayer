@@ -203,13 +203,45 @@ def _veh_setup(game):
     return game.lua.globals()
 
 
-def test_driven_vehicle_is_never_thinned(game):
+def test_driven_vehicle_far_from_everyone_goes_on_every_fourth_run_at_most(game):
+    # 900 m from the only other player the tiers say every 8th run; a driven
+    # vehicle never goes past DRIVEN_FAR_STEP (the others must hear of its
+    # driver within a second).
     g = _veh_setup(game)
     game.run('vehicles.tick()')                       # drives the gyro
     for i in range(40):
         game.run(f'clock = clock + 0.05 gyro.pos.X = gyro.pos.X + 30 vehicles.sendOwned()')
+    assert game.eval('vehicles.DRIVEN_FAR_STEP') == 4
+    assert 10 <= _veh_lines(g) <= 11
+    assert game.eval('vehicles.thinned') >= 29
+
+
+def test_driven_vehicle_with_a_player_near_is_not_thinned(game):
+    g = _veh_setup(game)
+    game.run('fakePeers.at[2] = { wx = 0, wy = 3000, wz = 0 } vehicles.tick()')
+    for i in range(40):
+        game.run(f'clock = clock + 0.05 gyro.pos.X = gyro.pos.X + 30 fakePeers.at[2].wx = gyro.pos.X vehicles.sendOwned()')
     assert _veh_lines(g) == 40
     assert game.eval('vehicles.thinned') == 0
+
+
+def test_step_is_capped_and_unknown_is_full_rate(game):
+    t = game.require("tiers")
+    assert t.step(3000 ** 2, 4) == 1 and t.step(9000 ** 2, 4) == 2 and t.step(20000 ** 2, 4) == 4
+    assert t.step(90000 ** 2, 4) == 4 and t.step(90000 ** 2, 2) == 2 and t.step(None, 4) == 1
+
+
+def test_nearest2_reads_the_last_pos_and_takes_an_unknown_player_for_near(game):
+    game.run('package.preload.UEHelpers = function() return {} end package.loaded.peers = nil P = require("peers")')
+    game.run('P.list = {}')
+    assert game.eval('P.nearest2(0, 0, 0)') == float("inf")           # nobody else
+    game.run('P.list = { [2] = { wx = 300, wy = 400, wz = 0 }, [3] = { wx = 9000, wy = 0, wz = 0 } }')
+    assert game.eval('P.nearest2(0, 0, 0)') == 250000
+    assert game.eval('P.selfNearest2()') == 0                          # own place not read yet
+    game.run('P.setSelf(9000, 0, 100)')
+    assert game.eval('P.selfNearest2()') == 10000
+    game.run('P.list[4] = {}')                                         # joining: no pos yet
+    assert game.eval('P.nearest2(0, 0, 0)') == 0
 
 
 def test_far_coasting_vehicle_is_thinned_and_still_sends_rest_and_exit(game):

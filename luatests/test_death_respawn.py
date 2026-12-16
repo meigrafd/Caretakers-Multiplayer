@@ -31,10 +31,13 @@ package.loaded.menu = { copyLook = function() end }
 -- The player.
 dead = false
 survival = obj({ IsDead = function() return dead end, HasAttribute = function() return false end })
-local comp = function() return obj({ GetCollisionEnabled = function() return 1 end,
+local comp = function() return obj({ enabled = 1, sim = false,
+    GetCollisionEnabled = function(self) return self.enabled end, SetCollisionEnabled = function(self, v) self.enabled = v end,
+    IsSimulatingPhysics = function(self) return self.sim end, SetSimulatePhysics = function(self, v) self.sim = v end,
     GetCollisionProfileName = function() return name("Pawn") end, GetCollisionResponseToChannel = function() return 2 end,
     RelativeLocation = { X = 0, Y = 0, Z = 0 }, RelativeRotation = { Pitch = 0, Yaw = 0, Roll = 0 } }) end
-me = obj({ at = { X = 10, Y = 20, Z = 30 }, CapsuleComponent = comp(), Mesh = comp() })
+me = obj({ at = { X = 10, Y = 20, Z = 30 }, CapsuleComponent = comp(), Mesh = comp(), CharacterMovement = { MovementMode = 1 } })
+function me:GetAttachParentActor() return nil end
 function me:GetAddress() return 1 end
 function me:K2_GetActorLocation() return self.at end
 function me:K2_GetActorRotation() return { Pitch = 0, Yaw = 0, Roll = 0 } end
@@ -316,3 +319,81 @@ def test_without_the_doors_module_it_does_not_wait(game):
     _die(game)
     game.run('death.choose("friend:2") death.tick()')
     assert game.eval('me.tp.X') is not None
+
+
+TAGS = '''
+TAGLIST = {}
+function tagArray(names)
+    TAGLIST = {}
+    for i, n in ipairs(names) do TAGLIST[i] = n end
+    return setmetatable({}, {
+        __index = function(_, k)
+            if k == "ForEach" then
+                return function(_, fn) for i, n in ipairs(TAGLIST) do fn(i, { get = function() return { ToString = function() return n end } end }) end end
+            elseif k == "Empty" then
+                return function() TAGLIST = {} end
+            end
+        end,
+        __newindex = function(_, i, v) TAGLIST[i] = v end,
+    })
+end
+'''
+
+
+def test_the_revive_takes_the_games_not_persistent_tag_off(game):
+    # Death tags the character NotPersistent; left on, no later save held it
+    # and the next load gave an empty player (user 2026-12-14).
+    game.run(SETUP)
+    game.run(TAGS)
+    game.run('who = { Tags = tagArray({ "PersistentRuntime", "Restored", "NotPersistent" }) }')
+    assert game.eval('death.unNotPersistent(who)') is True
+    assert list(game.eval('TAGLIST').values()) == ["PersistentRuntime", "Restored"]
+    assert game.eval('death.unNotPersistent(who)') is False
+
+
+def logged(game, text):
+    return any(text in l for l in game.eval("logs").values())
+
+
+def test_a_body_without_capsule_collision_is_not_taken_as_alive(game):
+    """After deaths while sailing the revive put back a capsule without
+    collision (2026-12-15): the body taken as alive was not a walking one."""
+    game.run(SETUP)
+    game.run('death.reset()  me.CapsuleComponent.enabled = 0  death.tick()')
+    assert game.eval("death.notTakenWhy") == "capsule without collision"
+    # Dying now leaves nothing to put back: the capsule is not set to 0.
+    game.run('''
+    me.CapsuleComponent.enabled = 3
+    death.tick()
+    death.watch = { from = os.clock(), fixes = 0, fixedAt = -100 }
+    me.CapsuleComponent.enabled = 0
+    death.watchBody(me)
+    ''')
+    assert game.eval("me.CapsuleComponent.enabled") == 3
+
+
+def test_after_the_revive_an_undone_capsule_is_put_back_and_logged(game):
+    game.run(SETUP)
+    game.run('''
+    me.CapsuleComponent.enabled = 3
+    death.tick()
+    death.watch = { from = os.clock(), fixes = 0, fixedAt = -100 }
+    me.CapsuleComponent.enabled = 0
+    death.watchBody(me)
+    ''')
+    # Put back as taken at the first look (SETUP: collision 1).
+    assert game.eval("me.CapsuleComponent.enabled") == 1
+    assert logged(game, "body was undone (capsule collision changed)")
+
+
+def test_in_a_seat_the_watch_leaves_the_capsule_to_the_game(game):
+    game.run(SETUP)
+    game.run('''
+    me.CapsuleComponent.enabled = 3
+    death.tick()
+    death.watch = { from = os.clock(), fixes = 0, fixedAt = -100 }
+    me.CapsuleComponent.enabled = 0
+    me.CharacterMovement.MovementMode = 0
+    death.watchBody(me)
+    ''')
+    assert game.eval("me.CapsuleComponent.enabled") == 0

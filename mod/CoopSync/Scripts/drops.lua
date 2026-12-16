@@ -11,7 +11,9 @@
 -- props.ownsPhysicsAt's answer and must be yes in exactly one game.
 local M = {}
 local log = require("log")
+local native = require("native")
 local alive = require("alive")
+local piecekeep = require("piecekeep")
 
 local DYN_CLASS = "/Script/Voyage.VoyageDynamicMeshActor"
 local PERSIST_CLASS = "/Script/Voyage.VoyagePersistentActorComponent"
@@ -165,6 +167,70 @@ local function verdictOf(actor)
     return v
 end
 
+-- A drop on a boat this game only follows (moved by the mod every frame)
+-- was flung metres away within one tick and lost. It is frozen where it
+-- appeared; the copy in the game that moves the boat falls on its steady
+-- boat and this one follows it (props.watch there, weld at the end).
+-- Asked in the order of what each question costs, for this runs in the hook
+-- for every loose piece that begins play (thousands as a world loads around a
+-- far player): nothing is frozen off a boat, so the place is tested against
+-- the boats first; then the own player's distance; the machines only where
+-- the answer depends on them. They used to be asked first, for every piece:
+-- some five game calls per machine, and a full scan when their list was due.
+local function freezeOnFollowedBoat(actor, entry)
+    local l = actor:K2_GetActorLocation()
+    if not props.onBoat(l) then return end
+    local pawn = localPC().Pawn
+    local p = pawn and pawn:IsValid() and pawn:K2_GetActorLocation()
+    local near = p and math.sqrt((l.X - p.X) ^ 2 + (l.Y - p.Y) ^ 2 + (l.Z - p.Z) ^ 2) <= DROP_RADIUS
+    -- A machine's output appears wherever the player is; on the
+    -- following boat it bounced around (2026-11-16).
+    local machine, asked = nil, false
+    if not near then
+        machine, asked = M.machines and M.machines.nearMachine(l, MACHINE_RADIUS), true
+        if not machine then return end
+    end
+    if not props.deckBoat(l, actor) or props.ownsPhysicsAt(l) then return end
+    if not asked then machine = M.machines and M.machines.nearMachine(l, MACHINE_RADIUS) end
+    if machine and M.machines.runsJob(machine) then
+        entry.hide = true
+        props.hideOutput(actor)
+    end
+    actor.RootComponent:SetSimulatePhysics(false)
+    local r = actor:K2_GetActorRotation()
+    local okF, floor = pcall(onFloor, actor, l)
+    if okF and floor and floor.Z < l.Z then l = floor end
+    entry.frozen = { loc = { X = l.X, Y = l.Y, Z = l.Z }, rot = Rot(RotP(r) or 0, r.Yaw or 0, r.Roll or 0) }
+end
+
+-- A copy spawned on a boat must not push anything until claimForPeer decides,
+-- one or more ticks later. Holding it at BeginPlay (query only) may not last:
+-- the game goes on setting the piece up after that. Fastened to the hull
+-- without physics such a copy has no give, and an anchored boat was thrown 6
+-- degrees over as one came out over an earlier piece in the outlet (user
+-- 2026-12-15; in the host logs of 12-15 December 41 of 964 outputs with an
+-- earlier piece there went with a jolt, none of 68 with a free outlet). So the
+-- hold is put right after the spawn call and the whole actor is without
+-- collision until the claim, which checks the hold once more.
+-- The actor's collision must be on for the read: off, it may read as 0.
+local function holdCopy(p, actor, when)
+    if not (p.boat and alive.of(actor)) then return end
+    local root = actor.RootComponent
+    local ok, was = pcall(function() return root:GetCollisionEnabled() end)
+    if p.held and ok and was == 1 then return end
+    log.debug("copy on the boat: held %s, collision %s %s, held again", tostring(p.held), tostring(was), when)
+    local okH, held = pcall(props.holdOnBoat, root, p.boat)
+    p.held = okH and held or p.held
+end
+
+-- Collision back on, with the hold checked: before the copy is placed or left.
+local function showCopy(p, actor, when)
+    if not p.off then return end
+    p.off = nil
+    pcall(function() actor:SetActorEnableCollision(true) end)
+    holdCopy(p, actor, when)
+end
+
 local function onBeginPlay(ctx)
     if not armed or not loaded then return end
     local actor = ctx:get()
@@ -182,16 +248,19 @@ local function onBeginPlay(ctx)
     -- find what it missed (P18). No game call. (This hook is registered
     -- once, arm(): twice, every count would double.)
     pcall(props.noteBegin)
-    local entry = { path = pathOf(actor), module = module, actor = actor }
+    local entry = { module = module, actor = actor }
     if spawning then
         -- The copy of another player's drop: never crafted, never an own drop,
         -- and ocean.lua must not take it for new loot before it is linked.
         entry.pending = spawning
         spawning.bound = true
-        props.claimedPaths[entry.path] = true
+        -- The path is read here only: it is of no use for any other actor,
+        -- and its full name was asked of every one that began play.
+        props.claimedPaths[pathOf(actor)] = true
         -- On a boat: held to it at once, not a fixed block in the hull's way.
         if spawning.boat then
             pcall(function() spawning.held = props.holdOnBoat(actor.RootComponent, spawning.boat) end)
+            spawning.actor = actor
         end
         queue[#queue + 1] = entry
         return
@@ -201,33 +270,7 @@ local function onBeginPlay(ctx)
         queue[#queue + 1] = entry
         return
     end
-    -- A drop on a boat this game only follows (moved by the mod every frame)
-    -- was flung metres away within one tick and lost. It is frozen where it
-    -- appeared; the copy in the game that moves the boat falls on its steady
-    -- boat and this one follows it (props.watch there, weld at the end).
-    do
-        pcall(function()
-            local pawn = localPC().Pawn
-            local l = actor:K2_GetActorLocation()
-            local p = pawn and pawn:IsValid() and pawn:K2_GetActorLocation()
-            local near = p and math.sqrt((l.X - p.X) ^ 2 + (l.Y - p.Y) ^ 2 + (l.Z - p.Z) ^ 2) <= DROP_RADIUS
-            -- A machine's output appears wherever the player is; on the
-            -- following boat it bounced around (2026-11-16).
-            local machine = M.machines and M.machines.nearMachine(l, MACHINE_RADIUS)
-            near = near or machine ~= nil
-            if near and props.deckBoat(l, actor) and not props.ownsPhysicsAt(l) then
-                if machine and M.machines.runsJob(machine) then
-                    entry.hide = true
-                    props.hideOutput(actor)
-                end
-                actor.RootComponent:SetSimulatePhysics(false)
-                local r = actor:K2_GetActorRotation()
-                local okF, floor = pcall(onFloor, actor, l)
-                if okF and floor and floor.Z < l.Z then l = floor end
-                entry.frozen = { loc = { X = l.X, Y = l.Y, Z = l.Z }, rot = Rot(RotP(r) or 0, r.Yaw or 0, r.Roll or 0) }
-            end
-        end)
-    end
+    pcall(freezeOnFollowedBoat, actor, entry)
     queue[#queue + 1] = entry
 end
 
@@ -333,21 +376,66 @@ end
 -- Copies without physics waiting for the sender's rest message. One never put
 -- down (the message lost, or taken by another item with the same save id)
 -- gets its place by the same rules as a rest after WAIT_FOR_REST.
-local waiting = {}          -- { path, untilT }
+-- h: the DLL's handle for the copy (native.keep; nil without the DLL), id:
+-- the dropper's id for it, t: when it began to wait.
+local waiting = {}          -- { path, untilT, h, id, t }
 -- The other game's machine output, let fall here one by one (MACHINE_GAP apart).
 local machineQueue, lastMachineDrop = {}, -100
 local MACHINE_GAP = 0.6
 
+-- Output fastened at the outlet while the boat was under way: it falls once
+-- the boat lies still. Until now it hung there for good (user 2026-12-15).
+local underway = {}         -- { path, id, boat (piecekeep.ref) }
+local underwayAt = -100
+local boatMoving            -- below
+
+local function releaseUnderway()
+    if #underway == 0 or now() - underwayAt < 1 then return end
+    underwayAt = now()
+    for i = #underway, 1, -1 do
+        local u = underway[i]
+        local boat = piecekeep.deref(u.boat)
+        if not boat then
+            table.remove(underway, i)
+            piecekeep.drop(u.boat)
+        elseif not boatMoving(boat) then
+            table.remove(underway, i)
+            local a = StaticFindObject(u.path)
+            local root = alive.of(a) and a.RootComponent
+            local pa = alive.of(root) and root:GetAttachParent()
+            local on = alive.of(pa) and pa:GetOwner()
+            -- Still where the mod fastened it: not picked up, welded elsewhere
+            -- or carried by another player since, and the boat still this game's.
+            if alive.of(on) and on:GetAddress() == boat:GetAddress() and not props.remoteOf(u.id)
+                and props.ownsPhysicsAt(root:K2_GetComponentLocation()) then
+                machineQueue[#machineQueue + 1] = { path = u.path, id = u.id, held = true, boat = u.boat }
+            else
+                piecekeep.drop(u.boat)
+            end
+        end
+    end
+end
+
 local function releaseMachineOutput()
+    releaseUnderway()
     if #machineQueue == 0 or now() - lastMachineDrop < MACHINE_GAP then return end
     local m = table.remove(machineQueue, 1)
     local a = StaticFindObject(m.path)
     local root = a and a:IsValid() and a.RootComponent
-    if not (root and root:IsValid()) then return end
+    if not (root and root:IsValid()) then piecekeep.drop(m.boat) return end
+    -- Waiting its turn the boat set off: fastened until it lies still again.
+    local boat = piecekeep.deref(m.boat)
+    if boat and boatMoving(boat) and props.fastenOnBoat(root, boat) then
+        piecekeep.set(root, m.id, "hold", boat)
+        underway[#underway + 1] = { path = m.path, id = m.id, boat = m.boat }
+        return
+    end
+    piecekeep.drop(m.boat)
     lastMachineDrop = now()
     if m.held then props.unfasten(root) end
     root:SetSimulatePhysics(true)
     root:WakeAllRigidBodies()
+    piecekeep.set(root, m.id, "fall")
     local l = root:K2_GetComponentLocation()
     following[#following + 1] = { comp = root, id = m.id, untilT = now() + FOLLOW_SECONDS, still = 0,
         start = { X = l.X, Y = l.Y, Z = l.Z }, nudges = 0 }
@@ -380,20 +468,42 @@ function M.nudgeOutput(f, l)
     return true
 end
 
+-- The copy of a waiting entry at the end of its wait, or nil when it is
+-- gone. Most are gone by then (picked up, merged, ground), and each was
+-- looked up by a path that no longer exists: 154 such lookups in one session,
+-- 14-19 ms each, several in one tick after a burst of drops (ticks of 94 ms).
+-- A gone that came for it since says so without any lookup, the DLL's handle
+-- says so at once; only without the DLL is the path asked, once, as before.
+local function orphanOf(w)
+    local gone = w.id and props.goneSince and props.goneSince(w.id)
+    if gone and gone >= w.t then
+        native.release(w.h)
+        return nil
+    end
+    if w.h then
+        local a = native.get(w.h)
+        native.release(w.h)
+        return a
+    end
+    return StaticFindObject(w.path)
+end
+
 local function putDownOrphans()
     for i = #waiting, 1, -1 do
         local w = waiting[i]
         if now() > w.untilT then
             table.remove(waiting, i)
-            local a = StaticFindObject(w.path)
-            -- Taken into an inventory over there, the copy here was destroyed but is
-            -- found until the next garbage collection: twelve such pieces were "put
-            -- down" a second apart after the guest picked them up (2026-12-10).
-            local okD, dying = pcall(function() return a and a:IsActorBeingDestroyed() end)
-            local root = a and a:IsValid() and not (okD and dying) and a.RootComponent
-            if root and root:IsValid() and not root:IsSimulatingPhysics(FName("None")) then
-                local pa = root:GetAttachParent()
-                if not (pa and pa:IsValid()) then
+            local a = orphanOf(w)
+            -- alive.of throughout: the lookup, the root and the parent can each be a
+            -- null object, on which IsValid itself threw ("UObject instance is
+            -- nullptr" from here in a session's log).
+            if alive.of(a) then
+                -- Taken into an inventory over there, the copy here was destroyed but is
+                -- found until the next garbage collection: twelve such pieces were "put
+                -- down" a second apart after the guest picked them up (2026-12-10).
+                local okD, dying = pcall(function() return a:IsActorBeingDestroyed() end)
+                local root = not (okD and dying) and a.RootComponent
+                if alive.of(root) and not root:IsSimulatingPhysics(FName("None")) and not alive.of(root:GetAttachParent()) then
                     local l = root:K2_GetComponentLocation()
                     if props.onBoat(l) then props.weldOnBoat(root, l)
                     else root:SetSimulatePhysics(true) end
@@ -408,7 +518,7 @@ end
 -- boat drove on: the hull hit it, pitched 20 degrees and stuck until the output was
 -- picked up (user 2026-11-27, Zanek31 2026-11-24). Under way it is fastened instead.
 local MOVING_SPEED = 50
-local function boatMoving(b)
+boatMoving = function(b)
     if not (b and b:IsValid()) then return false end
     local v = b:GetVelocity()
     return v.X * v.X + v.Y * v.Y > MOVING_SPEED * MOVING_SPEED
@@ -444,36 +554,46 @@ local function claimForPeer(actor, item, loc, bound)
             -- Ocean trash the host found is never the boat's: floating under the hull
             -- it was welded into it and threw the boat over (2026-11-19).
             local root = actor.RootComponent
+            -- Without collision since the spawn (holdCopy): back on, query only.
+            showCopy(p, actor, "at the claim")
             -- Held on the boat since the spawn: let go before it gets physics.
             local function free() if p.held then props.unfasten(root) end end
             if p.world then
                 free()
                 pcall(function() root:SetSimulatePhysics(true) end)
+                pcall(piecekeep.set, root, p.peerId, "fall")
             elseif p.machineOut and boatMoving(p.boat) and props.fastenOnBoat(root, p.boat) then
                 -- The other game shows its copy only once told where this one lies.
                 props.sendProp(p.peerId, root, nil, true)
                 net.send("rest", p.peerId)
+                pcall(piecekeep.set, root, p.peerId, "hold", p.boat)
+                underway[#underway + 1] = { path = pathOf(actor), id = p.peerId, boat = piecekeep.ref(p.boat) }
             elseif p.machineOut and props.onBoat(p.loc) and props.ownsPhysicsAt(p.loc) then
                 -- Falls here like this game's own machine output; streamed until it rests.
                 -- One at a time: arriving in a burst, five copies at the outlet at once
                 -- got physics together and flew apart (2026-11-19).
                 pcall(function() root:SetSimulatePhysics(false) end)
-                machineQueue[#machineQueue + 1] = { path = pathOf(actor), id = p.peerId, held = p.held }
+                machineQueue[#machineQueue + 1] = { path = pathOf(actor), id = p.peerId, held = p.held, boat = piecekeep.ref(p.boat) }
+                if p.held then pcall(piecekeep.set, root, p.peerId, "hold", p.boat) end
             elseif p.frozen and props.onBoat(p.loc) then
                 -- The game freezes a drop on a boat and welds it where it lies; spawned
                 -- with physics on the boat this game drives, several dropped at one spot
                 -- burst apart and rolled the boat (2026-11-19, also 0.2.6). Welded here too.
                 props.weldOnBoat(actor.RootComponent, p.loc)
+                if p.boat then pcall(piecekeep.set, root, p.peerId, "hold", p.boat) end
             elseif props.onBoat(p.loc) and props.ownsPhysicsAt(p.loc) then
                 free()
                 pcall(function() root:SetSimulatePhysics(true) end)
+                pcall(piecekeep.set, root, p.peerId, "fall")
                 props.watch(p.peerId, root)
             else
                 -- Whoever streams it (the dropper, or the game that moves the boat)
                 -- sends the rest message that puts it down (settle): no physics
                 -- until then, here or on a boat that only follows.
                 pcall(function() root:SetSimulatePhysics(false) end)
-                waiting[#waiting + 1] = { path = pathOf(actor), untilT = now() + WAIT_FOR_REST }
+                if p.held then pcall(piecekeep.set, root, p.peerId, "hold", p.boat) end
+                waiting[#waiting + 1] = { path = pathOf(actor), untilT = now() + WAIT_FOR_REST,
+                    h = native.keep(actor), id = p.peerId, t = now() }
             end
             if p.state ~= "" or p.map ~= "" then
                 local okA, n = pcall(applyState, actor, p.state, p.flags, p.map)
@@ -550,6 +670,7 @@ local function examine(entry)
         if now() - entry.t < 1 then return "retry" end
         if not claimForPeer(actor, nil, actor:K2_GetActorLocation(), entry.pending) then
             log("drop without item: %s", actor:GetFullName())
+            if entry.pending then showCopy(entry.pending, actor, "left unlinked") end
             -- Never sent, so nothing answers: fastened here like any frozen drop.
             if entry.frozen then
                 props.weldOnBoat(actor.RootComponent, actor:K2_GetActorLocation())
@@ -568,6 +689,7 @@ local function examine(entry)
         if not saveId(actor) and now() - entry.t < 2 then return "retry" end
         if not claimForPeer(actor, item, actor:K2_GetActorLocation(), entry.pending) then
             log("drop from others: copy %s no longer belongs to any pending drop", actor:GetFullName())
+            showCopy(entry.pending, actor, "left unlinked")
         end
         return
     end
@@ -712,13 +834,20 @@ end
 -- them lie, and a burst read every place anew in every pass. A piece carried off
 -- within that second, or a new one at a freed address, can be missed; one that is
 -- found has its place read again in any case.
-M.LOOSE = { A = 200, W = 100, GONE = 100, CACHE = 0.03, STILL = 1, at = -100, list = {}, places = {} }
+-- FAR: a lifted piece with none within A is also taken from up to this far when
+-- there is no doubt which one it is: the only one of the item, or at most half
+-- as far as the next. The same broken ventilation grate had fallen some metres
+-- apart in two games; each lifted its own, and both got two (user 2026-12-15).
+-- A piece with no own one here at all is remembered (lifted, LATER seconds
+-- between two looks): the area may not be loaded yet, and when it loads, this
+-- game lays its own piece there beside the copy; that one goes.
+M.LOOSE = { A = 200, W = 100, GONE = 100, FAR = 600, LATER = 2, NEAR = 5000, SURE = 3, lifted = {}, lookAt = -100, CACHE = 0.03, STILL = 1, at = -100, list = {}, places = {} }
 local function looseList()
     local L = M.LOOSE
     local t = os.clock()
     if t - L.at < L.CACHE and t >= L.at then return L.list end
     L.at, L.list = t, {}
-    local ok, found = pcall(FindObjects, 0, "VoyageDynamicMeshActor", "", 0, 0x10, false)
+    local ok, found = pcall(native.all, "VoyageDynamicMeshActor", 0x10)
     local old, places = L.places, {}
     local function read(a)
         if not a:IsValid() then return end
@@ -737,25 +866,66 @@ local function looseList()
 end
 function M.nearLoose(itemPath, loc, radius)
     local heldAddr = props.grabbedOwnerAddr and props.grabbedOwnerAddr()
-    local best, bestD, n = nil, math.huge, 0
-    for _, e in ipairs(looseList()) do
-        pcall(function()
-            if dist(e.loc, loc) > radius + 100 then return end
-            local a = e.a
-            if not a:IsValid() then return end
-            local d = dist(a:K2_GetActorLocation(), loc)
-            if d > radius or d >= bestD then return end
-            local item = itemOf(a)
-            if not (item and pathOf(item) == itemPath) then return end
-            if props.claimedPaths[pathOf(a)] then return end
-            if heldAddr and a:GetAddress() == heldAddr then return end
-            local id = saveId(a)
-            if id and (props.wire(id) ~= id or props.sentDrops[id]) then return end
-            best, bestD = a, d
-            n = n + 1
-        end)
+    local best, bestD, n, nextD = nil, math.huge, 0, math.huge
+    -- One function for the call, run only for a piece near the place: the
+    -- distance to the place read last is plain Lua, and a new function was
+    -- made and called for every loose piece of the world before it.
+    local function consider(e)
+        local a = e.a
+        if not a:IsValid() then return end
+        local d = dist(a:K2_GetActorLocation(), loc)
+        if d > radius or d >= nextD then return end
+        local item = itemOf(a)
+        if not (item and pathOf(item) == itemPath) then return end
+        if props.claimedPaths[pathOf(a)] then return end
+        if heldAddr and a:GetAddress() == heldAddr then return end
+        local id = saveId(a)
+        if id and (props.wire(id) ~= id or props.sentDrops[id]) then return end
+        n = n + 1
+        if d < bestD then best, bestD, nextD = a, d, bestD else nextD = d end
     end
-    return best, bestD, n
+    local reach = radius + 100
+    for _, e in ipairs(looseList()) do
+        local p = e.loc
+        local dx, dy, dz = p.X - loc.X, p.Y - loc.Y, p.Z - loc.Z
+        if dx * dx + dy * dy + dz * dz <= reach * reach then pcall(consider, e) end
+    end
+    return best, bestD, n, nextD
+end
+
+-- The own piece for one another player lifted at loc, or nil and why.
+local function liftedHere(path, loc)
+    local a, d, n, nextD = M.nearLoose(path, loc, M.LOOSE.FAR)
+    if not a then return nil, string.format("none of mine within %d cm", M.LOOSE.FAR) end
+    if d <= M.LOOSE.A or d * 2 <= nextD then return a, d end
+    return nil, string.format("%d of mine near, %.0f and %.0f cm away, not clear which", n, d, nextD)
+end
+
+-- The pieces others lifted that had no own one here: one the game has laid
+-- there since (the area came) is the same piece, and goes. Looked for only
+-- within NEAR of this player: each look goes through every loose piece of the
+-- world, and further off nobody here sees the second one. It has to lie there
+-- SURE seconds: a piece just dropped here may wait 2 s for its save id before
+-- it is sent (examine) and is nobody's until then.
+local function laterLifted()
+    local L = M.LOOSE
+    local t = os.clock()
+    if #L.lifted == 0 or t - L.lookAt < L.LATER and t >= L.lookAt then return end
+    L.lookAt = t
+    local here = localPC().Pawn:K2_GetActorLocation()
+    for i = #L.lifted, 1, -1 do
+        local e = L.lifted[i]
+        local a, d
+        if dist(here, e.loc) <= L.NEAR then a, d = M.nearLoose(e.path, e.loc, L.A) end
+        local addr = a and a:GetAddress()
+        if addr ~= e.addr then
+            e.addr, e.since = addr, now()
+        elseif a and now() - e.since >= L.SURE then
+            table.remove(L.lifted, i)
+            log("drop from player %s: own %s came %.0f cm from where they lifted %s, removed", tostring(e.from), pathOf(a), d, e.peerId)
+            props.removeQuiet(a)
+        end
+    end
 end
 
 -- An "a" or "w" drop: this game's own unshared piece at the place is taken for
@@ -769,8 +939,20 @@ local function linkLoose(rec)
         return true
     end
     if not (rec.loc.X and rec.loc.Y and rec.loc.Z) then return false end
-    local a, d = M.nearLoose(rec.path, rec.loc, rec.mode == "a" and M.LOOSE.A or M.LOOSE.W)
-    if not a then return false end
+    local a, d
+    if rec.mode == "a" then
+        a, d = liftedHere(rec.path, rec.loc)
+        if not a then
+            log.debug("drop from player %s: lifted %s at %.0f %.0f %.0f, %s: a copy", tostring(rec.from), rec.path, rec.loc.X, rec.loc.Y, rec.loc.Z, d)
+            if not M.nearLoose(rec.path, rec.loc, M.LOOSE.FAR) then
+                M.LOOSE.lifted[#M.LOOSE.lifted + 1] = { path = rec.path, loc = rec.loc, peerId = rec.peerId, from = rec.from }
+            end
+            return false
+        end
+    else
+        a, d = M.nearLoose(rec.path, rec.loc, M.LOOSE.W)
+        if not a then return false end
+    end
     if not saveId(a) and not (props.giveId and props.giveId(a)) then return false end
     local pending = { from = rec.from, peerId = rec.peerId, item = rec.path, loc = rec.loc, rot = rec.rot, t = now(),
         count = rec.count, world = rec.mode == "w", frozen = false, state = rec.state, flags = rec.flags, map = rec.map }
@@ -838,7 +1020,7 @@ function M.replaceFrozen(actor)
     end
     local l = actor:K2_GetActorLocation()
     log("frozen piece from the save replaced: %s (id %s)", pathOf(item), tostring(saveId(actor)))
-    actor:K2_DestroyActor()
+    require("persist").destroy(actor)
     local okP, err = pcall(function()
         local items = {}
         items[item] = 1
@@ -853,6 +1035,7 @@ end
 
 function M.init(netModule, logFn, localPCFn, nowFn, propsModule)
     net, log, localPC, now, props = netModule, log.of(logFn), localPCFn, nowFn, propsModule
+    piecekeep.init(nowFn, propsModule)
 end
 
 -- Registered only once the world has settled: during loading BeginPlay runs
@@ -913,7 +1096,11 @@ end
 -- broken the same way: the guest's E turned the host's backpack battery, parts and
 -- materials into scrap (player reports 29/11). World loot and rubbish is meant to
 -- be scrapped with E and is left alone.
-local SCRAP_OK = { "DA_ItemLoot_", "DA_Trash_", "DA_Prop_", "_Scraps" }
+-- A sea mine is always the game's to break, a copy too: dismantled at the
+-- guest, the host's mine came into the guest's backpack as two 200 kg mines
+-- instead of iron and copper ore (user 2026-12-13, the third time: copies of
+-- world pieces are not always known as such).
+local SCRAP_OK = { "DA_ItemLoot_", "DA_Trash_", "DA_Prop_", "_Scraps", "DA_Item_SeaMine" }
 
 local function scrapOk(name)
     for _, p in ipairs(SCRAP_OK) do if name:find(p, 1, true) then return true end end
@@ -1004,6 +1191,34 @@ function M.tick()
         if not ok then log.error("drop error: %s", tostring(res))
         elseif res == "retry" then queue[#queue + 1] = entry end
     end
+    -- The followed drops, with the boats read once for all of them
+    -- (props.withBoats): each pose sent asked for the boats and the boat's
+    -- transform anew.
+    local okK, errK = part("kept", piecekeep.tick)
+    if not okK then log.error("drop error (kept): %s", tostring(errK)) end
+    if props.withBoats then props.withBoats(M.followTick) else M.followTick() end
+    local okQ, errQ = part("queue", spawnQueued)
+    if not okQ then log.error("drop error (queue): %s", tostring(errQ)) end
+    local okL, errL = part("lifted", laterLifted)
+    if not okL then log.error("drop error (lifted): %s", tostring(errL)) end
+    local okM, errM = part("machine", releaseMachineOutput)
+    if not okM then log.error("drop error (machine): %s", tostring(errM)) end
+    local okO, errO = part("waiting", putDownOrphans)
+    if not okO then log.error("drop error (pending): %s", tostring(errO)) end
+    for i = #pendingPeer, 1, -1 do
+        local p = pendingPeer[i]
+        -- One whose copy is tied to it waits until that copy has been examined
+        -- (the queue has a budget, and seven players' bursts fill it): given up
+        -- after 5 s, the copy came up unlinked. It stands in nobody's way.
+        if now() - p.t > (p.bound and BOUND_TIMEOUT or PENDING_TIMEOUT) then
+            log("drop from player %s never arrived: %s (their id %s)", tostring(p.from), p.item, p.peerId)
+            table.remove(pendingPeer, i)
+        end
+    end
+end
+
+-- The own drops whose landing is streamed (M.tick).
+function M.followTick()
     -- With more than one other player every pose is passed on by the host to
     -- each of them: a landing drop is then streamed every second tick (10 a
     -- second; the poses carry the sender's time and are played back between).
@@ -1035,22 +1250,6 @@ function M.tick()
                 net.send("rest", f.id)
                 if props.noteRested then pcall(props.noteRested, f.id, f.comp) end
             end
-        end
-    end
-    local okQ, errQ = part("queue", spawnQueued)
-    if not okQ then log.error("drop error (queue): %s", tostring(errQ)) end
-    local okM, errM = part("machine", releaseMachineOutput)
-    if not okM then log.error("drop error (machine): %s", tostring(errM)) end
-    local okO, errO = part("waiting", putDownOrphans)
-    if not okO then log.error("drop error (pending): %s", tostring(errO)) end
-    for i = #pendingPeer, 1, -1 do
-        local p = pendingPeer[i]
-        -- One whose copy is tied to it waits until that copy has been examined
-        -- (the queue has a budget, and seven players' bursts fill it): given up
-        -- after 5 s, the copy came up unlinked. It stands in nobody's way.
-        if now() - p.t > (p.bound and BOUND_TIMEOUT or PENDING_TIMEOUT) then
-            log("drop from player %s never arrived: %s (their id %s)", tostring(p.from), p.item, p.peerId)
-            table.remove(pendingPeer, i)
         end
     end
 end
@@ -1135,6 +1334,13 @@ local function spawnNow(rec)
             { bSimulatePhysics = false, bAwake = true }, 0)
     end)
     spawning = nil
+    -- The same call, before the next physics step.
+    local copy = pending.actor
+    pending.actor = nil
+    if alive.of(copy) then
+        holdCopy(pending, copy, "after the spawn")
+        if pending.held then pending.off = pcall(function() copy:SetActorEnableCollision(false) end) end
+    end
     -- Nothing was made: left waiting, it took an unrelated actor near the spot
     -- for its copy, or kept an own drop there from being sent.
     if not ok and not pending.bound then
@@ -1218,8 +1424,15 @@ M.spawnQueue = function() return spawnQueue end
 function M.reset()
     loaded, held = false, false
     worldSince, lastCrafting, lastMachineDrop = nil, -100, -100
-    M.LOOSE.list, M.LOOSE.places = {}, {}
+    M.LOOSE.list, M.LOOSE.places, M.LOOSE.lifted, M.LOOSE.lookAt = {}, {}, {}, -100
+    -- The handles of the copies still waiting go back to the DLL.
+    for _, w in ipairs(waiting) do native.release(w.h) end
+    for _, l in ipairs({ underway, machineQueue }) do
+        for _, u in ipairs(l) do piecekeep.drop(u.boat) end
+    end
     queue, pendingPeer, following, waiting, machineQueue = {}, {}, {}, {}, {}
+    underway, underwayAt = {}, -100
+    piecekeep.reset()
     spawning = nil
     -- Drops of the old world are not made in the next; nothing of it is kept.
     spawnQueue, missingItem, consts, classVerdict = {}, {}, {}, {}

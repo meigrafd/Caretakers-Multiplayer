@@ -37,6 +37,7 @@ function newInv(name)
     local inv = { name = name, Type = 0, slots = {} }
     function inv:GetFName() return { ToString = function() return name end } end
     function inv:GetAddress() return name end
+    function inv:IsValid() return not self.gone end
     function inv:GetAllItems()
         local l = {}
         for _, s in pairs(self.slots) do l[#l + 1] = s.item end
@@ -232,7 +233,7 @@ def test_kick_writes_before_the_title(game):
     game.run(ORDER + 'later(0) package.loaded.UEHelpers.GetGameInstance().GotoInitialState = '
              'function() ORDER[#ORDER + 1] = "title" end')
     lobby.join("76561190000000001")
-    game.write_in("steam|0|slot|2|8\n1>welcome|1|%s||Vard|2|8\n" % lobby.VERSION)
+    game.write_in("steam|0|slot|2|8\n1>welcome|1|%s||Vard|2|8|@WIRE@\n" % lobby.VERSION)
     game.run("pump()")
     game.run('LEVEL = "VoyageWorld2"')
     game.run("pump() later(30) pump()")
@@ -246,10 +247,31 @@ def test_following_the_host_writes_before_the_title(game):
     game.run(ORDER + 'later(0) package.loaded.UEHelpers.GetGameInstance().GotoInitialState = '
              'function() ORDER[#ORDER + 1] = "title" end')
     lobby.join("76561190000000001")
-    game.write_in("steam|0|slot|2|8\n1>welcome|1|%s||Vard|2|8\n" % lobby.VERSION)
+    game.write_in("steam|0|slot|2|8\n1>welcome|1|%s||Vard|2|8|@WIRE@\n" % lobby.VERSION)
     game.run("pump()")
     game.run('LEVEL = "VoyageWorld2"')
     game.run("pump() later(30) pump()")
     game.write_in("1>hostmove|2\n")
     game.run("pump() later(11) pump()")
     assert list(game.eval('ORDER').values()) == ["flush:followhost", "title"]
+
+
+def test_leaving_from_a_seat_writes_the_body_s_things(game):
+    # The pawn is the vehicle then; the body the tick last saw is read.
+    joined(game)
+    game.run('tick(21)')
+    game.run('PACK.slots = {} tick(5)')              # the iron goes into a crate
+    game.run('PAWN.isChar = false tick(600)')        # at the wheel
+    game.run('BODY = PAWN SEAT = { IsValid = function() return true end, IsA = function() return false end }')
+    game.run('BODY.isChar = true PC.Pawn = SEAT ok = inv.flush("pausemenu")')
+    assert game.eval('ok') is True
+    assert "Iron" not in game.eval('readf("guest_inventory_k1.txt")')
+
+
+def test_no_body_seen_or_a_body_that_is_gone_writes_nothing_from_a_seat(game):
+    joined(game)
+    game.run('tick(21)')
+    game.run('PACK.slots = {} SEAT = { IsValid = function() return true end, IsA = function() return false end }')
+    game.run('PC.Pawn = SEAT PAWN.valid = false ok = inv.flush("pausemenu")')
+    assert game.eval('ok') is False
+    assert game.eval('readf("guest_inventory_k1.txt")') == IRON40

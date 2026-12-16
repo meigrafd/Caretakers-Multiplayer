@@ -22,6 +22,7 @@ function makeBox(addr, col)
     function root:GetOwner() return nil end
     local a = { bHidden = false, RootComponent = root }
     function a:IsValid() return true end
+    function a:GetAddress() return 100000 + addr end
     function a:GetFullName() return "BP_Inventory_PlayerBox_C /Game/L.L:Box" .. addr end
     function a:GetClass() return { GetFName = function() return { ToString = function() return "BP_Inventory_PlayerBox_C" end } end } end
     function a:ActorHasTag() return true end

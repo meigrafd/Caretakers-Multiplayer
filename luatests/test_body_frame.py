@@ -95,7 +95,7 @@ local function makeBattery(loc)
     function s:GetOwner() return b end
     function s:GetFName() return { ToString = function() return "StaticMeshComponent0" end } end
     function s:IsA(c) return c == MESHCLS end
-    s.StaticMesh = { GetFName = function() return { ToString = function() return "SM_Socket_Electrical_Output" end } end }
+    s.StaticMesh = { IsValid = function() return true end, GetFName = function() return { ToString = function() return "SM_Socket_Electrical_Output" end } end }
     function s:K2_GetComponentLocation() return b.loc end
     function s:GetForwardVector() return b.F end
     function s:GetRightVector() return b.R end

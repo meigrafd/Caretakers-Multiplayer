@@ -4,6 +4,7 @@
 -- vault is left alone: prog.lua handles it with the skills.
 local M = {}
 local log = require("log")
+local native = require("native")
 
 local INV_CLASS = "/Script/Voyage.VoyageBaseInventoryComponent"
 local VAULT = 2             -- EVoyageInventoryType::PlayerVault
@@ -105,9 +106,15 @@ local includeVault = false
 local HOST_RESTORE_DELAY = 20
 local hostSeen, hostBroken
 
+-- The player's body. In a seat (boat wheel, gyro, drone) the pawn is the
+-- vehicle and the body sits in it: nothing is read then (M.tick), except for
+-- the save on leaving the world (M.flush), which names the body here.
+local bodyPawn, seated
+local function ownPawn() return seated or localPC().Pawn end
+
 local function inventories()
     local list, seen = {}, {}
-    for _, owner in ipairs({ localPC().Pawn, localPC() }) do
+    for _, owner in ipairs({ ownPawn(), localPC() }) do
         local ok, comps = pcall(function() return owner:K2_GetComponentsByClass(StaticFindObject(INV_CLASS)) end)
         for _, c in ipairs((ok and comps) or {}) do
             local okG, obj = pcall(function() return c:get() end)
@@ -123,10 +130,136 @@ local function inventories()
     return list
 end
 
--- One line per occupied slot: inventory|slot|item path|count|flags|version|bytes
-local function snapshot()
-    local lines, unreadable = {}, 0
-    for _, inv in ipairs(inventories()) do
+-- The fill of an item with a module of its own (a petrol backpack's fuel) is not
+-- in ItemData: it is the module state under "Comp0" in the slot's ItemDataMap
+-- (bench 2026-11-25, boxes.mapEncode "key=hex+key=hex"). In it the amount of a
+-- resource is a little-endian double right after the type's name,
+-- "EModuleResourceType::Petrol" and its 0 byte (106 = 106 on the bench).
+-- Without the map in the file a guest's petrol backpack came back empty at
+-- every join (a guest's Oni Petromax, 2026-12-14).
+M.RESOURCES = { Electricity = 0, Petrol = 1, Oil = 2, SaltWater = 3, FreshWater = 4, Methane = 10,
+    Oxygen = 11, Diesel = 16 }
+
+local function hexOf(s) return (s:gsub(".", function(c) return string.format("%02x", c:byte()) end)) end
+
+-- Calls fn(entryStart, valueStart) for each resource marker in enc that stands
+-- on a byte boundary of its entry's hex, with the 16 hex digits of a value after it.
+local function eachMarker(enc, fn)
+    for name, v in pairs(M.RESOURCES) do
+        local marker = hexOf("EModuleResourceType::" .. name) .. "00"
+        local pos = 1
+        while true do
+            local i = enc:find(marker, pos, true)
+            if not i then break end
+            pos = i + 1
+            -- The hex starts after the last "=" before it: odd offsets are halves of two bytes.
+            local eq = enc:sub(1, i):match(".*()=")
+            local j = i + #marker
+            if eq and (i - eq - 1) % 2 == 0 and enc:sub(j, j + 15):match("^%x+$") and #enc:sub(j, j + 15) == 16 then
+                fn(v, j)
+                break
+            end
+        end
+    end
+end
+
+-- resource type -> amount for the amounts in an encoded map (above 0, below 1e7).
+function M.amountsIn(enc)
+    local out = {}
+    eachMarker(enc or "", function(t, j)
+        local b = {}
+        for x in enc:sub(j, j + 15):gmatch("%x%x") do b[#b + 1] = tonumber(x, 16) end
+        local ok, amount = pcall(function() return string.unpack("<d", string.char(table.unpack(b))) end)
+        if ok and amount == amount and amount > 0 and amount < 1e7 then out[t] = amount end
+    end)
+    return out
+end
+
+-- resource type -> true for every amount the map holds, whatever its value.
+function M.typesIn(enc)
+    local out = {}
+    eachMarker(enc or "", function(t) out[t] = true end)
+    return out
+end
+
+-- The encoded map with the amount of each type in amounts (type -> amount)
+-- written over the one it holds; types it does not hold are left out.
+function M.withAmounts(enc, amounts)
+    local at = {}
+    eachMarker(enc or "", function(t, j) if amounts[t] then at[#at + 1] = { j, amounts[t] } end end)
+    for _, a in ipairs(at) do
+        enc = enc:sub(1, a[1] - 1) .. hexOf(string.pack("<d", a[2])) .. enc:sub(a[1] + 16)
+    end
+    return enc
+end
+
+local MODULE_CLASS = "/Script/Voyage.VoyageModuleComponent"
+local WORN = { EquipmentComponent = true, WeaponHolsterComponent = true }
+-- DA name -> resource types its map held at the last snapshot: what the
+-- fingerprint reads from the worn actors' modules (nothing else is asked).
+local wornTypes = {}
+
+-- The actors on the player by the DA name in theirs, with their module (fillWorn in peerinv.lua).
+local function wornModules()
+    local out = {}
+    local pawn = ownPawn()
+    local attached = {}
+    pawn:GetAttachedActors(attached, true, true)
+    local cls = StaticFindObject(MODULE_CLASS)
+    for _, e in ipairs(attached) do
+        pcall(function()
+            local a = e
+            pcall(function() a = e:get() end)
+            local daName = a:IsValid() and a:GetFName():ToString():match("(DA_[%w_]+)")
+            if daName and not out[daName] then
+                local m = a:GetComponentByClass(cls)
+                if m and m:IsValid() then out[daName] = m end
+            end
+        end)
+    end
+    return out
+end
+
+-- A worn item's module is what the player uses up and refills; the slot's map
+-- may hold the amount from when it was put on. The live amount is written.
+local function moduleFor(daName, modules)
+    if not (daName and modules) then return nil end
+    if modules[daName] then return modules[daName] end
+    -- An actor's name may carry a number after the DA name; or, as
+    -- peerinv.fillWorn takes it, its DA part is found in the slot's.
+    for n, m in pairs(modules) do
+        if n:sub(1, #daName + 1) == daName .. "_" and n:sub(#daName + 2):match("^%d+$") then return m end
+    end
+    for n, m in pairs(modules) do
+        if daName:find(n, 1, true) then return m end
+    end
+end
+
+local function liveMap(enc, daName, modules)
+    local m = moduleFor(daName, modules)
+    if not m then return enc end
+    local live = {}
+    for t in pairs(M.typesIn(enc)) do
+        local ok, a = pcall(function() return m:GetResourceAmount(t) end)
+        if ok and type(a) == "number" and a == a and a >= 0 then live[t] = a end
+    end
+    -- An empty module (never filled from the slot yet) keeps the slot's amount.
+    for t, a in pairs(live) do if a < 0.5 then live[t] = nil end end
+    return next(live) and M.withAmounts(enc, live) or enc
+end
+
+local function mapOf(data)
+    local ok, enc = pcall(function() return require("boxes").mapEncode(data) end)
+    return ok and type(enc) == "string" and enc or ""
+end
+
+-- One line per occupied slot: inventory|slot|item path|count|flags|version|bytes,
+-- and |map (boxes.mapEncode) when the slot has one.
+-- st: { lines, unreadable, modules, types }, filled by one inventory after
+-- another (snapshotOne), so that a save can read them over several ticks.
+local function snapshotOne(inv, st)
+    local lines, types = st.lines, st.types
+    do
         local name = inv:GetFName():ToString()
         local byName = {}
         local okA, all = pcall(function() return inv:GetAllItems() end)
@@ -136,6 +269,18 @@ local function snapshot()
             it = (okG and it) or e
             if it:IsValid() then byName[it:GetFName():ToString()] = pathOf(it) end
         end
+        -- The slots' maps read from the component's own Items (slot -> entry),
+        -- as peerinv does: GetSlot's out struct comes back as a Lua table whose
+        -- ItemDataMap has no ForEach, so every map read failed and a petrol
+        -- backpack was saved empty (user 2026-12-14, after the first fix).
+        local maps = {}
+        pcall(function()
+            inv.Items:ForEach(function(k, v)
+                local okK, slot = pcall(function() return k:get() end)
+                local okM, enc = pcall(function() return require("boxes").mapEncode(v:get().Data) end)
+                if okK and okM and type(enc) == "string" and enc ~= "" then maps[slot] = enc end
+            end)
+        end)
         -- Some inventories report a huge slot count; the guest hung looping it.
         for i = 0, math.min(inv:GetLastOccupiedSlot(), 2000) do
             if inv:IsSlotOccupied(i) then
@@ -152,7 +297,7 @@ local function snapshot()
                     end
                     local path = s and byName[s.AssetName:ToString()]
                     if not s then
-                        unreadable = unreadable + 1
+                        st.unreadable = st.unreadable + 1
                     elseif path then
                         local bytes = {}
                         local raw = s.Data.ItemData
@@ -162,17 +307,40 @@ local function snapshot()
                         else
                             pcall(function() raw:ForEach(function(_, v) bytes[#bytes + 1] = tostring(v:get()) end) end)
                         end
-                        lines[#lines + 1] = table.concat({ name, i, path, s.Data.ItemCount, s.Data.Flags, s.Data.Version,
+                        local line = table.concat({ name, i, path, s.Data.ItemCount, s.Data.Flags, s.Data.Version,
                             table.concat(bytes, ",") }, "|")
+                        local map = maps[i] or mapOf(s.Data)
+                        if map ~= "" then
+                            local daName = path:match("(DA_[%w_]+)$")
+                            if WORN[name] and daName and next(M.typesIn(map)) then
+                                if st.modules == nil then
+                                    local okW, mods = pcall(wornModules)
+                                    st.modules = okW and mods or false
+                                end
+                                map = liveMap(map, daName, st.modules or nil)
+                                for t in pairs(M.typesIn(map)) do
+                                    types[daName] = types[daName] or {}
+                                    types[daName][t] = true
+                                end
+                            end
+                            line = line .. "|" .. map
+                        end
+                        lines[#lines + 1] = line
                     else
-                        unreadable = unreadable + 1
+                        st.unreadable = st.unreadable + 1
                         log.warn("inventory: cannot find item %s in %s", s.AssetName:ToString(), name)
                     end
                 end
             end
         end
     end
-    return lines, unreadable
+end
+
+local function snapshot()
+    local st = { lines = {}, unreadable = 0, types = {} }
+    for _, inv in ipairs(inventories()) do snapshotOne(inv, st) end
+    wornTypes = st.types
+    return st.lines, st.unreadable
 end
 
 local SURV = "/Script/Voyage.VoyageSurvivalComponent"
@@ -192,26 +360,97 @@ local function fingerprint()
         parts[#parts + 1] = string.format("%s:%d:%d", inv:GetFName():ToString(), inv:GetTotalNumItems(), inv:GetLastOccupiedSlot())
     end
     pcall(function()
-        parts[#parts + 1] = string.format("%.0f", localPC().Pawn.PlayerModuleComponent:GetResourceAmount(ELECTRICITY) / 25)
+        parts[#parts + 1] = string.format("%.0f", ownPawn().PlayerModuleComponent:GetResourceAmount(ELECTRICITY) / 25)
     end)
     pcall(function()
         local h = {}
-        survival(localPC().Pawn):GetAttributeValue(HEALTH, h)
+        survival(ownPawn()):GetAttributeValue(HEALTH, h)
         parts[#parts + 1] = string.format("%.0f", h.OutValue or 0)
     end)
+    -- Fuel used or filled in a worn item counts as a change too; without it
+    -- the file kept the old fill for up to FULL_EVERY. Only the items and types
+    -- the last snapshot found with an amount are read.
+    if next(wornTypes) then
+        pcall(function()
+            local modules = wornModules()
+            local names = {}
+            for daName in pairs(wornTypes) do names[#names + 1] = daName end
+            table.sort(names)
+            for _, daName in ipairs(names) do
+                local m = moduleFor(daName, modules)
+                local ts = {}
+                for t in pairs(wornTypes[daName]) do ts[#ts + 1] = t end
+                table.sort(ts)
+                for _, t in ipairs(ts) do
+                    local ok, a = pcall(function() return m:GetResourceAmount(t) end)
+                    parts[#parts + 1] = string.format("%s:%d:%.0f", daName, t, ok and type(a) == "number" and a or -1)
+                end
+            end
+        end)
+    end
     return table.concat(parts, "|")
 end
 
 -- force: written even when the fingerprint is unchanged (flush). tail: lines
 -- written after the snapshot (the guest's carried lines).
+-- The timed save reads inventories for PASS_MS a turn, whole ones (savePass). Read in one go it
+-- took 30-50 ms of a tick at the guests and 15-24 at the host, about three
+-- times a minute while the battery or the health changed (92 of a guest's
+-- 5-s windows had such a tick, reports 20261214). What was read is written
+-- only if the fingerprint is still the one from before the first inventory:
+-- an item moved between two of them while they were read would be in the
+-- file twice or not at all. A pass thrown away is started again at the next
+-- turn; after PASS_TRIES in a row (something changes all the time, a jet
+-- pack burning fuel) it is read in one go as before, so the file never waits
+-- on a quiet moment. A forced save (flush: leaving the world) is always read
+-- in one go.
+-- Returns "pending" while a pass goes on (the caller comes back next turn).
+local savePass, passDropped = nil, 0
+local PASS_TRIES = 2
+-- A quarter of a frame at 60 a second. An inventory that takes longer alone
+-- is still read whole: the cut is between inventories.
+local PASS_MS = 4
 local function save(path, extra, force, tail)
     if not path then return end
-    local okF, fp = pcall(fingerprint)
+    if force then savePass = nil end
+    local pass = savePass
+    if pass and pass.path ~= path then pass, savePass = nil, nil end
+    local okF, fp
+    if pass then okF, fp = true, pass.fp else okF, fp = pcall(fingerprint) end
     -- A new file (the host saved into another slot, so the world has a new name)
     -- is written even if nothing changed: skipped, the new slot's file stayed an
     -- old one and 2an lost the grinder and backpack at the next start (2026-12-01).
-    if not force and okF and fp == lastPrint and path == lastPath and os.time() - lastFull < FULL_EVERY then return end
-    local lines, unreadable = snapshot()
+    if not pass and not force and okF and fp == lastPrint and path == lastPath and os.time() - lastFull < FULL_EVERY then return end
+    local lines, unreadable
+    if force or not okF or passDropped >= PASS_TRIES then
+        passDropped = 0
+        lines, unreadable = snapshot()
+    else
+        if not pass then
+            pass = { path = path, fp = fp, list = inventories(), i = 1, st = { lines = {}, unreadable = 0, types = {} } }
+            savePass = pass
+        end
+        local c0 = os.clock()
+        while pass.i <= #pass.list do
+            local inv = pass.list[pass.i]
+            if not inv:IsValid() then
+                savePass, passDropped = nil, passDropped + 1
+                return "pending"
+            end
+            snapshotOne(inv, pass.st)
+            pass.i = pass.i + 1
+            if pass.i <= #pass.list and (os.clock() - c0) * 1000 >= PASS_MS then return "pending" end
+        end
+        savePass = nil
+        local okN, fpNow = pcall(fingerprint)
+        if not (okN and fpNow == pass.fp) then
+            passDropped = passDropped + 1
+            return "pending"
+        end
+        passDropped = 0
+        wornTypes = pass.st.types
+        lines, unreadable = pass.st.lines, pass.st.unreadable
+    end
     -- A partial file would lose the rest of the guest's things next time.
     if unreadable > 0 then return end
     if type(extra) == "function" then extra = extra() end
@@ -276,6 +515,45 @@ end
 
 local pendingWorn  -- worn items laid down at restore, waiting for their state
 local pendingEquip -- worn items put in the backpack at restore, waiting to be moved to their slot
+local pendingMaps  -- { at, list = { { inv, slot, path, map } } }: maps written again after MAP_AGAIN
+
+-- A slot given a new item gets a blank map from the game a moment later (a
+-- petrol backpack's empty Comp0), over what was written at once: the fuel was
+-- lost (bench 2026-11-25, peerinv.lua LATE_WRITE). Written again after this,
+-- the same second as the worn items' move (equipTick), and before it.
+local MAP_AGAIN = 1
+
+-- Writes an encoded map (boxes.mapEncode) into the slot of inv. Returns whether it found the slot.
+local function writeMap(inv, slot, map)
+    local done = false
+    inv.Items:ForEach(function(k, v)
+        if done or k:get() ~= slot then return end
+        require("boxes").mapWrite(v:get().Data, map)
+        done = true
+    end)
+    return done
+end
+
+local function mapTick()
+    if not pendingMaps or os.clock() < pendingMaps.at then return end
+    local list = pendingMaps.list
+    pendingMaps = nil
+    local byName = {}
+    for _, inv in ipairs(inventories()) do byName[inv:GetFName():ToString()] = inv end
+    for _, e in ipairs(list) do
+        local inv = byName[e.inv]
+        local o = {}
+        local s = inv and inv:IsSlotOccupied(e.slot) and inv:GetSlot(e.slot, o) and (o.OutItemData or o)
+        local short = e.path:match("[^%.]+$") or e.path
+        if s and e.path:find(s.AssetName:ToString(), 1, true) then
+            local ok, r = pcall(writeMap, inv, e.slot, e.map)
+            local say = (ok and r) and log.debug or log
+            say("inventory: fill of %s written again (%s slot %d): %s", short, e.inv, e.slot, tostring(r))
+        else
+            log("inventory: %s is no longer in %s slot %d, its fill not written again", short, e.inv, e.slot)
+        end
+    end
+end
 
 local function equipTick()
     if not pendingEquip or os.clock() < pendingEquip.at then return end
@@ -300,6 +578,12 @@ local function equipTick()
             props.dropQuietUntil = os.time() + 5
             local ok, r = pcall(function() return target:TransferSlot(pack, e.packSlot, e.slot, e.count) end)
             log("inventory: %s worn again (%s slot %d): %s %s", short, e.comp, e.slot, tostring(ok), tostring(r))
+            -- The fill goes along into the worn slot, where peerinv.fillWorn
+            -- fills the actor's module from it once it appears.
+            if ok and e.map and e.map ~= "" then
+                local okM, errM = pcall(writeMap, target, e.slot, e.map)
+                if not okM then log("inventory: fill of %s in %s slot %d: %s", short, e.comp, e.slot, tostring(errM)) end
+            end
         end
     end
 end
@@ -435,19 +719,21 @@ local function restore(path, clear)
     local packFailed = {}
     local missed = {}   -- lines not put back, as in the file
     local toEquip = {}
+    local maps = {}
     local wornItems = {}
     local function addWorn(line)
-        local itemPath, count, flags, bytes = line:match("^[^|]*|%d+|([^|]*)|(%d+)|(%d+)|%-?%d+|(.*)$")
+        local itemPath, count, flags, bytes, map = line:match("^[^|]*|%d+|([^|]*)|(%d+)|(%d+)|%-?%d+|([^|]*)|?(.*)$")
         local item = itemPath and loadItem(itemPath)
         local list = {}
         if bytes and not bytes:find("Remote", 1, true) then
             for b in bytes:gmatch("%d+") do list[#list + 1] = tonumber(b) end
         end
-        if item then wornItems[#wornItems + 1] = { item = item, count = tonumber(count), path = itemPath, flags = tonumber(flags), bytes = list, orig = line } end
+        if item then wornItems[#wornItems + 1] = { item = item, count = tonumber(count), path = itemPath, flags = tonumber(flags), bytes = list, map = map, orig = line } end
         return item ~= nil
     end
     for li, line in ipairs(lines) do
-        local name, slot, itemPath, count, flags, version, bytes = line:match("^([^|]*)|([%dfrledig]+)|([^|]*)|(%d+)|(%d+)|(%-?%d+)|(.*)$")
+        -- The map field (|map) is missing in lines written before 0.5.x and in slots without one.
+        local name, slot, itemPath, count, flags, version, bytes, map = line:match("^([^|]*)|([%dfrledig]+)|([^|]*)|(%d+)|(%d+)|(%-?%d+)|([^|]*)|?(.*)$")
         local inv = name and byName[name]
         local full = false
         -- "ledig": the same word in files written until 0.3.30.
@@ -492,10 +778,16 @@ local function restore(path, clear)
                 if okS then log.debug("inventory: state for %s (%d bytes): %s", itemPath:match("[^%.]+$") or itemPath, #list, "ok")
                 else log("inventory: state for %s (%d bytes): %s", itemPath:match("[^%.]+$") or itemPath, #list, tostring(errS)) end
             end
+            if okA and added and added > 0 and map ~= "" then
+                local okM, errM = pcall(writeMap, inv, tonumber(slot), map)
+                if okM then log.debug("inventory: fill of %s: %s", itemPath:match("[^%.]+$") or itemPath, tostring(errM))
+                else log("inventory: fill of %s: %s", itemPath:match("[^%.]+$") or itemPath, tostring(errM)) end
+                maps[#maps + 1] = { inv = name, slot = tonumber(slot), path = itemPath, map = map }
+            end
             if okA and added and added > 0 then
                 n = n + 1
                 local p = packedAt[li]
-                if p then toEquip[#toEquip + 1] = { comp = p.comp, slot = p.slot, packSlot = tonumber(slot), count = tonumber(count), path = itemPath } end
+                if p then toEquip[#toEquip + 1] = { comp = p.comp, slot = p.slot, packSlot = tonumber(slot), count = tonumber(count), path = itemPath, map = map } end
             else
                 failed = failed + 1
                 log.error("inventory: could not put %s in %s: %s", itemPath, name, tostring(added))
@@ -524,6 +816,7 @@ local function restore(path, clear)
         end
     end
     if #toEquip > 0 then pendingEquip = { at = os.clock() + 1, items = toEquip } end
+    if #maps > 0 then pendingMaps = { at = os.clock() + MAP_AGAIN, list = maps } end
     if #wornItems > 0 then
         -- Our own things laid down here are not drops for the other games.
         -- drops.lua mutes only its own sending for these seconds (the copies of
@@ -546,7 +839,7 @@ local function restore(path, clear)
             -- materials when picked up (todo 21/11); the state is written into each
             -- one's slot once they exist (wornTick).
             local withState = {}
-            for _, w in ipairs(wornItems) do if #w.bytes > 0 then withState[#withState + 1] = w end end
+            for _, w in ipairs(wornItems) do if #w.bytes > 0 or (w.map or "") ~= "" then withState[#withState + 1] = w end end
             if #withState > 0 then pendingWorn = { at = os.clock() + 1, loc = transform.Translation, items = withState, tries = 0 } end
         end)
         for _, w in ipairs(wornItems) do
@@ -674,7 +967,7 @@ local function wornTick()
     local pw = pendingWorn
     pw.tries, pw.at = pw.tries + 1, os.clock() + 1
     local cls = StaticFindObject(INV_COMP)
-    for _, a in ipairs(FindObjects(0, "BP_DynamicMeshActor_C", "", 0, 0x30, false) or {}) do
+    for _, a in ipairs(native.all("BP_DynamicMeshActor_C", 0x30) or {}) do
         pcall(function()
             if not a:IsValid() then return end
             local l = a:K2_GetActorLocation()
@@ -691,6 +984,7 @@ local function wornTick()
                         if arr:GetArrayNum() > 0 then return end
                         for j, b in ipairs(w.bytes) do arr[j] = b end
                         if w.flags then data.Flags = w.flags end
+                        if (w.map or "") ~= "" then pcall(require("boxes").mapWrite, data, w.map) end
                         done = true
                     end)
                     if done then
@@ -777,8 +1071,24 @@ local function sayHoldings(now)
     log("player: %d s after the load (%s): %s", at, restored and "after the restore check" or "before the restore check", holdings())
 end
 
--- The host: a world loaded with an empty player while the mod's copy has
--- things is one saved after a death; the copy is put back.
+-- The copy's lines without the vault, written beside it and put back
+-- (restore without emptying first). Returns what restore returns.
+local function putBackCarried(path, data)
+    local lines = {}
+    for line in (data or ""):gmatch("[^\n]+") do
+        if not line:match("^VaultInventory|") then lines[#lines + 1] = line end
+    end
+    local tmp = path .. ".putback"
+    local f = assert(io.open(tmp, "w"))
+    f:write(table.concat(lines, "\n"), "\n")
+    f:close()
+    local put, missed = restore(tmp, false)
+    os.remove(tmp)
+    return put, missed
+end
+
+-- The host: the mod keeps a copy of the player as a backup only. A world
+-- loaded with far fewer things than the copy is reported, never put back.
 local function hostTick(now, p)
     local path = hostFilePath()
     if not path then return end
@@ -807,21 +1117,41 @@ local function hostTick(now, p)
             local keep = io.open(path .. ".load.bak", "w")
             if keep then keep:write(data) keep:close() end
         end
+        -- Never put back (user 2026-12-13): the game alone keeps the host's
+        -- things. Put back every load, the vault part failed each time (29
+        -- items) and a save made right after the load held the near empty
+        -- player, so the next load was short again. The copy is only a
+        -- backup: kept as it is for this session (not written over with the
+        -- short player) and in .bak, to give back by hand.
+        -- Unless the save held no player character at all: a world saved
+        -- after a death and the mod's respawn (death.lua, the game's
+        -- NotPersistent tag) gave a new, empty player and an empty vault
+        -- (prog.lua adds the skills again and says so). Then the game has
+        -- none of the things, nothing can be doubled, and the copy's carried
+        -- lines go back once (not the vault: prog.lua refills it). Lost twice
+        -- in one evening without it (user 2026-12-14).
+        local prog = package.loaded.prog
+        if M.loadedTooLittle(n, saved) and hasLines(path) and prog and prog.playerMissing then
+            local okP, put, missed = pcall(putBackCarried, path, data)
+            if okP then
+                log.warn("player: the save held no player character; %d of the copy's %d things put back (%d not)",
+                    put or 0, saved, #(missed or {}))
+                return
+            end
+            log.error("player: putting the copy back: %s", tostring(put))
+        end
         if M.loadedTooLittle(n, saved) and hasLines(path) then
-            log("player: the world gave %d items, the copy has %d, putting back from %s", n, saved, path)
+            hostBroken = true
             local bak = data and io.open(path .. ".bak", "w")
             if bak then bak:write(data) bak:close() end
-            local ok, err = pcall(restore, path, false)
-            if not ok then
-                hostBroken = true
-                log.error("player error during restore, not overwriting the file: %s", tostring(err))
-            end
+            log.warn("player: the world gave %d items, the mod's copy has %d; not put back, the copy is kept in %s.bak",
+                n, saved, path)
         else
             log.debug("player: %d items in the world (copy %d), no restore", n, saved)
         end
         return
     end
-    if hostBroken or now - lastSave < SAVE_SECONDS then return end
+    if hostBroken or (not savePass and passDropped == 0 and now - lastSave < SAVE_SECONDS) then return end
     lastSave = now
     local okD, dead = pcall(function() return survival(p):IsDead() end)
     if not okD or dead then return end
@@ -845,11 +1175,13 @@ end
 local function guestSave(force)
     -- The body too (battery, health): without it a guest took over the
     -- host's values at every join (user 2026-12-10). Not while dead.
-    save(filePath(), function()
-        local p = localPC().Pawn
+    local r = save(filePath(), function()
+        local p = ownPawn()
         local okD, dead = pcall(function() return survival(p):IsDead() end)
         if okD and not dead then return bodyLine(p) end
     end, force, carried)
+    -- Still being read (save): the bar and the copy when the file is written.
+    if r == "pending" then return end
     local okB, errB = pcall(saveBar, filePath())
     if not okB then log.error("hotbar error while saving: %s", tostring(errB)) end
     local np = namePath()
@@ -865,6 +1197,8 @@ end
 
 -- Called on the mod tick once the world has settled (main.lua waits 30 s).
 function M.tick(now)
+    local okM, errM = pcall(mapTick)
+    if not okM then pendingMaps = nil log.error("inventory: writing fills again: %s", tostring(errM)) end
     local okW, errW = pcall(wornTick)
     if not okW then pendingWorn = nil log("inventory: state on the ground: %s", tostring(errW)) end
     local okE, errE = pcall(equipTick)
@@ -877,6 +1211,7 @@ function M.tick(now)
     -- boxes were read as the player's inventory and the file written empty
     -- (user 2026-12-01). Nothing is read or written until back in the body.
     if not p:IsA(StaticFindObject("/Script/Engine.Character")) then return end
+    bodyPawn = p
     if lobby.role() == "host" then return hostTick(now, p) end
     if lobby.role() ~= "guest" or not lobby.guestKey() then return end
     includeVault = false
@@ -931,7 +1266,7 @@ function M.tick(now)
         return
     end
     if guestBroken then return end
-    if now - lastSave >= SAVE_SECONDS then
+    if savePass or passDropped > 0 or now - lastSave >= SAVE_SECONDS then
         lastSave = now
         local ok, err = pcall(guestSave)
         if not ok then log.error("inventory error during save: %s", tostring(err)) end
@@ -950,10 +1285,25 @@ function M.flush(why)
     -- The guest's place too (spot.lua), at the same moments.
     pcall(function() require("spot").flush(why) end)
     local okP, p = pcall(function() return localPC().Pawn end)
-    if not (okP and p and p:IsValid()) or not p:IsA(StaticFindObject("/Script/Engine.Character")) then return false end
+    if not (okP and p and p:IsValid()) then return false end
+    local character = StaticFindObject("/Script/Engine.Character")
+    local body
+    if not p:IsA(character) then
+        -- Leaving from a seat: the body the tick last saw, if the game still
+        -- has it. Without this nothing was written, and what went into a
+        -- crate in the 20 s before sitting down was in the file and in the
+        -- crate at the next join (audit 2026-12-15).
+        local okB, there = pcall(function() return bodyPawn and bodyPawn:IsValid() and bodyPawn:IsA(character) end)
+        if not (okB and there) then return false end
+        body = bodyPawn
+    end
     if lobby.role() ~= "guest" or not lobby.guestKey() then return false end
-    if not restored or guestBroken or pendingEquip then return false end
+    -- Nor while a restored fill waits to be written again (mapTick): the game may
+    -- have blanked it, and the file would keep the blank.
+    if not restored or guestBroken or pendingEquip or pendingMaps then return false end
+    seated = body
     local ok, err = pcall(guestSave, true)
+    seated = nil
     if ok then log.debug("inventory: saved before %s: %s", tostring(why), "ok")
     else log("inventory: saved before %s: %s", tostring(why), tostring(err)) end
     return ok
@@ -962,6 +1312,9 @@ end
 -- A new world load starts over.
 function M.reset()
     restored, hostSeen, pendingWorn, pendingEquip, guestBroken, carried = false, nil, nil, nil, false, {}
+    pendingMaps, wornTypes = nil, {}
+    savePass, passDropped = nil, 0
+    bodyPawn, seated = nil, nil
     checkNext = nil
     barPending, barReady, barWritten = nil, false, nil
 end

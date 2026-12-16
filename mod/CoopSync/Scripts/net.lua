@@ -1,5 +1,7 @@
 -- Line-based link to coopnet.py through append-only files.
 -- out.log: written here, read by coopnet. in.log: written by coopnet, read here.
+-- With CoopSync's DLL (dlls/main.dll, native/) both ways move to shared memory
+-- once coopnet has opened it: no file per line, and coopnet wakes at once.
 --
 -- Up to MAX_PLAYERS (maxplayers.lua): every game has a slot, the host 1 and
 -- guests 2..MAX_PLAYERS (coopnet/session.py). A line from another game arrives as "<slot>><line>";
@@ -37,7 +39,7 @@ local DIGIT_1, DIGIT_MAX = DIGIT_0 + 1, DIGIT_0 + MAX_PLAYERS
 local LOCAL_ONLY = {
     steam = true, save = true, mouse = true, update = true, report = true, rotate = true,
     savefile = true, fileprogress = true, filesent = true, fileerror = true,
-    typing = true, key = true, modpack = true,
+    typing = true, key = true, modpack = true, ring = true,
 }
 
 -- Written lines wait in the file's buffer (one WriteFile per flush instead of
@@ -86,6 +88,53 @@ end
 
 local function currentIndex() return readCur("in.cur") end
 
+-- Shared memory (the DLL) -----------------------------------------------------
+-- CoopNativeOpen makes it and names it; the name goes to io/<role>/ring, where
+-- coopnet looks for it. Each way starts on its file and moves over once: the
+-- writer, when its reader has said it reads the memory (CoopNativePeer), writes
+-- "ring|0|on" as its last file line, and its reader moves over after that line.
+-- No line is lost or comes out of order, and an older coopnet (or none) keeps
+-- both ways on the files.
+local ring                  -- the memory's name, nil without the DLL
+local outRing, inRing = false, false
+local ringCheckAt, inCheckAt = 0, 0
+M.RING_CHECK = 0.25         -- s between looks whether coopnet reads the memory
+-- Lines go in pieces of RING_PIECE bytes. What the ring has no room for (coopnet
+-- stalled) waits here, up to RING_WAIT_MAX bytes; then the oldest is dropped.
+M.RING_PIECE = 262144
+M.RING_BYTES = 1048576
+M.RING_WAIT_MAX = 8 << 20
+local ringLines, ringN, ringBytes = {}, 0, 0
+local ringIn = ""           -- read from the memory, not yet handled
+M.ringDropped = 0
+
+local function peerBits()
+    local okP, bits = pcall(CoopNativePeer)
+    return okP and tonumber(bits) or 0
+end
+
+local function openRing(role)
+    ring, outRing, inRing, ringIn = nil, false, false, ""
+    ringLines, ringN, ringBytes = {}, 0, 0
+    if CoopNativeOpen then
+        local tag = role:gsub("[^%w_-]", "_"):sub(1, 32)
+        local okO, name = pcall(CoopNativeOpen, tag)
+        if okO and type(name) == "string" then ring = name end
+    end
+    if not ring then
+        os.remove(DIR .. "ring")
+        return
+    end
+    local f = io.open(DIR .. "ring", "w")
+    if f then
+        f:write(ring)
+        f:close()
+    end
+    -- A Lua reload while coopnet writes to the memory already: in.log stays
+    -- quiet, its lines come from there.
+    if peerBits() >= 2 then inRing = true end
+end
+
 -- Skip whatever is already in in.log so a hot reload does not replay old messages.
 function M.init(role)
     if outFile then
@@ -99,6 +148,13 @@ function M.init(role)
     outBytes = fileSize(OUT)
     IN = inName(currentIndex())
     inOffset = fileSize(IN)
+    openRing(role)
+end
+
+-- Whether the link runs on shared memory: "both", "out", "in" or nil.
+function M.ringState()
+    if outRing and inRing then return "both" end
+    return (outRing and "out") or (inRing and "in") or nil
 end
 
 -- While the test bench replays a recording here (uppspela.lua), nothing that
@@ -125,14 +181,80 @@ end
 
 -- Lines written so far out to coopnet. A failed flush loses what waited (as a
 -- failed write lost its line before); the file is opened again on the next line.
+local flushRing
+
+-- coopnet reads the memory now: the file gets its last line, the marker.
+local function toRing()
+    if outFile then
+        outFile:write("ring|0|on\n")
+        pcall(outFile.flush, outFile)
+        pcall(outFile.close, outFile)
+    else
+        local f = io.open(OUT, "ab")
+        if f then
+            f:write("ring|0|on\n")
+            f:close()
+        end
+    end
+    outFile, dirty = nil, false
+    pcall(CoopNativeWrites)
+    outRing = true
+end
+
 function M.flush()
+    if ring and not outRing then
+        local now = os.clock()
+        if now >= ringCheckAt then
+            ringCheckAt = now + M.RING_CHECK
+            if peerBits() % 2 >= 1 then
+                if dirty and outFile then pcall(outFile.flush, outFile) end
+                toRing()
+            end
+        end
+    end
     if not dirty then return end
     dirty = false
+    if outRing then
+        flushRing()
+        return
+    end
     if not outFile then return end
     if not outFile:flush() then
         pcall(outFile.close, outFile)
         outFile = nil
     end
+end
+
+-- The waiting lines into the ring, in pieces; what has no room waits.
+flushRing = function()
+    local n = ringN
+    local i = 1
+    while i <= n do
+        local j, size = i, #ringLines[i] + 1
+        while j < n and size + #ringLines[j + 1] + 1 <= M.RING_PIECE do
+            j = j + 1
+            size = size + #ringLines[j] + 1
+        end
+        local okS, sent = pcall(CoopNativeSend, table.concat(ringLines, "\n", i, j) .. "\n")
+        if not (okS and sent) and size <= M.RING_BYTES then break end
+        if not (okS and sent) then M.ringDropped = M.ringDropped + (j - i + 1) end
+        ringBytes = ringBytes - size
+        i = j + 1
+    end
+    -- What is left moves to the front; past RING_WAIT_MAX the oldest goes.
+    while i <= n and ringBytes > M.RING_WAIT_MAX do
+        ringBytes = ringBytes - #ringLines[i] - 1
+        M.ringDropped = M.ringDropped + 1
+        i = i + 1
+    end
+    local k = 0
+    for m = i, n do
+        k = k + 1
+        ringLines[k] = ringLines[m]
+    end
+    for m = k + 1, n do ringLines[m] = nil end
+    ringN = k
+    if k > 0 then dirty = true end
 end
 
 -- On to out.<n>.log, between two lines. The new file and out.cur come first:
@@ -156,17 +278,64 @@ local function rotateOut()
     outFile, OUT, outIndex, outBytes, dirty = new, outName(n), n, 0, false
 end
 
--- States with a version -------------------------------------------------------------
+-- States with a version: the shared object store ---------------------------------
 -- These kinds say what one object is now: fields 3 to this one name it. Two
 -- players changing it at once each got the other's word last, and the games
 -- stayed apart. So each word carries a version, "~<number>.<slot>" as its last
 -- field: the number is one above the highest anyone was heard to use, and with
 -- equal numbers the lower slot counts. Every game ends with the same word,
 -- whatever order they come in; an older one is dropped here.
-local STATE_KEY = { switch = 3, mstate = 3, cdir = 3, sockst = 4, doorstate = 3, paint = 3, term = 3, lvl = 3, boxlid = 3 }
+--
+-- That is one rule for every such object, whichever module it belongs to, and
+-- the word that counts is kept here with it: per kind, object -> { number,
+-- slot, the fields after the object as they stand on the wire, when it was
+-- set here (os.clock), the hash of all that }. So every kind can be compared
+-- with the host's and mended from it the same way (drift.lua), where only
+-- doors and machines had a ledger of their own (analysis 2026-12-14: no
+-- shared model, and nothing mends itself).
+local STATE_KEY = { switch = 3, mstate = 3, cdir = 3, sockst = 4, doorstate = 3, paint = 3, term = 3, lvl = 3, boxlid = 3, hoop = 3, cdoor = 3 }
+M.STATE_KINDS = {}
+for k in pairs(STATE_KEY) do M.STATE_KINDS[#M.STATE_KINDS + 1] = k end
+table.sort(M.STATE_KINDS)
+-- Whether a kind is a state of the shared store (a world object's, not a player's).
+function M.isState(kind) return STATE_KEY[kind] ~= nil end
 local stateTop = 0
-local stateOf = {}          -- "kind|object" -> { n, slot }
+-- kind -> { e = { object -> entry }, n = entries, x = their hashes folded }.
+-- n and x are kept as the entries change: the digest of a kind costs nothing.
+local stateOf = {}
 M.outdated = 0
+
+-- 32-bit FNV-1a, as drift.lua's (luatests/test_net_states.py compares them).
+local function fnv(s)
+    local h = 0x811c9dc5
+    for i = 1, #s do
+        h = ((h ~ s:byte(i)) * 0x01000193) & 0xffffffff
+    end
+    return h
+end
+
+-- An entry as text: what drift.lua folds and sends for a repair.
+local function stateText(v) return v[3] .. "~" .. v[1] .. "." .. v[2] end
+
+local function stateSet(kind, key, n, slot, value)
+    local of = stateOf[kind]
+    if not of then
+        of = { e = {}, n = 0, x = 0 }
+        stateOf[kind] = of
+    end
+    local v = of.e[key]
+    if v then
+        of.x = of.x ~ v[5]
+    else
+        v = {}
+        of.e[key] = v
+        of.n = of.n + 1
+    end
+    v[1], v[2], v[3], v[4] = n, slot, value, os.clock()
+    v[5] = fnv(key .. "=" .. stateText(v))
+    of.x = of.x ~ v[5]
+    return v
+end
 
 -- The highest number so far. The host's goes out with its round trip table
 -- (latency.lua), so a guest that has just come in does not start at 1.
@@ -175,17 +344,34 @@ function M.heardTop(n)
     if n and n > stateTop then stateTop = n end
 end
 
--- For the fields 3.. of a line about to go out. To everyone it is a change; to
--- one player (a snapshot) it is the word that counts already, if there is one.
-local function stateMark(dest, kind, a, b)
+-- For a line about to go out, its fields in `f` (1 the kind, 3.. the rest, n
+-- of them). To everyone it is a change; to one player (a snapshot) it is the
+-- word that counts already, if there is one. keep: said again as it stands
+-- (M.stateResend), no new number.
+local keepMark = false
+local function stateMark(dest, kind, f, n)
     local last = STATE_KEY[kind]
     if not last then return nil end
-    local id = kind .. "|" .. tostring(a) .. (last == 4 and "|" .. tostring(b) or "")
-    if not dest or dest == "*R" then
-        stateTop = stateTop + 1
-        stateOf[id] = { stateTop, M.me or 0 }
+    local key = last == 4 and (tostring(f[3]) .. "|" .. tostring(f[4])) or tostring(f[3])
+    local of = stateOf[kind]
+    local v = of and of.e[key]
+    local change = (not dest or dest == "*R") and not (keepMark and v)
+    local value
+    if not change and v and M.me == M.HOST and not keepMark then
+        -- The host's snapshot for one player says another value than the
+        -- word noted here: the object changed without a line (while the
+        -- lines were held back), and the noted word is wrong. Sent under its
+        -- old number the right value was put back to the old one by the
+        -- next comparison, at that guest only, and nothing mended it. It is
+        -- a change, with a new number, and the other games get it by the
+        -- comparison (drift.lua).
+        value = n > last and table.concat(f, "|", last + 1, n) or ""
+        change = value ~= v[3]
     end
-    local v = stateOf[id]
+    if change then
+        stateTop = stateTop + 1
+        v = stateSet(kind, key, stateTop, M.me or 0, value or (n > last and table.concat(f, "|", last + 1, n) or ""))
+    end
     return v and ("~" .. v[1] .. "." .. v[2])
 end
 
@@ -198,14 +384,89 @@ local function stateTakes(fields, count)
     fields[count] = nil
     n, slot = tonumber(n), tonumber(slot)
     M.heardTop(n)
-    local id = fields[1] .. "|" .. (fields[3] or "") .. (last == 4 and "|" .. (fields[4] or "") or "")
-    local v = stateOf[id]
+    local key = last == 4 and ((fields[3] or "") .. "|" .. (fields[4] or "")) or (fields[3] or "")
+    local of = stateOf[fields[1]]
+    local v = of and of.e[key]
     if v and (n < v[1] or (n == v[1] and slot > v[2])) then
         M.outdated = M.outdated + 1
         return false
     end
-    stateOf[id] = { n, slot }
+    stateSet(fields[1], key, n, slot, count - 1 > last and table.concat(fields, "|", last + 1, count - 1) or "")
     return true
+end
+
+-- A kind's entries folded, "count, xor": all of them, or those set here at or
+-- after `cutoff` (os.clock; the host's digest for a guest that came later).
+function M.stateDigest(kind, cutoff)
+    local of = stateOf[kind]
+    if not of then return 0, 0 end
+    if not cutoff then return of.n, of.x end
+    local n, x = 0, 0
+    for _, v in pairs(of.e) do
+        if v[4] >= cutoff then n, x = n + 1, x ~ v[5] end
+    end
+    return n, x
+end
+
+-- A kind's entries, object -> "fields~number.slot" (a new table; for a repair).
+function M.stateEntries(kind, cutoff)
+    local out = {}
+    local of = stateOf[kind]
+    if of then
+        for key, v in pairs(of.e) do
+            if not cutoff or v[4] >= cutoff then out[key] = stateText(v) end
+        end
+    end
+    return out
+end
+
+-- The host's entry for an object this game has no word on, noted with its
+-- version and not handed to any module (drift.lua: the store as it stood
+-- when this game came, which the save holds). False when there is a word.
+function M.statePrime(kind, key, text)
+    local value, n, slot = tostring(text):match("^(.*)~(%d+)%.(%d+)$")
+    if not (STATE_KEY[kind] and n) then return false end
+    local of = stateOf[kind]
+    if of and of.e[key] then return false end
+    M.heardTop(tonumber(n))
+    stateSet(kind, key, tonumber(n), tonumber(slot), value)
+    return true
+end
+
+local function splitBar(s, into)
+    local a = 1
+    while true do
+        local e = s:find("|", a, true)
+        into[#into + 1] = s:sub(a, (e or #s + 1) - 1)
+        if not e then return end
+        a = e + 1
+    end
+end
+
+-- A repair: the host's entry for an object, as M.stateEntries gives it. The
+-- same rule as for a line that comes. Returns the line's fields to hand to
+-- the modules (from the host) when the host's word counts here now; "same"
+-- when it stood here already; "newer" when this game's own word is the newer
+-- one (it never reached the host: M.stateResend); nil for something else.
+function M.stateTake(kind, key, text)
+    local last = STATE_KEY[kind]
+    local value, n, slot = tostring(text):match("^(.*)~(%d+)%.(%d+)$")
+    if not (last and n) then return nil end
+    n, slot = tonumber(n), tonumber(slot)
+    M.heardTop(n)
+    local of = stateOf[kind]
+    local v = of and of.e[key]
+    if v then
+        if n < v[1] or (n == v[1] and slot > v[2]) then return "newer" end
+        if n == v[1] and slot == v[2] and value == v[3] then return "same" end
+    end
+    stateSet(kind, key, n, slot, value)
+    local fields = { kind, "1" }
+    splitBar(key, fields)
+    if #fields ~= last then return nil end
+    if value ~= "" then splitBar(value, fields) end
+    fields.from = M.HOST
+    return fields
 end
 
 -- The world was left: its objects are gone. The number goes on.
@@ -215,13 +476,10 @@ function M.worldLeft() stateOf = {} end
 local parts = {}
 local partsN = 0
 
-local function write(dest, kind, ...)
-    if M.alone and not LOCAL_ONLY[kind] and kind ~= "sendfile" then return true end
-    if os.clock() < M.quietUntil and not QUIET_ALLOWED[kind] then return true end
-    seq = seq + 1
-    if not outFile then outFile = openOut(OUT, "ab") end
-    if not outFile then return false end
-    parts[1], parts[2] = kind, seq
+-- The line's fields into `parts` (1 the kind, 2 left for the number);
+-- returns how many.
+local function fill(kind, ...)
+    parts[1] = kind
     local n = 2
     -- A nil between fields becomes an empty field: stopping at the first nil
     -- (ipairs) silently dropped every field after it (upstream 0.2.43).
@@ -239,7 +497,35 @@ local function write(dest, kind, ...)
         n = n + 1
         parts[n] = v
     end
-    local mark = stateMark(dest, kind, ...)
+    return n
+end
+
+local function write(dest, kind, ...)
+    if M.alone and not LOCAL_ONLY[kind] and kind ~= "sendfile" then
+        -- Nobody to tell, but a state's change is still noted (a host whose
+        -- guests have all left plays on): the store is what the next guest's
+        -- game is compared with. Left out, the store kept the word from when
+        -- a guest was last there; the guest who came back got the real
+        -- value with that old number, and the comparison then set the old
+        -- value at the guest: a switch off at the host and on at the guest,
+        -- with nothing left to mend it (audit 2026-12-15).
+        if STATE_KEY[kind] and M.me then
+            local n = fill(kind, ...)
+            parts[2] = 0
+            stateMark(dest, kind, parts, n)
+            if n > partsN then partsN = n end
+        end
+        return true
+    end
+    if os.clock() < M.quietUntil and not QUIET_ALLOWED[kind] then return true end
+    seq = seq + 1
+    if not outRing then
+        if not outFile then outFile = openOut(OUT, "ab") end
+        if not outFile then return false end
+    end
+    local n = fill(kind, ...)
+    parts[2] = seq
+    local mark = stateMark(dest, kind, parts, n)
     if mark then
         n = n + 1
         parts[n] = mark
@@ -248,6 +534,19 @@ local function write(dest, kind, ...)
     partsN = n
     local line = table.concat(parts, "|", 1, n)
     if dest then line = "@" .. dest .. "|" .. line end
+    if outRing then
+        ringN = ringN + 1
+        ringLines[ringN] = line
+        ringBytes = ringBytes + #line + 1
+        local now = os.clock()
+        if not dirty then
+            dirty, dirtyAt = true, now
+        elseif now - dirtyAt > FLUSH_AGE then
+            M.flush()
+        end
+        if LOCAL_ONLY[kind] then M.flush() end
+        return true
+    end
     if not outFile:write(line, "\n") then
         pcall(outFile.close, outFile)
         outFile, dirty = nil, false
@@ -272,6 +571,21 @@ local function write(dest, kind, ...)
         end
     end
     return true
+end
+
+-- A repair: this game's word for an object said again to everyone as it
+-- stands, with the version it has; false when there is none.
+function M.stateResend(kind, key)
+    local of = stateOf[kind]
+    local v = of and of.e[key]
+    if not v then return false end
+    local f = {}
+    splitBar(key, f)
+    if v[3] ~= "" then splitBar(v[3], f) end
+    keepMark = true
+    local ok, sent = pcall(write, "*R", kind, table.unpack(f))
+    keepMark = false
+    return ok and sent
 end
 
 -- To every other player (a guest's line goes through the host).
@@ -612,51 +926,14 @@ local function split(data, a, e)
     end
 end
 
--- Returns a list of messages, each a table {kind, seq, field1, ..., from = slot}.
-function M.receive()
-    -- Called every frame and tick: what was sent since goes out here at the latest.
-    M.flush()
-    if not inFile then inFile = io.open(IN, "rb") end
-    if not inFile and IN ~= inName(0) then
-        -- The rotated file this run started on is gone (a coopnet of the last
-        -- run): go by in.cur again, else back to in.log from its start.
-        IN, inOffset = inName(currentIndex()), 0
-        inFile = io.open(IN, "rb")
-        if not inFile then
-            IN = inName(0)
-            inFile = io.open(IN, "rb")
-        end
-    end
-    local f = inFile
-    if not f then return {} end
-    local okS, size = pcall(f.seek, f, "end")
-    if not okS or not size then pcall(f.close, f) inFile = nil return {} end
-    if size < inOffset then inOffset = 0 end
-    if size == inOffset then return {} end
-    f:seek("set", inOffset)
-    local left = size - inOffset
-    local want = math.min(left, M.MAX_READ)
-    local data = f:read(want)
-    if not data then return {} end
-    -- The lines are walked in place (no copy of the block, of each line, or
-    -- of each line with a "|" added: 1.7-2.7 KB of garbage per line, P4).
+-- The lines of data from its start: their places in lineA/lineE/lineFrom, how
+-- many, and where the rest starts. No line starts past `limit` (a first line
+-- longer than that is taken whole); a line without its newline is the rest.
+local function walk(data, limit)
     local n, pos = 0, 1
     while true do
         local nl = string.find(data, "\n", pos, true)
-        if not nl then
-            -- One line longer than the cap: the rest of it is read too, or
-            -- the reader would never get past it.
-            if n == 0 and want < left then
-                local more = f:read(left - want)
-                if not more then return {} end
-                data = data .. more
-                want = left
-                nl = string.find(data, "\n", pos, true)
-                if not nl then break end
-            else
-                break
-            end
-        end
+        if not nl or (n > 0 and nl > limit) then break end
         n = n + 1
         local a, from = pos, nil
         local b1, b2 = string.byte(data, pos, pos + 1)
@@ -667,14 +944,18 @@ function M.receive()
         lineA[n], lineE[n], lineFrom[n] = a, nl - 1, from
         pos = nl + 1
     end
-    if n == 0 then return {} end
-    inOffset = inOffset + pos - 1
+    return n, pos
+end
+
+-- The n walked lines of data as messages. Also says where coopnet moved in.log
+-- on to (rotate) and whether its lines come from the memory now (the marker).
+local function parse(data, n)
     if n >= M.COALESCE_MIN then
         local d = coalesce(data, n)
         M.coalesced = M.coalesced + d
     end
     local msgs = {}
-    local rotateTo
+    local rotateTo, marker
     local now = os.clock()
     for i = 1, n do
         local from = lineFrom[i]
@@ -697,6 +978,8 @@ function M.receive()
                 end
             elseif fields[1] == "rotate" then
                 rotateTo = tonumber(fields[3])
+            elseif fields[1] == "ring" then
+                marker = true
             else
                 if fields[1] == "steam" then
                     if fields[3] == "slot" then
@@ -711,8 +994,92 @@ function M.receive()
             end
         end
     end
+    return msgs, rotateTo, marker
+end
+
+local function receiveRing()
+    if #ringIn < M.MAX_READ then
+        local okR, more = pcall(CoopNativeRecv)
+        if okR and type(more) == "string" then
+            ringIn = (ringIn == "") and more or (ringIn .. more)
+        end
+    end
+    if ringIn == "" then return {} end
+    local data = ringIn
+    local n, pos = walk(data, M.MAX_READ)
+    if n == 0 then return {} end
+    ringIn = string.sub(data, pos)
+    return (parse(data, n))
+end
+
+-- Returns a list of messages, each a table {kind, seq, field1, ..., from = slot}.
+function M.receive()
+    -- Called every frame and tick: what was sent since goes out here at the latest.
+    M.flush()
+    if inRing then return receiveRing() end
+    if not inFile then inFile = io.open(IN, "rb") end
+    if not inFile and IN ~= inName(0) then
+        -- The rotated file this run started on is gone (a coopnet of the last
+        -- run): go by in.cur again, else back to in.log from its start.
+        IN, inOffset = inName(currentIndex()), 0
+        inFile = io.open(IN, "rb")
+        if not inFile then
+            IN = inName(0)
+            inFile = io.open(IN, "rb")
+        end
+    end
+    local f = inFile
+    if not f then return {} end
+    local okS, size = pcall(f.seek, f, "end")
+    if not okS or not size then pcall(f.close, f) inFile = nil return {} end
+    if size < inOffset then inOffset = 0 end
+    if size == inOffset then
+        -- coopnet writes to the memory (flag 2) only after its marker is in
+        -- in.log, and nothing to the file after it: read to the end and no
+        -- marker means it was missed. That happened when the last run's
+        -- in.log was as long as this one's (only the marker, 10 bytes): the
+        -- offset taken at init was already past it (2026-12-13).
+        if ring then
+            local now = os.clock()
+            if now >= inCheckAt then
+                inCheckAt = now + M.RING_CHECK
+                if peerBits() >= 2 then
+                    inRing = true
+                    pcall(f.close, f)
+                    inFile = nil
+                    return receiveRing()
+                end
+            end
+        end
+        return {}
+    end
+    f:seek("set", inOffset)
+    local left = size - inOffset
+    local want = math.min(left, M.MAX_READ)
+    local data = f:read(want)
+    if not data then return {} end
+    -- The lines are walked in place (no copy of the block, of each line, or
+    -- of each line with a "|" added: 1.7-2.7 KB of garbage per line, P4).
+    local n, pos = walk(data, #data)
+    if n == 0 and want < left then
+        -- One line longer than the cap: the rest of it is read too, or the
+        -- reader would never get past it.
+        local more = f:read(left - want)
+        if not more then return {} end
+        data = data .. more
+        n, pos = walk(data, #data)
+    end
+    if n == 0 then return {} end
+    inOffset = inOffset + pos - 1
+    local msgs, rotateTo, marker = parse(data, n)
     -- The last line of a full file: what follows is in the next one.
     if rotateTo then switchFile(rotateTo) end
+    -- coopnet's last line in in.log: the rest comes from the memory.
+    if marker and ring then
+        inRing = true
+        if inFile then pcall(inFile.close, inFile) end
+        inFile = nil
+    end
     return msgs
 end
 

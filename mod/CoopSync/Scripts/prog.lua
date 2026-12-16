@@ -428,6 +428,54 @@ function M.init(netModule, logFn, localPCFn, nowFn, lobbyModule, io)
     end
 end
 
+-- Skills given again are not unlocked again. AddSkill treats each as new
+-- whatever its flag says (the flag is only the sound; read in the game's
+-- program 2026-12-15): it begins the skill's QuestOnUnlock even if that was
+-- finished, shows the unlock note for every tool or weapon of the skill, and
+-- one for the items the vault lacked. So a guest got the notes and the quest
+-- "build from scan" at every join, and so did the host while checkVault had to
+-- fill its vault at every load (reports 20261212 to 20261215: the quest
+-- restarts in the same seconds as the skills). While fn runs the notes go to a
+-- list that does not exist: the game looks the number up (0 to 3), finds none
+-- and shows nothing.
+local NOTE_LISTS = { "SkillToolUnlockMessageListIndex", "SkillVaultUnlockMessageListIndex",
+    "PaintSetVaultUnlockMessageListIndex", "ScanVaultUnlockMessageListIndex", "DiscoveryMessageListIndex" }
+local function quietly(ps, fn)
+    local was = {}
+    for _, f in ipairs(NOTE_LISTS) do
+        pcall(function()
+            local v = ps[f]
+            if math.type(v) ~= "integer" then return end
+            ps[f] = -1
+            was[f] = v
+        end)
+    end
+    local ok, err = pcall(fn)
+    for f, v in pairs(was) do pcall(function() ps[f] = v end) end
+    if not ok then error(err, 0) end
+end
+
+-- AddSkill without the skill's quest (inside quietly). The quest is put back
+-- into the skill at once: learned in play, it begins as always.
+local function giveBack(ps, skill)
+    local unlock, quest
+    pcall(function()
+        local u = skill.Unlock
+        local q = u and u.QuestOnUnlock
+        if q and q:IsValid() then
+            u.QuestOnUnlock = nil
+            unlock, quest = u, q
+        end
+    end)
+    local ok, added = pcall(function() return ps:AddSkill(skill, false) end)
+    if quest then
+        local okQ, errQ = pcall(function() unlock.QuestOnUnlock = quest end)
+        if not okQ then log.error("progression: the quest of a skill could not be put back: %s", tostring(errQ)) end
+    end
+    if not ok then error(added, 0) end
+    return added
+end
+
 -- The vault (the build menu) holds what the skills unlocked. A world saved
 -- after a death comes back without the player and an empty vault while the
 -- skills remain, so nothing could be built (2026-11-15). Once per loaded
@@ -453,11 +501,15 @@ local function checkVault(pc, ps)
     if not missing then return end
     ps.PlayerGameProgress.Skills:Empty()
     local n = 0
-    for _, path in ipairs(held) do
-        local s = StaticFindObject(path)
-        if s and s:IsValid() and ps:AddSkill(s, false) then n = n + 1 end
-    end
+    quietly(ps, function()
+        for _, path in ipairs(held) do
+            local s = StaticFindObject(path)
+            if s and s:IsValid() and giveBack(ps, s) then n = n + 1 end
+        end
+    end)
     log("progression: vault lacked %s, %d of %d skills added again", missing, n, #held)
+    -- The save held no player character (inv.lua puts its things back).
+    M.playerMissing = true
 end
 
 -- Scanning puts the item in the scanner's vault only (2026-11-15). New vault
@@ -667,7 +719,7 @@ local function writeOwn(key, text)
 end
 
 -- The world came with the host's skills: they make way for the guest's own.
--- AddSkill's flag is only the on-screen note; the points follow by themselves.
+-- The points follow by themselves.
 local function restoreOwn(pc, ps, path)
     local own, found = readOwn(path)
     local gp = ps.PlayerGameProgress
@@ -675,25 +727,12 @@ local function restoreOwn(pc, ps, path)
     for _, s in ipairs(assets("VoyageSkill")) do
         if ps:HasSkill(s) and startSkill(s) then start[#start + 1] = s end
     end
-    gp.Skills:Empty()
-    local n = 0
-    for _, p in ipairs(own.skills) do
-        local s = StaticFindObject(p)
-        if s and s:IsValid() and ps:AddSkill(s, false) then n = n + 1 end
-    end
-    for _, s in ipairs(start) do
-        if not ps:HasSkill(s) and ps:AddSkill(s, false) then n = n + 1 end
-    end
-    pcall(function() gp.Enhancers:Empty() end)
-    local m = 0
-    for p, pts in pairs(pointsOf(own.enh)) do
-        local e = StaticFindObject(p)
-        if e and e:IsValid() and pts > 0 then pcall(function() ps:AddEnhancer(e, pts) end) m = m + 1 end
-    end
-    pcall(function() gp.PlayerData.LevelCapExp = own.cap end)
-    -- The vault items it had (scanned ones too); the others' skill items go
-    -- out in pruneVault right after.
+    -- The vault items it had (scanned ones too) before the skills: AddSkill
+    -- then finds them there and unlocks nothing. Without the vault's change
+    -- call (bNotifyChanged): they are not new to this player. The others'
+    -- skill items go out in pruneVault right after.
     local vault = pc:GetInventoryComponent(PLAYER_VAULT)
+    local put = 0
     if vault and vault:IsValid() then
         for _, p in ipairs(own.vault) do
             local item = StaticFindObject(p)
@@ -701,11 +740,32 @@ local function restoreOwn(pc, ps, path)
                 pcall(LoadAsset, p:match("^(.-)%.") or p)
                 item = StaticFindObject(p)
             end
-            if item and item:IsValid() and vault:GetNumItems(item) == 0 then vault:AddItems({ [item] = 1 }, false, true, 0) end
+            if item and item:IsValid() and vault:GetNumItems(item) == 0 then
+                vault:AddItems({ [item] = 1 }, false, false, 0)
+                put = put + 1
+            end
         end
     end
-    log("progression: own skills for this world (%s): %d skills, %d enhancers, level-cap exp %d",
-        found and "saved" or "none yet", n, m, own.cap)
+    gp.Skills:Empty()
+    local n = 0
+    quietly(ps, function()
+        for _, p in ipairs(own.skills) do
+            local s = StaticFindObject(p)
+            if s and s:IsValid() and giveBack(ps, s) then n = n + 1 end
+        end
+        for _, s in ipairs(start) do
+            if not ps:HasSkill(s) and giveBack(ps, s) then n = n + 1 end
+        end
+    end)
+    pcall(function() gp.Enhancers:Empty() end)
+    local m = 0
+    for p, pts in pairs(pointsOf(own.enh)) do
+        local e = StaticFindObject(p)
+        if e and e:IsValid() and pts > 0 then pcall(function() ps:AddEnhancer(e, pts) end) m = m + 1 end
+    end
+    pcall(function() gp.PlayerData.LevelCapExp = own.cap end)
+    log("progression: own skills for this world (%s): %d skills, %d enhancers, level-cap exp %d, %d items into the vault",
+        found and "saved" or "none yet", n, m, own.cap, put)
 end
 
 -- Separate mode, guest: own skills in place once per world, then kept in the
@@ -812,6 +872,7 @@ function M.reset()
     pending, askers, lastSent, lastPoll = nil, {}, nil, 0
     XP.base, XP.seenAt, XP.ledger, XP.aheadAt = nil, nil, nil, nil
     vaultCheckedFor, vaultKnown, vaultPrint = nil, nil, nil
+    M.playerMissing = false
     restored, firstSeen, lastSaved, pruned = false, nil, nil, false
     assetCache = {}
 end

@@ -154,3 +154,13 @@ def test_a_new_world_forgets_the_buffer_and_the_cut(game):
 def test_counted_kinds(game, line, want):
     _start(game)
     assert game.eval(f'inbox.counted({line})') is want
+
+
+def test_a_leavers_word_on_a_world_object_stays(game):
+    # A switch flipped just before leaving: this game's store has the word,
+    # so the world must get it too (the comparison would see nothing to mend).
+    _start(game)
+    game.run('keep("switch", 4, "iS", "1") keep("drop", 4, "a") keep("doorstate", 4, "/Game/D", "2")')
+    game.run('inbox.split({ m("paint", 4, "boat"), m("bp", 4, "k") })')
+    game.run('inbox.dropFrom(4)')
+    assert _replay(game) == ["paint:boat@4#4", "switch:iS@4#1", "doorstate:/Game/D@4#3"]

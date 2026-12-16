@@ -543,11 +543,11 @@ def test_two_reports_at_once_each_zip_their_own_snapshot(tmp_path, monkeypatch):
             second_snapped.set()
         return info
 
-    def pack(src, names):
+    def pack(src, names, extra=()):
         if not first_in_zip.is_set():
             first_in_zip.set()
             go.wait(5)
-        return build_zip(src, names)
+        return build_zip(src, names, extra)
 
     def post(url, body, ctype):
         zipped[threading.get_ident()] = _zip_info(body)["time"]
