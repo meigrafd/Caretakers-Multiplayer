@@ -49,6 +49,7 @@ local store = require("store")
 -- the basketball score (hoop.lua), cdoor, a container's door (cdoors.lua),
 -- recrun, the pace of a recycler at work (recrun.lua), and
 -- npcspring, a trap a guest set off, npc field 14, npcbite field 9 (npc.lua).
+-- 0.5.6-mp8: roster has four fields per player, the last one the colour (colors.lua).
 -- Raise it once per release that changes the wire, in the smallest step (user
 -- 2026-12-06: after 0.5.2-mp8 came 0.5.3-mp8, never a jump like 0.6),
 -- not again for further changes before that release: a kind added, removed
@@ -58,7 +59,7 @@ local store = require("store")
 -- switches debug output (hostset.lua debuglog) instead of the echo of every
 -- line: a 0.3.0 game still reads it as its echo, which only shows or hides
 -- lines in its UE4SS console, so the two still play together.
-M.VERSION = "0.5.5-mp8"
+M.VERSION = "0.5.6-mp8"
 -- Hash of the kinds sent and handled (luatests/wire_kinds.txt). Only the test
 -- reads it: a reminder to raise VERSION, not something compared on the wire.
 M.WIRE_SIG = "fdedd5902a52a010"
@@ -150,10 +151,11 @@ local CUT_HOLD, cutHeld = 5, nil
 -- Guest: the host has let us in (welcome) and a world file is on its way; a
 -- "savefile" at any other time is not loaded.
 local expectWorld = false
--- Everyone in the session by slot: { name, link, epoch, mods }. The host fills
+-- Everyone in the session by slot: { name, link, epoch, mods, colour }. The host fills
 -- it from coopnet (steam|0|peer / peerleft) and sends it to the guests
 -- (roster); epoch tells a new player in a reused slot from the one before.
 M.players = {}
+local colors = require("colors")
 local joinCount = 0
 local rosterDirty, lastRoster, lastHostCmd = false, 0, 0
 local ROSTER_EVERY, HOSTCMD_EVERY = 10, 3
@@ -408,7 +410,8 @@ local function syncAlone()
     net.alone = role == "host" and M.guestCount() == 0
 end
 
-local function setPlayer(id, name, link, epoch)
+-- colour: from the host's roster; the host gives them out itself (colors.lua).
+local function setPlayer(id, name, link, epoch, colour)
     local p = M.players[id]
     if p and epoch and p.epoch ~= epoch then
         -- Another player in a slot that became free: nothing of the last one stays.
@@ -422,6 +425,8 @@ local function setPlayer(id, name, link, epoch)
     end
     if name and name ~= "" then p.name = name end
     if link then p.link = link end
+    if colour then p.colour = colour end
+    if role == "host" then colors.assign(M.players) end
     refreshPeerName()
     syncAlone()
     if id ~= net.me and not p.noticed then
@@ -454,13 +459,15 @@ end
 -- each other, so this is how they learn of a player that came or went.
 local function sendRoster()
     lastRoster, rosterDirty = os.time(), false
-    local f = { 1, 0, M.playerName ~= "" and M.playerName or "-" }
+    colors.assign(M.players)
+    local f = { 1, 0, M.playerName ~= "" and M.playerName or "-", M.players[1] and M.players[1].colour or "-" }
     for id = 2, MAX_PLAYERS do
         local p = M.players[id]
         if p then
             f[#f + 1] = id
             f[#f + 1] = p.epoch
             f[#f + 1] = (p.name and p.name ~= "") and p.name or "-"
+            f[#f + 1] = p.colour or "-"
         end
     end
     net.send("roster", table.unpack(f))
@@ -1444,14 +1451,15 @@ function M.handle(msg)
         end
         return true
     elseif kind == "roster" then
-        -- msg[3..]: slot, epoch, name for everyone in the session.
+        -- msg[3..]: slot, epoch, name, colour for everyone in the session.
         -- Not before the own slot is known (a roster left unread from before a
         -- rejoin): the own row would be made as another player's.
         if role == "guest" and fromHost and net.me then
             local seen = {}
-            for i = 3, #msg - 2, 3 do
+            for i = 3, #msg - 3, 4 do
                 local id, epoch = tonumber(msg[i]), tonumber(msg[i + 1])
                 local name = msg[i + 2] ~= "-" and msg[i + 2] or nil
+                local colour = colors.valid(msg[i + 3])
                 if id and id >= 1 and id <= MAX_PLAYERS then
                     seen[id] = true
                     if id == net.me then
@@ -1462,9 +1470,11 @@ function M.handle(msg)
                             if M.onPlayerLeft then pcall(M.onPlayerLeft, id) end
                             p = nil
                         end
-                        M.players[id] = p or { name = M.playerName, epoch = epoch }
+                        p = p or { name = M.playerName, epoch = epoch }
+                        p.colour = colour or p.colour
+                        M.players[id] = p
                     else
-                        setPlayer(id, name, nil, epoch or 0)
+                        setPlayer(id, name, nil, epoch or 0, colour)
                     end
                 end
             end

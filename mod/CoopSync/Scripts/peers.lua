@@ -18,11 +18,14 @@ local store = require("store")
 local alive = require("alive")
 local MAX_PLAYERS = require("maxplayers")
 
+local marks = require("marks")
 local localPC, realTime, console
 
 -- slot -> player. Fields other modules may read: id, name, puppet (may be nil
 -- or no longer valid: use M.puppet(id)), target (last position received).
 M.list = {}
+-- lobby's record of a slot (the colour), set by main.lua.
+M.infoOf = function() end
 -- Called with (id, player) when a player goes (left, timed out, session over),
 -- before its puppet is destroyed: modules drop what they keep per player.
 local leaveListeners = {}
@@ -614,7 +617,8 @@ end
 -- The player's name above the head, turned to the own camera (M.frame). The
 -- dots (addMarker, F6) were never seen in the players' games (user
 -- 2026-12-10); this is the engine's plain text in the world, seen like the
--- puppet itself, not through walls.
+-- puppet itself, not through walls. marks.lua gives it the player's colour,
+-- and shows an arrow instead where the character cannot be seen.
 local TEXT_CLASS = "/Script/Engine.TextRenderComponent"
 PP.TAG_Z, PP.TAG_SIZE = 215, 16
 local function addNameTag(p, actor)
@@ -631,7 +635,7 @@ local function addNameTag(p, actor)
     pcall(function() tag:SetCollisionEnabled(0) end)
     pcall(function() tag:SetCastShadow(false) end)
     tag:K2_SetText(FText(markerName(p)))
-    p.tag = tag
+    p.tag, p.tagColour, p.tagShown, p.lookedAt = tag, nil, nil, nil
     log.debug("name tag on puppet %d", p.id)
 end
 
@@ -1305,7 +1309,12 @@ local function frameOne(p, t)
     local a = p.puppet
     if not (a and a:IsValid()) then return end
     if M.lod and p.far and p.hidden and not p.on then
-        if t - p.lodAt < 1 / LOD_HZ then return end
+        if t - p.lodAt < 1 / LOD_HZ then
+            -- Behind a wall, but its arrow is on the screen (marks.lua): that
+            -- one must not step. The legs nobody sees stay at the low rate.
+            if p.markOn then placePuppet(p, true) end
+            return
+        end
         p.lodAt = t
     end
     placePuppet(p, true)
@@ -1326,6 +1335,11 @@ function M.frame()
         end
     end
     pcall(PP.turnTags)
+    local okM, errM = pcall(marks.frame, M.list, localPC(), t, PP.on and 0 or -PUPPET_Z_OFFSET, M.infoOf)
+    if not okM and t - (PP.marksErrAt or -100) >= 5 then
+        PP.marksErrAt = t
+        log.error("markers: %s", tostring(errM))
+    end
     lastFrameAt = realTime()
 end
 
@@ -1399,6 +1413,7 @@ end
 -- The session is over: everyone goes.
 function M.clear()
     for _, id in ipairs(M.ids()) do M.remove(id) end
+    marks.drop()
     summon = nil
 end
 
@@ -1407,10 +1422,11 @@ end
 -- players themselves stay (their names, their slots).
 function M.worldLeft()
     findMemo, markerSrcPath = {}, nil
+    marks.worldLeft()
     selfPos.x, selfPos.y, selfPos.z = nil, nil, nil
     RT.reset()
     for _, p in pairs(M.list) do
-        p.puppet, p.marker, p.target = nil, nil, nil
+        p.puppet, p.marker, p.tag, p.target, p.markOn = nil, nil, nil, nil, false
         p.posBuf = {}
         p.posGap.lastRecv, p.posGap.lastSt = nil, nil
         p.lastTarget, p.lastTargetT, p.speed = nil, nil, 0

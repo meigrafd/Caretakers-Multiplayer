@@ -196,14 +196,15 @@ def test_roster_goes_out_on_changes_and_names_everyone(game):
     game.write_in("steam|0|peer|2|a\n2>hello|1|x||Anna|@WIRE@\nsteam|0|peer|3|b\n3>hello|1|x||Bo|@WIRE@\n")
     game.run("pump() pump()")
     roster = _sent(game, "roster")[-1].split("|")[2:]
-    assert roster[0:3] == ["1", "0", "Me"]
-    assert roster[3] == "2" and roster[5] == "Anna" and roster[6] == "3" and roster[8] == "Bo"
-    assert roster[4] != roster[7]                              # each join has its own mark
+    assert roster[0:4] == ["1", "0", "Me", "1"]
+    assert roster[4] == "2" and roster[6] == "Anna" and roster[8] == "3" and roster[10] == "Bo"
+    assert roster[5] != roster[9]                              # each join has its own mark
+    assert len({roster[3], roster[7], roster[11]}) == 3        # and its own colour (colors.lua)
     n = len(_sent(game, "roster"))
     game.write_in("steam|0|peerleft|2|bye\n")
     game.run("pump() pump()")
     assert len(_sent(game, "roster")) == n + 1
-    assert _sent(game, "roster")[-1].split("|")[2:] == ["1", "0", "Me", "3", roster[7], "Bo"]
+    assert _sent(game, "roster")[-1].split("|")[2:] == ["1", "0", "Me", "1", "3", roster[9], "Bo", roster[11]]
     assert "left:2" in _events(game) and lobby.nameOf(2) is None
 
 
@@ -228,7 +229,7 @@ def test_guest_lines_do_not_pass_for_the_host(game):
     assert _sent(game, "hello")[0].startswith("@1|hello|")    # to the host only
     assert any(l.split("|")[2:4] == ["join", "76561190000000001"] for l in _sent(game, "steam"))
     # Another guest's welcome, world name and "host is moving" do nothing.
-    game.write_in("3>welcome|1|x||Elak|2|8|@WIRE@\n3>worldname|2|Fel\n3>hostmove|3\n3>roster|4|1|0|Elak\n")
+    game.write_in("3>welcome|1|x||Elak|2|8|@WIRE@\n3>worldname|2|Fel\n3>hostmove|3\n3>roster|4|1|0|Elak|1\n")
     game.run("pump()")
     assert lobby.isJoining() and lobby.nameOf(1) is None
     game.write_in("steam|0|slot|4|8\n1>welcome|1|%s||Vard|4|8|@WIRE@\n1>worldname|2|Huset\n" % lobby.VERSION)
@@ -241,16 +242,16 @@ def test_guest_lines_do_not_pass_for_the_host(game):
 def test_guest_learns_of_the_others_from_the_roster(game):
     lobby, net = _lobby(game)
     lobby.join("76561190000000001")
-    game.write_in("steam|0|slot|3|8\n1>welcome|1|x||Vard|3|8|@WIRE@\n1>roster|2|1|0|Vard|2|5|Anna|3|6|Me\n")
+    game.write_in("steam|0|slot|3|8\n1>welcome|1|x||Vard|3|8|@WIRE@\n1>roster|2|1|0|Vard|1|2|5|Anna|4|3|6|Me|7\n")
     game.run("pump()")
     assert lobby.nameOf(2) == "Anna" and lobby.playerCount() == 3
     assert "player:2:Anna" in _events(game) and not any(e.startswith("player:3") for e in _events(game))
     # Anna leaves, Bo takes her slot: the old one is gone before the new one comes.
-    game.write_in("1>roster|3|1|0|Vard|2|9|Bo|3|6|Me\n")
+    game.write_in("1>roster|3|1|0|Vard|1|2|9|Bo|-|3|6|Me|7\n")
     game.run("pump()")
     ev = _events(game)
     assert ev.index("left:2") < ev.index("player:2:Bo") and lobby.nameOf(2) == "Bo"
-    game.write_in("1>roster|4|1|0|Vard|3|6|Me\n")
+    game.write_in("1>roster|4|1|0|Vard|1|3|6|Me|7\n")
     game.run("pump()")
     assert lobby.nameOf(2) is None and _events(game).count("left:2") == 2
 

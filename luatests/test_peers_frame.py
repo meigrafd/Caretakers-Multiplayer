@@ -350,3 +350,16 @@ def test_two_failing_puppets_give_one_line_each_and_both_go_on(game):
     game.run('before = b.moves')
     _walk(game, [2, 3], 100.5, 101, ticks=False)
     assert game.eval('b.moves - before') > 20
+
+
+@pytest.mark.parametrize("mode", MODES)
+def test_an_unseen_puppet_with_an_arrow_on_the_screen_moves_every_frame(game, mode):
+    # marks.lua draws the arrow at the puppet: at the low rate it would step.
+    _setup(game, mode)
+    game.run('a = makePuppet(2)')
+    game.run('own.X = -10000 a.rendered = false peers.find(2).markOn = true')
+    _walk(game, [2], 100, 101)
+    game.run('before = a.moves')
+    _walk(game, [2], 101, 102)
+    assert game.eval('a.moves - before') > 30
+    assert _errors(game) == []

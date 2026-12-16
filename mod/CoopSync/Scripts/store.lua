@@ -15,6 +15,8 @@
 --   lastJoinAddress  the last address typed for "Join by IP" (lobby.lua)
 --   hostSettings     the values this game hosts with (hostset.lua)
 --   friends          steamId -> { name, state } (friends.lua)
+--   playerColors     the host's: Steam id or name -> colour (colors.lua)
+--   playerMarks      how this game shows the other players (marks.lua)
 --   guestPositions   host world key -> where this player was as a guest (spot.lua)
 --   guestProgression host world key -> own skills etc. as a guest (prog.lua)
 --   npcDead          world -> save id -> time: creatures killed in a far zone (npc.lua)

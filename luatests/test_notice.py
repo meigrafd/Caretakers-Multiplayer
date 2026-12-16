@@ -119,11 +119,11 @@ def test_guest_names_players_from_the_roster_but_not_itself(game):
     lobby, net = _lobby(game)
     n = _notice(game)
     lobby.join("76561190000000001")
-    game.write_in("steam|0|slot|3|8\n1>welcome|1|x||Vard|3|8|@WIRE@\n1>roster|2|1|0|Vard|2|5|Anna|3|6|Me\n")
+    game.write_in("steam|0|slot|3|8\n1>welcome|1|x||Vard|3|8|@WIRE@\n1>roster|2|1|0|Vard|1|2|5|Anna|2|3|6|Me|3\n")
     game.run("pump()")
     n.tick(0, False)                       # still arriving: those already there say nothing
     n.tick(1, True)
-    game.write_in("1>roster|3|1|0|Vard|2|9|Bo|3|6|Me\n")   # Anna gone, Bo in her slot
+    game.write_in("1>roster|3|1|0|Vard|1|2|9|Bo|4|3|6|Me|3\n")   # Anna gone, Bo in her slot
     game.run("pump()")
     n.tick(1.5, True)
     game.write_in("2>ready|3\n")           # Bo's ready, passed on by the host

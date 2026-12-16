@@ -1040,6 +1040,8 @@ end
 
 net.init(ioName)
 peers.init(log, localPC, realTime, console, ioName)
+require("marks").init(log)
+peers.infoOf = function(id) return lobby.players[id] end
 -- F6: every other player's dot with name and distance, however far, until
 -- F6 again (peers.lua). The key only sets a flag: the tick does the work in
 -- the game thread.

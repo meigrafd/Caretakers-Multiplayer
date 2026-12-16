@@ -202,7 +202,7 @@ local function buildJoin(S, ui, list)
     S.lists.join = list
     fillJoin(S)
     ui.buttons({
-        { label = "mp_join", d = "mp_d_join", action = "join", keep = "join", width = 260 },
+        { label = "mp_join", d = "mp_d_join_btn", action = "join", keep = "join", width = 260 },
         { label = "mp_join_ip", d = "mp_d_join_ip", action = "joinip", keep = "joinip", width = 260 },
     })
 end
@@ -249,6 +249,7 @@ end
 M.JOIN = {
     id = "join", tab = function() return T("mp_tab_join") end,
     build = buildJoin, refresh = refreshJoin, act = actJoin,
+    double = function(_, d) return (d.kind == "friend" or d.kind == "lan" or d.kind == "invite") and "join" or nil end,
     default = function() return T("mp_d_join") end,
 }
 

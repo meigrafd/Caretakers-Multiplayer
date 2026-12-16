@@ -30,6 +30,8 @@
 local M = {}
 local T = require("text")
 local hostset = require("hostset")
+local marks = require("marks")
+local colors = require("colors")
 local faults = require("faults")
 local overview = require("overview")
 local latency = require("latency")
@@ -70,6 +72,9 @@ local REFRESH = 1
 -- A click that comes this soon after the pointer left a row still counts for
 -- that row: coopnet's mouse line arrives a moment after the click itself.
 local CLICK_GRACE = 0.3
+-- A second click on the same row within this joins a host (user 2026-12-16):
+-- Windows' own double click time.
+local DOUBLE_CLICK = 0.5
 -- The game's Esc while the window is open, and P and Backspace, which open
 -- and close the pause menu too (IA_Action_PauseMenu, IA_Menu_Back), and Enter,
 -- which pressed the pause menu's focused Back button while a report was
@@ -140,6 +145,7 @@ local function valueText(key, v)
     if key == "silence" then return v == 0 and T("hs_off") or T("mp_s", v) end
     if key == "autosave" then return v == 0 and T("hs_off") or T("hs_every_min", v) end
     if key == "zone" or key == "respawn" then return T("mp_m", v) end
+    if key == "markrange" then return v == 0 and T("hs_off") or T("mp_m", v) end
     if key == "skills" then return T(v and "hs_shared" or "mp_per_player") end
     if type(v) == "boolean" then return T(v and "hs_on" or "hs_off") end
     return tostring(v)
@@ -439,6 +445,8 @@ local function playerHelp(slot)
     lines[#lines + 1] = T("mp_p_link", T("link_" .. overview.state(slot)))
     local d = distanceTo(slot)
     if d then lines[#lines + 1] = T("mp_p_dist", distanceText(d)) end
+    lines[#lines + 1] = T("mp_p_colour", T(colors.LIST[colors.of(slot, lobby.players[slot])].key))
+    if slot ~= mySlot() then lines[#lines + 1] = T(marks.isHidden(lobby.nameOf(slot)) and "mp_p_mark_off" or "mp_p_mark_on") end
     local z, leader = zoneOf(slot)
     lines[#lines + 1] = z == "host" and T("mp_d_zone_host") or z == "own" and T("mp_d_zone_own") or T("mp_d_zone_of", playerName(leader))
     local age = overview.age(slot)
@@ -486,15 +494,25 @@ local function refreshPlayers(S)
         end
     end
     enable(S.btn.kick, canKick(S))
+    -- The arrow of the selected player, on or off, in this game only.
+    local d = selected(S, "players")
+    local name = d and d.slot ~= mySlot() and lobby.nameOf(d.slot)
+    enable(S.btn.mark, name and true or false)
+    local label = name and marks.isHidden(name) and "mp_mark_show" or "mp_mark_hide"
+    if S.markLabel ~= label and S.btn.mark then
+        S.markLabel = label
+        pcall(function() S.btn.mark:SetText(FText(T(label)), 0) end)
+    end
 end
 
+local MARK_BUTTON = { label = "mp_mark_hide", d = "mp_d_mark", action = "mark", keep = "mark", width = 280 }
 local function buildPlayers(S, ui, list)
     S.lists.players = list
     fillPlayers(S)
     if isHost() then
-        ui.buttons({ { label = "mp_kick", d = "mp_d_kick", action = "kick", keep = "kick" } })
+        ui.buttons({ MARK_BUTTON, { label = "mp_kick", d = "mp_d_kick", action = "kick", keep = "kick" } })
     else
-        ui.buttons({})
+        ui.buttons({ MARK_BUTTON })
     end
 end
 
@@ -601,8 +619,12 @@ end
 ----------------------------------------------------------------------------
 -- Settings
 
--- The Settings page, top to bottom (the settings themselves: hostset.lua).
+-- The Settings page, top to bottom (the settings themselves: hostset.lua; the
+-- ones with mine = true are this game's own, marks.lua: a guest changes them too).
 local SETTINGS = {
+    { sec = "mp_sec_marks" },
+    { key = "markrange", label = "mp_markrange", d = "mp_d_markrange", mine = true },
+    { key = "markwalls", label = "mp_markwalls", d = "mp_d_markwalls", toggle = true, indent = true, mine = true },
     { sec = "mp_sec_conn" },
     { key = "max", label = "mp_max", d = "mp_d_max", slider = true },
     { key = "ping", label = "mp_ping", d = "mp_d_ping" },
@@ -629,6 +651,9 @@ local function description(row)
     return T(row.d)
 end
 
+-- Who keeps a setting.
+local function keeper(key) return marks.DEFAULTS[key] ~= nil and marks or hostset end
+
 local function stepIndex(steps, v)
     for i, s in ipairs(steps) do if s == v then return i end end
     return 1
@@ -648,9 +673,9 @@ local function buildSettings(S, ui, list)
         if S.title and (row.info or row.button) then goto continue end
         if row.sec then
             ui.section(list, T(row.sec))
-        elseif row.key and host then
-            local steps = hostset.steps(row.key)
-            local v = hostset.get(row.key)
+        elseif row.key and (host or row.mine) then
+            local steps = keeper(row.key).steps(row.key)
+            local v = keeper(row.key).get(row.key)
             local bar, e
             if row.slider then
                 w, bar, e = ui.slider(list, label, steps[1], steps[#steps], v)
@@ -681,14 +706,10 @@ local function buildSettings(S, ui, list)
         if w then ui.help(w, T(row.label), description(row)) end
         ::continue::
     end
-    if host then
-        ui.buttons({
-            { label = "mp_reset", d = "mp_d_reset", action = "reset", width = 330 },
-            { label = "mp_apply", d = "mp_d_apply", action = "apply", keep = "apply" },
-        })
-    else
-        ui.buttons({})
-    end
+    ui.buttons({
+        { label = "mp_reset", d = "mp_d_reset", action = "reset", width = 330 },
+        { label = "mp_apply", d = host and "mp_d_apply" or "mp_d_apply_own", action = "apply", keep = "apply" },
+    })
 end
 
 -- The value a setting's widget shows now (host).
@@ -713,7 +734,7 @@ local function pendingValues(S)
         local v = widgetValue(r)
         if v ~= nil then
             values[key] = v
-            if v ~= hostset.get(key) then changed = true end
+            if v ~= keeper(key).get(key) then changed = true end
         end
     end
     return values, changed
@@ -750,6 +771,9 @@ local function refreshSettings(S)
     end
     if S.set.autosave and S.set.savenote and S.set.autosave.kind == "choice" then
         enable(S.set.savenote.w, widgetValue(S.set.autosave) ~= 0)
+    end
+    if S.set.markrange and S.set.markwalls and S.set.markrange.kind == "choice" then
+        enable(S.set.markwalls.w, widgetValue(S.set.markrange) ~= 0)
     end
     if S.btn.apply then
         local _, changed = pendingValues(S)
@@ -1055,6 +1079,7 @@ function M.titlePages()
         tw.JOIN, tw.HOST,
         { id = "friends", tab = function() return T("mp_tab_friends") end,
             only = function() return not lobby.noSteam end,
+            double = function(_, d) return d.kind == "friend" and "fjoin" or nil end,
             build = buildFriends, refresh = refreshFriends, default = function() return T("mp_d_friends_title") end },
         { id = "settings", tab = function() return T("mp_tab_settings") end,
             build = buildSettings, refresh = refreshSettings, default = function() return T("mp_d_settings_title") end },
@@ -1285,13 +1310,22 @@ local function act(S, action, over)
         page(S).act(S, action, over)
     elseif action == "apply" then
         local set = S.title and hostset.setOwnMany or hostset.setMany
-        local changed = set((pendingValues(S)))
-        show(S, upper(T("mp_tab_settings")), T(#changed > 0 and "mp_applied" or "mp_unchanged"))
+        local values = pendingValues(S)
+        -- A guest's hostset takes nothing; marks takes its own keys only.
+        local own, changed = marks.setMany(values), set(values)
+        show(S, upper(T("mp_tab_settings")), T(#changed > 0 and "mp_applied" or #own > 0 and "mp_applied_own" or "mp_unchanged"))
         S.pinnedOn = over
     elseif action == "reset" then
-        for key, r in pairs(S.set) do setWidget(r, hostset.DEFAULTS[key]) end
+        for key, r in pairs(S.set) do setWidget(r, keeper(key).DEFAULTS[key]) end
     elseif action == "retry" then
         faults.retry()
+    elseif action == "mark" and p == "players" then
+        local d = selected(S, "players")
+        local name = d and d.slot ~= mySlot() and lobby.nameOf(d.slot)
+        if not name then return end
+        marks.setHidden(name, not marks.isHidden(name))
+        show(S, upper(name), T(marks.isHidden(name) and "mp_p_mark_off" or "mp_p_mark_on"))
+        S.pinnedOn = over
     elseif action == "kick" and p == "players" and canKick(S) then
         local slot = selected(S, "players").slot
         local name = playerName(slot)
@@ -1546,6 +1580,19 @@ function M.close(why)
     log.debug("Multiplayer window closed (%s)", tostring(why))
 end
 
+-- Is this click the second on the row of data d? By what the row stands for,
+-- not its widget: the list may be made anew between the two.
+function M.secondClick(S, page, d, t)
+    local id = table.concat({ page, tostring(d.kind), tostring(d.id or d.addr) }, "|")
+    local was = S.clicked
+    if was and was.id == id and t - was.at <= DOUBLE_CLICK then
+        S.clicked = nil
+        return true
+    end
+    S.clicked = { id = id, at = t }
+    return false
+end
+
 -- coopnet's mouse line (main.lua): a click on a tab, a row or a button of
 -- ours. Another player's line is dropped, as in pausemenu.lua.
 function M.mouse(msg)
@@ -1565,7 +1612,13 @@ function M.mouse(msg)
                 selectRow(S, w)
                 local h, d = helpOf(S, a)
                 if h then show(S, h, d) end
+                local def, data = page(S), S.rows[a].data
                 refresh(S)
+                -- A double click on a host joins it, where the Join button would.
+                if def.double and M.secondClick(S, def.id, data, os.clock()) then
+                    local action = def.double(S, data)
+                    if action then act(S, action, a) end
+                end
                 return
             end
             local action = S.action[a]

@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.3.33 — player colours and markers, join by double click
+
+Network protocol 0.5.6-mp8: all players need this build (the host's player list carries each player's colour).
+
+- New: every player has a colour of their own, and the name above the head is written in it (user 2026-12-16). The host gives the colours out and keeps them, so a player who comes back has the same one, and everyone sees the same colours (`colors.lua`). The Players page says which.
+- New: a small arrow in the player's colour shows where a player is who cannot be seen, through walls too, or who is more than 100 m away. A player in view nearer than that has the name instead; the name no longer shows from behind a wall (`marks.lua`). Not yet tried in the game.
+- New settings for it, each player's own and open to guests as well: how far the arrows reach (off, 100, 300, 500, 1000 or 2000 m; 500 m at first) and whether they show through walls. On the Players page the arrow of a single player can be hidden.
+- New: a double click on a host on the Join page, or on a friend who hosts, joins.
+- Fix: the Join page described itself with the Join button's text.
+- README rewritten: the mod is a continuation of Bemno's original multiplayer project, for up to 8 players; credits, features and known limitations brought up to date.
+
 ## 0.3.32 — the link to coopnet in shared memory
 
 Network protocol 0.5.5-mp8: all players need this build (`ring`, coopnet's marker below, is a new line kind of the mod's own link; it never crosses between games, but the protocol counts it).

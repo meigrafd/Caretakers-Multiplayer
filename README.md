@@ -1,22 +1,184 @@
-# Caretakers Multiplayer: co-op mod for The Last Caretaker (beta)
+# Caretakers Multiplayer
 
-Made out of love for The Last Caretaker. Built for my two kids; perhaps someone else would like to give it a try.
+**An unofficial multiplayer co-op mod for [The Last Caretaker](https://store.steampowered.com/app/1783560/The_Last_Caretaker/).**
 
-Windows and Linux (Steam + Proton, experimental)
+Turn your solitary journey into a shared adventure. Explore the drowned world together, build and maintain your floating home, operate machinery, fight hostile creatures and work towards restoring humanity — together.
 
-Beta: tested with 2 players, also over Steam between two computers. Expect bugs. Testers and feedback are very welcome.
+Caretakers Multiplayer is an independent continuation and extensive development of the original multiplayer project by [Bemno](https://github.com/Bemno/Caretakers-Multiplayer).
 
-Unofficial fan mod, not affiliated with the developers of The Last Caretaker.
+Unofficial fan-made modification. Not affiliated with or endorsed by the developers of The Last Caretaker.
 
-## Download and install
+---
 
-Get the latest version under [Releases](https://github.com/meigrafd/Caretakers-Multiplayer/releases/latest).
+## Highlights
+
+- **Up to 8 players** – Host a session with up to seven additional players.
+- **Steam, LAN and direct IP** – Play through Steam networking or connect directly over your local network or IP address.
+- **Shared world** – Players, structures, vehicles, machinery, power systems and environmental interactions are synchronized.
+- **Independent exploration** – Players can explore different areas of the world while their actions are preserved in the host's world.
+- **Finding each other** – Every player has a colour of their own; names above the heads and small markers show where the others are, through walls if you like.
+- **Advanced world synchronization** – Automatic detection and repair of differences between players' worlds.
+- **Shared progression** – Choose between shared or separate skill and enhancement progression.
+- **Persistent multiplayer saves** – Dedicated save slots, automatic backups and configurable silent autosaves.
+- **Vehicles and boats** – Synchronization of movement, controls, vehicle states, boat handling and mooring.
+- **Creatures and combat** – Hostile creatures, attacks, damage, deaths and environmental encounters are shared.
+- **Integrated management** – Host settings, player management, diagnostics and in-game updates.
+- **Cross-platform support** – Windows and experimental Linux support through Steam Proton.
+
+## Features in Detail
+
+### Multiplayer and Networking
+
+Caretakers Multiplayer uses a host-based architecture. One player hosts the world while other players connect as guests.
+
+- Host and join sessions directly from the Multiplayer menu; a double click on a host joins it.
+- Steam networking with friend invites.
+- LAN discovery and direct IP connections.
+- Support for up to 8 players.
+- Player names, positions, animations, equipment and interactions are synchronized.
+- Players can explore independently instead of having to stay together.
+- Players joining later receive the current world state.
+- Automatic compatibility checks prevent connections between incompatible builds.
+- Network diagnostics and configurable connection timeouts.
+
+### Finding Each Other
+
+- Every player gets a colour of their own from the host, and keeps it after a rejoin.
+- Another player's name stands above their head in that colour while you can see them.
+- Behind a wall, or more than 100 m away, a small arrow in their colour shows where they are.
+- How far the arrows reach (off, 100, 300, 500, 1000 or 2000 m) and whether they show through walls is each player's own setting, on the Settings page of the Multiplayer window. The Players page hides the arrow of a single player.
+- **F6** shows every player's dot with name and distance, however far away they are; **F6** again for the near dots only. (In recent tests these dots did not show.)
+
+### World and Environment Synchronization
+
+The goal is to make the multiplayer world behave as consistently as possible across all connected players.
+
+Synchronized elements include:
+
+- Doors, elevators and large container doors.
+- Switches, terminals and interactive objects.
+- Building, dismantling and movable objects.
+- Blueprints and construction progress.
+- Cables, electrical connections and socket states.
+- Machinery, fabricators and recyclers.
+- Machine ownership and operating states.
+- Environmental interactions, weather and time of day.
+- Ocean loot and other world objects.
+
+World changes are retained even when players are in different areas. Changes made in areas that are not currently loaded by the host are preserved and applied when those areas become available again.
+
+An automatic synchronization and repair system detects differences between players' worlds and attempts to restore the host's authoritative state.
+
+### Boats and Vehicles
+
+Vehicles and boats are an important part of The Last Caretaker. Their synchronization goes beyond simply sharing player positions.
+
+**Boats:**
+- Movement, position and rotation.
+- Steering, throttle and anchor states.
+- Mooring and docking.
+- Cables and connections attached to boats.
+- Cargo and objects placed on decks.
+- Boat protection while anchored or moored.
+
+**Vehicles:**
+- Jet skis, forklifts and gyrocopters.
+- Vehicle movement and positioning.
+- Driver synchronization and animations.
+- Steering, controls and vehicle-specific animations.
+- Engine sounds, lights and other vehicle effects.
+- Vehicle condition and damage states.
+- Forklift operation and transported cargo.
+
+### Creatures and Combat
+
+Hostile creatures and combat interactions are synchronized across the session.
+
+- Creatures and their positions.
+- Creature movement and AI interactions.
+- Attacks, visual effects and damage.
+- Player interactions with hostile creatures.
+- Creature deaths and destroyed egg sacks.
+- Shared consequences of combat, including persistent world changes.
+
+Creature encounters are coordinated through the host, ensuring that defeated enemies do not simply reappear for other players.
+
+### Inventory and Progression
+
+Multiplayer sessions maintain separate player inventories while sharing the underlying world.
+
+- Player equipment and inventory persistence.
+- Weapons, tools and carried items.
+- Backpack and equipment states.
+- Inventory restoration when reconnecting.
+- Shared player level and experience.
+- Configurable skill and enhancement progression.
+
+The host can choose between two progression modes:
+
+**Shared progression (default)**
+
+Skills and enhancements unlocked by any player are unlocked for everyone. Unlocking them consumes the shared skill points.
+
+**Separate progression**
+
+All players share the same level, experience and available skill points, but spend their points independently. Skills, enhancements and their associated crafting or building unlocks belong to the player who unlocked them. A guest's own skills are kept on the guest's computer per host and world; switching back to shared merges everyone's skills again.
+
+### Saves and World Management
+
+Multiplayer worlds are kept separate from normal single-player saves.
+
+- Up to ten dedicated multiplayer save slots.
+- Import existing single-player worlds without modifying the original saves.
+- Automatic world transfer when joining a session.
+- Configurable silent autosaves.
+- A configurable number of autosaves kept.
+- Automatic backups and recovery support.
+- Persistent world changes across sessions.
+
+The host controls the multiplayer world and its save data.
+
+#### Where are my multiplayer worlds?
+
+Multiplayer worlds are kept apart from your singleplayer saves, so neither the game's load menu nor Steam Cloud mixes them up:
+
+- **Between sessions** they are in `%LOCALAPPDATA%\Voyage\Saved\CoopWorlds` (the slots as `Slot1.sav` … `Slot10.sav`, imported and other worlds under their names, autosaves as `Auto-….sav`, the game's backups in `.backups`, deleted worlds in `.deleted`; until 0.3.30 these two were named `.kopior` and `.borttagna`, and are renamed at the first start).
+- **During a session** coopnet moves them into `SaveGames\Coop` for the game to load and save, and back out when the session ends. So `SaveGames\Coop` disappearing when you quit is normal; nothing is lost.
+- **To play a singleplayer world with others:** Multiplayer → Host → click an empty slot → **Use a singleplayer save…** and pick it. It is copied; your singleplayer save stays as it is.
+
+### Host Settings and Administration
+
+The host changes the settings on the Settings page of the Multiplayer window (in a session also through **Host settings…** in the pause menu). They are kept in `ue4ss\Mods\CoopSync\io\main\state.json` and sent to each guest.
+
+Available settings include:
+
+- Maximum player count (2–8).
+- Shared or separate skills and enhancements.
+- The distance at which a player far from the others gets a zone of their own, where creatures, loot and machines run as if the host were there.
+- How far a backup station may be to be offered as a respawn point.
+- Configurable autosave intervals, optional autosave notifications and how many autosaves are kept.
+- Desync hints.
+- Automatic kicking based on excessive ping or missing responses.
+- Boat protection while anchored or moored.
+- Debug logging and diagnostic options.
+
+Guests can view the host's settings but cannot change them; the player markers are each player's own setting.
+
+The host can also manage connected players and remove individual players from a session (Players page, **Kick**).
+
+---
+
+## Download and Installation
+
+Get the latest version from the [GitHub Releases](https://github.com/meigrafd/Caretakers-Multiplayer/releases/latest) page.
 
 - **Installer:** run `Caretakers-Multiplayer-Setup-x.y.z.exe`. It finds the game through Steam's library list. Windows may say *Windows protected your PC* because the mod is not code signed. Click **More info**, then **Run anyway**.
 - **Manual:** install [UE4SS v4.0.0](https://github.com/UE4SS-RE/RE-UE4SS/releases/tag/v4.0.0) into `Voyage\Binaries\Win64`, then extract `Caretakers-Multiplayer-x.y.z-manual.zip` into the game folder (the one with `Voyage.exe`).
 - **Linux** (Steam + Proton, experimental): run `Caretakers-Multiplayer-Setup-x.y.z.AppImage` (make it executable first). It installs, updates and starts the mod. Made by [WeslieDE](https://github.com/WeslieDE); see [installer-linux](installer-linux/README.md).
 
-Start the game and click **Multiplayer**. Both players need the same version.
+Start the game and click **Multiplayer**.
+
+All players must use the same mod version.
 
 ### Uninstall
 
@@ -24,6 +186,13 @@ Start the game and click **Multiplayer**. Both players need the same version.
 - **Manual and Linux:** delete `ue4ss\Mods\CoopSync` in `Voyage\Binaries\Win64`. Without other UE4SS mods, also delete `dwmapi.dll` and the `ue4ss` folder there.
 
 Your multiplayer worlds stay in `%LOCALAPPDATA%\Voyage\Saved\CoopWorlds`; singleplayer saves are not touched.
+
+## Known Limitations
+
+- Although the mod supports up to eight players, testing with larger groups is still limited.
+- To join, go back to the main menu first: joining from inside your own running world is refused. A session can be joined at any time, however long it has been running.
+- Some recently implemented synchronization features still require additional in-game testing.
+- Bugs and occasional desynchronization can occur.
 
 ## Is it safe? What is in the download
 
@@ -38,7 +207,7 @@ It's fair to be careful with a mod that ships an exe and a DLL. Here is everythi
 
 **What coopnet does, and nothing else:**
 
-- Sends game messages to the other player through Steam's own networking (`SteamNetworkingMessages` in the game's `steam_api64.dll`), or with LAN play over UDP ports 47020 (game) and 47021 (finding servers on the local network).
+- Sends game messages to the other players through Steam's own networking (`SteamNetworkingMessages` in the game's `steam_api64.dll`), or with LAN play over UDP ports 47020 (game) and 47021 (finding servers on the local network).
 - Sends the host's save file to the guest when you join, and keeps a copy of your singleplayer saves while a multiplayer session runs, so multiplayer never changes them (`saves.py`).
 - Reads and writes the clipboard for *Copy invite* (`clip.py`).
 - Checks this repo's latest release on GitHub for the in-game update button (`update.py`). The installer it downloads is checked against the SHA-256 GitHub reports before it runs.
@@ -57,15 +226,18 @@ It does not collect or send anything else, and it has no other servers.
 
 ## Privacy
 
-The mod only talks to the other player you choose to play with (through Steam, or directly on your LAN or by IP), and to GitHub to check for a newer release of this mod. It sends no data to the developer or anyone else. To turn off the update check, delete `update.ini` in `Voyage\Binaries\Win64\ue4ss\Mods\CoopSync`.
+The mod only talks to the players you choose to play with (through Steam, or directly on your LAN or by IP), and to GitHub to check for a newer release of this mod. It sends no data to the developer or anyone else. To turn off the update check, delete `update.ini` in `Voyage\Binaries\Win64\ue4ss\Mods\CoopSync`.
 
 ## Code signing
 
 The installer is not code signed. A code signing certificate would show the developer's legal name, and free signing for open source projects requires a larger project than this one for now. Instead, every file can be checked against this repo (see *How to check a download* above), or you can build it yourself from the source below.
 
 - Releases are built only by the [release workflow](.github/workflows/release.yml) from the source in this repo.
-- Committer, reviewer and approver: [Bemno](https://github.com/Bemno), the only maintainer. Changes from others (pull requests) are reviewed before they are merged, and every release is approved by hand.
-- The repository account uses two-factor authentication.
+- Every release is started and approved by hand.
+
+## Feedback
+
+Bug reports and ideas: open an [issue](https://github.com/meigrafd/Caretakers-Multiplayer/issues). Pull requests are welcome.
 
 ## Build it yourself
 
@@ -98,55 +270,30 @@ py -3.13 bench\bots.py 3
 
 The number is how many bots (1 to 7). They join the host on this PC; `--host <ip>` joins one on another PC. They report the game's mod list, found through Steam (`--mods <mods.txt>` names another), `--seconds` makes them leave after a while, Ctrl+C makes them leave at once. Everything they write goes to a temp folder (`--keep` keeps it for the logs); your saves and logs are not touched.
 
-## Finding the others
-
-Every other player's name stands above their head, turned toward you (seen like the player, not through walls). They also carry a dot with their name, meant to be seen through walls up to 300 m; in recent tests it did not show. Press **F6** to show every player's dot with name and distance however far away they are; press **F6** again for the near dots only.
-
-## Host settings
-
-In a session, open the pause menu and click **Host settings…**. The host clicks a row to change it; guests see the same page read only. The host's values are kept in `ue4ss\Mods\CoopSync\io\main\state.json` (under `hostSettings`) and sent to each guest when it joins.
-
-- **Debug messages:** off by default. On, the mod also writes its debugging lines, marked `[DEBUG]` (hooks set up, objects found, timings, memory, positions, weather, menu and sync traces), to the UE4SS console and to `ue4ss\Mods\CoopSync\coopsync_main.log`, and does the extra work only they need. Useful when hunting a bug; with many players leave it off. Important messages (errors, warnings, players joining and leaving, worlds, saves, settings) are always written, whatever this says. Outside a session the same switch is in the **Multiplayer** menu (your own value); in a session the host's value counts for everyone.
-
-UE4SS ships with its console switched off. To see it, set `ConsoleEnabled = 1` (a text window) or `GuiConsoleEnabled = 1` and `GuiConsoleVisible = 1` (UE4SS's own window) in `ue4ss\UE4SS-settings.ini`. The text window cannot show letters like å, ä, ö, so the mod writes them there as a, a, o; the log files keep them.
-- **Desync hints:** show a row in the pause menu when the worlds drift apart.
-- **Kick at ping over:** off, 500, 1000 or 2000 ms, held for 20 s.
-- **Kick after no response for:** off, 30, 60 or 120 s without an answer.
-- **Max players (next joins):** 2 to 8; who is in stays.
-- **Skills and enhancements:** shared (default) or separate. Shared: a skill or enhancement anyone unlocks is unlocked for everyone, and it takes everyone's points. Separate: level and experience stay shared, so everyone has the same points, but each player spends them on their own skills and enhancements; the build and craft recipes a skill unlocks go only to the player who holds it. A guest's own skills are kept on the guest's computer per host and world (`io\main\state.json`, under `guestProgression`); the first time in separate mode a guest starts with none and all its points free. Switching back to shared merges everyone's skills again.
-- **Silent autosave:** every 10 min (default), every 2, 5 or 30 min, or off. The host saves the world into an autosave (`Auto-….sav`, the five newest are kept) without the game's save notice; the host's own Save in the menu and the save made for a joining player are not affected. Off means no periodic saves at all: only those two save the world then.
-- **Autosave note:** on (default) or off. A small "Saved" in the top right corner for a moment when a silent autosave has been written, so you can see that it works.
-- **Modules paused after errors / Retry paused modules:** parts of the mod that kept failing, and a button to run them again.
-
-To kick a player by hand, open **Players** in the pause menu and click the player's row twice within 5 s.
-
-## Where are my multiplayer worlds?
-
-Multiplayer worlds are kept apart from your singleplayer saves, so neither the game's load menu nor Steam Cloud mixes them up:
-
-- **Between sessions** they are in `%LOCALAPPDATA%\Voyage\Saved\CoopWorlds` (the slots as `Slot1.sav` … `Slot10.sav`, imported and other worlds under their names, autosaves as `Auto-….sav`, the game's backups in `.backups`, deleted worlds in `.deleted`; until 0.3.30 these two were named `.kopior` and `.borttagna`, and are renamed at the first start).
-- **During a session** coopnet moves them into `SaveGames\Coop` for the game to load and save, and back out when the session ends. So `SaveGames\Coop` disappearing when you quit is normal; nothing is lost.
-- **To play a singleplayer world with others:** Multiplayer → Host → click an empty slot → **Use a singleplayer save…** and pick it. It is copied; your singleplayer save stays as it is.
-
-## Known issues
-
-- Up to 8 players (a host and seven guests), but so far only played with 2: with more, expect bugs.
-- Join from the main menu, not from inside a running world.
-- Item charge and wear are not synced.
-
-## Feedback
-
-Bug reports, ideas and finding someone to play with: [Discord](https://discord.gg/X2AnHgQB2X), or open an issue here. Contact: bemno@tutamail.com
-
-## Contributors
-
-- [WeslieDE](https://github.com/WeslieDE): the Linux launcher (AppImage)
-- [Vxlancity](https://github.com/Vxlancity): performance and robustness pass over the mod and coopnet (0.2.43); mod sync from host to guest, full cable refunds and steady cables on a jumping boat (0.2.45); fabricator materials kept on the mirror side and silent log errors fixed (0.2.46)
-
-Thanks! Pull requests are welcome.
-
 ## License
 
-Copyright (c) 2026 Bemno. Licensed under the GNU General Public License v3.0, see [LICENSE](LICENSE): you may use, change and share the code, but anything you distribute that is based on it must be released under the same license, with its source. Versions up to 0.2.6 were released under the MIT license.
+This project is licensed under the **GNU General Public License v3.0 (GPL-3.0)**.
 
-The release files include UE4SS (MIT license, copyright the UE4SS team).
+You may use, modify and distribute the source code under the terms of this license. Distributed derivative works must also comply with GPL-3.0, with their source.
+
+This project builds upon the original work by [Bemno – Caretakers Multiplayer](https://github.com/Bemno/Caretakers-Multiplayer), copyright (c) 2026 Bemno. All original contributions remain credited to their respective authors. Versions up to 0.2.6 were released under the MIT license.
+
+The distributed packages also include UE4SS, which is licensed separately under MIT (copyright the UE4SS team).
+
+See [LICENSE](LICENSE) for the full license text.
+
+## Credits and Acknowledgements
+
+Special thanks to:
+
+- **[Bemno](https://github.com/Bemno/Caretakers-Multiplayer)** – Original multiplayer project and foundation this project builds upon.
+- **[Vxlancity](https://github.com/Vxlancity)** – Earlier performance and synchronization improvements (0.2.43 to 0.2.46).
+- **[WeslieDE](https://github.com/WeslieDE)** – [Linux AppImage installer](installer-linux/README.md).
+
+Thanks to everyone contributing feedback, testing and bug reports.
+
+---
+
+**Project:** [Caretakers Multiplayer](https://github.com/meigrafd/Caretakers-Multiplayer)  
+**Original project:** [Bemno/Caretakers-Multiplayer](https://github.com/Bemno/Caretakers-Multiplayer)  
+**Changelog:** [CHANGELOG.md](CHANGELOG.md)
