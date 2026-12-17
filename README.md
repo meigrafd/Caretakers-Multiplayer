@@ -43,11 +43,11 @@ Caretakers Multiplayer uses a host-based architecture. One player hosts the worl
 
 ### Finding Each Other
 
-- Every player gets a colour of their own from the host, and keeps it after a rejoin.
-- Another player's name stands above their head in that colour while you can see them.
-- Behind a wall, or more than 100 m away, a small arrow in their colour shows where they are.
-- How far the arrows reach (off, 100, 300, 500, 1000 or 2000 m) and whether they show through walls is each player's own setting, on the Settings page of the Multiplayer window. The Players page hides the arrow of a single player.
-- **F6** shows every player's dot with name and distance, however far away they are; **F6** again for the near dots only. (In recent tests these dots did not show.)
+- Every player gets a colour of their own from the host, and keeps it after a rejoin. On the Settings page of the Multiplayer window each player can choose a colour that is free; the Players page shows each player's colour as a small square.
+- Up to 100 m another player's name stands above their head in that colour, through walls too.
+- Farther away a small marker in their colour shows where they are, through walls too: an arrow pointing down or a dot, with a preview on the Settings page.
+- A player you are not looking at, even one behind you, gets a small arrow at the edge of the screen pointing their way.
+- How far the markers reach (off, 300, 500, 1000 or 2000 m), whether names and markers show through walls, the arrow at the screen edge, and the markers' shape are each player's own settings. The Players page hides the marker of a single player.
 
 ### World and Environment Synchronization
 

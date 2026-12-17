@@ -1044,3 +1044,35 @@ def test_a_guest_welcomed_by_a_host_of_another_protocol_leaves(game):
     game.run("pump()")
     assert not lobby.isJoining() and lobby.role() is None
     assert "Both need the same version" in lobby.status
+
+
+def test_a_guest_chooses_a_free_colour_and_not_a_taken_one(game):
+    # The Settings page's own colour (user 2026-12-16): the host takes it
+    # while nobody else has it and tells everyone in the roster.
+    lobby, net = _host_in_world(game)
+    game.write_in("steam|0|peer|2|a\n2>hello|1|x||Anna|@WIRE@\nsteam|0|peer|3|b\n3>hello|1|x||Bo|@WIRE@\n")
+    game.run("pump() pump()")
+    game.write_in("2>colour|1|6\n")
+    game.run("pump() pump()")
+    roster = _sent(game, "roster")[-1].split("|")[2:]
+    assert roster[4] == "2" and roster[7] == "6"
+    game.write_in("3>colour|1|6\n")                 # Anna has it
+    game.run("pump() pump()")
+    roster = _sent(game, "roster")[-1].split("|")[2:]
+    assert roster[7] == "6" and roster[11] != "6"
+
+
+def test_a_guest_asks_for_its_colour_until_it_has_it(game):
+    lobby, net = _lobby(game)
+    game.run('require("marks").setMany({ mycolour = 4 })')
+    lobby.join("76561190000000001")
+    game.write_in("steam|0|slot|3|8\n1>welcome|1|x||Vard|3|8|@WIRE@\n1>roster|2|1|0|Vard|1|3|6|Me|7\n")
+    game.run("pump() pump()")
+    asks = [l for l in _sent(game, "colour")]
+    assert asks and asks[-1].startswith("@1|colour|") and asks[-1].split("|")[-1] == "4"
+    n = len(asks)
+    game.run("pump() later(31) pump()")
+    assert len(_sent(game, "colour")) == n + 1       # asked again after 30 s
+    game.write_in("1>roster|3|1|0|Vard|1|3|6|Me|4\n")
+    game.run("later(31) pump()")
+    assert len(_sent(game, "colour")) == n + 1       # has it: no more asking

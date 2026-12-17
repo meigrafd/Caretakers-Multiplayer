@@ -215,6 +215,8 @@ def test_a_lasting_shot_error_is_logged_once_per_window(game):
         zap.peers.onLeave, zap.peers.onPuppet = function() end, function() end
         zap.init({ send = function() end, sendSure = function() end }, mklog, function() return {} end, function() return clock end)
         local w = StaticFindObject("/W.W")
+        w.IsA = function() return true end
+        w.GetClass = function() error("no class here") end
         local old = w.K2_GetComponentsByClass
         function w:K2_GetComponentsByClass(cls)
             if cls and cls.path == "/Script/Engine.SplineMeshComponent" then return old(self, cls) end

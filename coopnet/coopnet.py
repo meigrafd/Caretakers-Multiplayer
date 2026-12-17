@@ -402,6 +402,12 @@ class Bridge:
         self.reporter.to_host = lambda: (s.role == "guest" and s.host_addr is not None
                                          and session.REPORT_CAP in s.host_caps)
         self.rx_reports = {}        # host: addr -> transfer.Receiver of that guest's reports
+        # What the game was last told: can a report go anywhere (report|0|enabled
+        # or disabled)? A guest without a webhook can still hand its reports to
+        # a host that keeps them, but learns that only from the host's !caps
+        # after joining; told once at the start, its send button stayed off.
+        # The start itself is told by main() (pending or disabled).
+        self.report_on = self.reporter.enabled()
 
     def in_name(self, index):
         return os.path.join(self.io_dir, "in.log" if index == 0 else f"in.{index}.log")
@@ -1302,6 +1308,10 @@ class Bridge:
         if self.updater:
             lua_lines.extend(self.updater.take_events())
         lua_lines.extend(self.reporter.take_events())
+        on = self.reporter.enabled()
+        if on != self.report_on:
+            self.report_on = on
+            lua_lines.append(b"report|0|enabled" if on else b"report|0|disabled")
         self.send_reports()
         if self.session.outbox:
             self.session.flush()

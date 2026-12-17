@@ -282,6 +282,8 @@ local function fire(c, trig)
     pcall(function() c:SetBoolParameter(name, true) end)
 end
 
+M.fire = fire      -- zap.lua: the triggers of a held tool's sounds
+
 local function playMeta(id, puppet, s, path, trig)
     local v = voices[id]
     local c = v and v.path == path and voiceComp(v)

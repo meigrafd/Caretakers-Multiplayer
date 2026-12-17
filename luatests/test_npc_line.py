@@ -1,6 +1,7 @@
 """npc.lua's npc line (P12): slim (class every 2 s), change-gated, health
 changes reliably (npchp); the receiver drops stale lines and waits for the
 class before it makes a copy."""
+from conftest import table
 
 SETUP = '''
 clock = 100
@@ -354,6 +355,140 @@ def test_a_fresh_copy_whose_ai_and_physics_come_later_is_calmed_again(game):
     assert g.consoled[1] == "summon BP_NPC_Shark_C"
     assert game.eval('early[1]') is False and game.eval('early[2]') is False
     assert game.eval('ctl.tick') is True and game.eval('body.sim') is True
+
+
+def test_a_loose_body_stays_loose_with_its_physics_off(game):
+    """The whale's body is loose from its capsule. Attached to it on a copy,
+    the game took the body's relative place for its world place and threw a
+    guest climbing onto the whale 9.4 km away, the boat he steered with him
+    (user 2026-12-17, 00:39): its physics goes off, it is never attached."""
+    game.run('''
+        npc = require("npc")
+        FName = FName or function(s) return s end
+        StaticFindObject = function(path) return { path = path } end
+        function comp(addr, parent)
+            local c = { addr = addr, parent = parent, sim = true, IsValid = function() return true end }
+            function c:GetAddress() return self.addr end
+            function c:GetAttachParent() return self.parent end
+            function c:IsSimulatingPhysics() return self.sim end
+            function c:SetSimulatePhysics(v) self.sim = v end
+            function c:GetFName() return { ToString = function() return "CharacterMesh0" end } end
+            function c:K2_AttachToComponent(p, _, l, r, s) self.parent, self.rules = p, { l, r, s } end
+            function c:K2_SetRelativeLocationAndRotation(l, r) self.rel, self.rot = l, r end
+            return c
+        end
+        root = comp(1) root.sim = false
+        mesh = comp(2)
+        a = { RootComponent = root, Mesh = mesh }
+        cdo = { Mesh = { RelativeLocation = { X = -515.5, Y = 0, Z = -1219.8 }, RelativeRotation = { Pitch = 0, Yaw = -90, Roll = 0 } } }
+        function a:GetClass() return { GetCDO = function() return cdo end } end
+        function a:K2_GetComponentsByClass() return { root, mesh } end
+        parts = npc.calm(a)
+        again = npc.calm(a)
+        -- An attached mesh (a shark's) stays as it is.
+        held = comp(3, root)
+        b = { RootComponent = root, Mesh = held, GetClass = a.GetClass }
+        function b:K2_GetComponentsByClass() return { held } end
+        partsB = npc.calm(b)
+    ''')
+    assert table(game.eval('parts')) == ["physics off on CharacterMesh0"]
+    assert game.eval('mesh.sim') is False
+    assert game.eval('mesh.parent') is None and game.eval('mesh.rules') is None and game.eval('mesh.rel') is None
+    assert game.eval('again') is None
+    assert table(game.eval('partsB')) == ["physics off on CharacterMesh0"] and game.eval('held.rel') is None
+
+
+WHALE = '''
+FName = FName or function(s) return s end
+function looseBody(a)
+    local root = { IsValid = function() return true end, GetAddress = function() return 1 end }
+    local m = { IsValid = function() return true end, GetAddress = function() return 2 end,
+        pos = { X = -10, Y = 500, Z = -1220 }, rot = { Pitch = 0.1, Yaw = 180, Roll = 0.4 } }
+    function m:GetAttachParent() return nil end
+    function m:IsSimulatingPhysics() return true end
+    function m:K2_GetComponentLocation() return { X = a.pos.X + self.pos.X, Y = a.pos.Y + self.pos.Y, Z = a.pos.Z + self.pos.Z } end
+    function m:K2_GetComponentRotation() return self.rot end
+    function m:K2_SetWorldLocationAndRotation(l, r) self.at, self.atRot = l, r end
+    a.RootComponent, a.Mesh = root, m
+    return m
+end
+'''
+
+
+def test_a_loose_body_s_pose_goes_along_and_its_moves_alone_are_sent(game):
+    """The whale's body stays level while its capsule rocks, and surfacing is
+    a push on the body (measured 2026-12-17): its pose goes along."""
+    g = _host(game)
+    game.run(WHALE + 'whale = makeShark(7) body = looseBody(whale) shark = makeShark(8) found = { whale, shark }')
+    for i in range(30):
+        game.run(f'clock = {100 + i * 0.05} npc.tick() npc.sendStreams()')
+    lines = _lines(g, "npc")
+    w = [ln for ln in lines if ln[1] == "id7"]
+    s = [ln for ln in lines if ln[1] == "id8"]
+    assert w[0][13] == "-10,500,-1220,0.1,180.0,0.4"
+    assert s[0][13] == ""
+    before = len(w)
+    # The actor still, the body tilting: sent at once (with the still line
+    # before it, as for any start of motion).
+    game.run('body.rot = { Pitch = 6, Yaw = 180, Roll = 0.4 } clock = 101.6 npc.tick() npc.sendStreams()')
+    w = [ln for ln in _lines(g, "npc") if ln[1] == "id7"]
+    assert len(w) > before and w[-1][13] == "-10,500,-1220,6.0,180.0,0.4"
+    # A dead whale's mesh is the pose itself: no body field.
+    game.run('whale.health = 0 for i = 1, 30 do clock = 102 + i * 0.05 npc.tick() npc.sendStreams() end')
+    w = [ln for ln in _lines(g, "npc") if ln[1] == "id7"]
+    assert w[-1][13] == ""
+
+
+def test_pitch_and_roll_go_to_a_tenth_of_a_degree(game):
+    # Whole degrees moved the whale's platform, 12 m above its capsule, in
+    # 20 cm steps: it twitched at the guests (user 2026-12-17).
+    g = _host(game)
+    game.run('shark = makeShark(7) function shark:K2_GetActorRotation() return { Pitch = -2.64, Yaw = 10, Roll = 0.36 } end found = { shark }')
+    for i in range(10):
+        game.run(f'clock = {100 + i * 0.05} npc.tick() npc.sendStreams()')
+    ln = _lines(g, "npc")[0]
+    assert ln[7] == "-2.6" and ln[10] == "0.4"
+
+
+def test_a_loose_body_is_read_and_blended(game):
+    game.run('npc = require("npc")')
+    assert game.eval('npc.bodyRead("")') is None and game.eval('npc.bodyRead(nil)') is None
+    assert game.eval('npc.bodyRead("1,2")') is None
+    assert game.eval('npc.bodyRead("-10,500,-1220,0.1,180.0,-0.4").roll') == -0.4
+    game.run('m = npc.bodyLerp(npc.bodyRead("0,0,0,0,170,0"), npc.bodyRead("10,0,-20,4,-170,0"), 0.5)')
+    assert [game.eval('m.' + k) for k in ("dx", "dz", "pitch")] == [5, -10, 2]
+    assert game.eval('m.yaw') == 180 or game.eval('m.yaw') == -180          # across 180, not through 0
+    assert game.eval('npc.bodyLerp(nil, npc.bodyRead("1,1,1,0,0,0")).dx') == 1
+
+
+def test_a_copy_s_body_is_put_where_the_owner_s_is(game):
+    g = _guest(game)
+    game.run(WHALE + '''
+        package.loaded.boat = { moveActor = function(a, l) a.pos = l end }
+        StaticFindObject = function(path) return copy end
+        npc.handle({ "npcs", "5", "id7", from = 1 })
+        npc.handle({ "npc", "7", "id7", "/Game/NPC/BP_NPC_Shark.BP_NPC_Shark_C", "100", "200", "0", "0.0", "0", "100.000", "100", "0", "", "", "-10,500,-1220,0.1,180.0,0.4", from = 1 })
+        clock = 101 npc.tick() npc.sendStreams()
+        copy = makeShark(9)
+        body = looseBody(copy)
+        found = { copy }
+        clock = 102.1 npc.tick() npc.sendStreams()
+        npc.handle({ "npc", "8", "id7", "", "100", "200", "0", "0.0", "0", "100.050", "100", "0", "", "", "-10,500,-1220,0.1,180.0,0.4", from = 1 })
+        for i = 1, 40 do clock = 102.2 + i / 60 npc.frame() end
+    ''')
+    assert game.eval('body.at.X') == 90 and game.eval('body.at.Y') == 700 and game.eval('body.at.Z') == -1220
+    assert game.eval('body.atRot.Yaw') == 180 and game.eval('body.atRot.Roll') == 0.4
+    # The game turns the body's physics on again later: off at once, said once.
+    game.run('''
+        sims = 0
+        function body:IsSimulatingPhysics() return self.sim ~= false end
+        function body:SetSimulatePhysics(v) self.sim = v sims = sims + 1 end
+        for i = 1, 5 do clock = 103 + i / 60 npc.frame() end
+        body.sim = true
+        for i = 1, 5 do clock = 104 + i / 60 npc.frame() end
+    ''')
+    assert game.eval('body.sim') is False and game.eval('sims') == 2
+    assert game.eval('npc.bodyWoke.id7') is True
 
 
 def test_a_copy_the_game_is_destroying_is_not_moved(game):

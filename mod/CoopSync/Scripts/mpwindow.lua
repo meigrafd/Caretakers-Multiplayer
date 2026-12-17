@@ -59,9 +59,13 @@ local HEADER_TB = "/Game/UI/Game/Options/BP_Options_Dialog.BP_Options_Dialog_C:W
 -- Parts of the details panel that belong to the game's settings.
 local DETAILS_OFF = { "DetailsRTB", "AdditionalInfo", "ValueTB", "ChangedRoot", "GamepadLayoutRTB",
     "MotionComfortPreview", "ButtonInfoContainer_Action" }
-local VISIBLE, COLLAPSED, HIDDEN, SELF_HIT = 0, 1, 2, 4
+local VISIBLE, COLLAPSED, HIDDEN, HIT_TEST_INVISIBLE, SELF_HIT = 0, 1, 2, 3, 4
 local WIDTH, HEIGHT = 1240, 700
 local ROW_HEIGHT, BUTTON_HEIGHT, BOX_HEIGHT = 48, 46, 320
+-- The player's colour on the Players page and the previews on the Settings
+-- page: inside the row's box, SWATCH_X from its left edge where a name
+-- starts otherwise; the name moves over by SWATCH_INDENT.
+local SWATCH, SWATCH_X, SWATCH_INDENT = 16, 11, "      "
 local ACCENT = { R = 1, G = 0.25, B = 0.05, A = 1 }
 local Z_ORDER = 500
 -- The Esc that opened the pause menu reaches the key bind too, on its
@@ -127,6 +131,13 @@ local function setEntry(w, value)
     pcall(function() w:SetSelectedIndexK2(0) end)
 end
 
+-- A list box's options and which one is chosen.
+local function setOptions(w, texts, idx)
+    pcall(function() w:ClearOptionsK2() end)
+    for i, v in ipairs(texts) do pcall(function() w:AddOptionK2(FText(v), tostring(i)) end) end
+    pcall(function() w:SetSelectedIndexK2(idx) end)
+end
+
 local function enable(w, on)
     if w and w:IsValid() then pcall(function() w:SetIsEnabled(on) end) end
 end
@@ -139,6 +150,14 @@ local function show(S, h, d)
 end
 
 -- What a setting's value reads as on the page.
+-- Who else in the session has colour n (colors.lua), if anyone.
+local function colourHolder(n)
+    local me = mySlot()
+    for slot, p in pairs(lobby.players or {}) do
+        if slot ~= me and p.colour == n then return slot end
+    end
+end
+
 local function valueText(key, v)
     if key == "max" or key == "autokeep" then return T("mp_n", v) end
     if key == "ping" then return v == 0 and T("hs_off") or T("mp_ms", v) end
@@ -146,6 +165,13 @@ local function valueText(key, v)
     if key == "autosave" then return v == 0 and T("hs_off") or T("hs_every_min", v) end
     if key == "zone" or key == "respawn" then return T("mp_m", v) end
     if key == "markrange" then return v == 0 and T("hs_off") or T("mp_m", v) end
+    if key == "markstyle" then return T(v == "dot" and "mp_style_dot" or "mp_style_arrow") end
+    if key == "mycolour" then
+        if v == 0 then return T("mp_colour_auto") end
+        local word = T(colors.LIST[v].key)
+        local by = colourHolder(v)
+        return by and T("mp_colour_by", word, playerName(by)) or word
+    end
     if key == "skills" then return T(v and "hs_shared" or "mp_per_player") end
     if type(v) == "boolean" then return T(v and "hs_on" or "hs_off") end
     return tostring(v)
@@ -300,29 +326,58 @@ local function makeUi(S, pc, tree)
     function ui.entry(list, label, value)
         return ui.add(list, ui.entryWidget(label, value))
     end
+    -- The row w with something small drawn over its left end; clicks go to w.
+    function ui.inRow(w, small)
+        local ov = ui.new("/Script/UMG.Overlay")
+        local s = ov:AddChildToOverlay(w)
+        s:SetHorizontalAlignment(0)
+        s:SetVerticalAlignment(0)
+        small:SetVisibility(HIT_TEST_INVISIBLE)
+        s = ov:AddChildToOverlay(small)
+        s:SetHorizontalAlignment(1)
+        s:SetVerticalAlignment(2)
+        ui.pad(s, SWATCH_X, 0, 0, 0)
+        return ov
+    end
     -- A selectable row (see selectRow); data is what the page's buttons act on.
-    function ui.row(list, page, label, value, data, helpFn)
-        local w = ui.entryWidget(label, value)
+    -- swatch: a linear colour for a small square in the row before the name
+    -- (the player's colour on the Players page, user 2026-12-16).
+    function ui.row(list, page, label, value, data, helpFn, swatch)
+        local w = ui.entryWidget((swatch and SWATCH_INDENT or "") .. label, value)
         local hb = ui.new("/Script/UMG.HorizontalBox")
         local bar = ui.new("/Script/UMG.Border")
         bar:SetBrushColor(ACCENT)
         bar:SetVisibility(HIDDEN)
         local bs = hb:AddChildToHorizontalBox(ui.boxed(bar, 5, nil))
         pcall(function() bs:SetVerticalAlignment(0) end)
-        ui.fill(hb:AddChildToHorizontalBox(w), 1)
+        local box = w
+        if swatch then
+            local sq = ui.new("/Script/UMG.Border")
+            sq:SetBrushColor(swatch)
+            box = ui.inRow(w, ui.boxed(sq, SWATCH, SWATCH))
+        end
+        ui.fill(hb:AddChildToHorizontalBox(box), 1)
         ui.add(list, hb)
         local a = w:GetAddress()
         S.rows[a] = { page = page, data = data, bar = bar, w = w, label = label, value = value }
         ui.help(w, helpFn, nil, page)
         return w
     end
-    function ui.choice(list, label, texts, idx)
+    local function choiceWidget(label, texts, idx)
         local w = ui.game("lb")
-        pcall(function() w:ClearOptionsK2() end)
-        for i, v in ipairs(texts) do pcall(function() w:AddOptionK2(FText(v), tostring(i)) end) end
-        pcall(function() w:SetSelectedIndexK2(idx) end)
+        setOptions(w, texts, idx)
         pcall(function() w:SetText(FText(label), 0) end)
-        return ui.add(list, w)
+        return w
+    end
+    function ui.choice(list, label, texts, idx)
+        return ui.add(list, choiceWidget(label, texts, idx))
+    end
+    -- The same with a canvas in it before the name, for a preview.
+    function ui.choiceWithPreview(list, label, texts, idx)
+        local w = choiceWidget(SWATCH_INDENT .. label, texts, idx)
+        local cv = ui.new("/Script/UMG.CanvasPanel")
+        ui.add(list, ui.inRow(w, ui.boxed(cv, SWATCH, SWATCH)))
+        return w, cv
     end
     -- A slider for whole numbers from lo to hi (the game's own, as in its
     -- Options; user 2026-12-09 for the player limit). nil when the game's
@@ -462,15 +517,21 @@ local function playerSlots()
     return out
 end
 
+-- What the rows show that is not refreshed in place: a change makes them anew.
+local function playerSig(slot)
+    return slot .. "=" .. playerName(slot) .. "/" .. colors.of(slot, lobby.players[slot])
+end
+
 local function fillPlayers(S)
     local list = S.lists.players
     local keep = S.ui.clear(list, "players")
     local sig = {}
     for _, slot in ipairs(playerSlots()) do
+        local colour = colors.of(slot, lobby.players[slot])
         local w = S.ui.row(list, "players", playerLabel(slot), playerValue(slot), { slot = slot },
-            function() return playerHelp(slot) end)
+            function() return playerHelp(slot) end, marks.linear(colors.LIST[colour]))
         if keep and keep.slot == slot then selectRow(S, w) end
-        sig[#sig + 1] = slot .. "=" .. playerName(slot)
+        sig[#sig + 1] = playerSig(slot)
     end
     S.sigs.players = table.concat(sig, ",")
 end
@@ -482,7 +543,7 @@ end
 
 local function refreshPlayers(S)
     local sig = {}
-    for _, slot in ipairs(playerSlots()) do sig[#sig + 1] = slot .. "=" .. playerName(slot) end
+    for _, slot in ipairs(playerSlots()) do sig[#sig + 1] = playerSig(slot) end
     if table.concat(sig, ",") ~= S.sigs.players then fillPlayers(S) end
     for _, r in pairs(S.rows) do
         if r.page == "players" and r.w:IsValid() then
@@ -623,8 +684,11 @@ end
 -- ones with mine = true are this game's own, marks.lua: a guest changes them too).
 local SETTINGS = {
     { sec = "mp_sec_marks" },
+    { key = "mycolour", label = "mp_mycolour", d = "mp_d_mycolour", mine = true, preview = true },
+    { key = "markstyle", label = "mp_markstyle", d = "mp_d_markstyle", mine = true, preview = true },
     { key = "markrange", label = "mp_markrange", d = "mp_d_markrange", mine = true },
     { key = "markwalls", label = "mp_markwalls", d = "mp_d_markwalls", toggle = true, indent = true, mine = true },
+    { key = "markedge", label = "mp_markedge", d = "mp_d_markedge", toggle = true, indent = true, mine = true },
     { sec = "mp_sec_conn" },
     { key = "max", label = "mp_max", d = "mp_d_max", slider = true },
     { key = "ping", label = "mp_ping", d = "mp_d_ping" },
@@ -659,6 +723,24 @@ local function stepIndex(steps, v)
     return 1
 end
 
+-- What can be chosen for a setting. A colour another player has cannot (user
+-- 2026-12-16), except the one already asked for, which waits for it.
+local function stepsOf(key)
+    local steps = keeper(key).steps(key)
+    if key ~= "mycolour" then return steps end
+    local free = {}
+    for _, c in ipairs(steps) do
+        if c == 0 or c == marks.get(key) or not colourHolder(c) then free[#free + 1] = c end
+    end
+    return free
+end
+
+local function stepTexts(key, steps)
+    local texts = {}
+    for i, s in ipairs(steps) do texts[i] = valueText(key, s) end
+    return texts
+end
+
 local function infoWord(key) return key == "drift" and hostset.driftWord() or hostset.parkedWord() end
 
 -- On the title screen: this game's own values, used when it hosts next
@@ -674,7 +756,7 @@ local function buildSettings(S, ui, list)
         if row.sec then
             ui.section(list, T(row.sec))
         elseif row.key and (host or row.mine) then
-            local steps = keeper(row.key).steps(row.key)
+            local steps = stepsOf(row.key)
             local v = keeper(row.key).get(row.key)
             local bar, e
             if row.slider then
@@ -686,10 +768,15 @@ local function buildSettings(S, ui, list)
                 w = ui.toggle(list, label, v)
                 S.set[row.key] = { w = w, kind = "toggle" }
             else
-                local texts = {}
-                for i, s in ipairs(steps) do texts[i] = valueText(row.key, s) end
-                w = ui.choice(list, label, texts, stepIndex(steps, v) - 1)
-                S.set[row.key] = { w = w, kind = "choice", steps = steps }
+                local texts = stepTexts(row.key, steps)
+                if row.preview then
+                    local cv
+                    w, cv = ui.choiceWithPreview(list, label, texts, stepIndex(steps, v) - 1)
+                    S.preview[row.key] = { canvas = cv }
+                else
+                    w = ui.choice(list, label, texts, stepIndex(steps, v) - 1)
+                end
+                S.set[row.key] = { w = w, kind = "choice", steps = steps, texts = table.concat(texts, "\n") }
             end
         elseif row.key then
             -- A guest sees the host's values, not to be changed.
@@ -750,9 +837,66 @@ local function setWidget(r, v)
     end
 end
 
+-- The colours on offer follow the players: one may take or free a colour, or
+-- come and go, while the page is open. What is chosen stays chosen if it can.
+local function refreshColours(S)
+    local r = S.set.mycolour
+    if not r then return end
+    local steps = stepsOf("mycolour")
+    local texts = stepTexts("mycolour", steps)
+    local sig = table.concat(texts, "\n")
+    if sig == r.texts then return end
+    local v = widgetValue(r)
+    r.steps, r.texts = steps, sig
+    setOptions(r.w, texts, stepIndex(steps, v) - 1)
+end
+
+-- The previews: the own colour as a square, the marker as it will look. Asked
+-- at every look at the pointer (hoverLoop), so they follow a click at once:
+-- once a second was felt as a slow menu (user 2026-12-16). A new colour only
+-- paints what is there. Returns whether a choice changed.
+local function drawPreviews(S)
+    local function now(key)
+        local r = S.set[key]
+        local v = r and widgetValue(r)
+        if v == nil then v = marks.get(key) end
+        return v
+    end
+    local want = now("mycolour")
+    local me = mySlot() or net.HOST
+    local colour = (want and want > 0) and want or colors.of(me, lobby.players[me])
+    local style = now("markstyle")
+    local sig = colour .. tostring(style) .. tostring(want)
+    if S.previewSig == sig then return false end
+    S.previewSig = sig
+    local lin = marks.linear(colors.LIST[colour])
+    for key, pv in pairs(S.preview) do
+        local ok, err = pcall(function()
+            if not pv.canvas:IsValid() then return end
+            local kind = key == "markstyle" and style or "square"
+            if pv.shape and pv.shape.style == kind then return marks.paint(pv.shape, lin) end
+            pv.canvas:ClearChildren()
+            if key == "markstyle" then
+                pv.shape = marks.shape(S.ui.new, pv.canvas, SWATCH / 2, SWATCH / 2 + 5, style, lin)
+            else
+                local sq = S.ui.new("/Script/UMG.Border")
+                local s = pv.canvas:AddChildToCanvas(sq)
+                s:SetSize({ X = SWATCH, Y = SWATCH })
+                s:SetPosition({ X = 0, Y = 0 })
+                sq:SetBrushColor(lin)
+                pv.shape = { paint = { sq }, style = kind }
+            end
+        end)
+        if not ok then log.error("Multiplayer window: preview %s: %s", key, tostring(err)) end
+    end
+    return true
+end
+
 -- Once a second, and right after a click: the info rows, a guest's values
 -- (the host may change them meanwhile), what can be clicked.
 local function refreshSettings(S)
+    refreshColours(S)
+    drawPreviews(S)
     for key, w in pairs(S.info) do
         local word = infoWord(key)
         if w:IsValid() and S.infoText[key] ~= word then
@@ -771,9 +915,6 @@ local function refreshSettings(S)
     end
     if S.set.autosave and S.set.savenote and S.set.autosave.kind == "choice" then
         enable(S.set.savenote.w, widgetValue(S.set.autosave) ~= 0)
-    end
-    if S.set.markrange and S.set.markwalls and S.set.markrange.kind == "choice" then
-        enable(S.set.markwalls.w, widgetValue(S.set.markrange) ~= 0)
     end
     if S.btn.apply then
         local _, changed = pendingValues(S)
@@ -1101,6 +1242,7 @@ local function build(pc, mode)
         sigs = {}, lists = {}, btn = {},
         tabs = {}, tabLines = {}, tabText = {},
         set = {},        -- setting key -> { w, kind, steps }
+        preview = {},    -- setting key -> { canvas, shape } (drawPreviews)
         sliders = {},    -- { w, bar, lo, hi, v } (ui.slider)
         settle = 3,      -- hover ticks that set the sliders up again
         info = {}, infoText = {},
@@ -1313,7 +1455,13 @@ local function act(S, action, over)
         local values = pendingValues(S)
         -- A guest's hostset takes nothing; marks takes its own keys only.
         local own, changed = marks.setMany(values), set(values)
-        show(S, upper(T("mp_tab_settings")), T(#changed > 0 and "mp_applied" or #own > 0 and "mp_applied_own" or "mp_unchanged"))
+        local busy = values.mycolour and values.mycolour > 0 and colourHolder(values.mycolour)
+        if busy then
+            -- Kept as the wish: lobby.lua asks again until it is free.
+            show(S, upper(T("mp_mycolour")), T("mp_colour_busy", playerName(busy)))
+        else
+            show(S, upper(T("mp_tab_settings")), T(#changed > 0 and "mp_applied" or #own > 0 and "mp_applied_own" or "mp_unchanged"))
+        end
         S.pinnedOn = over
     elseif action == "reset" then
         for key, r in pairs(S.set) do setWidget(r, keeper(key).DEFAULTS[key]) end
@@ -1521,7 +1669,9 @@ local function hoverLoop(myGen)
             W.settle = W.settle - 1
             settleSliders(W, W.settle == 0)
         end
-        if os.clock() - W.lastRefresh >= REFRESH then refresh(W) end
+        -- A choice on the Settings page shows at once, Apply too.
+        local picked = page(W).id == "settings" and drawPreviews(W)
+        if picked or os.clock() - W.lastRefresh >= REFRESH then refresh(W) end
         if page(W).id == "help" and not W.textFn then typingTick(W) end
         if W.textFn then inputTick(W) end
     end)

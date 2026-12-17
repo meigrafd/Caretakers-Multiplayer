@@ -15,7 +15,9 @@ package.preload.UEHelpers = function() return {
 package.loaded.gear = { weaponPaths = { "/W.W" } }
 local function v(x, y, z) return { X = x, Y = y, Z = z } end
 className, sounds, flashThere = "BP_Weapon_Bolt_Gun_C", 0, true
-weapon = { IsValid = function() return true end, GetAddress = function() return 5 end }
+weapon = { IsValid = function() return true end, GetAddress = function() return 5 end, CurrentAmmoCount = 1000 }
+-- The game's own class says which weapon fires ammunition.
+function weapon:IsA(cls) return cls.path == "/Script/Voyage.VoyageWeaponBallistic" and className:find("_Bolt_") ~= nil end
 weapon.RootComponent = { GetAttachSocketName = function() return { ToString = function() return "hand_r" end } end }
 function weapon:GetClass() return { IsValid = function() return true end, GetFName = function() return { ToString = function() return className end } end } end
 function weapon:GetTransform() return {} end
@@ -62,13 +64,13 @@ if withDll then
 end
 zap = require("zap")
 zap.init(fakeNet, function() end, function() return {} end, function() return clock end)
--- A shot: one more sound component on the weapon, a frame later.
+-- A shot: one round less, a frame later.
 function shoot(dt)
     clock = clock + (dt or 1)
-    sounds = sounds + 1
+    weapon.CurrentAmmoCount = weapon.CurrentAmmoCount - 1
     zap.frame()
 end
-zap.frame()     -- the weapon is noted with its sounds
+zap.frame()     -- the weapon is noted with its ammunition
 '''
 
 
@@ -93,9 +95,18 @@ def test_a_tool_is_never_searched(game):
     assert g.searches == 0
 
 
+def test_a_weapon_without_ammunition_is_never_searched(game):
+    # The Rhino dismantle tool is a weapon run on fuel, like the flamethrowers.
+    g = _setup(game)
+    game.run('className = "BP_Weapon_Petrol_Grinder_C" zap.reset() zap.frame()')
+    for _ in range(10):
+        game.run('shoot(30)')
+    assert g.searches == 0
+
+
 def test_a_gun_without_a_flash_is_searched_twice_at_most(game):
     g = _setup(game)
-    game.run('className = "BP_Weapon_Flamethrower_C" flashThere = false zap.reset() zap.frame()')
+    game.run('className = "BP_Weapon_Bolt_Pistol_C" flashThere = false zap.reset() zap.frame()')
     game.run('shoot(1)')
     game.run('shoot(1)')            # within the wait: no search
     assert g.searches == 1
@@ -131,11 +142,12 @@ def test_with_the_dll_a_tool_starts_no_listening(game):
 
 
 def test_a_tools_sounds_are_not_read_every_frame(game):
+    # Once at most, when the tool is drawn (zap.lua pollToolSounds).
     g = _setup(game)
     game.run('className = "BP_Equipment_DismantleTool_C" zap.reset() audioReads = 0 zap.frame()')
     for _ in range(20):
         game.run('shoot(0.05)')
-    assert g.audioReads == 0
+    assert g.audioReads <= 1
 
 
 def test_the_weapon_actor_comes_from_gear_without_a_lookup(game):

@@ -23,6 +23,13 @@
 //                        (at most 6 per call; after the function returned;
 //                         an object gone meanwhile is left out)
 //
+// Native functions whose first parameter is a name (a sound's trigger). A
+// blueprint calls those past ProcessEvent and the script functions above, so
+// they are hooked one by one:
+//   CoopNativeHookName(function address, id) -> true
+//   CoopNativeNameEvents() -> lost, id, object, name [, id, object, name ...]
+//                        (at most 6 per call, oldest first)
+//
 //   CoopNativeTrace(level) 0: off; 1: the ProcessEvent calls running are kept
 //                        per thread; 2: script-to-script calls as well
 //   CoopNativeRecord(on)  counts every function called while on
@@ -38,7 +45,9 @@
 #include <atomic>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <deque>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <unordered_map>
@@ -58,6 +67,7 @@ namespace coopsync::hooks
     constexpr size_t FN_SLOTS = 1024;  // a power of two; at most half are used
     constexpr size_t RING = 2048;      // function events kept until Lua asks
     constexpr size_t ENDED_MAX = 512;
+    constexpr size_t NAMES_MAX = 512;
     constexpr size_t RECORD_MAX = 50000;
     constexpr int NATIVE_FRAMES = 20;
 
@@ -84,6 +94,21 @@ namespace coopsync::hooks
     {
         int32_t id = 0;
         coopsync::objects::Weak obj;
+    };
+
+    struct NameEvent
+    {
+        int32_t id = 0;
+        coopsync::objects::Weak obj;
+        std::string name;
+    };
+
+    // A hook on one native function, in until the DLL goes.
+    struct NameHook
+    {
+        coopsync::objects::Weak fn;
+        int32_t handle = 0;
+        std::atomic<int32_t> id{0}; // 0: not asked for since the Lua mod started again
     };
 
     struct Ended
@@ -113,6 +138,9 @@ namespace coopsync::hooks
         std::vector<FnEvent> ring = std::vector<FnEvent>(RING);
         uint64_t head = 0, tail = 0; // events tail..head-1 wait for Lua
         std::unordered_map<UFunction*, uint32_t> counts;
+        std::unordered_map<UFunction*, std::unique_ptr<NameHook>> nameHooks;
+        std::deque<NameEvent> names;
+        uint64_t namesLost = 0;
         std::vector<uint64_t> ids;
         bool tried = false, on = false;
     };
@@ -244,6 +272,62 @@ namespace coopsync::hooks
         return name_of(b->GetOuterPrivate()) + ":" + name_of(reinterpret_cast<UObject*>(fn));
     }
 
+    // The first parameter, a name, of a native function about to run. Called
+    // through ProcessEvent it lies at the start of the frame's variables. A
+    // blueprint's call hands over its own frame, with the script standing at
+    // the parameter: a name written there (how blueprints give a trigger) or
+    // a variable. Anything else (a call inside the call) is not read.
+    inline bool name_param(UFunction* self, FFrame& frame, uint32_t (&out)[2])
+    {
+        const uint8_t* code = frame.Code();
+        if (!code || frame.Node() == self)
+        {
+            if (!frame.Locals()) return false;
+            std::memcpy(out, frame.Locals(), sizeof out);
+            return true;
+        }
+        constexpr uint8_t LOCAL = 0x00, INSTANCE = 0x01, NAME = 0x21; // EExprToken
+        if (*code == NAME)
+        {
+            // FScriptName: comparison index, display index, number.
+            std::memcpy(&out[0], code + 1, 4);
+            std::memcpy(&out[1], code + 9, 4);
+            return true;
+        }
+        if (*code != LOCAL && *code != INSTANCE) return false;
+        FProperty* p = nullptr;
+        std::memcpy(&p, code + 1, sizeof p);
+        const uint8_t* base = *code == LOCAL ? frame.Locals() : reinterpret_cast<const uint8_t*>(frame.Object());
+        if (!p || !base) return false;
+        std::memcpy(out, base + p->GetOffset_Internal(), sizeof out);
+        return true;
+    }
+
+    inline void named(State& s, NameHook& hook, UFunction* self, UObject* o, FFrame& frame)
+    {
+        const int32_t id = hook.id.load(std::memory_order_relaxed);
+        uint32_t raw[2]{};
+        if (id == 0 || !o || !name_param(self, frame, raw)) return;
+        NameEvent e;
+        e.id = id;
+        e.obj.hold(o); // before the lock, as in called()
+        try
+        {
+            e.name = narrow(reinterpret_cast<FName*>(raw)->ToString());
+        }
+        catch (...)
+        {
+            return;
+        }
+        std::lock_guard lock{s.mu};
+        if (s.names.size() >= NAMES_MAX)
+        {
+            s.names.pop_front();
+            ++s.namesLost;
+        }
+        s.names.push_back(std::move(e));
+    }
+
     // The return addresses above this call, each as module+offset.
     inline void native_callers(std::string& out)
     {
@@ -372,6 +456,14 @@ namespace coopsync::hooks
             catch (...) {}
         }
         s.ids.clear();
+        for (auto& [fn, hook] : s.nameHooks)
+        {
+            hook->id = 0;
+            if (hook->fn.get() != reinterpret_cast<UObject*>(fn)) continue;
+            try { fn->UnregisterHook(hook->handle); }
+            catch (...) {}
+        }
+        s.nameHooks.clear();
         s.on = false;
         s.tried = false;
     }
@@ -392,6 +484,9 @@ namespace coopsync::hooks
         s.ended.clear();
         s.head = s.tail = 0;
         s.counts.clear();
+        for (auto& [fn, hook] : s.nameHooks) hook->id = 0;
+        s.names.clear();
+        s.namesLost = 0;
     }
 
     inline int lua_hooks(const RC::Lua& lua)
@@ -519,6 +614,68 @@ namespace coopsync::hooks
         return 1 + n * 2;
     }
 
+    inline int hook_name(const RC::Lua& lua)
+    {
+        auto& s = state();
+        const int64_t address = lua.is_integer() ? lua.get_integer() : 0;
+        const int64_t id = lua.is_integer() ? lua.get_integer() : 0;
+        bool ok = false;
+        if (s.on && address >= 0x10000 && id > 0 && id <= 0x7FFFFFFF)
+        {
+            auto* fn = reinterpret_cast<UFunction*>(address);
+            const auto it = s.nameHooks.find(fn);
+            if (it != s.nameHooks.end())
+            {
+                it->second->id = static_cast<int32_t>(id);
+                ok = true;
+            }
+            else
+            {
+                auto hook = std::make_unique<NameHook>();
+                NameHook* h = hook.get();
+                h->fn.hold(reinterpret_cast<UObject*>(fn));
+                h->id = static_cast<int32_t>(id);
+                try
+                {
+                    h->handle = fn->RegisterPreHook(
+                        [h, fn](UnrealScriptFunctionCallableContext& c, void*) { named(state(), *h, fn, c.Context, c.TheStack); }, nullptr);
+                    s.nameHooks.emplace(fn, std::move(hook));
+                    ok = true;
+                }
+                catch (...)
+                {
+                }
+            }
+        }
+        lua.set_bool(ok);
+        return 1;
+    }
+
+    inline int name_events(const RC::Lua& lua)
+    {
+        auto& s = state();
+        std::vector<std::pair<NameEvent, UObject*>> got;
+        uint64_t lost;
+        {
+            std::lock_guard lock{s.mu};
+            while (!s.names.empty() && got.size() < 6)
+            {
+                if (UObject* o = s.names.front().obj.get()) got.emplace_back(std::move(s.names.front()), o);
+                s.names.pop_front();
+            }
+            lost = s.namesLost;
+            s.namesLost = 0;
+        }
+        lua.set_integer(static_cast<int64_t>(lost));
+        for (const auto& [e, o] : got)
+        {
+            lua.set_integer(e.id);
+            RC::LuaType::auto_construct_object(lua, o);
+            lua.set_string(e.name.data(), e.name.size());
+        }
+        return 1 + static_cast<int>(got.size()) * 3;
+    }
+
     inline int lua_trace(const RC::Lua& lua)
     {
         auto& s = state();
@@ -580,6 +737,8 @@ namespace coopsync::hooks
         lua.register_function("CoopNativeEnded", &lua_ended);
         lua.register_function("CoopNativeHookFn", &hook_fn);
         lua.register_function("CoopNativeFnEvents", &fn_events);
+        lua.register_function("CoopNativeHookName", &hook_name);
+        lua.register_function("CoopNativeNameEvents", &name_events);
         lua.register_function("CoopNativeTrace", &lua_trace);
         lua.register_function("CoopNativeRecord", &lua_record);
         lua.register_function("CoopNativeRecorded", &lua_recorded);

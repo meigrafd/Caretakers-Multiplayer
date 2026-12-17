@@ -262,7 +262,7 @@ def test_reset_pawn_drops_the_override_and_asks_for_the_anim_instance_again(game
 
 
 def test_a_spawned_character_carries_its_players_name_turned_to_the_camera(game):
-    """The F6 dots were never seen in the players' games (user 2026-12-10):
+    """The game's locator dots were never seen in the players' games (user 2026-12-10):
     each character gets the player's name above its head, turned every
     frame to face the own camera, and renamed with the player."""
     _start(game)

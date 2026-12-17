@@ -1,58 +1,92 @@
 -- Where the other players are (user 2026-12-16): the name above the head, in
--- the player's colour (colors.lua), while the character can be seen; behind a
--- wall or far off a small arrow on the screen instead.
+-- the player's colour (colors.lua), up to NAME_M; farther off a small marker
+-- on the screen instead, through walls too.
 --
--- The name is text in the world (peers.lua addNameTag), which a wall covers.
--- The arrow is a widget of the mod, placed every frame where the engine says
--- the head is on the screen, so walls do not matter. It is drawn under the
--- game's HUD and menus and takes no clicks.
+-- The name is written on the screen, through walls like the marker: players
+-- are mostly nearer than 100 m, and there nothing said where they are (user
+-- 2026-12-16). The text in the world (peers.lua addNameTag) takes the scene's
+-- light and only turns sideways, so at night or from far below it was a dark
+-- line nobody could read. With "through walls" off, or for a player whose
+-- marker is hidden, the text in the world stays up to LABEL_M and whenever the
+-- player is out of view: what covers the player covers it.
 --
--- What is shown is decided LOOK_EVERY s per player (a line of sight from the
--- camera); each frame costs only the arrows on show.
+-- The name on the screen and the marker are widgets of the mod, placed every
+-- frame where the engine says the head is on the screen. They are drawn under
+-- the game's HUD and menus and take no clicks.
+--
+-- A player out of the picture (beside, behind, above the own view) gets an
+-- arrow at the edge of the screen pointing to where they are (user
+-- 2026-12-16), near ones too, up to the marker range (100 m with markers off).
+-- Looked at, the arrow goes and the name or the marker is there again. The
+-- game's own location markers do the same (VoyageIndicatorData
+-- bPinToViewportEdge), but inside its C++, which cannot be called; and its
+-- locators on the players never showed at all (removed in 0.3.34).
+--
+-- Near players never have a marker: a look through the scene decided it at
+-- first, and the name and the arrow took turns on a player walking right
+-- beside the own character (user 2026-12-16).
 --
 -- This game's own settings, the host has no say (state.json "playerMarks"):
---   markrange  how far, in metres, arrows reach; 0 = none.
---   markwalls  arrows also for players behind a wall.
---   hidden     player name -> true: no arrow for this one (Players page).
+--   markrange  how far, in metres, markers reach; 0 = none.
+--   markwalls  names and markers also for players behind a wall.
+--   markstyle  "arrow" (a small triangle pointing down) or "dot".
+--   markedge   the arrow at the screen's edge for players out of the picture.
+--   mycolour   the colour this player asks for (colors.lua), 0 = the host picks.
+--   hidden     player name -> true: no marker for this one, no name through walls (Players page).
 local store = require("store")
 local colors = require("colors")
 local alive = require("alive")
 local log = require("log")
 local M = {}
 
-M.RANGE_STEPS = { 0, 100, 300, 500, 1000, 2000 }
-M.DEFAULTS = { markrange = 500, markwalls = true }
-M.KEYS = { "markrange", "markwalls" }
-M.FILE_KEYS = { markrange = "rangeMeters", markwalls = "throughWalls" }
+-- None below NAME_M: up to there a player has the name.
+M.RANGE_STEPS = { 0, 300, 500, 1000, 2000 }
+M.STYLES = { "arrow", "dot" }
+M.DEFAULTS = { markrange = 500, markwalls = true, markstyle = "arrow", mycolour = 0, markedge = true }
+M.KEYS = { "markrange", "markwalls", "markstyle", "mycolour", "markedge" }
+M.FILE_KEYS = { markrange = "rangeMeters", markwalls = "throughWalls", markstyle = "style", mycolour = "colour",
+    markedge = "screenEdge" }
 local SECTION = "playerMarks"
 
--- Up to here a seen player has the name, farther off the arrow: at 100 m the
--- figure is about 17 pixels high on a 1080p screen. A player without an arrow
--- (out of reach, switched off) keeps the name at any distance while seen.
-M.NAME_M = 100
+-- Up to here the name, farther off the marker: at 100 m the figure is about 17
+-- pixels high on a 1080p screen. The way back waits for HYSTERESIS_M less, so
+-- a player walking at the line does not make it flicker. The same at LABEL_M.
+M.NAME_M, M.HYSTERESIS_M = 100, 5
+M.LABEL_M, M.LABEL_BACK_M, M.LABEL_SIZE = 10, 8, 14
 M.LOOK_EVERY = 0.2
--- Looks in a row that find the view blocked before the name goes: a post or
--- another player passing by does not make it flicker.
+-- Looks in a row that find the view blocked before a far player's marker goes
+-- (through walls off): a post or a passing player does not make it flicker.
 M.BLOCKED_LOOKS = 2
 -- The trace starts this far (cm) in front of the camera, past what the own
 -- character holds, and goes to the head, then to the chest. From the
 -- character's centre, in cm.
 M.TRACE_FROM, M.HEAD_Z, M.CHEST_Z = 60, 70, 20
--- The arrow's tip: above the head, where the name's lower edge is.
+-- The marker's tip: above the head, where the name's lower edge is.
 M.TIP_Z = 113
+-- Sizes in slate units: the triangle's half width (and height: a right angle
+-- at the tip), the dot's diameter, the dark edge around both.
+M.TRI_H, M.DOT_D, M.EDGE = 7, 10, 1.5
+-- The edge arrow's tip this far (slate units) inside the screen's edge, so the
+-- whole triangle shows; and how far inside the edge a player's point still
+-- counts as out of the picture (the name above a head at the very edge).
+M.EDGE_IN, M.EDGE_VIEW = 14, 10
 local KSL = "/Script/Engine.Default__KismetSystemLibrary"
 local WBL = "/Script/UMG.Default__WidgetBlueprintLibrary"
 local WLL = "/Script/UMG.Default__WidgetLayoutLibrary"
+local CANVAS, BORDER, TEXT = "/Script/UMG.CanvasPanel", "/Script/UMG.Border", "/Script/UMG.TextBlock"
 local HIT_TEST_INVISIBLE, COLLAPSED = 3, 1
+local CLIP_TO_BOUNDS = 1
+-- ESlateBrushDrawType RoundedBox, ESlateBrushRoundingType HalfHeightRadius.
+local ROUNDED_BOX, HALF_HEIGHT = 4, 1
 local VIEWPORT_Z = -1
--- The arrow's two arms in slate units, and the dark edge behind them.
-local ARM, THICK, EDGE = 15, 4, 2
+local EDGE_COLOUR = { R = 0, G = 0, B = 0, A = 0.7 }
 
-local cur = { markrange = M.DEFAULTS.markrange, markwalls = M.DEFAULTS.markwalls }
+local cur = {}
+for k, v in pairs(M.DEFAULTS) do cur[k] = v end
 local hidden = {}
-local hud                   -- { uw, tree, canvas, arrows = { slot -> { w, colour, on } } }
+local hud                   -- { uw, tree, canvas, arrows = { slot -> shape }, labels = { slot -> name } }
 local n = 0                 -- names of the widgets made
-local failed = false        -- the arrows could not be drawn in this world: names only
+local failed = false        -- the markers could not be drawn in this world: names only
 
 ----------------------------------------------------------------------------
 -- Settings
@@ -72,11 +106,22 @@ function M.init(logFn)
     end
 end
 
-function M.steps(key) return key == "markrange" and M.RANGE_STEPS or { true, false } end
+function M.steps(key)
+    if key == "markrange" then return M.RANGE_STEPS end
+    if key == "markstyle" then return M.STYLES end
+    if key == "mycolour" then
+        local s = { 0 }
+        for i = 1, #colors.LIST do s[#s + 1] = i end
+        return s
+    end
+    return { true, false }
+end
 
 function M.takes(key, v)
-    if key == "markwalls" then return type(v) == "boolean" end
-    for _, s in ipairs(M.RANGE_STEPS) do if key == "markrange" and s == v then return true end end
+    if key == "markwalls" or key == "markedge" then return type(v) == "boolean" end
+    if key == "mycolour" then return v == 0 or colors.valid(v) == v end
+    if M.DEFAULTS[key] == nil then return false end
+    for _, s in ipairs(M.steps(key)) do if s == v then return true end end
     return false
 end
 
@@ -114,11 +159,20 @@ end
 ----------------------------------------------------------------------------
 -- What a player gets
 
--- "name", "arrow" or nil. dist in metres; seen: the character is in view.
-function M.choose(dist, seen, name)
-    local reach = cur.markrange > 0 and dist <= cur.markrange and not M.isHidden(name) and not failed
-    if seen then return (reach and dist > M.NAME_M) and "arrow" or "name" end
-    return (reach and cur.markwalls) and "arrow" or nil
+-- "marker", "label" (the name on the screen) or "name" (the one in the
+-- world). dist in metres; was: what the player had; inView: a function, asked
+-- only when through walls is off (for a hidden player, too).
+function M.choose(dist, was, name, inView)
+    if failed then return "name" end
+    local line = was == "marker" and M.NAME_M - M.HYSTERESIS_M or M.NAME_M
+    if dist <= line then
+        if cur.markwalls and not M.isHidden(name) then return "label" end
+        local from = was == "label" and M.LABEL_BACK_M or M.LABEL_M
+        return dist > from and inView() and "label" or "name"
+    end
+    if cur.markrange <= 0 or dist > cur.markrange or M.isHidden(name) then return "name" end
+    if cur.markwalls or inView() then return "marker" end
+    return "name"
 end
 
 local COL = { R = 0, G = 0, B = 0, A = 0 }
@@ -162,22 +216,127 @@ local function look(p, pc, cam, centre, info)
     local l = p.puppet:K2_GetActorLocation()
     l = { X = l.X, Y = l.Y, Z = l.Z + centre }
     local d = math.sqrt((l.X - cam.X) ^ 2 + (l.Y - cam.Y) ^ 2 + (l.Z - cam.Z) ^ 2) / 100
-    local seen = M.inView(pc, cam, l, p.puppet)
-    p.blocked = seen and 0 or (p.blocked or M.BLOCKED_LOOKS) + 1
-    local what = M.choose(d, p.blocked < M.BLOCKED_LOOKS, p.name)
+    local what = M.choose(d, p.markOn and "marker" or p.labelOn and "label" or "name", p.name, function()
+        p.blocked = M.inView(pc, cam, l, p.puppet) and 0 or (p.blocked or M.BLOCKED_LOOKS) + 1
+        return p.blocked < M.BLOCKED_LOOKS
+    end)
     local colour = colors.of(p.id, info)
     dress(p, colour, what == "name")
-    p.markOn, p.markColour = what == "arrow", colour
+    p.markOn, p.labelOn, p.markColour = what == "marker", what == "label", colour
+    p.edgeOn = M.edgeWanted(d, p.name)
+end
+
+-- How far the edge arrow reaches: the marker range, at least the names' 100 m.
+function M.edgeReach() return math.max(cur.markrange, M.NAME_M) end
+function M.edgeWanted(dist, name)
+    return cur.markedge and not failed and not M.isHidden(name) and dist <= M.edgeReach()
+end
+
+-- From the middle of a w x h screen along (dx, dy) (y down) to the frame
+-- `inset` inside its edge: the point there and the direction in degrees.
+-- Straight behind (no direction at all) the arrow sits at the bottom.
+function M.edgePoint(dx, dy, w, h, inset)
+    if math.abs(dx) < 1e-6 and math.abs(dy) < 1e-6 then dx, dy = 0, 1 end
+    local cx, cy = w / 2, h / 2
+    local hw, hh = math.max(cx - inset, 0), math.max(cy - inset, 0)
+    local kx = math.abs(dx) > 1e-6 and hw / math.abs(dx) or math.huge
+    local ky = math.abs(dy) > 1e-6 and hh / math.abs(dy) or math.huge
+    local k = math.min(kx, ky)
+    return cx + dx * k, cy + dy * k, math.deg(math.atan(dy, dx))
+end
+
+-- The way from the camera to l as seen on the screen (right, down), for a
+-- point behind the camera too: rot is the camera's rotation (no roll).
+function M.viewDir(cam, rot, l)
+    local dx, dy, dz = l.X - cam.X, l.Y - cam.Y, l.Z - cam.Z
+    local yaw, pitch = math.rad(rot.Yaw or 0), math.rad(rot.Pitch or 0)
+    local sy, cy, sp, cp = math.sin(yaw), math.cos(yaw), math.sin(pitch), math.cos(pitch)
+    local right = -sy * dx + cy * dy
+    local up = -sp * cy * dx - sp * sy * dy + cp * dz
+    return right, -up
 end
 
 ----------------------------------------------------------------------------
--- The arrows
+-- The shapes, also for the window's preview (mpwindow.lua)
 
 -- FColor's 0-255 (sRGB) as the linear colour a widget's brush takes.
 function M.linear(c, a)
     local function f(v) v = v / 255 return v <= 0.04045 and v / 12.92 or ((v + 0.055) / 1.055) ^ 2.4 end
     return { R = f(c[1]), G = f(c[2]), B = f(c[3]), A = a or 1 }
 end
+
+-- A canvas at (x, y, w, h) in parent, clipped to its bounds when clip.
+local function box(new, parent, x, y, w, h, clip)
+    local c = new(CANVAS)
+    local s = parent:AddChildToCanvas(c)
+    s:SetPosition({ X = x, Y = y })
+    s:SetSize({ X = w, Y = h })
+    if clip then c:SetClipping(CLIP_TO_BOUNDS) end
+    return c
+end
+
+-- A square turned 45 degrees whose centre is (cx, cy) in parent, from corner
+-- to corner 2 * half.
+local function diamond(new, parent, cx, cy, half, colour)
+    local b = new(BORDER)
+    local side = half * math.sqrt(2)
+    local s = parent:AddChildToCanvas(b)
+    s:SetSize({ X = side, Y = side })
+    s:SetPosition({ X = cx - side / 2, Y = cy - side / 2 })
+    b:SetRenderTransformAngle(45)
+    b:SetBrushColor(colour)
+    return b
+end
+
+-- A round patch of diameter d centred at (cx, cy): the brush's rounded box,
+-- radius half its height. If the brush is refused it stays a square.
+local function disc(new, parent, cx, cy, d, colour)
+    local b = new(BORDER)
+    local s = parent:AddChildToCanvas(b)
+    s:SetSize({ X = d, Y = d })
+    s:SetPosition({ X = cx - d / 2, Y = cy - d / 2 })
+    local ok, err = pcall(function()
+        b:SetBrush({ DrawAs = ROUNDED_BOX, ImageSize = { X = d, Y = d },
+            TintColor = { SpecifiedColor = colour, ColorUseRule = 0 },
+            OutlineSettings = { CornerRadii = { X = d / 2, Y = d / 2, Z = d / 2, W = d / 2 },
+                Color = { SpecifiedColor = colour, ColorUseRule = 0 }, Width = 0, RoundingType = HALF_HEIGHT } })
+    end)
+    if not ok then log.debug("marker dot: brush refused: %s", tostring(err)) end
+    b:SetBrushColor(colour)
+    return b
+end
+
+-- A marker whose tip (the arrow's point, the dot's lower edge) is at (x, y) in
+-- parent: { w = its canvas, paint = the parts in the player's colour }.
+-- The triangle is the lower half of a turned square, cut off by a clipping
+-- canvas; the dark one behind it is larger by the edge on every side. Two
+-- crossed bars met unevenly and were too large (user 2026-12-16).
+function M.shape(new, parent, x, y, style, colour)
+    local root = box(new, parent, x, y, 1, 1, false)
+    local e, paint = M.EDGE, {}
+    if style == "dot" then
+        local d = M.DOT_D
+        disc(new, root, 0, -d / 2, d + 2 * e, EDGE_COLOUR)
+        paint[1] = disc(new, root, 0, -d / 2, d, colour)
+    else
+        local h = M.TRI_H
+        local r2 = math.sqrt(2)
+        -- Dark: half diagonal h + e * sqrt 2 (an edge e wide along the
+        -- slanted sides), cut e above the colour's top edge.
+        local back = box(new, root, -h - 3 * e, -h - e, 2 * h + 6 * e, h + e + e * r2 + 1, true)
+        diamond(new, back, h + 3 * e, e, h + e * r2, EDGE_COLOUR)
+        local front = box(new, root, -h, -h, 2 * h, h, true)
+        paint[1] = diamond(new, front, h, 0, h, colour)
+    end
+    return { w = root, paint = paint, style = style }
+end
+
+function M.paint(sh, colour)
+    for _, b in ipairs(sh.paint) do b:SetBrushColor(colour) end
+end
+
+----------------------------------------------------------------------------
+-- On the screen
 
 local function new(path)
     n = n + 1
@@ -187,56 +346,22 @@ end
 local function makeHud(pc)
     local uw = StaticFindObject(WBL):Create(pc, StaticFindObject("/Script/UMG.UserWidget"), pc)
     if not alive.of(uw) then error("no widget") end
-    hud = { uw = uw, tree = uw.WidgetTree, arrows = {} }
-    hud.canvas = new("/Script/UMG.CanvasPanel")
+    hud = { uw = uw, tree = uw.WidgetTree, arrows = {}, labels = {}, edges = {} }
+    hud.canvas = new(CANVAS)
     hud.tree.RootWidget = hud.canvas
     uw:SetVisibility(HIT_TEST_INVISIBLE)
     uw:AddToViewport(VIEWPORT_Z)
 end
 
--- A "V" whose tip is its canvas' origin: each arm a bar turned 45 degrees,
--- twice, the dark one behind.
-local function makeArrow()
-    local holder = new("/Script/UMG.CanvasPanel")
-    local slot = hud.canvas:AddChildToCanvas(holder)
-    slot:SetPosition({ X = 0, Y = 0 })
-    slot:SetSize({ X = 1, Y = 1 })
-    local e = { w = holder, arms = {} }
-    local c = ARM * math.sqrt(0.5) / 2
-    for _, edge in ipairs({ true, false }) do
-        for _, side in ipairs({ -1, 1 }) do
-            local bar = new("/Script/UMG.Border")
-            local w, h = ARM, THICK
-            if edge then w, h = w + 2 * EDGE, h + 2 * EDGE end
-            local s = holder:AddChildToCanvas(bar)
-            s:SetSize({ X = w, Y = h })
-            s:SetPosition({ X = side * c - w / 2, Y = -c - h / 2 })
-            bar:SetRenderTransformAngle(side * -45)
-            if edge then bar:SetBrushColor({ R = 0, G = 0, B = 0, A = 0.6 }) else e.arms[#e.arms + 1] = bar end
-        end
-    end
-    holder:SetVisibility(COLLAPSED)
-    return e
-end
-
-local function showArrow(e, on)
+local function showShape(e, on)
     if e.on ~= on then
         e.on = on
         e.w:SetVisibility(on and HIT_TEST_INVISIBLE or COLLAPSED)
     end
 end
 
-local function place(p, pc, up)
-    local e = hud.arrows[p.id]
-    if not e then
-        e = makeArrow()
-        hud.arrows[p.id] = e
-    end
-    if e.colour ~= p.markColour then
-        e.colour = p.markColour
-        local c = M.linear(colors.LIST[e.colour])
-        for _, bar in ipairs(e.arms) do bar:SetBrushColor(c) end
-    end
+-- The widget e put where the point up over p's place is on the screen.
+local function putAt(e, p, pc, up)
     local l = p.puppet:K2_GetActorLocation()
     local out = {}
     -- False behind the camera.
@@ -245,7 +370,107 @@ local function place(p, pc, up)
         local at = (out.X and out) or out.ScreenPosition
         e.w:SetRenderTranslation({ X = at.X, Y = at.Y })
     end
-    showArrow(e, ahead == true)
+    showShape(e, ahead == true)
+end
+
+-- The name on the screen: its lower edge's middle at the point, with a shadow.
+local function placeLabel(p, pc, up)
+    local e = hud.labels[p.id]
+    if not e then
+        local w = new(TEXT)
+        local s = hud.canvas:AddChildToCanvas(w)
+        s:SetAutoSize(true)
+        s:SetAlignment({ X = 0.5, Y = 1 })
+        s:SetPosition({ X = 0, Y = 0 })
+        w:SetFontSize(M.LABEL_SIZE)
+        w:SetShadowOffset({ X = 1, Y = 1 })
+        w:SetShadowColorAndOpacity({ R = 0, G = 0, B = 0, A = 0.8 })
+        w:SetVisibility(COLLAPSED)
+        e = { w = w }
+        hud.labels[p.id] = e
+    end
+    local name = p.name or ("Player " .. tostring(p.id))
+    if e.name ~= name then
+        e.name = name
+        e.w:SetText(FText(name))
+    end
+    if e.colour ~= p.markColour then
+        e.colour = p.markColour
+        e.w:SetColorAndOpacity({ SpecifiedColor = M.linear(colors.LIST[e.colour]), ColorUseRule = 0 })
+    end
+    putAt(e, p, pc, up)
+end
+
+local function place(p, pc, up)
+    local e = hud.arrows[p.id]
+    if e and e.style ~= cur.markstyle then
+        -- The style changed in the window: made anew.
+        pcall(function() e.w:RemoveFromParent() end)
+        e = nil
+    end
+    if not e then
+        e = M.shape(new, hud.canvas, 0, 0, cur.markstyle, M.linear(colors.LIST[p.markColour]))
+        e.colour = p.markColour
+        e.w:SetVisibility(COLLAPSED)
+        hud.arrows[p.id] = e
+    end
+    if e.colour ~= p.markColour then
+        e.colour = p.markColour
+        M.paint(e, M.linear(colors.LIST[e.colour]))
+    end
+    putAt(e, p, pc, up)
+end
+
+-- The screen in slate units, read once a second (a window can change size).
+local function screenSize(pc, t)
+    if hud.size and t - hud.sizeAt < 1 and t >= hud.sizeAt then return hud.size end
+    local wll = StaticFindObject(WLL)
+    local px, scale = wll:GetViewportSize(pc), wll:GetViewportScale(pc)
+    if not (px and px.X and px.X > 0 and scale and scale > 0) then error("no viewport size") end
+    hud.size, hud.sizeAt = { X = px.X / scale, Y = px.Y / scale }, t
+    return hud.size
+end
+
+-- The arrow at the edge for p while the point over p's place is out of the
+-- picture; view = { cam, rot } of this frame.
+local function placeEdge(p, pc, up, view, t)
+    local e = hud.edges[p.id]
+    if not e then
+        e = M.shape(new, hud.canvas, 0, 0, "arrow", M.linear(colors.LIST[p.markColour]))
+        e.colour = p.markColour
+        e.w:SetVisibility(COLLAPSED)
+        hud.edges[p.id] = e
+    end
+    if e.colour ~= p.markColour then
+        e.colour = p.markColour
+        M.paint(e, M.linear(colors.LIST[e.colour]))
+    end
+    local size = screenSize(pc, t)
+    local l = p.puppet:K2_GetActorLocation()
+    l = { X = l.X, Y = l.Y, Z = l.Z + up }
+    local out = {}
+    local ahead = StaticFindObject(WLL):ProjectWorldLocationToWidgetPosition(pc, l, out, false) == true
+    local dx, dy
+    if ahead then
+        local at = (out.X and out) or out.ScreenPosition
+        local m = M.EDGE_VIEW
+        if at.X >= m and at.X <= size.X - m and at.Y >= m and at.Y <= size.Y - m then
+            showShape(e, false)
+            return
+        end
+        dx, dy = at.X - size.X / 2, at.Y - size.Y / 2
+    else
+        dx, dy = M.viewDir(view.cam, view.rot, l)
+    end
+    local x, y, deg = M.edgePoint(dx, dy, size.X, size.Y, M.EDGE_IN)
+    e.w:SetRenderTranslation({ X = x, Y = y })
+    -- The triangle points down (90 degrees); turned about its tip.
+    local angle = deg - 90
+    if e.angle ~= angle then
+        e.angle = angle
+        e.w:SetRenderTransformAngle(angle)
+    end
+    showShape(e, true)
 end
 
 ----------------------------------------------------------------------------
@@ -264,14 +489,17 @@ function M.frame(list, pc, t, centre, infoOf)
             if cam and alive.of(p.puppet) then
                 local ok, err = pcall(look, p, pc, cam, centre, infoOf(p.id))
                 if not ok then
-                    p.markOn = false
+                    p.markOn, p.labelOn, p.edgeOn = false, false, false
                     log.error("marker of player %d: %s", p.id, tostring(err))
                 end
             end
         end
     end
-    local any = false
-    for _, p in pairs(list) do if p.markOn then any = true break end end
+    local any, edges = false, false
+    for _, p in pairs(list) do
+        if p.markOn or p.labelOn or p.edgeOn then any = true end
+        if p.edgeOn then edges = true end
+    end
     if not any and not hud then return end
     if failed then return end
     local ok, err = pcall(function()
@@ -286,10 +514,25 @@ function M.frame(list, pc, t, centre, infoOf)
             hud.checkedAt = t
         end
         for id, e in pairs(hud.arrows) do
-            if not (list[id] and list[id].markOn and list[id].puppet) then showArrow(e, false) end
+            if not (list[id] and list[id].markOn and list[id].puppet) then showShape(e, false) end
+        end
+        for id, e in pairs(hud.labels) do
+            if not (list[id] and list[id].labelOn and list[id].puppet) then showShape(e, false) end
+        end
+        for id, e in pairs(hud.edges) do
+            if not (list[id] and list[id].edgeOn and list[id].puppet) then showShape(e, false) end
+        end
+        -- The camera once a frame, only with an edge arrow to place.
+        local view
+        if edges then
+            local cm = pc.PlayerCameraManager
+            view = { cam = cm:GetCameraLocation(), rot = cm:GetCameraRotation() }
         end
         for _, p in pairs(list) do
-            if p.markOn and alive.of(p.puppet) then place(p, pc, centre + M.TIP_Z) end
+            if alive.of(p.puppet) then
+                if p.markOn or p.labelOn then (p.markOn and place or placeLabel)(p, pc, centre + M.TIP_Z) end
+                if p.edgeOn then placeEdge(p, pc, centre + M.TIP_Z, view, t) end
+            end
         end
     end)
     if not ok then

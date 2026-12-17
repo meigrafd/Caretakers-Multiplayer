@@ -2,6 +2,7 @@
 // main.dll is loaded the way UE4SS/src/Mod/CppMod.cpp does it.
 // The order of the virtual functions is compared with UE4SS' header by test.py.
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <chrono>
 #include <exception>
@@ -86,7 +87,12 @@ namespace RC::Unreal
     struct FakeFrame
     {
         UFunction* node;
+        uint8_t* code = nullptr;
+        uint8_t* locals = nullptr;
+        UObject* object = nullptr;
     };
+    static std::map<int32_t, std::pair<UFunction*, UnrealScriptFunctionCallable>> g_fnHooks;
+    static int32_t g_nextFnHook = 1;
 
     static std::vector<FakeObject*> g_objs;
     static std::vector<int32_t> g_serials;
@@ -251,6 +257,15 @@ namespace RC::Unreal
         return nullptr;
     }
     auto FFrame::Node() -> UFunction*& { return reinterpret_cast<FakeFrame*>(this)->node; }
+    auto FFrame::Code() -> uint8_t*& { return reinterpret_cast<FakeFrame*>(this)->code; }
+    auto FFrame::Locals() -> uint8_t*& { return reinterpret_cast<FakeFrame*>(this)->locals; }
+    auto FFrame::Object() -> UObject*& { return reinterpret_cast<FakeFrame*>(this)->object; }
+    auto UFunction::RegisterPreHook(const UnrealScriptFunctionCallable& f, void*) -> int32_t
+    {
+        g_fnHooks[g_nextFnHook] = {this, f};
+        return g_nextFnHook++;
+    }
+    auto UFunction::UnregisterHook(int32_t id) -> bool { return g_fnHooks.erase(id) > 0; }
     auto FUObjectHashTables::StaticFindObjectByPath(UClass*, const wchar_t* path, bool, bool hashed) -> UObject*
     {
         ++g_pathFinds;
@@ -307,6 +322,13 @@ namespace RC::Unreal
     auto FProperty::GetElementSize() -> int32_t& { return reinterpret_cast<FakeField*>(this)->size; }
     auto UStruct::GetChildProperties() -> FField*& { return reinterpret_cast<FakeFunction*>(this)->first; }
     auto UFunction::GetParmsSize() -> uint16_t& { return reinterpret_cast<FakeFunction*>(this)->parms; }
+    // persist.hpp: no save structs here (StaticFindObjectByPath finds none),
+    // so these only have to exist.
+    auto UStruct::InitializeStruct(void* dest, int32_t) const -> void { (void)dest; }
+    auto UStruct::DestroyStruct(void* dest, int32_t) const -> void { (void)dest; }
+    auto UStruct::GetStructureSize() const -> int32_t { return 0; }
+    auto FMemory::Malloc(size_t count, uint32_t) -> void* { return std::malloc(count); }
+    auto FMemory::Free(void* original) -> void { std::free(original); }
     FWeakObjectPtr::FWeakObjectPtr(const UObject* object)
     {
         const auto* o = reinterpret_cast<const FakeObject*>(object);
@@ -415,7 +437,7 @@ namespace RC::Unreal
         {
             return g_pePre.erase(id) + g_pePost.erase(id) + g_scriptPre.erase(id) + g_scriptPost.erase(id) + g_endPre.erase(id) > 0;
         }
-        static size_t count() { return g_pePre.size() + g_pePost.size() + g_scriptPre.size() + g_scriptPost.size() + g_endPre.size(); }
+        static size_t count() { return g_pePre.size() + g_pePost.size() + g_scriptPre.size() + g_scriptPost.size() + g_endPre.size() + g_fnHooks.size(); }
         static TCallbackIterationData<void>& data()
         {
             static char room[64];
@@ -550,6 +572,33 @@ static int fake_call(const Lua& lua)
     if (innerFrame.node) for (auto& [id, f] : Hook::g_scriptPost) f(Hook::data(), obj, reinterpret_cast<FFrame&>(innerFrame), nullptr);
     if (script) for (auto& [id, f] : Hook::g_scriptPost) f(Hook::data(), obj, reinterpret_cast<FFrame&>(frame), nullptr);
     else for (auto& [id, f] : Hook::g_pePost) f(Hook::data(), obj, fn, nullptr);
+    return 0;
+}
+
+// FakeNamed(object, function, name, how): a native function given a name, as
+// "event" (ProcessEvent), "const", "local" or "member" in a blueprint's
+// script, or as "call" (the result of another call, which is not read).
+static int fake_named(const Lua& lua)
+{
+    using namespace Unreal;
+    auto* o = reinterpret_cast<FakeObject*>(lua.get_integer());
+    const std::string fname = std::string(lua.get_string());
+    UFunction* fn = fn_of(o, fname);
+    const std::string text = std::string(lua.get_string()), how = std::string(lua.get_string());
+    const uint32_t index = g_nextName++;
+    g_names[index] = std::wstring(text.begin(), text.end());
+    const uint32_t name[2]{index, 0};
+    static FakeField var{nullptr, L"Var", 0x48, 8};
+    uint8_t vars[0x80]{}, code[32]{};
+    FakeFrame frame{how == "event" ? fn : fn_of(o, "ReceiveTick"), code, vars, reinterpret_cast<UObject*>(vars)};
+    const FakeField* at = &var;
+    if (how == "event") frame.code = nullptr, std::memcpy(vars, name, 8);
+    else if (how == "const") code[0] = 0x21, std::memcpy(code + 1, &index, 4), std::memcpy(code + 5, &index, 4);
+    else if (how == "call") code[0] = 0x1C;
+    else code[0] = how == "local" ? 0x00 : 0x01, std::memcpy(code + 1, &at, 8), std::memcpy(vars + 0x48, name, 8);
+    UnrealScriptFunctionCallableContext c{reinterpret_cast<UObject*>(o), reinterpret_cast<FFrame&>(frame), nullptr};
+    for (auto& [id, h] : g_fnHooks)
+        if (h.first == fn) h.second(c, nullptr);
     return 0;
 }
 
@@ -698,6 +747,7 @@ extern "C" __declspec(dllexport) int run_host(const wchar_t* dll, const char* sc
         main.register_function("FakeEndPlay", &fake_end_play);
         main.register_function("FakeBench", &fake_bench);
         main.register_function("FakeHooks", &fake_hooks);
+        main.register_function("FakeNamed", &fake_named);
         main.register_function("FakePath", &fake_path);
         main.register_function("FakeTables", &fake_tables);
         main.register_function("FakeClassOf", &fake_class_of);

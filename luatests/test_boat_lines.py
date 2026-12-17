@@ -167,6 +167,28 @@ def test_a_vehicle_on_the_deck_or_at_a_bollard_moors_no_boat(game):
     assert _lines(game, "id1") == []
 
 
+def test_a_line_to_a_creature_does_not_moor_the_boat(game):
+    # 2026-12-17: moored to the whale the boat was held, calmed and drawn to it,
+    # and could not be driven. Known by the game's Pawn class, not by a name.
+    game.run(SETUP)
+    game.run(VEHICLE)
+    game.run('''
+PAWN_CLASS = { IsValid = function() return true end }
+local findPawn = StaticFindObject
+StaticFindObject = function(path)
+    if path == "/Script/Engine.Pawn" then return PAWN_CLASS end
+    return findPawn(path)
+end
+WHALE = actor("BP_NPC_Whale_C_1", 2000)
+function WHALE:IsA(cls) return cls == PAWN_CLASS end
+cable("c1", { A = WHALE, B = CLEAT }, 2000, 0) set("c1")
+''')
+    assert _lines(game, "id1") == []
+    # A line to the quay beside it still moors the boat.
+    game.run('cable("c2", { A = BOLLARD, B = CLEAT }) set("c1", "c2")')
+    assert _lines(game, "id1") == ["c2"]
+
+
 def test_a_boat_that_is_a_vehicle_pawn_itself_still_counts(game):
     game.run(SETUP)
     game.run(VEHICLE)

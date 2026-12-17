@@ -599,14 +599,16 @@ function M.applyPawn(st, puppet, vel, delay, seated, show, skc, veh)
     -- its own table), or when it is gone.
     local want = st.want
     if not want then
-        overrides[addr], st.pawnWant = nil, nil
+        overrides[addr], st.pawnWant, st.ladder = nil, nil, nil
     elseif want ~= st.pawnWant or not overrides[addr] then
         st.pawnWant = want
         local o = overrides[addr] or {}
         overrides[addr] = o
         o.Sprinting, o.IsCrouching, o.IsFalling = hasFlag(want, "S"), hasFlag(want, "C"), hasFlag(want, "F")
         o.IsSwimming, o.IsDiving = hasFlag(want, "W"), hasFlag(want, "D")
-        o.IsClimbingLadder, o.IsUsingLadder, o.ClimbLadderSpeed = hasFlag(want, "L"), hasFlag(want, "L"), want.ladder
+        -- Never the blueprint's own ladder state (M.climb shows the climbing).
+        o.IsClimbingLadder, o.IsUsingLadder, o.ClimbLadderSpeed = false, false, 0
+        st.ladder = hasFlag(want, "L") and want.ladder or nil
         o.IsAlive, o.CraftWeight = not hasFlag(want, "X"), hasFlag(want, "B") and 1 or 0
         o.Pitch, o.Yaw = want.aimP, want.aimY
     end
@@ -617,6 +619,7 @@ function M.applyPawn(st, puppet, vel, delay, seated, show, skc, veh)
     local ov = overrides[addr]
     if ov then ov.bHasActiveSlotActor = st.eqInst and true or nil end
     M.seatLayer(st, puppet, skc or puppet.Mesh, seated and veh or nil)
+    M.climb(st, ai, addr, not seated and st.ladder or nil)
     -- The vehicle's own layer shows the seat; the idle only without one.
     local idle = seated and not st.seatLayer
     if idle ~= (st.seatedPlaying or false) then
@@ -628,6 +631,40 @@ function M.applyPawn(st, puppet, vel, delay, seated, show, skc, veh)
         else
             pcall(function() ai:StopSlotAnimation(0.2, FName(SEAT_SLOT)) end)
         end
+    end
+end
+
+-- A player on a ladder. The blueprint's ladder state moves the whole body to
+-- the ladder it knows (CR_Mannequin_Ladder from CurrentLadderTransform), and a
+-- puppet knows none: its transform is the world's origin (read live
+-- 2026-12-16), so the body went kilometres away and only the name was left to
+-- see. The game's climbing sequences are played on the body instead, like the
+-- seated idle, and the body stays where the player's own game has it. speed:
+-- the climbing speed, up > 0 (0 holds the pose), nil off the ladder.
+function M.climb(st, ai, addr, speed)
+    local c = st.climb
+    if c and c.addr ~= addr then c, st.climb = nil, nil end
+    if not speed then
+        if c then
+            st.climb = nil
+            pcall(function() ai:StopSlotAnimation(0.2, FName(SEAT_SLOT)) end)
+        end
+        return
+    end
+    local rate = math.floor(math.min(1.5, math.abs(speed) / LADDER_RATE_REF) * 20 + 0.5) / 20
+    -- Standing on the ladder keeps the sequence of the last move.
+    local key = speed < 0 and "ladderDown" or speed > 0 and "ladderUp" or c and c.key or "ladderUp"
+    if not c or c.key ~= key then
+        local a = asset(key)
+        if not a then return end
+        local ok, m = pcall(function() return ai:PlaySlotAnimationAsDynamicMontage(a, FName(SEAT_SLOT), 0.2, 0.2, 1.0, 100000, -1.0, 0.0) end)
+        c = { addr = addr, key = key, montage = ok and m or nil, rate = 1 }
+        st.climb = c
+        log.debug("puppet: on a ladder, %s %s", key, ok and "played" or tostring(m))
+    end
+    if c.rate ~= rate then
+        c.rate = rate
+        pcall(function() if c.montage and c.montage:IsValid() then ai:Montage_SetPlayRate(c.montage, rate) end end)
     end
 end
 
@@ -840,7 +877,7 @@ function M.resetPawn(st)
     -- The layer went with the old mesh; the wanted class (eqPath) stays.
     st.eqCls, st.eqInst, st.eqAi, st.eqLinkedPath, st.eqAds = nil, nil, nil, nil, nil
     st.pawnAi, st.seatedPlaying, st.action, st.actionSt = nil, false, nil, nil
-    st.seatVeh, st.seatLayer, st.wind = nil, nil, nil
+    st.seatVeh, st.seatLayer, st.wind, st.climb, st.ladder = nil, nil, nil, nil, nil
     st.pawnAiObj, st.pawnAiAt, st.pawnWant, st.velAt, st.velStill = nil, -100, nil, -100, nil
 end
 

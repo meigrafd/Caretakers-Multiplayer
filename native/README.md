@@ -23,6 +23,7 @@ a coopnet that does not know the memory, both ways stay on the files.
 | `src/live.hpp` | the engine's create and delete listeners: per watched class what was made and destroyed, in order (`CoopNativeTrack`, `CoopNativeEvents`; `native.all` in Lua) |
 | `src/hooks.hpp` | UE4SS' hooks on the game's calls: an actor's end with its reason and callers, functions as they are called, a recorder (`native.watchEnd`, `native.onCall`) |
 | `src/spawn.hpp` | an actor made in one step: the game's deferred spawn with settings in before it begins play (`native.spawn`) |
+| `src/persist.hpp` | a placed thing as the game's own save record and made from it in another game: `GetPersistentData`, `GetPersistentDataAsByteArray`, `GetPersistentDataFromByteArray`, `SpawnRuntimeActorFromData`, `RestoreActorState` (`CoopNativeSaveBytes`, `SpawnBytes`, `RestoreBytes`; `placed.lua`) |
 | `src/created.hpp` | the engine's new-object listener: the newest objects of one class (`CoopNativeWatchNew`, `CoopNativeNewSince`) |
 | `src/ring.hpp` | the memory; `coopnet/ring.py` is the same seen from coopnet |
 | `src/ue4ss_abi.hpp`, `src/ue4ss.def` | the part of UE4SS v4.0.0 it needs |

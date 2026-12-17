@@ -164,17 +164,16 @@ end
 -- over every Niagara component in the world is left, 60 to 110 ms in one
 -- frame (host alone, 2026-12-14), so then:
 --  * a class with nothing found at two shots FX_RETRY s apart is not searched
---    again (the flamethrower: its flame goes by "wfx" instead). Two, not one,
---    for a first shot whose flash was not yet spawned.
--- Either way only guns (BP_Weapon_*): the tools (BP_Equipment_*) have no
--- muzzle and add sounds all the time they grind.
+--    again. Two, not one, for a first shot whose flash was not yet spawned.
+-- Either way only weapons that fire ammunition: the others have no muzzle
+-- flash (a flamethrower's flame goes by "wfx").
 local AUDIO_CLASS = "/Script/Engine.AudioComponent"
 local NIAGARA_CLASS = "/Script/Niagara.NiagaraComponent"
 local FX_RETRY = 20
 local MAX_MISSES = 2
 local native = require("native")
 local flashMark = nil      -- mark of the new Niagara components (native), nil: no DLL / not watching
-local held, heldSounds = nil, -1
+local held = nil
 local flashOf = {}         -- weapon class -> { path, loc, rot (relative to the weapon), t }
 local noFlashUntil = {}    -- weapon class -> time before which no new search
 local misses = {}          -- weapon class -> searches that found nothing
@@ -252,7 +251,7 @@ end
 -- A ballistic gun's shot is its ammunition going down (CurrentAmmoCount, one
 -- read a frame): the bolt gun plays its shots on one MetaSound that stays on
 -- the weapon, and no new sound component came per shot, so no flash went out
--- (user 2026-12-14). Other guns: a new sound component, as before. A drop by
+-- (user 2026-12-14). A drop by
 -- more than this in one frame is no shot (shots.lua MAX_SHOTS).
 local BALLISTIC_CLASS = "/Script/Voyage.VoyageWeaponBallistic"
 local MAX_AMMO_DROP = 10
@@ -271,35 +270,29 @@ local function ammoOf(a)
     return ok and type(n) == "number" and n or nil
 end
 
-local heldGun = nil   -- class name of the held weapon when it is a gun with a muzzle, false otherwise
+-- Class name of the held weapon when it fires ammunition, false otherwise. The
+-- game's own class says it (AVoyageWeaponBallistic). By name it was every
+-- BP_Weapon_*: the Rhino dismantle tool is BP_Weapon_Petrol_Grinder, a weapon
+-- run on fuel (AVoyageWeaponResource, like the flamethrowers and the electric
+-- guns), so its sounds were left to the shots, which have none (2026-12-16).
+local heldGun = nil
 local function pollShots(a)
-    if not a then held, heldSounds, heldGun, heldAmmo = nil, -1, nil, nil return end
+    if not a then held, heldGun, heldAmmo = nil, nil, nil return end
     local addr = a:GetAddress()
     if held ~= addr then
         held = addr
-        local cls = require("alive").class(a) or ""
-        heldGun = not cls:find("Electric", 1, true) and cls:find("^BP_Weapon_") and cls or false
-        heldAmmo = heldGun and isBallistic(a) and ammoOf(a) or nil
-        -- Only a gun's sounds are counted: the dismantle tool adds sound and
-        -- effect components all the time it grinds, and their list was read
-        -- every frame for nothing (2026-12-14). A ballistic gun's are not read.
-        heldSounds = (heldGun and not heldAmmo) and #(a:K2_GetComponentsByClass(classOf(AUDIO_CLASS)) or {}) or -1
+        heldGun = isBallistic(a) and require("alive").class(a) or false
+        heldAmmo = heldGun and ammoOf(a) or nil
         -- A gun whose flash is not known yet: hear of new effects from now on.
         if heldGun and not flashOf[heldGun] and not flashMark then flashMark = native.watchNew(classOf(NIAGARA_CLASS)) end
         return
     end
     if not heldGun then return end
-    if heldAmmo then
-        local n = ammoOf(a)
-        if not n then return end
-        local was = heldAmmo
-        heldAmmo = n
-        if n >= was or was - n > MAX_AMMO_DROP then return end
-    else
-        local n = #(a:K2_GetComponentsByClass(classOf(AUDIO_CLASS)) or {})
-        if n <= heldSounds then heldSounds = n return end
-        heldSounds = n
-    end
+    local n = ammoOf(a)
+    if not n then return end
+    local was = heldAmmo or n
+    heldAmmo = n
+    if n >= was or was - n > MAX_AMMO_DROP then return end
     local cls = heldGun
     local f = flashOf[cls]
     local fast = flashMark ~= nil
@@ -357,6 +350,176 @@ end
 
 local function releaseFx()
     for _, f in ipairs(fxComps) do native.release(f.h) end
+end
+
+-- The sounds of whatever is held (user 2026-12-16: the others did not hear the
+-- Rhino dismantle tool). The shots of a weapon with ammunition go by
+-- shots.lua; everything else plays on audio components of its own, which the
+-- other games never have. No tool or sound is named here: each component's
+-- sound goes over with the state the game gives it (soundState). The Rhino's
+-- engine and blade play from the moment it is drawn, silent until the game
+-- sends them "ToolStart" (read from its blueprint, 2026-12-16): those
+-- triggers go over as well, heard through the DLL (native.onName).
+-- The DLL tells of every sound component the game makes, as it makes it
+-- (native.follow); those of the held tool are kept by handle. The
+-- tool's component list is read once, when it is drawn, for the ones it was
+-- made with: read every frame it cost 60-130 ms frames while grinding
+-- (2026-12-14). That a sound ended is not told by the engine (a stopped
+-- component lives on until the next garbage collection), so the few kept ones
+-- are asked every SND_EVERY s. A sound starting or stopping is sent (wsnd),
+-- and the other game plays it at the puppet's hand for as long. A sound still
+-- on is said again every SND_AGAIN s, and the other game lets one go that was
+-- not said for SND_LOST s: a lost "off" or a sender that crashed leaves no
+-- grinding without end.
+local SND_EVERY, SND_AGAIN, SND_LOST = 0.1, 2, 5
+local sndOn, sndAt, sndHeld = {}, -100, nil   -- sndOn: sound path -> { socket, at (last sent), state }
+local sndKept, sndNew = {}, nil               -- handles of the tool's sound components; the follower
+local sndOthers = {}                          -- sounds of other owners, each logged once
+local function dropSounds()
+    for _, h in ipairs(sndKept) do native.release(h) end
+    sndKept = {}
+end
+local function keepToolSound(c)
+    local h = native.keep(c)
+    if h then sndKept[#sndKept + 1] = h end
+end
+-- EAudioParameterType -> how a parameter is written.
+local PARAM = {
+    [1] = { "b", function(p) return p.BoolParam and "1" or "0" end },
+    [2] = { "i", function(p) return tostring(p.IntParam) end },
+    [3] = { "f", function(p) return string.format("%.3g", p.FloatParam) end },
+}
+-- The triggers the game sent to the sounds of held things (a trigger is not
+-- kept on the component, unlike a parameter): component address -> { { name,
+-- number } ... }, each name once, the latest last. The number grows with every
+-- trigger, so the other game fires each one once, however often it is told.
+local TRIGGER_FN = "/Script/AudioExtensions.AudioParameterControllerInterface:SetTriggerParameter"
+local HELD_CLASS = "/Script/Voyage.VoyageEquipmentActor"
+local trigs, trigN, trigsHeard = {}, 0, false
+local function onTrigger(c, name)
+    if not (c and c:IsValid()) or name:find("[;=|]") then return end
+    -- The engine's interface gives any sound source here; only a component has an owner.
+    local audio, heldCls = classOf(AUDIO_CLASS), classOf(HELD_CLASS)
+    if not (audio and heldCls and c:IsA(audio)) then return end
+    local o = c:GetOwner()
+    if not (o and o:IsValid() and o:IsA(heldCls)) then return end
+    local addr = c:GetAddress()
+    local list = trigs[addr] or {}
+    trigs[addr] = list
+    for i = #list, 1, -1 do if list[i][1] == name then table.remove(list, i) end end
+    trigN = trigN + 1
+    list[#list + 1] = { name, trigN }
+end
+local function listenTriggers()
+    if trigsHeard then return end
+    trigsHeard = native.onName(TRIGGER_FN, onTrigger)
+    if not trigsHeard then log.debug("tool sounds: the game's triggers are not heard (no DLL)") end
+end
+
+-- What the game has set on a sound component: volume, pitch, the range it is
+-- heard in, and the parameters that steer a MetaSound (a later one of the same
+-- name stands), and the triggers it was sent, in their order.
+-- "v=1;p=1;a=<path>;f:Speed=0.5;b:On=1;i:Gear=2;t:Start=17".
+local function soundState(c)
+    local s = { string.format("v=%.3g;p=%.3g", c.VolumeMultiplier, c.PitchMultiplier) }
+    local att = c.AttenuationSettings
+    if att and att:IsValid() then s[2] = "a=" .. pathOf(att) end
+    local at = {}
+    for _, list in ipairs({ c.DefaultParameters, c.InstanceParameters }) do
+        for i = 1, #list do
+            local p = list[i]
+            local how, name = PARAM[tonumber(p.ParamType)], p.ParamName:ToString()
+            if how and not name:find("[;=|]") then
+                at[name] = at[name] or #s + 1
+                s[at[name]] = how[1] .. ":" .. name .. "=" .. how[2](p)
+            end
+        end
+    end
+    for _, t in ipairs(trigs[c:GetAddress()] or {}) do s[#s + 1] = "t:" .. t[1] .. "=" .. t[2] end
+    return table.concat(s, ";")
+end
+
+local function pollToolSounds(a)
+    local addr = a and a:GetAddress()
+    native.pumpNames()
+    if addr ~= sndHeld then
+        for path in pairs(sndOn) do net.send("wsnd", path, "0") end
+        dropSounds()
+        sndOn, sndHeld, sndAt, sndNew = {}, addr, -100, nil
+        if a and not heldGun then
+            sndNew = native.follow("AudioComponent")
+            for _, e in ipairs(sndNew and a:K2_GetComponentsByClass(classOf(AUDIO_CLASS)) or {}) do
+                pcall(function() keepToolSound(e.get and e:get() or e) end)
+            end
+        end
+        -- The triggers of what was held before go; the new one's may have come
+        -- before it was seen in the hand.
+        local old = trigs
+        trigs = {}
+        for _, h in ipairs(sndKept) do
+            local c = native.get(h)
+            local at = c and c:IsValid() and c:GetAddress()
+            if at then trigs[at] = old[at] end
+        end
+    end
+    if not a or not sndNew then return end
+    for _, c in ipairs(native.made(sndNew)) do
+        -- One odd component does not stop the look at the others.
+        pcall(function()
+            local o = c:GetOwner()
+            if o and o:IsValid() and o:GetAddress() == addr then
+                keepToolSound(c)
+                sndAt = -100
+            elseif log.debugOn then
+                local s = c.Sound
+                local path = s and s:IsValid() and pathOf(s)
+                if path and not sndOthers[path] then
+                    sndOthers[path] = true
+                    log.debug("tool sound: not the tool's own: %s, of %s", path,
+                        o and o:IsValid() and o:GetClass():GetFName():ToString() or "nobody")
+                end
+            end
+        end)
+    end
+    local t = now()
+    if t - sndAt < SND_EVERY then return end
+    sndAt = t
+    local playing, kept = {}, {}
+    for _, h in ipairs(sndKept) do
+        local c = native.get(h)
+        if c and c:IsValid() then
+            kept[#kept + 1] = h
+            pcall(function()
+                if c:IsPlaying() then
+                    local s = c.Sound
+                    if s and s:IsValid() then playing[pathOf(s)] = soundState(c) end
+                end
+            end)
+        else
+            native.release(h)
+        end
+    end
+    sndKept = kept
+    M.parts.toolSounds = #kept
+    for path, state in pairs(playing) do
+        local on = sndOn[path]
+        if not on or on.state ~= state or t - on.at >= SND_AGAIN then
+            local socket = on and on.socket
+            if not socket then
+                socket = "None"
+                pcall(function() socket = a.RootComponent:GetAttachSocketName():ToString() end)
+            end
+            if not on and log.debugOn then log.debug("tool sound on: %s (%s)", path, state) end
+            sndOn[path] = { socket = socket, at = t, state = state }
+            net.send("wsnd", path, "1", socket, state)
+        end
+    end
+    for path in pairs(sndOn) do
+        if not playing[path] then
+            sndOn[path] = nil
+            net.send("wsnd", path, "0")
+        end
+    end
 end
 
 local function pollWeaponFx(a)
@@ -438,7 +601,7 @@ local function stateOf(id)
     local st = rx[id]
     if not st then
         st = { drawn = {}, obj = {}, geo = {}, drawnFor = nil, hideAt = 0, fx = {}, fxFor = nil, want = {}, applied = {},
-            vis = {}, hdr = nil, pending = nil }
+            vis = {}, hdr = nil, pending = nil, snd = {} }
         rx[id] = st
     end
     return st
@@ -597,6 +760,136 @@ local function handleWeaponFx(msg)
     if puppet then showFx(st, puppet, key) end
 end
 
+-- A tool sound of another player (pollToolSounds): played at its puppet's
+-- hand while wanted, started again when it ended (a grinding sound may be a
+-- short one played over and over). In the tick only, never in the frame hook
+-- (see M.tick).
+local STATICS = "/Script/Engine.Default__GameplayStatics"
+local SND_REPLAY = 0.3
+local function soundComp(v)
+    if v.h then return native.get(v.h) end
+    return v.obj and StaticFindObject(v.obj)
+end
+-- The range for a sound that brings none, neither the asset nor the sender's
+-- component: without one it is as loud everywhere on the map.
+local SND_RANGE = "/Game/Audio/Shares/Attenuations/SAT_Sys_Tools.SAT_Sys_Tools"
+local SET = {
+    v = function(c, x) c:SetVolumeMultiplier(x) end,
+    p = function(c, x) c:SetPitchMultiplier(x) end,
+}
+local SET_PARAM = {
+    b = function(c, n, x) c:SetBoolParameter(n, x ~= 0) end,
+    i = function(c, n, x) c:SetIntParameter(n, math.floor(x)) end,
+    f = function(c, n, x) c:SetFloatParameter(n, x) end,
+}
+-- The sender's state (soundState) onto the copy c: what changed since the last.
+-- A copy just started takes no trigger yet (its sound is made on the audio
+-- thread), so its state is set at the start and once more SND_EVERY s later,
+-- then with the triggers.
+local function applyState(v, c)
+    local ready = now() - (v.born or -100) >= SND_EVERY
+    if ready and not v.ready then v.ready, v.applied, v.set = true, nil, nil end
+    if v.state == v.applied then return end
+    v.applied, v.set = v.state, v.set or { v = 1, p = 1 }
+    for key, value in (v.state or ""):gmatch("([^;=]+)=([^;]*)") do
+        local x = tonumber(value)
+        local kind, name = key:match("^(%a):(.+)$")
+        if x and v.set[key] ~= x and (ready or kind ~= "t") then
+            v.set[key] = x
+            if kind == "t" then require("shots").fire(c, name)
+            elseif kind and SET_PARAM[kind] then SET_PARAM[kind](c, FName(name), x)
+            elseif SET[key] then SET[key](c, x) end
+        end
+    end
+end
+local function stopSound(v)
+    local c = soundComp(v)
+    if c and c:IsValid() then
+        pcall(function()
+            c:Stop()
+            c:K2_DestroyComponent(c:GetOwner())
+        end)
+    end
+    native.release(v.h)
+    v.h, v.obj = nil, nil
+end
+local function keepSound(from, v, path)
+    local c = soundComp(v)
+    if c and c:IsValid() then
+        -- Ended here: a short sound ends in the other game at about the same
+        -- time, and its "off" is on the way. Played again at once it began a
+        -- second time for a moment; one still wanted after SND_REPLAY s is.
+        applyState(v, c)
+        if c:IsPlaying() then v.ended = nil
+        elseif not v.ended then v.ended = now()
+        elseif now() - v.ended >= SND_REPLAY then
+            v.ended = nil
+            c:Play(0.0)
+            v.born, v.ready = now(), false
+        end
+        return
+    end
+    native.release(v.h)
+    v.h, v.obj = nil, nil
+    local puppet = puppetOf(from)
+    if not (puppet and puppet:IsValid()) then return end
+    local s = load(path)
+    if not s then return end
+    local range = (v.state or ""):match("a=([^;]+)")
+    local own = s.AttenuationSettings
+    if not range and not (own and own:IsValid()) then range = SND_RANGE end
+    local att = range and load(range)
+    if range and not att and not assets.failed(range) then return end
+    -- Not destroyed when it ends: one out of hearing ends at once, and was
+    -- made anew at every look. stopSound takes it away.
+    c = StaticFindObject(STATICS):SpawnSoundAttached(s, anim.mesh(puppet), FName(v.socket or "None"),
+        { X = 0, Y = 0, Z = 0 }, { Pitch = 0, Yaw = 0, Roll = 0 }, 2, true, 1.0, 1.0, 0.0, att, nil, false)
+    if c and c:IsValid() then
+        v.h = native.keep(c)
+        v.obj = (not v.h) and pathOf(c) or nil
+        v.applied, v.set, v.born, v.ready = nil, nil, now(), false
+        applyState(v, c)
+    end
+end
+local function handleToolSound(msg)
+    local from = msg.from
+    if not from then return end
+    local st = stateOf(from)
+    local path = msg[3]
+    if not path or path == "" then return end
+    local v = st.snd[path]
+    if msg[4] == "1" then
+        if not v then
+            v = {}
+            st.snd[path] = v
+            if log.debugOn then log.debug("tool sound of player %d: %s (%s)", from, path, tostring(msg[6])) end
+        end
+        v.socket, v.at = (msg[5] and msg[5] ~= "") and msg[5] or "None", now()
+        v.state = msg[6]
+        keepSound(from, v, path)
+    elseif v then
+        stopSound(v)
+        st.snd[path] = nil
+    end
+end
+local soundsAt = -100
+local function keepSounds()
+    local t = now()
+    if t - soundsAt < SND_EVERY then return end
+    soundsAt = t
+    for from, st in pairs(rx) do
+        for path, v in pairs(st.snd) do
+            if t - v.at > SND_LOST then
+                stopSound(v)
+                st.snd[path] = nil
+            else
+                local ok, err = pcall(keepSound, from, v, path)
+                if not ok then log.error("tool sound error: %s", tostring(err)) end
+            end
+        end
+    end
+end
+
 local function handleZap(msg)
     local from = msg.from
     if not from then return end
@@ -732,6 +1025,7 @@ local function resendFx(id)
     for key, fields in pairs(fxOn) do
         if type(fields) == "table" then net.sendTo(id, "wfx", key, "1", table.unpack(fields)) end
     end
+    for path, on in pairs(sndOn) do net.sendTo(id, "wsnd", path, "1", on.socket, on.state) end
 end
 
 -- A player's puppet has been made: its running effects go onto it, and that
@@ -753,6 +1047,7 @@ local function peerLeft(id)
     if not st then return end
     pcall(destroyAll, st.drawn)
     pcall(destroyAll, st.fx)
+    for _, v in pairs(st.snd) do pcall(stopSound, v) end
     rx[id] = nil
 end
 
@@ -766,6 +1061,7 @@ function M.init(netModule, logFn, localPCFn, nowFn)
         M.peers.onLeave(function(id) peerLeft(id) end)
         M.peers.onPuppet(function(id, _, actor) puppetMade(id, actor) end)
     end
+    listenTriggers()
 end
 
 function M.handle(msg)
@@ -773,6 +1069,11 @@ function M.handle(msg)
         -- A guest's world has settled (power.lua answers it; not consumed here).
         pcall(resendFx, msg.from)
         return false
+    end
+    if msg[1] == "wsnd" then
+        local ok, err = pcall(handleToolSound, msg)
+        if not ok then log.error("tool sound error: %s", tostring(err)) end
+        return true
     end
     if msg[1] == "wfx" then
         local ok, err = pcall(handleWeaponFx, msg)
@@ -831,6 +1132,11 @@ function M.frame()
             local okF, errF = pcall(pollWeaponFx, weapon)
             if not okF then faults.fold("zap:fx", "weapon effect error", errF) fxHeld = nil end
         end
+        if weapon or sndHeld ~= nil then
+            local okT, errT = pcall(pollToolSounds, weapon)
+            -- sndHeld stays: a failing look is not made again every frame.
+            if not okT then faults.fold("zap:sound", "tool sound error", errT) end
+        end
         c4 = os.clock()
     else
         held, fxHeld = nil, nil
@@ -840,7 +1146,7 @@ function M.frame()
     -- muzzle flash search left out for tools, so it was not that search.
     local p = M.parts
     p.hand, p.rays, p.shots, p.fx = (c1 - c0) * 1000, (c2 - c1) * 1000, (c3 - c2) * 1000, (c4 - c3) * 1000
-    p.fxComps, p.sounds, p.rayCount = #fxComps, heldSounds, #rays
+    p.fxComps, p.sounds, p.rayCount = #fxComps, #sndKept, #rays
     local t = now()
     for _, st in pairs(rx) do
         if st.hideAt > 0 and t >= st.hideAt then
@@ -855,15 +1161,20 @@ end
 -- an actor's tick (BP_PersistentWorldTime ReceiveTick), and a new ray
 -- component added there froze the game for good (user 2026-12-12, 0.3.29 test
 -- build: the process blocked, no CPU, last crumb "bildruta: inne").
-function M.tick() drawPending() end
+function M.tick()
+    drawPending()
+    keepSounds()
+end
 M.drawPending = drawPending
 
 function M.reset()
     rays, lastRefresh, wasVisible, raysFor, lastGeo = {}, -100, false, nil, nil
     hand.at, hand.weapon, hand.list, hand.actors = -100, nil, nil, {}
-    held, heldSounds, flashMark, heldGun, heldAmmo = nil, -1, nil, nil, nil
+    held, flashMark, heldGun, heldAmmo = nil, nil, nil, nil
     releaseFx()
     fxHeld, fxComps, fxOn, fxScanAt = nil, {}, {}, -100
+    dropSounds()
+    sndOn, sndAt, sndHeld, sndNew, soundsAt, trigs = {}, -100, nil, nil, -100, {}
     -- What was drawn went with the world.
     rx, othersFlash = {}, {}
 end

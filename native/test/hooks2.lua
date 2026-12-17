@@ -99,6 +99,29 @@ while true do
 end
 check(n == 2048, "the rest in sixes: " .. n)
 
+-- A native function given a name: however the name comes, in order.
+local trig = FakeFn(pawn, "ExecuteUbergraph")
+local before = FakeHooks()
+FakeNamed(pawn, "ExecuteUbergraph", "Early", "const")
+check(CoopNativeHookName(0, 1) == false and CoopNativeHookName(trig, 0) == false, "no address, no id")
+check(CoopNativeHookName(trig, 3) == true and CoopNativeHookName(trig, 4) == true, "hooked, asked twice")
+check(FakeHooks() == before + 1, "in once")
+check(select("#", CoopNativeNameEvents()) == 1, "nothing from before")
+FakeNamed(pawn, "ExecuteUbergraph", "ToolStart", "const")
+FakeNamed(other, "ExecuteUbergraph", "ByEvent", "event")
+FakeNamed(pawn, "ExecuteUbergraph", "Unread", "call")
+FakeNamed(pawn, "ExecuteUbergraph", "InLocal", "local")
+FakeNamed(pawn, "ExecuteUbergraph", "InMember", "member")
+FakeNamed(pawn, "ReceiveTick", "NotHooked", "const")
+local t = table.pack(CoopNativeNameEvents())
+check(t.n == 13 and t[1] == 0, "four of them: " .. t.n)
+check(t[2] == 4 and t[3] == pawn and t[4] == "ToolStart", "written in the script")
+check(t[6] == other and t[7] == "ByEvent" and t[10] == "InLocal" and t[13] == "InMember", "the others")
+for i = 1, 515 do FakeNamed(pawn, "ExecuteUbergraph", "T" .. i, "const") end
+t = table.pack(CoopNativeNameEvents())
+check(t[1] == 3 and t[4] == "T4" and t.n == 19, "the oldest lost, six at a time")
+while select("#", CoopNativeNameEvents()) > 1 do end
+
 -- The recorder: what was called at most twice while on.
 CoopNativeRecord(true)
 FakeCall(pawn, "ExecuteUbergraph", true)

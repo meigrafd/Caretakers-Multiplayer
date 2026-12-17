@@ -171,6 +171,24 @@ def check_spawn():
     print("ok  spawn: place and rotation, settings in before finishing, refused ones make nothing")
 
 
+def check_persist():
+    """persist.hpp: with no save record in the game every call is refused, nothing called."""
+    text = host(HERE / "persist.lua").communicate()[0]
+    assert text.rstrip().endswith("done"), text
+    print("ok  persist: refused without the game's save record, gone objects, bad ids")
+
+
+def check_tube():
+    """tube.hpp: the geometry alone (tube_test.cpp), then refused calls in the host."""
+    OUT.mkdir(parents=True, exist_ok=True)
+    build.run("cl", *build.FLAGS, HERE / "tube_test.cpp", "/Fe:tube_test.exe", cwd=OUT)
+    text = subprocess.run([str(OUT / "tube_test.exe")], capture_output=True, text=True).stdout
+    assert "tube: ok" in text, text
+    text = host(HERE / "tube.lua").communicate()[0]
+    assert text.rstrip().endswith("done"), text
+    print("ok  tube: made and read back, the game's ring order, the line, refused without the game's mesh")
+
+
 def check_find():
     """CoopNativeFind: by path through UE4SS' object tables."""
     text = host(HERE / "find.lua").communicate()[0]
@@ -199,5 +217,7 @@ if __name__ == "__main__":
     check_live()
     check_hooks()
     check_spawn()
+    check_persist()
+    check_tube()
     check_find()
     check_link()

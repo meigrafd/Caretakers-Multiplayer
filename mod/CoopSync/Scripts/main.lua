@@ -281,7 +281,6 @@ local posGate, posPose = gate.newPos(), {}
 local lastPosLog = 0
 local lastBaseName, lastStanding
 local seenBases = {}
-local markerKey = false   -- F6 pressed, handled in the next tick
 local BOAT_HALF = { X = 2500, Y = 1200 }   -- measured on first use from the boat's bounds
 local boatHalfMeasured = false
 local onDeck   -- last position on a boat deck: { key, x, y, z, yaw } in the boat's frame
@@ -720,7 +719,7 @@ local function handle(msg, inWorld)
         return
     end
     if doors.handle(msg) or ladders.handle(msg) or quests.handle(msg) or swarms.handle(msg) or props.handle(msg) or drops.handle(msg) or paint.handle(msg) or gear.handle(msg) or shots.handle(msg) or zap.handle(msg) or drone.handle(msg) or power.handle(msg) or mods.handle(msg) or prog.handle(msg) or build.handle(msg) or boat.handle(msg) or weather.handle(msg) or npc.handle(msg) or boxes.handle(msg) or machines.handle(msg) or repair.handle(msg) or vehicles.handle(msg) or lamp.handle(msg) or phone.handle(msg) or mapicons.handle(msg) or terminals.handle(msg) or rocket.handle(msg) or npcfx.handle(msg) or peerinv.handle(msg) or peerpower.handle(msg) or anim.handle(msg) or ocean.handle(msg) or require("zone").handle(msg)
-        or require("hoop").handle(msg) or require("cdoors").handle(msg) then return end
+        or require("hoop").handle(msg) or require("cdoors").handle(msg) or require("placed").handle(msg) or require("layview").handle(msg) then return end
 end
 
 local sectionCost, sectionAt = {}, os.time()
@@ -856,6 +855,8 @@ local worldModules = {
     { "terminals", function() return terminals.tick() end, "terminal error" },
     { "rocket", function() return rocket.tick() end, "rocket error" },
     { "hoop", function() return require("hoop").tick() end, "hoop error" },
+    { "placed", function() return require("placed").tick() end, "placed error" },
+    { "layview", function() return require("layview").tick() end, "layview error" },
     { "npcfx", function() return npcfx.tick() end, "npcfx error" },
     { "peerinv", function() return peerinv.tick() end, "backpack error" },
     { "peerpower", function() return peerpower.tick() end, "power error" },
@@ -925,18 +926,13 @@ local function tick()
         -- GetRealTimeSeconds starts over with each world: with the old stamps kept, no own
         -- position was sent and the other's new ones were dropped as older (user 2026-11-27).
         lastPosSent = -100 posStep = 1 posGate = gate.newPos() peers.worldLeft() lane.last = -100
-        worldSince = nil posReady = false death.reset() inv.reset() build.reset() boat.reset() weather.reset() ocean.reset() swarms.reset() npc.reset() loading.reset() boxes.reset() machines.reset() repair.reset() vehicles.reset() lamp.reset() phone.reset() paint.reset() gear.reset() shots.reset() zap.reset() assets.reset() drone.reset() mapicons.reset() terminals.reset() rocket.reset() npcfx.reset() peerinv.reset() peerpower.reset() hostlost.reset() notice.reset() pausemenu.reset() require("spot").reset() require("zone").reset() require("resync").reset() require("native").reset() require("pending").reset() require("hoop").reset() require("cdoors").reset()
+        worldSince = nil posReady = false death.reset() inv.reset() build.reset() boat.reset() weather.reset() ocean.reset() swarms.reset() npc.reset() loading.reset() boxes.reset() machines.reset() repair.reset() vehicles.reset() lamp.reset() phone.reset() paint.reset() gear.reset() shots.reset() zap.reset() assets.reset() drone.reset() mapicons.reset() terminals.reset() rocket.reset() npcfx.reset() peerinv.reset() peerpower.reset() hostlost.reset() notice.reset() pausemenu.reset() require("spot").reset() require("zone").reset() require("resync").reset() require("native").reset() require("pending").reset() require("hoop").reset() require("cdoors").reset() require("placed").reset() require("layview").reset()
         if leftWorld then heap.clean("world change") end
         return
     end
     worldSince = worldSince or realTime()
     updateSettle()
     timed("notice", notice.tick, realTime(), settledAt ~= nil and curLevel == "VoyageWorld2")
-    if markerKey then
-        markerKey = false
-        local okM, errM = pcall(peers.toggleShowAll)
-        if not okM then log.error("F6 error: %s", tostring(errM)) end
-    end
     timed("rapportnot", reportstate.tick)
     if role == "guest" and curLevel == "VoyageWorld2" then
         local since = realTime() - worldSince
@@ -1042,13 +1038,6 @@ net.init(ioName)
 peers.init(log, localPC, realTime, console, ioName)
 require("marks").init(log)
 peers.infoOf = function(id) return lobby.players[id] end
--- F6: every other player's dot with name and distance, however far, until
--- F6 again (peers.lua). The key only sets a flag: the tick does the work in
--- the game thread.
-if RegisterKeyBind and Key and Key.F6 then
-    local okK, errK = pcall(RegisterKeyBind, Key.F6, function() markerKey = true end)
-    if not okK then log.error("F6 could not be bound: %s", tostring(errK)) end
-end
 -- What "the other player's puppet" was while there was one: any one puppet
 -- (the lowest slot). Modules reach every player through their .peers field.
 local function anyPuppet() return (peers.any()) end
@@ -1063,6 +1052,8 @@ doors.init(net, log)
 ladders.init(net, log)
 require("hoop").init(net, log)
 require("cdoors").init(net, log, localPC)
+require("placed").init(net, log, localPC)
+require("layview").init(net, log, localPC)
 quests.init(net, log, localPC)
 props.init(net, log, localPC, realTime)
 drops.init(net, log, localPC, realTime, props)

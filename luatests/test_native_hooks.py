@@ -198,3 +198,34 @@ def test_spawn_without_the_dll_says_why(game):
     game.run('CoopNativeSpawn = nil package.loaded.native = nil native = require("native") make("/Script/Engine.Default__GameplayStatics", 900) ctx = make("/P.Ctx", 100) cls = make("/C.Cls", 200)')
     game.run('r, why = native.spawn(ctx, cls, { X = 1 }, { Y = 2 })')
     assert game.eval('r') is None and game.eval('why') == "no DLL"
+
+def test_names_given_to_a_native_function_are_handed_over_in_order(game):
+    game.run(SETUP)
+    game.run('''
+        make("/S.I:Trigger", 300)
+        nameQ, asked = { { 0, 1, "a", "Start", 1, "b", "Stop" }, { 2, 1, "a", "End" } }, 0
+        CoopNativeHookName = function(addr, id) hookedAddr = addr return true end
+        CoopNativeNameEvents = function()
+            asked = asked + 1
+            local e = table.remove(nameQ, 1)
+            if not e then return 0 end
+            return table.unpack(e)
+        end
+        native.pump()
+        before = asked
+        got = {}
+        ok = native.onName("/S.I:Trigger", function(o, n) got[#got + 1] = o .. n if n == "Stop" then error("one bad handler") end end)
+        none = native.onName("/S.I:NotThere", function() end)
+        native.pump()
+        text = table.concat(got, " ")
+    ''')
+    assert game.eval("ok") is True and game.eval("none") is False
+    assert game.eval("before") == 0                # nothing asked while nothing is wanted
+    assert game.eval("hookedAddr") == 300
+    assert game.eval("text") == "aStart bStop aEnd"
+
+
+def test_without_the_dlls_name_hook_nothing_is_told(game):
+    game.run(SETUP)
+    game.run('CoopNativeHookName = nil make("/S.I:Trigger", 300) ok = native.onName("/S.I:Trigger", function() end) native.pump()')
+    assert game.eval("ok") is False

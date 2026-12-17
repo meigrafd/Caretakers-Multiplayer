@@ -226,6 +226,10 @@ function M.handle(msg)
         log.error("bug report failed: %s", msg[5] or "")
     elseif what == "disabled" then
         disabled = true
+    elseif what == "enabled" then
+        -- A guest without a webhook, now in the session of a host that keeps
+        -- the reports (coopnet tells it whenever that changes).
+        disabled = false
     elseif what == "pending" then
         M.pendingCrash, M.pendingLast = msg[4] == "1", true
     end

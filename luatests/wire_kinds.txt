@@ -1,6 +1,6 @@
 # The wire kinds lobby.lua's M.WIRE_SIG was taken from (luatests/test_protocol.py).
 # Written by the test with COOPSYNC_UPDATE_WIRE=1; not by hand.
-# version 0.5.6-mp8
+# version 0.5.7-mp8
 recv amon
 recv anim
 recv bclaim
@@ -26,6 +26,9 @@ recv cdoor
 recv cflow
 recv charge
 recv chargeback
+recv colour
+recv cpv
+recv cpvx
 recv cshape
 recv doorpos
 recv doorstate
@@ -90,6 +93,8 @@ recv pinv
 recv pinvd
 recv pinvq
 recv pinvr
+recv plc
+recv plcx
 recv pname
 recv pong
 recv pos
@@ -146,6 +151,7 @@ recv welcome
 recv weld
 recv wfx
 recv worldname
+recv wsnd
 recv wtime
 recv wvol
 recv wvols
@@ -175,6 +181,9 @@ send cdoor
 send cflow
 send charge
 send chargeback
+send colour
+send cpv
+send cpvx
 send cshape
 send doorpos
 send doorstate
@@ -233,6 +242,8 @@ send pinv
 send pinvd
 send pinvq
 send pinvr
+send plc
+send plcx
 send pname
 send pong
 send pos
@@ -286,6 +297,7 @@ send welcome
 send weld
 send wfx
 send worldname
+send wsnd
 send wtime
 send wvol
 send wvols

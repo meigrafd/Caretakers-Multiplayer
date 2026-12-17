@@ -1144,6 +1144,66 @@ end
 
 local placedAt = {}         -- key -> last time the mod put the boat itself (follow or hold)
 
+-- A boat the owner's game shows hundreds of metres away from one step to the
+-- next is not followed. Twice on 2026-12-16/17 a guest's game lost the area
+-- around the boat (placed far away on joining; thrown 9.4 km climbing onto the
+-- whale) and its boat flew off; every game followed, and the boat was gone
+-- kilometres away, or wrecked with the host on deck. In all 116 reports the
+-- real jumps (docking) are 11.8 m at most and the wrong ones 1.2 to 6 km:
+-- WILD_JUMP is 500 m, forty times the largest real one, and more than a boat
+-- at 30 m/s covers in 16 s without a pose. The host then takes the boat
+-- (forcedTake) and its pose puts the boat back in the owner's game too; a
+-- guest holds the boat where it is until the poses are near again. Only from
+-- the host does a guest take such a jump, after WILD_HOLD seconds: the host's
+-- world is the one that counts. The step is measured against the hull where
+-- it is, not the last pose placed: that is old when this game drove meanwhile.
+CFG.WILD_JUMP, CFG.WILD_HOLD = 50000, 10
+own.wild = {}               -- key -> { since } while the owner's poses are that far
+function own.wildJump(key, actor, hull, p, s)
+    local was = lastPlaced[key]
+    local w = own.wild[key]
+    -- Not followed meanwhile (the host took the boat): what was seen is over.
+    if w and now() - w.seen > 1 then w, own.wild[key] = nil, nil end
+    if w then w.seen = now() end
+    local lim2 = CFG.WILD_JUMP * CFG.WILD_JUMP
+    if was then
+        local dx, dy, dz = p.x - was.x, p.y - was.y, p.z - was.z
+        if dx * dx + dy * dy + dz * dz <= lim2 then
+            if w then
+                own.wild[key] = nil
+                log("boat %s: the owner's boat is near this one again after %.1f s, followed again", key, now() - w.since)
+            end
+            return false
+        end
+    elseif not w then
+        return false
+    end
+    local root = hull or actor.RootComponent
+    local cl = root:K2_GetComponentLocation()
+    local ex, ey, ez = p.x - cl.X, p.y - cl.Y, p.z - cl.Z
+    local d2 = ex * ex + ey * ey + ez * ez
+    if d2 <= lim2 then
+        if w then own.wild[key] = nil end
+        return false
+    end
+    local d = math.sqrt(d2) / 100
+    if not w then
+        w = { since = now(), seen = now() }
+        own.wild[key] = w
+        log.warn("boat %s: player %s's boat is %.0f m from this one in one step, not followed", key, tostring(s.from), d)
+        if isHost and s.from ~= net.HOST then
+            local ok, err = pcall(own.forcedTake, key, actor, string.format("player %s's boat jumped %.0f m", tostring(s.from), d))
+            if not ok then log.error("boat %s: takeover after a jump: %s", key, tostring(err)) end
+        end
+    end
+    if s.from == net.HOST and now() - w.since > CFG.WILD_HOLD then
+        own.wild[key] = nil
+        log.warn("boat %s: the host's boat stayed %.0f m away for %.0f s, followed there", key, d, CFG.WILD_HOLD)
+        return false
+    end
+    return true
+end
+
 local function follow(key, actor, s)
     local buf = s.buf
     local lag = RT.lag(s.from, FC.now())
@@ -1174,6 +1234,7 @@ local function follow(key, actor, s)
     -- The hull is asked for once a frame (it was three times: here, at the
     -- placing and in stillBody, each an IsValid and a physics question).
     local hull = body(actor)
+    if own.wildJump(key, actor, hull, p, s) then return end
     -- An unchanged pose is only skipped while the boat is still where it was
     -- put: a moored, held boat sends the same pose for minutes, and the
     -- follower's own boat drifted off meanwhile (2026-11-18). Asked only when
@@ -1337,17 +1398,25 @@ M.mooringCables = {}
 -- ski's line counted as the barge's mooring: under way the boat stayed calmed
 -- (angular damping 20, it could not be steered) and guarded, and the throttle
 -- did not lift the anchors (user 2026-12-15, read live).
+-- Anything that moves by itself counts so, known by the game's own class
+-- (Pawn: vehicles, creatures, characters), not by names: a line to the whale
+-- made the boat moored, so it was held, calmed and drawn toward the whale,
+-- and it could not be driven away with it (user 2026-12-17).
 do
 local ML = { reach = 4000, owner = {}, by = {}, from = nil, at = 0 }
 
--- The boat an actor is, hangs on or lies in; "vehicle" when a vehicle comes
--- first on the way up (one standing on the deck hangs on the boat, too).
+-- The boat an actor is, hangs on or lies in; "vehicle" when something that
+-- moves by itself comes first on the way up (a vehicle standing on the deck
+-- hangs on the boat, too).
 function ML.isVehicle(a)
-    local ok, is = pcall(function()
-        local cls = StaticFindObject("/Script/Voyage.VoyageVehiclePawn")
-        return cls and cls:IsValid() and a:IsA(cls)
-    end)
-    return ok and is == true
+    for _, path in ipairs({ "/Script/Voyage.VoyageVehiclePawn", "/Script/Engine.Pawn" }) do
+        local ok, is = pcall(function()
+            local cls = StaticFindObject(path)
+            return cls and cls:IsValid() and a:IsA(cls)
+        end)
+        if ok and is == true then return true end
+    end
+    return false
 end
 function ML.boatOf(owner)
     for _ = 1, 6 do
@@ -3338,11 +3407,30 @@ end
 -- throttle stays from when this game last drove, and the boat would sail off).
 -- Two players handling lines at once both take it in the same round; the
 -- lower slot keeps it and the other follows again (adopt).
+-- Only a boat within CLAIM_REACH of this game's player: whoever handles a
+-- line stands at one end of it, a mooring line is at most 21 m (power.lua,
+-- MOOR_MAX_SPAN) and the hull reaches 25 m from its origin, 6 m to spare.
+-- A guest 2.3 km away took the parked boat for a line its game had only
+-- unloaded (2026-12-16, 23:23). Unknown places (no player yet) decide nothing.
+CFG.CLAIM_REACH = 5200
+function own.claimFar(actor)
+    local ok, d = pcall(function()
+        local pawn = localPC().Pawn
+        if not (pawn and pawn:IsValid()) then return nil end
+        local p, b = pawn:K2_GetActorLocation(), actor:K2_GetActorLocation()
+        return math.sqrt((p.X - b.X) ^ 2 + (p.Y - b.Y) ^ 2 + (p.Z - b.Z) ^ 2)
+    end)
+    if ok and d and d > CFG.CLAIM_REACH then return d end
+end
+
 function M.claim(why)
     for key, actor in pairs(boats) do
         if key:sub(1, 2) == "id" and actor:IsValid() and M.peerControls(key) then
             local r = remote[key]
-            if r and r.driving and now() - r.t < 1.0 then
+            local far = own.claimFar(actor)
+            if far then
+                log("boat %s: %s, but the boat is %.0f m from me, not taking over", key, why, far / 100)
+            elseif r and r.driving and now() - r.t < 1.0 then
                 log("boat %s: %s, player %s is driving, not taking over", key, why, tostring(r.from))
             elseif math.abs(control(actor, "GetThrottleActual")) > CFG.CLAIM_THROTTLE then
                 log("boat %s: %s, throttle %.3f remains here, not taking over", key, why, control(actor, "GetThrottleActual"))

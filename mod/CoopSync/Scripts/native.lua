@@ -239,6 +239,36 @@ function M.all(className, banned)
     return out, s.version
 end
 
+-- Only the new objects of a class, as the game makes them, for a module that
+-- waits for one (the same DLL lists; no list of the class is kept in Lua).
+--   M.follow(className) -> a follower that starts now, or nil (no DLL, or the
+--                          game has never heard the class's name)
+--   M.made(follower)    -> the objects made since the last call that still live
+-- One call that finds nothing is all an idle frame costs. When more changed
+-- than the DLL keeps, the follower starts anew from now.
+function M.follow(className)
+    if not M.liveOn then return nil end
+    local idx, a = nameIndex(className), anchor()
+    if not (idx and a) then return nil end
+    local slot, mark = CoopNativeTrack(className, idx, a)
+    return slot and { class = className, slot = slot, mark = mark } or nil
+end
+
+function M.made(f)
+    local out = {}
+    while true do
+        local t = table.pack(CoopNativeEvents(f.slot, f.mark))
+        if t[1] == nil then break end
+        for i = 3, t.n, 2 do
+            if t[i] == 1 then out[#out + 1] = t[i + 1] end
+        end
+        if t[1] == f.mark then break end
+        f.mark = t[1]
+        if t[2] then break end
+    end
+    return out
+end
+
 -- Lookups by path (StaticFindObject with one string), 250 places in the
 -- mod. The game parses the path and looks up each part on every call; the
 -- held weapon's effects cost about 5 ms a frame each that way (169 ms with
@@ -410,6 +440,11 @@ end
 --   M.unwatchEnd(tag)
 --   M.onCall(functionPath, fn) -> true when hooked. fn(object) after each
 --       call of that function, at the next pump.
+--   M.onName(functionPath, fn) -> true when hooked. fn(object, name) for each
+--       call of a native function whose first parameter is a name, also the
+--       blueprints' calls, which onCall does not hear of (they go straight
+--       into the engine). A name a blueprint works out inside the call is not
+--       told, nor is a call from the game's C++.
 -- TRACE: 1 keeps the ProcessEvent calls running per thread, so an end says
 -- which script call it happened in (13 ns a call instead of 10, native
 -- test); 2 keeps script-to-script calls as well; 0 keeps none.
@@ -463,6 +498,35 @@ function M.onCall(functionPath, fn)
     return true
 end
 
+local nameFns = {}                   -- id -> fn
+function M.onName(functionPath, fn)
+    if type(CoopNativeHookName) ~= "function" or not M.hooks() then return false end
+    local f = rawFind(functionPath)
+    if not (f and f:IsValid()) then return false end
+    local id = #nameFns + 1
+    if CoopNativeHookName(f:GetAddress(), id) ~= true then return false end
+    nameFns[id] = fn
+    return true
+end
+
+-- The names since the last look, each to its fn. Pumped once a tick; who needs
+-- them in the same frame asks itself.
+function M.pumpNames()
+    if #nameFns == 0 then return end
+    while true do
+        local t = table.pack(CoopNativeNameEvents())
+        lostCalls = lostCalls + (t[1] or 0)
+        if t.n <= 1 then return end
+        for i = 2, t.n, 3 do
+            local fn = nameFns[t[i]]
+            if fn then
+                local ok, err = pcall(fn, t[i + 1], t[i + 2])
+                if not ok then log.error("native: a name's handler failed: %s", tostring(err)) end
+            end
+        end
+    end
+end
+
 -- Once a tick (main.lua): the ends and calls since the last one.
 function M.pump()
     if not M.hooksOn then return end
@@ -478,6 +542,7 @@ function M.pump()
             end
         end
     end
+    M.pumpNames()
     if nextCall == 0 then return end
     while true do
         local t = table.pack(CoopNativeFnEvents())
@@ -528,6 +593,47 @@ function M.spawn(context, class, loc, rot, settings)
     if not (context and context:IsValid() and class and class:IsValid()) then return nil, "no world or class" end
     return CoopNativeSpawn(staticsAddr, context:GetAddress(), class:GetAddress(), loc.X, loc.Y, loc.Z,
         rot.Pitch or 0, rot.Yaw or 0, rot.Roll or 0, settings or "")
+end
+
+-- A placed thing as the game's own save record (native/src/persist.hpp,
+-- placed.lua). Each answers nil and why when the DLL or the game refuses.
+-- Bytes go into the DLL as hex: UE4SS hands a Lua string over only up to its
+-- first zero byte.
+--   M.saveBytes(subsystem, component)        -> the record's bytes
+--   M.applyProps(subsystem, actor, bytes)    -> true when the actor took the
+--                                               record's saved properties
+--   M.restore(subsystem, actor, id)          -> true when the game restored it
+--                                               (an empty record with this id)
+M.persistOn = type(CoopNativeSaveBytes) == "function" and type(CoopNativeApplyProps) == "function"
+    and type(CoopNativeRestore) == "function"
+function M.saveBytes(sub, comp)
+    if not M.persistOn then return nil, "no DLL" end
+    return CoopNativeSaveBytes(sub:GetAddress(), comp:GetAddress())
+end
+local TO_HEX = {}
+for i = 0, 255 do TO_HEX[string.char(i)] = string.format("%02x", i) end
+function M.hex(bytes) return (bytes:gsub(".", TO_HEX)) end
+function M.applyProps(sub, actor, bytes)
+    if not M.persistOn then return nil, "no DLL" end
+    return CoopNativeApplyProps(sub:GetAddress(), actor:GetAddress(), M.hex(bytes))
+end
+function M.restore(sub, actor, id)
+    if not M.persistOn then return nil, "no DLL" end
+    return CoopNativeRestore(sub:GetAddress(), actor:GetAddress(), id)
+end
+
+-- The laying preview of a mounted cable (native/src/tube.hpp, layview.lua).
+--   M.tubeRead(mesh) -> sides, radius, points (three float32 a point, the
+--                       component's frame); false with no preview; nil and why
+--   M.tubeDraw(mesh, sides, radius, line) -> true, or nil and why
+M.tubeOn = type(CoopNativeTubeRead) == "function" and type(CoopNativeTubeDraw) == "function"
+function M.tubeRead(mesh)
+    if not M.tubeOn then return nil, "no DLL" end
+    return CoopNativeTubeRead(mesh:GetAddress())
+end
+function M.tubeDraw(mesh, sides, radius, line)
+    if not M.tubeOn then return nil, "no DLL" end
+    return CoopNativeTubeDraw(mesh:GetAddress(), sides, radius, line)
 end
 
 function M.reset()

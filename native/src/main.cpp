@@ -15,6 +15,10 @@
 //   CoopNativeHooks & co. -> hooks.hpp: the game's own calls (an actor's end,
 //                          functions as they are called)
 //   CoopNativeSpawn      -> spawn.hpp: an actor made in one step
+//   CoopNativeSaveBytes / ApplyProps / Restore -> persist.hpp: a placed
+//                          thing as the game's save record, and given to its copy
+//   CoopNativeTubeRead / TubeDraw -> tube.hpp: the laying preview of a
+//                          mounted cable, read in one game, drawn in another
 // It starts no thread; the dump only reads; objects.hpp calls the game only
 // inside a Lua call, on Lua's thread. Nothing here may throw:
 // UE4SS turns an exception into a Lua error.
@@ -30,6 +34,8 @@
 #include "hooks.hpp"
 #include "live.hpp"
 #include "objects.hpp"
+#include "persist.hpp"
+#include "tube.hpp"
 #include "ring.hpp"
 #include "savedump.hpp"
 #include "spawn.hpp"
@@ -280,6 +286,10 @@ namespace
             coopsync::hooks::register_all(lua);
             coopsync::spawn::reset();
             coopsync::spawn::register_all(lua);
+            coopsync::persist::reset();
+            coopsync::persist::register_all(lua);
+            coopsync::tube::reset();
+            coopsync::tube::register_all(lua);
         }
     };
 } // namespace

@@ -99,3 +99,26 @@ def test_of_and_valid(game):
     assert game.eval("colors.of(2, { colour = 7 })") == 7
     assert game.eval("colors.valid('9')") is None
     assert game.eval("colors.valid('3')") == 3
+
+def test_a_free_colour_can_be_chosen_and_is_remembered(game):
+    game.run(SETUP)
+    game.run('''
+        players = { [1] = { name = "H" }, [2] = { link = "76561190000000001" } }
+        colors.assign(players)
+        ok = colors.choose(players, 2, 6)
+    ''')
+    assert game.eval("ok") is True and game.eval("players[2].colour") == 6
+    assert game.state()["playerColors"]["76561190000000001"] == 6
+
+
+def test_a_colour_another_player_has_is_refused(game):
+    game.run(SETUP)
+    game.run('''
+        players = { [1] = { name = "H" }, [2] = { link = "76561190000000001" } }
+        colors.assign(players)
+        mine = players[2].colour
+        ok, by = colors.choose(players, 2, players[1].colour)
+        bad = colors.choose(players, 2, 9)
+    ''')
+    assert game.eval("ok") is False and game.eval("by") == 1 and game.eval("bad") is False
+    assert game.eval("players[2].colour") == game.eval("mine")

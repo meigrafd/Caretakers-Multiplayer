@@ -177,6 +177,8 @@ end
 M.testSet = function(t) npcs = t end   -- tests
 M.ownerOf = function(key) return ownerSlot(key) end
 M.owners = function() return owner end
+-- Is this key an npc this game knows (its own, a copy, or one it hears of)?
+function M.known(key) return (npcs[key] or copies[key] or remote[key]) ~= nil end
 -- For npcfx.lua: the active creatures (key -> actor), and the actor here for a key.
 M.actors = function() return npcs end
 M.copyFor = function(key)
@@ -255,7 +257,56 @@ end
 -- Fields: 3 key, 4 class path or "" (see classOf), 5-7 x y z (cm), 8 yaw,
 -- 9 pitch, 10 the sender's clock, 11 health or "", 12 roll, 13 a ball
 -- robot's form or "" (M.lockOf), 14 the creature's data asset, with the class
--- only (M.dataPath).
+-- only (M.dataPath), 15 a loose body's pose or "" (M.bodyOf).
+
+-- A living creature whose body swims by physics, loose from its capsule (the
+-- whale, BP_NPC_Whale_C): the body's pose goes along, "dx,dy,dz,pitch,yaw,roll"
+-- (cm from the actor, degrees). Measured at the host 2026-12-17: the body
+-- stays level within 0.2 degrees and bobs 10 cm while the capsule with the
+-- platform rocks 3 degrees, and surfacing is a push on the body. The copy's
+-- body stays loose too, its physics off, and is put where this pose says
+-- (placeCopy). Never attached to the capsule: the game takes such a body's
+-- relative place for its world place (at the host they are the same), and a
+-- guest climbing onto the whale was thrown 9.4 km, the boat he steered with
+-- him (user 2026-12-17, 00:39). Whether a body is loose is looked at every
+-- LIST_SECONDS per creature, not every line.
+M.looseAt = {}               -- key -> { loose, at }
+function M.bodyOf(key, a, l)
+    local e = M.looseAt[key]
+    if not e or now() - e.at >= LIST_SECONDS then
+        local ok, v = pcall(function()
+            local m, root = a.Mesh, a.RootComponent
+            if not (m and m:IsValid() and root and root:IsValid()) or m:GetAddress() == root:GetAddress() then return false end
+            local p = m:GetAttachParent()
+            return not (p and p:IsValid()) and m:IsSimulatingPhysics(FName("None")) == true
+        end)
+        e = { loose = ok and v or false, at = now() }
+        M.looseAt[key] = e
+    end
+    if not e.loose then return nil end
+    local ok, b = pcall(function()
+        local bl, br = a.Mesh:K2_GetComponentLocation(), a.Mesh:K2_GetComponentRotation()
+        return { dx = bl.X - l.X, dy = bl.Y - l.Y, dz = bl.Z - l.Z, pitch = RotP(br) or 0, yaw = br.Yaw or 0, roll = br.Roll or 0 }
+    end)
+    return ok and b or nil
+end
+function M.bodyText(b)
+    if not b then return "" end
+    return string.format("%s,%s,%s,%.1f,%.1f,%.1f", int(b.dx), int(b.dy), int(b.dz), b.pitch, b.yaw, b.roll)
+end
+function M.bodyRead(s)
+    if not s or s == "" then return nil end
+    local dx, dy, dz, p, y, r = s:match("^(-?[%d.]+),(-?[%d.]+),(-?[%d.]+),(-?[%d.]+),(-?[%d.]+),(-?[%d.]+)$")
+    if not r then return nil end
+    return { dx = tonumber(dx), dy = tonumber(dy), dz = tonumber(dz), pitch = tonumber(p), yaw = tonumber(y), roll = tonumber(r) }
+end
+function M.bodyMoved(b, was)
+    if not b ~= not was then return true end
+    if not b then return false end
+    return math.abs(b.dx - was.dx) >= NPC_MOVE or math.abs(b.dy - was.dy) >= NPC_MOVE or math.abs(b.dz - was.dz) >= NPC_MOVE
+        or math.abs(wrapDeg(b.pitch - was.pitch)) >= NPC_TURN or math.abs(wrapDeg(b.yaw - was.yaw)) >= NPC_TURN
+        or math.abs(wrapDeg(b.roll - was.roll)) >= NPC_TURN
+end
 M.dataOf = {}                -- key -> path of its UVoyageNPCData, "" for none
 function M.dataPath(key, a)
     local p = M.dataOf[key]
@@ -296,13 +347,17 @@ local function sendOne(key, a)
     local pitch, yaw, roll = RotP(r) or 0, r.Yaw or 0, r.Roll or 0
     local h = hs.h and hp(hs.h) or ""
     local lk = M.lockOf(key, a)
+    local body = not src and M.bodyOf(key, a, l) or nil
     local s = g.last
     local changed = not s or math.abs(l.X - s.x) >= NPC_MOVE or math.abs(l.Y - s.y) >= NPC_MOVE
         or math.abs(l.Z - s.z) >= NPC_MOVE or math.abs(wrapDeg(yaw - s.yaw)) >= NPC_TURN
         or math.abs(wrapDeg(pitch - s.pitch)) >= NPC_TURN or math.abs(wrapDeg(roll - s.roll)) >= NPC_TURN or h ~= s.h
-        or lk ~= s.lk
-    gate.put(g, key, "", int(l.X), int(l.Y), int(l.Z), string.format("%.1f", yaw), int(pitch),
-        string.format("%.3f", M.frameNow()), h, int(roll), lk, "")
+        or lk ~= s.lk or M.bodyMoved(body, s.body)
+    -- Pitch and roll to a tenth of a degree like the yaw: in whole degrees the
+    -- platform 12 m above the whale's capsule, rocking 3 degrees, moved in
+    -- steps of 20 cm and twitched at the guests (user 2026-12-17).
+    gate.put(g, key, "", int(l.X), int(l.Y), int(l.Z), string.format("%.1f", yaw), string.format("%.1f", pitch),
+        string.format("%.3f", M.frameNow()), h, string.format("%.1f", roll), lk, "", M.bodyText(body))
     -- NPC_TRAIL more ticks after the last change: npc lines go unreliable, and
     -- with the last moving one lost the copy stood a tick of motion short (25
     -- cm for a shark) until the keepalive.
@@ -317,6 +372,7 @@ local function sendOne(key, a)
     end
     s = s or {}
     s.x, s.y, s.z, s.yaw, s.pitch, s.roll, s.h, s.lk = l.X, l.Y, l.Z, yaw, pitch, roll, h, lk
+    s.body = body
     g.last = s
     M.lines = M.lines + 1
     gate.emit(g, net.send, "npc", send, preroll)
@@ -1412,8 +1468,24 @@ local SKIP_MOVE, SKIP_ANGLE, SKIP_VEL, SKIP_FORCE = 0.02, 0.002, 1, 0.5
 -- key -> { a, cm }: the movement component of the actor last placed.
 local moverOf = {}
 
+-- A loose body's pose between two lines (M.bodyOf); the newer one alone
+-- when the older had none.
+function M.bodyLerp(a, b, t)
+    if not (a and b) then return b end
+    return { dx = lerp(a.dx, b.dx, t), dy = lerp(a.dy, b.dy, t), dz = lerp(a.dz, b.dz, t),
+        pitch = a.pitch + wrap(b.pitch - a.pitch) * t, yaw = a.yaw + wrap(b.yaw - a.yaw) * t,
+        roll = a.roll + wrap(b.roll - a.roll) * t }
+end
+
+local function sameBody(a, b)
+    if not (a and b) then return a == b end
+    return math.abs(a.dx - b.dx) < SKIP_MOVE and math.abs(a.dy - b.dy) < SKIP_MOVE and math.abs(a.dz - b.dz) < SKIP_MOVE
+        and math.abs(wrap(a.pitch - b.pitch)) < SKIP_ANGLE and math.abs(wrap(a.yaw - b.yaw)) < SKIP_ANGLE
+        and math.abs(wrap(a.roll - b.roll)) < SKIP_ANGLE
+end
+
 local function samePlaced(q, s, t)
-    return q and t - q.at < SKIP_FORCE
+    return q and t - q.at < SKIP_FORCE and sameBody(q.body, s.body)
         and math.abs(q.x - s.x) < SKIP_MOVE and math.abs(q.y - s.y) < SKIP_MOVE and math.abs(q.z - s.z) < SKIP_MOVE
         and math.abs(wrap(q.yaw - s.yaw)) < SKIP_ANGLE and math.abs(wrap(q.pitch - (s.pitch or 0))) < SKIP_ANGLE
         and math.abs(wrap(q.roll - (s.roll or 0))) < SKIP_ANGLE
@@ -1421,11 +1493,63 @@ local function samePlaced(q, s, t)
         and math.abs(q.vz - (s.vz or 0)) < SKIP_VEL
 end
 
+-- A copy whose body the owner sends (M.bodyOf): the game may turn the body's
+-- physics on again after the settle time (M.settle). Loose again, it stood
+-- still in the water while the platform on the capsule went on moving (user
+-- 2026-12-17, rejoined guest). Off at once, looked at every frame for such
+-- copies only (one call), said once per key; it stays loose (M.bodyOf).
+M.bodyWoke = {}
+-- The root (the capsule the platform hangs on) too: woken by the game it
+-- would drift between placements and pull on the body (user 2026-12-17:
+-- platform and body apart at the guest). Every SHOW_BODY s the debug log
+-- gives where the copy's parts are against the owner's pose, to see it.
+M.SHOW_BODY = 10
+M.bodyShown = {}
+function M.keepBody(key, a, s)
+    pcall(function()
+        local m = a.Mesh
+        if not m:IsSimulatingPhysics(FName("None")) then return end
+        m:SetSimulatePhysics(false)
+        if not M.bodyWoke[key] then
+            M.bodyWoke[key] = true
+            log("npc: %s body simulated again on this copy, physics off", key)
+        end
+    end)
+    pcall(function()
+        local r = a.RootComponent
+        if not r:IsSimulatingPhysics(FName("None")) then return end
+        r:SetSimulatePhysics(false)
+        if not M.rootWoke[key] then
+            M.rootWoke[key] = true
+            log("npc: %s root simulated again on this copy, physics off", key)
+        end
+    end)
+    if not (log.debugOn and s and s.body) or now() - (M.bodyShown[key] or -100) < M.SHOW_BODY then return end
+    M.bodyShown[key] = now()
+    pcall(function()
+        local b, l, r = s.body, a:K2_GetActorLocation(), a:K2_GetActorRotation()
+        local ml, mr = a.Mesh:K2_GetComponentLocation(), a.Mesh:K2_GetComponentRotation()
+        log.debug("npc: %s body here %.0f %.0f %.0f (owner's %.0f %.0f %.0f) turned %.1f %.1f %.1f (owner's %.1f %.1f %.1f), root turned %.1f %.1f %.1f (owner's %.1f %.1f %.1f)",
+            key, ml.X - l.X, ml.Y - l.Y, ml.Z - l.Z, b.dx, b.dy, b.dz, mr.Pitch, mr.Yaw, mr.Roll, b.pitch, b.yaw, b.roll,
+            r.Pitch, r.Yaw, r.Roll, s.pitch or 0, s.yaw or 0, s.roll or 0)
+    end)
+end
+M.rootWoke = {}
+
 local function placeCopy(key, r, a, s, t)
+    if s.body then M.keepBody(key, a, s) end
     -- The same actor as last placed (a copy made anew is placed at once).
     local q0 = r.placed
     if q0 and q0.a == a and samePlaced(q0, s, t) then return end
     require("boat").moveActor(a, { X = s.x, Y = s.y, Z = s.z }, Rot(s.pitch or 0, s.yaw, s.roll or 0))
+    -- The whale's body where the owner's is (M.bodyOf), loose like there.
+    local b = s.body
+    if b then
+        pcall(function()
+            a.Mesh:K2_SetWorldLocationAndRotation({ X = s.x + b.dx, Y = s.y + b.dy, Z = s.z + b.dz },
+                Rot(b.pitch, b.yaw, b.roll), false, {}, true)
+        end)
+    end
     -- Placed the first time: shown (tame hid a fresh copy).
     if not (q0 and q0.a == a) then pcall(function() a:SetActorHiddenInGame(false) end) end
     -- The animation reads the movement component's velocity.
@@ -1440,6 +1564,7 @@ local function placeCopy(key, r, a, s, t)
     local q = r.placed or {}
     q.x, q.y, q.z, q.yaw, q.pitch, q.roll = s.x, s.y, s.z, s.yaw, s.pitch or 0, s.roll or 0
     q.vx, q.vy, q.vz, q.at, q.a = s.vx or 0, s.vy or 0, s.vz or 0, t, a
+    q.body = b
     r.placed = q
 end
 
@@ -1484,7 +1609,7 @@ function M.frame()
                             yaw = x.yaw + wrap(y.yaw - x.yaw) * t, pitch = lerp(x.pitch, y.pitch, t),
                             roll = x.roll + wrap(y.roll - x.roll) * t,
                             vx = (y.x - x.x) / math.max(y.st - x.st, 0.001), vy = (y.y - x.y) / math.max(y.st - x.st, 0.001),
-                            vz = (y.z - x.z) / math.max(y.st - x.st, 0.001) }
+                            vz = (y.z - x.z) / math.max(y.st - x.st, 0.001), body = M.bodyLerp(x.body, y.body, t) }
                         break
                     end
                 end
@@ -1893,7 +2018,8 @@ function M.handle(msg)
         if msg[13] and msg[13] ~= "" then r.lock = msg[13] end
         r.t = now()
         local e = { st = st, x = tonumber(msg[5]), y = tonumber(msg[6]), z = tonumber(msg[7]),
-            yaw = tonumber(msg[8]) or 0, pitch = tonumber(msg[9]) or 0, roll = tonumber(msg[12]) or 0 }
+            yaw = tonumber(msg[8]) or 0, pitch = tonumber(msg[9]) or 0, roll = tonumber(msg[12]) or 0,
+            body = M.bodyRead(msg[15]) }
         rt.keep(r.buf, e, 20)
         -- The gap to the sample before counts for the delay only inside a run
         -- of motion (interp.lua): a still NPC's keepalive (NPC_KEEPALIVE) and

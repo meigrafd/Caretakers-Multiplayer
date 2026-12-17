@@ -108,3 +108,19 @@ def test_without_a_sack_my_own_animals_still_go_to_the_host(g):
     # A new world knows no sack of the old one.
     g.run('swarms.sackPlace(SACK, "x") swarms.reset()')
     assert g.eval('next(swarms.sackSeen)') is None
+
+
+def test_a_thing_owned_by_my_pawn_is_my_kill(g):
+    # A thrown or fired thing names itself as the killer; what owns it counts.
+    g.run('KILLER = { IsValid = function() return true end, GetAddress = function() return 77 end,'
+          ' GetFName = function() return { ToString = function() return "Grenade" end } end,'
+          ' GetOwner = function() return CTRL.Pawn end } die(1000) scan()')
+    assert g.eval('count("swk")') == 1
+
+
+def test_a_named_killer_that_is_not_mine_is_noted_and_the_copy_comes_back(g):
+    g.run('KILLER = { IsValid = function() return true end, GetAddress = function() return 99 end,'
+          ' GetFName = function() return { ToString = function() return "Other" end } end,'
+          ' GetOwner = function() return nil end } die(1000) scan()')
+    assert g.eval('count("swk")') == 0
+    assert g.eval('swarms.diedAt and next(swarms.diedAt) ~= nil') is True

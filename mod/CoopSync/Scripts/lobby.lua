@@ -50,6 +50,9 @@ local store = require("store")
 -- recrun, the pace of a recycler at work (recrun.lua), and
 -- npcspring, a trap a guest set off, npc field 14, npcbite field 9 (npc.lua).
 -- 0.5.6-mp8: roster has four fields per player, the last one the colour (colors.lua).
+-- 0.5.7-mp8: colour, the colour a guest chose for itself (marks.lua, colors.choose);
+-- wsnd, the sounds of a held tool (zap.lua); plc and plcx, a placed thing as the
+-- game's save record and its removal (placed.lua).
 -- Raise it once per release that changes the wire, in the smallest step (user
 -- 2026-12-06: after 0.5.2-mp8 came 0.5.3-mp8, never a jump like 0.6),
 -- not again for further changes before that release: a kind added, removed
@@ -59,10 +62,10 @@ local store = require("store")
 -- switches debug output (hostset.lua debuglog) instead of the echo of every
 -- line: a 0.3.0 game still reads it as its echo, which only shows or hides
 -- lines in its UE4SS console, so the two still play together.
-M.VERSION = "0.5.6-mp8"
+M.VERSION = "0.5.7-mp8"
 -- Hash of the kinds sent and handled (luatests/wire_kinds.txt). Only the test
 -- reads it: a reminder to raise VERSION, not something compared on the wire.
-M.WIRE_SIG = "fdedd5902a52a010"
+M.WIRE_SIG = "529a80ee2c24122d"
 -- Which build of the mod this is (package.py: the version and every script).
 -- Two builds with the same message kinds still act differently, and played
 -- together that showed as bugs nobody could explain (analysis 2026-12-14; on
@@ -156,6 +159,7 @@ local expectWorld = false
 -- (roster); epoch tells a new player in a reused slot from the one before.
 M.players = {}
 local colors = require("colors")
+local marks = require("marks")
 local joinCount = 0
 local rosterDirty, lastRoster, lastHostCmd = false, 0, 0
 local ROSTER_EVERY, HOSTCMD_EVERY = 10, 3
@@ -253,6 +257,7 @@ local lastLevel
 -- Our name goes to the other player during a session (pname), again when it
 -- changes and now and then, so it arrives whatever the timing of hello.
 local sentName, lastNameSent = nil, 0
+local wishSent, wishAt = nil, 0
 local function firstLine(s) return s:match("[^\r\n]*") or "" end
 -- io\main normally; -coopIo=<name> gives a copy its own (two copies on one PC).
 local ioDir = [[ue4ss\Mods\CoopSync\io\main\]]
@@ -1163,6 +1168,19 @@ function M.tick()
             rosterDirty = true
         end
     end
+    -- The colour this player chose (marks.lua, the Settings page): the host
+    -- takes it when nobody else has it. Asked again every 30 s while the
+    -- roster shows another, so it comes once the colour is free.
+    local wish = marks.get("mycolour")
+    local mine = role and not joining and wish and wish > 0 and M.players[net.me]
+    if mine and mine.colour ~= wish and (wish ~= wishSent or os.time() - wishAt >= 30) then
+        wishSent, wishAt = wish, os.time()
+        if role == "host" then
+            if colors.choose(M.players, net.me, wish) then rosterDirty = true end
+        else
+            net.sendHost("colour", wish)
+        end
+    end
     if role == "host" then
         if os.time() - lastHostCmd >= HOSTCMD_EVERY then hostCommand() end
         if rosterDirty or (M.guestCount() > 0 and os.time() - lastRoster >= ROSTER_EVERY) then sendRoster() end
@@ -1506,6 +1524,18 @@ function M.handle(msg)
         -- Inside a world this is hostlost's (main.lua); here for the guest
         -- still waiting for the world on the title.
         if fromHost then hostGoneOnTitle("ended the session") end
+        return true
+    elseif kind == "colour" then
+        -- A guest's own colour (colors.choose); refused while another has it.
+        if role == "host" and from and from ~= net.HOST and M.players[from] then
+            local ok, holder = colors.choose(M.players, from, msg[3])
+            if ok then
+                rosterDirty = true
+                log("player %d took colour %s", from, tostring(msg[3]))
+            else
+                log.debug("player %d asked for colour %s, held by %s", from, tostring(msg[3]), tostring(holder))
+            end
+        end
         return true
     elseif kind == "pname" then
         if from and M.players[from] and (msg[3] or "") ~= "" then

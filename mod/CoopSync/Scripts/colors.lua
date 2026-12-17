@@ -9,6 +9,8 @@ local store = require("store")
 local M = {}
 
 -- One for each player of a full session, told apart on sea, sky and steel.
+-- Violet is a deep one: the lighter (180, 125, 255) looked like pink in the
+-- game (user 2026-12-16).
 -- Text key and 0-255 RGB.
 M.LIST = {
     { key = "mp_c_yellow", 255, 214, 64 },
@@ -17,7 +19,7 @@ M.LIST = {
     { key = "mp_c_blue", 90, 190, 255 },
     { key = "mp_c_pink", 255, 90, 200 },
     { key = "mp_c_red", 255, 70, 60 },
-    { key = "mp_c_violet", 180, 125, 255 },
+    { key = "mp_c_violet", 125, 80, 255 },
     { key = "mp_c_white", 245, 245, 245 },
 }
 local SECTION = "playerColors"
@@ -80,6 +82,25 @@ function M.assign(players)
             end
         end
     end
+end
+
+-- Host: a player's own choice (the Settings page, lobby.lua "colour"). Taken
+-- only while nobody else in the session has it; then it is also what this
+-- player is remembered by. Returns true, or false and the slot that has it.
+function M.choose(players, slot, want)
+    want = valid(want)
+    local p = players[slot]
+    if not (want and p) then return false end
+    for s, o in pairs(players) do
+        if s ~= slot and o.colour == want then return false, s end
+    end
+    p.colour = want
+    local key = M.keyOf(slot, p)
+    if key then
+        p.colourKey = key
+        store.setIn(SECTION, key, want)
+    end
+    return true
 end
 
 -- The colour of a slot: its own, or one by the slot until it has come.

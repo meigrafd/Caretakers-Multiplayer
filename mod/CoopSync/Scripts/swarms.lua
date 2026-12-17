@@ -404,6 +404,9 @@ local function hostScan(h)
             pcall(function() h:KillParticle(k) end)
             net.send("swd", tostring(k))
             log.debug("swarm: animal %d killed by player %s", k, tostring(from))
+        elseif log.debugOn then
+            log.debug("swarm: kill of animal %s by player %s not done: %s", tostring(k), tostring(from),
+                not known[k] and "not known here" or "not near anyone")
         end
     end
     if may then kills = {} end
@@ -586,7 +589,22 @@ function M.judgeDeaths()
     for hk, t in pairs(M.diedAt) do if now() - t > 30 then M.diedAt[hk] = nil end end
 end
 
-local deathLogged = 0
+-- Did this player kill it? The instigator itself, or what owns it (a thrown
+-- or fired thing owned by the own pawn or controller), up to OWNER_STEPS up.
+local OWNER_STEPS = 3
+local function byMe(o, pc)
+    if not pc then return false end
+    local mine = { [pc:GetAddress()] = true }
+    if pc.Pawn and pc.Pawn:IsValid() then mine[pc.Pawn:GetAddress()] = true end
+    for _ = 0, OWNER_STEPS do
+        if not (o and o:IsValid()) then return false end
+        if mine[o:GetAddress()] then return true end
+        local ok, up = pcall(function() return o:GetOwner() end)
+        o = ok and up or nil
+    end
+    return false
+end
+
 local function onDeath(ctx, key)
     if isHost or selfKilling then return end
     local k = key:get()
@@ -596,18 +614,26 @@ local function onDeath(ctx, key)
     pcall(function()
         local o = ctx:get():GetParticle(k).Instigator:Get()
         if o and o:IsValid() then
-            local pc = localPC()
             who = o:GetFName():ToString()
-            mine = pc and (o:GetAddress() == pc:GetAddress() or (pc.Pawn and o:GetAddress() == pc.Pawn:GetAddress()))
+            mine = byMe(o, localPC())
         end
     end)
     if who == "-" then
         local e = { hk = hk, t = now() }
         pcall(function() e.along, e.off = offAim(ctx:get():GetParticle(k).Location) end)
         M.nameless[#M.nameless + 1] = e
-    elseif deathLogged < 20 then
-        deathLogged = deathLogged + 1
-        log.debug("swarm: copy %s died, damaged by %s%s", hk, who, mine and " (me)" or "")
+    else
+        -- Killed by someone else here (another creature, a trap): the host's
+        -- animal lives on and the copy is made again; noted so that shows in
+        -- the log. At most LINES in PER seconds, not 20 a session: the deaths
+        -- after the twentieth were not logged at all (2026-12-16).
+        if not mine then M.diedAt[hk] = now() end
+        local K = M.KILL
+        if now() - M.lines.at > K.PER then M.lines = { at = now(), n = 0 } end
+        M.lines.n = M.lines.n + 1
+        if M.lines.n <= K.LINES then
+            log.debug("swarm: copy %s died, damaged by %s%s", hk, who, mine and " (me)" or ", left to the host")
+        end
     end
     if mine then myKills[#myKills + 1] = hk end
 end

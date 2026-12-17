@@ -114,7 +114,7 @@ end
 
 local function newPlayer(id)
     return {
-        id = id, name = nil, puppet = nil, target = nil, marker = nil,
+        id = id, name = nil, puppet = nil, target = nil,
         posBuf = {}, seq = nil, run = nil, delay = RT.BASE,
         -- Gaps over 0.1 s, for the log: in the arrival times (transport) and in
         -- the sender's stamps (the sender itself was late).
@@ -326,7 +326,7 @@ function M.name(id)
     return p and p.name or nil
 end
 
-local function markerName(p)
+local function tagText(p)
     return p.name or ("Player " .. tostring(p.id))
 end
 
@@ -334,12 +334,8 @@ function M.setName(id, name)
     local p = M.get(id)
     if not p or not name or name == "" or p.name == name then return end
     p.name = name
-    -- The dot on a puppet already standing takes the new name.
-    if p.marker and p.marker:IsValid() then
-        pcall(function() p.marker.properties.DisplayName = FText(markerName(p)) end)
-    end
     if p.tag and p.tag:IsValid() then
-        pcall(function() p.tag:K2_SetText(FText(markerName(p))) end)
+        pcall(function() p.tag:K2_SetText(FText(tagText(p))) end)
     end
 end
 
@@ -519,104 +515,9 @@ local function animatePuppet(p, dt)
     end
 end
 
--- A copy of the boat's map/HUD marker on the puppet, so the other player can
--- be found through walls.
-local LOCATOR_CLASS = "/Script/Voyage.VoyageLocatorComponent"
-local MARKER_INDICATOR = "/Game/Data/Indicator/DA_Indicator_Basic.DA_Indicator_Basic"
-local MARKER_RANGE = 30000
--- F6 (main.lua): every other player's dot with name and distance, however
--- far (the radius of the whole sea), until F6 again.
-local MARKER_RANGE_ALL = 10000000
-M.showAll = false
-
--- The marker's reach and texts as M.showAll says.
-local function markerMode(comp)
-    local c = comp.properties.Config
-    c.VisibilityRange = { X = 0, Y = M.showAll and MARKER_RANGE_ALL or MARKER_RANGE }
-    -- EVoyageLocatorStateFlag: 0 always, 1 never.
-    c.ShowInHud, c.ShowIconInHud, c.ShowNameInHud, c.ShowDistanceInHud = 0, 0, 0, 0
-    c.ShowInMap, c.ShowIconInMap, c.ShowNameInMap = 0, 0, 0
-end
--- The boat's locator, by path once found: every puppet searched all locators
--- of the world and read each one's name (P6). Forgotten with the world.
-local markerSrcPath
-local function markerSource()
-    local src = markerSrcPath and StaticFindObject(markerSrcPath)
-    if src and src:IsValid() then return src end
-    markerSrcPath = nil
-    local ok, locs = pcall(native.all, "VoyageLocatorComponent", 0x10)
-    for _, l in ipairs((ok and locs) or {}) do
-        local okN, name = pcall(function() return l.properties.Name:ToString() end)
-        if okN and name == "Mainboat" then
-            local owner = l:GetOwner()
-            if owner and owner:IsValid() then
-                pcall(function() markerSrcPath = l:GetFullName():match("%S+%s+(%S+)") end)
-                return l
-            end
-        end
-    end
-end
-
--- F6: every player's dot everywhere, with name and distance, or back to
--- the dot within MARKER_RANGE. Returns the new state.
-function M.toggleShowAll()
-    M.showAll = not M.showAll
-    local n = 0
-    for _, p in pairs(M.list) do
-        if p.marker and p.marker:IsValid() then
-            local ok, err = pcall(markerMode, p.marker)
-            if ok then n = n + 1 else log.error("marker %d: could not switch the mode: %s", p.id, tostring(err)) end
-        end
-    end
-    log("markers: all players %s (%d markers)", M.showAll and "on" or "off", n)
-    return M.showAll
-end
-
-local function addMarker(p, actor)
-    local src = markerSource()
-    if not src then log("marker: finds no template") return end
-    local comp = actor:AddComponentByClass(StaticFindObject(LOCATOR_CLASS), false,
-        { Translation = { X = 0, Y = 0, Z = PP.on and 190 + PUPPET_Z_OFFSET or 190 }, Rotation = { X = 0, Y = 0, Z = 0, W = 1 }, Scale3D = { X = 1, Y = 1, Z = 1 } }, false)
-    comp.properties = src.properties
-    -- One locator per player: with the same name and hash key for all, the
-    -- second player's dot replaced the first one's.
-    comp.properties.Name = "Kompis" .. p.id
-    comp.properties.Group = "Kompis"
-    comp.properties.DisplayName = FText(markerName(p))
-    comp.LocationAsset = src.LocationAsset
-    -- Without this the locator takes its properties from LocationAsset, the
-    -- boat's: a second "Mainboat" in group Player, and ours (Kompis<id>, its
-    -- name, the dot) unused. The F6 diagnosis showed bOverrideProperties=false
-    -- on both, and a search for group Kompis found none (2026-12-04).
-    local okO, errO = pcall(function() comp.bOverrideProperties = true end)
-    if not okO then log.error("marker: could not set bOverrideProperties: %s", tostring(errO)) end
-    -- The game's plain dot with the friend's name, shown through walls up to
-    -- 300 m, instead of the boat's own icon (user's choice 2026-11-18).
-    local okI, errI = pcall(function()
-        local ind = StaticFindObject(MARKER_INDICATOR)
-        if not (ind and ind:IsValid()) then ind = LoadAsset(MARKER_INDICATOR) end
-        if ind and ind:IsValid() then comp.OverrideIndicator = ind end
-        local q = comp.properties
-        q.bUseConfigAsset = false
-        local c = q.Config
-        -- EVoyageLocatorStateFlag: 0 always, 1 never (1 hid the dot at first).
-        -- Type 0 as the boat's, not 1 (Player): since Update 7.0 every HUD
-        -- locator widget excludes type 1 (TypeExcludeFilters [1] or [1,6],
-        -- read in the game 2026-12-04), so the dots never showed.
-        c.Type = 0
-        c.ShowGroupInHud, c.ShowGroupInMap = 1, 1
-        markerMode(comp)
-    end)
-    if not okI then log.error("marker: could not set the dot: %s", tostring(errI)) end
-    comp:SetHashKey("CoopKompis" .. p.id)
-    comp:BPRegisterLocator()
-    p.marker = comp
-    log.debug("marker on puppet %d", p.id)
-end
-
 -- The player's name above the head, turned to the own camera (M.frame). The
--- dots (addMarker, F6) were never seen in the players' games (user
--- 2026-12-10); this is the engine's plain text in the world, seen like the
+-- game's locator dots (F6, removed in 0.3.34) were never seen in the players'
+-- games (user 2026-12-10); this is the engine's plain text in the world, seen like the
 -- puppet itself, not through walls. marks.lua gives it the player's colour,
 -- and shows an arrow instead where the character cannot be seen.
 local TEXT_CLASS = "/Script/Engine.TextRenderComponent"
@@ -634,7 +535,7 @@ local function addNameTag(p, actor)
     pcall(function() tag:SetTextRenderColor({ R = 255, G = 236, B = 170, A = 255 }) end)
     pcall(function() tag:SetCollisionEnabled(0) end)
     pcall(function() tag:SetCastShadow(false) end)
-    tag:K2_SetText(FText(markerName(p)))
+    tag:K2_SetText(FText(tagText(p)))
     p.tag, p.tagColour, p.tagShown, p.lookedAt = tag, nil, nil, nil
     log.debug("name tag on puppet %d", p.id)
 end
@@ -799,12 +700,10 @@ local function adoptPuppet(p)
                 log("puppet capsule: %s", tostring(errC))
                 actor:SetActorEnableCollision(false)
             end
-            p.puppet, p.animState, p.on, p.placedValid, p.velPrevValid, p.marker, p.tag = actor, nil, false, false, false, nil, nil
+            p.puppet, p.animState, p.on, p.placedValid, p.velPrevValid, p.tag = actor, nil, false, false, false, nil
             p.root, p.skc, p.attAddr, p.attRaw, p.hidden = actor.RootComponent, skc, nil, nil, false
             setAnimTickOption(p, skc)
             anim.reset(p.anim)
-            local okK, errK = pcall(addMarker, p, actor)
-            if not okK then log.error("marker error: %s", tostring(errK)) end
             local okT, errT = pcall(addNameTag, p, actor)
             if not okT then log.error("name tag error: %s", tostring(errT)) end
             if log.debugOn then log.debug("puppet %d created: %s", p.id, actor:GetFullName()) end
@@ -863,13 +762,11 @@ function PP.spawn(p)
         a.Mesh:SetCollisionEnabled(0)
     end)
     local skc = a.Mesh
-    p.puppet, p.animState, p.on, p.placedValid, p.velPrevValid, p.marker, p.tag = a, nil, false, false, false, nil, nil
+    p.puppet, p.animState, p.on, p.placedValid, p.velPrevValid, p.tag = a, nil, false, false, false, nil
     p.root, p.skc, p.attAddr, p.attRaw, p.hidden = a.RootComponent, skc, nil, nil, false
     setAnimTickOption(p, skc)
     anim.reset(p.anim)
     anim.resetPawn(p.anim)
-    local okK, errK = pcall(addMarker, p, a)
-    if not okK then log.error("marker error: %s", tostring(errK)) end
     local okT, errT = pcall(addNameTag, p, a)
     if not okT then log.error("name tag error: %s", tostring(errT)) end
     log("puppet %d made as a player character: %s", p.id, a:GetFullName())
@@ -879,25 +776,6 @@ function PP.spawn(p)
         if not okL then log.error("puppet %d: listener: %s", p.id, tostring(errL)) end
     end
     return true
-end
-
--- A puppet made while there was no template for its dot (the main boat's
--- locator, not loaded: the guest's boat lay far off) had no dot for good, and
--- F6 had nothing to show (user 2026-12-08). Tried again every MARKER_RETRY s.
-PP.MARKER_RETRY = 10
-function PP.markerRetry(t)
-    for _, id in ipairs(M.ids()) do
-        local p = M.list[id]
-        if valid(p.puppet) and not (p.marker and p.marker:IsValid())
-            and t - (p.markerTry or -1e9) >= PP.MARKER_RETRY then
-            p.markerTry = t
-            if markerSource() then
-                local ok, err = pcall(addMarker, p, p.puppet)
-                if not ok then log.error("marker error: %s", tostring(err)) end
-                if p.marker and p.marker:IsValid() and M.showAll then pcall(markerMode, p.marker) end
-            end
-        end
-    end
 end
 
 -- Host: the world around a guest that leads a zone of its own (far from the
@@ -1300,7 +1178,6 @@ function M.tick()
     end
     local okS, errS = pcall(M.streamTick, os.clock())
     if not okS then log.error("streaming error: %s", tostring(errS)) end
-    pcall(PP.markerRetry, os.clock())
     maybeBench()
 end
 
@@ -1312,7 +1189,7 @@ local function frameOne(p, t)
         if t - p.lodAt < 1 / LOD_HZ then
             -- Behind a wall, but its arrow is on the screen (marks.lua): that
             -- one must not step. The legs nobody sees stay at the low rate.
-            if p.markOn then placePuppet(p, true) end
+            if p.markOn or p.labelOn then placePuppet(p, true) end
             return
         end
         p.lodAt = t
@@ -1388,7 +1265,7 @@ local function destroyPuppet(p)
     if valid(p.puppet) then
         pcall(function() p.puppet:K2_DestroyActor() end)
     end
-    p.puppet, p.marker, p.tag, p.root, p.skc, p.attAddr, p.attRaw = nil, nil, nil, nil, nil, nil, nil
+    p.puppet, p.tag, p.root, p.skc, p.attAddr, p.attRaw = nil, nil, nil, nil, nil, nil
     PP.dropHelper(p)
     anim.resetPawn(p.anim)
 end
@@ -1421,12 +1298,12 @@ end
 -- clock starts over with the next world, so the old stamps mean nothing. The
 -- players themselves stay (their names, their slots).
 function M.worldLeft()
-    findMemo, markerSrcPath = {}, nil
+    findMemo = {}
     marks.worldLeft()
     selfPos.x, selfPos.y, selfPos.z = nil, nil, nil
     RT.reset()
     for _, p in pairs(M.list) do
-        p.puppet, p.marker, p.tag, p.target, p.markOn = nil, nil, nil, nil, false
+        p.puppet, p.tag, p.target, p.markOn, p.labelOn = nil, nil, nil, false, false
         p.posBuf = {}
         p.posGap.lastRecv, p.posGap.lastSt = nil, nil
         p.lastTarget, p.lastTargetT, p.speed = nil, nil, 0

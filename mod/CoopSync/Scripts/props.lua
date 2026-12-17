@@ -750,6 +750,10 @@ end
 -- cameras) are shot from far away: a camera 63 m off and a nest 40 m off were
 -- taken for unloads and stayed alive for the others (upstream 0.2.52).
 -- Streaming out does not end play with Destroyed, so their reach can be long.
+-- Egg sacks too: the night water sacks the host's game spawns around the
+-- moored boat went 30-90 m from the host after about two minutes, were taken
+-- for unloads, and stayed at the guest with what hatched from them (40 in a
+-- quarter of an hour, 2026-12-16: "for the guest the enemies are back").
 CFG.GONE_FAR, CFG.GONE_FAR_PLACED = 3000, 20000
 function IX.farAway(actor)
     local far = false
@@ -759,7 +763,8 @@ function IX.farAway(actor)
         local dx, dy, dz = a.X - b.X, a.Y - b.Y, a.Z - b.Z
         local limit = CFG.GONE_FAR
         pcall(function()
-            if actor:GetClass():GetFName():ToString():find("^BP_NPC_")
+            local cls = actor:GetClass():GetFName():ToString()
+            if cls:find("^BP_NPC_") or cls:lower():find("eggsack", 1, true)
                 or actor:GetFName():ToString():find("_UAID_", 1, true) then
                 limit = CFG.GONE_FAR_PLACED
             end
@@ -768,6 +773,7 @@ function IX.farAway(actor)
     end)
     return far
 end
+M.farAway = IX.farAway
 
 -- A shared piece came to rest on land here (the owner's rest, or this game's
 -- own piece once still): its place is kept. Robot_38 lay in a cave in both
@@ -990,6 +996,15 @@ CFG.DETACH_HOOK = "/Script/Voyage.VoyageLocatorSubsystem:OnActorDetached"
 -- its first hundred misses checked against the game's, native.lua). A handle
 -- answers nil for a gone object at once, and a module is not queued at all.
 local detached = {}
+-- Modules the game of the boat's driver took off the hull: { h = handle, at }.
+-- A canister set on the deck was pulled into the generator's socket by the
+-- game a while later with no hand on it (user 2026-12-17, 02:34:17): its
+-- new place was never sent, and the guest saw it still standing on the deck
+-- beside the one in the socket. MOVED_WAIT s later, a module fastened to a
+-- part again with nobody holding it goes out as a weld at its new place;
+-- one carried, streamed or watched is left to those.
+IX.moved = {}
+IX.MOVED_WAIT = 1.0
 -- The two objects of a queued entry, or nil for one that is gone; its
 -- handles are given back.
 function IX.detachedObjects(d)
@@ -1039,7 +1054,6 @@ function M.arm()
             local c, p = child:get(), parent:get()
             if not (c and c:IsValid() and p and p:IsValid() and p:GetFName():ToString() == "VehicleMesh") then return end
             local mine = M.ownsBoat(p:GetOwner())
-            if mine and not log.debugOn then return end
             -- A module the game detaches is being dismantled or moved and is
             -- never welded back (reweld): not queued, so nothing is looked
             -- up for it once it is gone.
@@ -1052,6 +1066,7 @@ function M.arm()
                 if log.debugOn then
                     log.debug("module came off the boat: %s (%s)", c:GetFName():ToString(), mine and "I steer the boat" or "I follow the boat")
                 end
+                if mine then IX.moved[#IX.moved + 1] = { h = native.keep(c), at = now() } end
                 return
             end
             if mine then return end
@@ -1515,7 +1530,11 @@ local function setWelded(comp, welded)
     for _, ch in ipairs(CFG.WELD_IGNORE) do
         pcall(function() comp:SetCollisionResponseToChannel(ch, welded and 0 or 2) end)
     end
-    local ok, err = pcall(setWeldTags, comp:GetOwner(), welded)
+    -- The root of an item still being made or going has no owner yet or any
+    -- more (a dropped material, 151 errors in half an hour, 2026-12-16).
+    local owner = comp:GetOwner()
+    if not alive.of(owner) then return end
+    local ok, err = pcall(setWeldTags, owner, welded)
     if not ok then log.error("weld tags: %s", tostring(err)) end
 end
 M.setWelded = setWelded
@@ -3023,10 +3042,38 @@ function IX.ownHand()
     return comp
 end
 
+-- (IX.moved above.)
+function IX.movedTick(held)
+    local keep = {}
+    for _, m in ipairs(IX.moved) do
+        if now() - m.at < IX.MOVED_WAIT then
+            keep[#keep + 1] = m
+        else
+            local a = native.get(m.h)
+            native.release(m.h)
+            local root = alive.of(a) and a.RootComponent
+            local pc = alive.of(root) and a:GetComponentByClass(IX.cls(CFG.PERSIST_CLASS))
+            local id = alive.of(pc) and idOf(pc)
+            local parent = id and root:GetAttachParent()
+            local isHeld = alive.of(held) and held:GetOwner():GetAddress() == a:GetAddress()
+            if alive.of(parent) and not isHeld and not remote[id] and not watching[id] then
+                sendWeld(root, id)
+                if log.debugOn then log.debug("module %s moved by the game onto %s, sent", id, parent:GetFName():ToString()) end
+            end
+        end
+    end
+    IX.moved = keep
+end
+M.movedTick = IX.movedTick
+
 -- Everything else of the tick: crates knocked loose, streams that ran out,
 -- the pieces watched to their rest and those awaiting the game's weld.
 -- comp: what the own player holds now (reweld leaves that one alone).
 function IX.followedTick(comp)
+    if #IX.moved > 0 then
+        local okM, errM = pcall(IX.movedTick, comp)
+        if not okM then IX.moved = {} log.error("moved module: %s", tostring(errM)) end
+    end
     if #detached > 0 then
         local list = detached
         detached = {}
@@ -3291,8 +3338,15 @@ function IX.destroyEgg(owner)
     local okN, egg = pcall(function() return owner:GetClass():GetFName():ToString():find("EggSack", 1, true) ~= nil end)
     if not (okN and egg) then return false end
     local okD, done = pcall(function() return owner.EggSackInfo.bDestroyed end)
-    -- Already destroyed by the game: what is left goes as before.
-    if okD and done == true then return false end
+    -- bDestroyed is set by a burst too, and a burst sack grows again: only one
+    -- fully destroyed here (swarms.lua fullDone) goes as before. A burst sack
+    -- taken away by DestroyActor alone was left out of the save's list of
+    -- destroyed sacks and could hang there again after loading.
+    local okP, path = pcall(function() return owner:GetFullName():match("%S+%s+(%S+)") end)
+    local swarms = package.loaded.swarms
+    local full = swarms and swarms.fullDone and okP and path and swarms.fullDone[path]
+    if okD and done == true and (full or not (swarms and swarms.fullDone)) then return false end
+    if okP and path and swarms and swarms.fullDone then swarms.fullDone[path] = true end
     local ok, err = pcall(function() owner:DestroyEgg(true) end)
     log("egg sack %s destroyed as in the game: %s", owner:GetFName():ToString(), ok and "ok" or tostring(err))
     return ok
@@ -4019,6 +4073,8 @@ function M.reset()
     known, renamed = {}, {}
     -- The handles of what was still queued go back to the DLL.
     for _, d in ipairs(detached) do pcall(IX.detachedObjects, d) end
+    for _, m in ipairs(IX.moved) do native.release(m.h) end
+    IX.moved = {}
     detached, boundsCache, watching, lastReweld, onBack, goneAt = {}, {}, {}, {}, {}, {}
     goneFrom, IX.gonePlace, IX.hung = {}, {}, {}
     HO.list = {}

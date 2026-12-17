@@ -116,3 +116,28 @@ def test_a_host_without_the_folder_takes_no_report_file(tmp_path):
     finally:
         a.link.sock.close()
         b.link.sock.close()
+
+
+def test_a_guest_without_webhook_is_told_when_its_host_keeps_reports(tmp_path):
+    # A build without webhook.txt: the guest's game was told "disabled" at the
+    # start and kept its send button off for the whole session (2026-12-17).
+    folder = tmp_path / "reports"
+    host_io, guest_io = _io(tmp_path / "host"), _io(tmp_path / "guest")
+    (tmp_path / "host" / "CoopSync" / report.LOCAL_FILE).write_text(str(folder))
+    a = coopnet.Bridge(str(host_io), LossyLink(47531, "127.0.0.1:47532", 0), str(tmp_path / "save_a"))
+    b = coopnet.Bridge(str(guest_io), LossyLink(47532, "127.0.0.1:47531", 0), str(tmp_path / "save_b"))
+    a.mouse_down = b.mouse_down = lambda: False
+    b.reporter.webhook = None
+    try:
+        assert not b.reporter.enabled()
+        _run(a, b, lambda: False, seconds=0.2)
+        assert "report|0|" not in _in(b)       # the start is told by main(), not again here
+        _lua(a, "steam|1|host|8|0.5")
+        _lua(b, "steam|1|join|udp")
+        _lua(b, "hello|2|0.5||Gast")
+        assert _run(a, b, lambda: "report|0|enabled" in _in(b))
+        # Nothing changed for the host: its game hears nothing more.
+        assert "report|0|" not in _in(a)
+    finally:
+        a.link.sock.close()
+        b.link.sock.close()

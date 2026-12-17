@@ -232,3 +232,17 @@ def test_a_saved_line_is_hung_on_the_piece_it_lies_at(game):
     ''')
     assert game.eval("ok") is True and game.eval("twice") is False
     assert game.eval("line.SphereB.parent == P.StaticMesh") is True
+
+
+def test_an_impossible_cable_length_is_cut_to_the_longest_one(game):
+    # A cable state of 13.9 km (2026-12-16) is 115,000 segments: cut to 1 km.
+    game.run(SETUP)
+    game.run('''
+    c = { path = "c", GetFullName = function() return "Class /G.c" end, Cable = { CableLength = 120 }, IsValid = function() return true end,
+        GetFName = function() return { ToString = function() return "Cable_1" end } end }
+    function c:AddSegments(i, n) self.added = (self.added or 0) + n end
+    NP.setLength(c, 0, 1387940)
+    ''')
+    assert game.eval("c.added") == round((100000 - 120) / 12)
+    game.run('c2 = { GetFullName = c.GetFullName, Cable = { CableLength = 120 }, GetFName = c.GetFName, AddSegments = c.AddSegments } NP.setLength(c2, 0, 3200)')
+    assert game.eval("c2.added") == round((3200 - 120) / 12)

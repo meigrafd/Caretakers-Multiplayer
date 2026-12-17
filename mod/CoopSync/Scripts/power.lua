@@ -535,6 +535,46 @@ local function plugsOf(cable)
     return a, b
 end
 
+-- The game's ConnectCable writes past its own memory for a cable that has
+-- more segments than the way between the two sockets (read in the game's code
+-- and in two crash dumps, 2026-12-16, 21:32 and 21:44): it counts one segment
+-- per 20 cm of that way, sets the cable to that count, makes room for twice
+-- the count, and then moves the old points up by the count. Old points that do
+-- not fit land in whatever lies behind: a crash at once for a long cable, and
+-- for a short one broken memory that may crash the game anywhere later.
+-- So: only for a cable whose points fit. A fresh one has 9 (it fits from
+-- 1.6 m on); below two segments nothing is moved, and any cable fits.
+NP.PLUG_SEGMENTS_PER_CM = 0.05
+function NP.plugFits(cable, dist)
+    local need = math.floor(dist * NP.PLUG_SEGMENTS_PER_CM)
+    if need <= 1 then return true, 0, need end
+    local ok, n = pcall(function() return math.max(#cable.Cable.Particles, (cable.Cable.NumSegments or 0) + 1) end)
+    if not ok then return false, -1, need end
+    return n <= need + 1, n, need
+end
+
+-- The way between two sockets in cm, nil when one is not here.
+function NP.span(sockA, sockB)
+    local sa, sb = findSocket(sockA), findSocket(sockB)
+    if not (sa and sb) then return nil end
+    local ok, d = pcall(function()
+        local a, b = sa:K2_GetComponentLocation(), sb:K2_GetComponentLocation()
+        return math.sqrt((a.X - b.X) ^ 2 + (a.Y - b.Y) ^ 2 + (a.Z - b.Z) ^ 2)
+    end)
+    return ok and d or nil
+end
+
+-- Is a socket not at its place yet? In the second its zone loaded, one end of
+-- a 12 m cable was 13.9 km from the other (2026-12-16, 21:31:44): the game
+-- made the cable that long, and that length went out to the others. Far more
+-- than the sender's cable reaches is no real way; a cable stretches a little
+-- and a module may stand somewhat off here, hence twice the length and 10 m.
+function NP.apart(dist, len)
+    if not dist then return false end
+    if len and len > 0 then return dist > 2 * len + 1000 end
+    return dist > CFG.MAX_CABLE_CM
+end
+
 -- Plugs both ends through the game. True when the cable then sits as wanted.
 function M.plugBoth(cable, sockA, sockB)
     if sockA == "-" or sockB == "-" then return false end
@@ -544,7 +584,18 @@ function M.plugBoth(cable, sockA, sockB)
     if not (sa and sb) then return false end
     local lib = StaticFindObject(CABLE_LIB)
     if not (lib and lib:IsValid()) then return false end
-    if not pcall(function() lib:ConnectCable(cable, sa, sb) end) then return false end
+    local dist = NP.span(sockA, sockB)
+    if not dist then return false end
+    local fits, n, need = NP.plugFits(cable, dist)
+    if not fits then
+        if log.debugOn then log.debug("cable: %d points do not fit a way of %d segments (%.0f cm), not plugged through ConnectCable", n, need, dist) end
+        return false
+    end
+    local crumb = require("crumb")
+    local crumbed = crumb.at(string.format("cable plug: %d points, %d segments", n, need))
+    local okC = pcall(function() lib:ConnectCable(cable, sa, sb) end)
+    if crumbed then crumb.close("cable plug") end
+    if not okC then return false end
     local a, b = plugsOf(cable)
     return a == sockA and b == sockB
 end
@@ -777,6 +828,8 @@ local function weaponSocket(sk) return sk ~= "-" and sk:find("DA_Weapon_", 1, tr
 -- copy end that follows another player's puppet here (the host's snapshot is
 -- all a newcomer hears about a cable some other guest is holding).
 local function sendCable(key, c, a, b, to)
+    -- As read here, before the weapon and back sockets are written as "-".
+    NP.plugsSent[key] = a .. "|" .. b
     local weapon = weaponSocket(a) or weaponSocket(b)
     if weaponSocket(a) then a = "-" end
     if weaponSocket(b) then b = "-" end
@@ -828,7 +881,13 @@ end
 -- bounced at the quay for whoever had not moored (14-28 cm per frame,
 -- 2026-11-16). There the copy hangs slack; in the game that moves the boat it
 -- has the owner's length.
-CFG.MOORING_SLACK = 100
+-- Set every frame (NP.taut, M.frame) after the boat and the creature are
+-- placed, so 20 cm is enough to never pull. Set every 0.5 s with 1 m of
+-- slack, the line to the moving whale was over-stretched and then given
+-- metres of slack in one jump, and it whipped about in the follower's game
+-- while it was taut in the owner's (2026-12-17).
+CFG.MOORING_SLACK = 20
+NP.taut = {}                -- cable path -> { c = copy, len } plugged at both ends here
 local mooringCopies = {}    -- cable path -> the owner's length
 local mooringPlugged = {}   -- cable path -> true once seen in at both ends here
 -- When the mod removes a mooring line, the boat brings back its own built-in
@@ -862,11 +921,22 @@ local function mooringLength(c, len)
 end
 
 CFG.SEGMENT_CM = 12
+NP.longer = {}     -- path of a copy given more segments than it was made with
+-- The longest a copy is made. Nothing of the game's: a cable state of 13.9 km
+-- came from a guest (2026-12-16, see NP.apart), and a copy that long is
+-- 115,000 segments the game would simulate. 1 km is ten times the longest
+-- cable a player has reported (90 m).
+CFG.MAX_CABLE_CM = 100000
 local function setLength(c, maxLen, len)
     local ok, err = pcall(function()
         c.bCanSnapFromStretching = false
         if maxLen and maxLen > 0 then c.MaxLength = maxLen c.MaxLengthBase = maxLen end
         if not (len and len > 0) then return end
+        if len > CFG.MAX_CABLE_CM then
+            log.warn("cable %s: length %.0f cm from another player is impossible, made %d cm long",
+                tostring(c:GetFName():ToString()), len, CFG.MAX_CABLE_CM)
+            len = CFG.MAX_CABLE_CM
+        end
         if c.bMooringCable then
             mooringCopies[c:GetFullName():match("%S+%s+(%S+)")] = len
             mooringLength(c, len)
@@ -875,7 +945,10 @@ local function setLength(c, maxLen, len)
             -- the length came back 96 cm long after loading (2026-11-17).
             -- One segment is 12 cm; a negative count removes.
             local steps = math.floor((len - (c.Cable.CableLength or 0)) / CFG.SEGMENT_CM + 0.5)
-            if steps ~= 0 then c:AddSegments(0, steps) end
+            if steps ~= 0 then
+                c:AddSegments(0, steps)
+                if steps > 0 then NP.longer[pathOf(c)] = true end
+            end
         end
     end)
     if not ok then log.error("cable length: %s", tostring(err)) end
@@ -920,7 +993,7 @@ local function keepMooringCopies()
         NP.moorSince[path] = since
         if anchorLine then
             NP.anchorIn[path] = a ~= "-" and a or b
-            pcall(function() c.Cable.CableLength = len end)
+            pcall(function() c.Cable.CableLength = math.min(len, CFG.MAX_CABLE_CM) end)
         elseif okP and a == "-" and b == "-" and NP.anchorIn[path] and NP.takenHere(c, NP.anchorIn[path]) then
             -- Taken off the gyro by this player. It was removed here as a line
             -- that never got in, and nobody was told: in the other games it
@@ -946,6 +1019,7 @@ local function keepMooringCopies()
             log.debug("mooring %s: unplugged here, copy removed", path:match("[^.]+$"))
         elseif c and c:IsValid() then
             pcall(mooringLength, c, len)
+            NP.taut[path] = (okP and a ~= "-" and b ~= "-" and not weMoveBoat()) and { c = c, len = len } or nil
         else
             mooringCopies[path], NP.moorSince[path], NP.anchorIn[path] = nil, nil, nil
         end
@@ -953,6 +1027,36 @@ local function keepMooringCopies()
 end
 
 NP.copies, NP.setLength, NP.keepMooringCopies = copies, setLength, keepMooringCopies
+
+NP.plugsSent = {}   -- cable key -> "a|b" as last sent to the others
+
+-- Is an end of this state ("a|b|len") in a socket on a creature another game
+-- runs (npc.lua's owner)? Known by the socket's save id being an npc's key.
+function NP.othersNpc(st)
+    local ok, res = pcall(function()
+        local npc = require("npc")
+        if not (npc.ownerOf and npc.known) then return false end
+        for sk in (st or ""):gmatch("[^|]+") do
+            local id = sk:match("^i(%-?%d+)#")
+            local o = id and npc.known("id" .. id) and npc.ownerOf("id" .. id)
+            if o and o ~= net.me then return true end
+        end
+        return false
+    end)
+    return ok and res == true
+end
+
+-- Does the game still have ModulesConnectCable:TryEstablishConnection? Asked
+-- of the game once, by the function's own object, not by its version: Update 8
+-- removed it, and every call failed with "attempt to call a TrivialObject".
+function NP.hasTry()
+    if NP.tryKnown == nil then
+        local ok, f = pcall(StaticFindObject, "/Script/Voyage.ModulesConnectCable:TryEstablishConnection")
+        NP.tryKnown = (ok and f and f:IsValid()) and true or false
+        log.info("cable: the game %s TryEstablishConnection", NP.tryKnown and "has" or "has no")
+    end
+    return NP.tryKnown
+end
 
 -- A mooring line pulls the boat only in the game that moves it; in the other
 -- the line reels in without the boat coming, and its length yanked the boat
@@ -1001,6 +1105,23 @@ local function endNearPlayer(c)
 end
 
 NP.endNear = endNearPlayer
+
+-- Neither end within UNPLUG_REACH of the own player. A player lets go of an
+-- end in hand (0 m); a mooring line let go reels into its socket, at most its
+-- length off (MOOR_MAX_SPAN, 21 m), and the player may have stepped back a few
+-- metres meanwhile. The world unloads things hundreds of metres away. False
+-- when the own player is not there (loading): then nothing is decided here.
+CFG.UNPLUG_REACH = 5000
+function NP.farFromPlayer(c)
+    local pawn = localPC().Pawn
+    if not (pawn and pawn:IsValid()) then return false end
+    local p = pawn:K2_GetActorLocation()
+    for _, sphere in ipairs({ c.SphereA, c.SphereB }) do
+        local l = sphere:K2_GetComponentLocation()
+        if (p.X - l.X) ^ 2 + (p.Y - l.Y) ^ 2 + (p.Z - l.Z) ^ 2 < CFG.UNPLUG_REACH ^ 2 then return false end
+    end
+    return true
+end
 
 local function plugCount(st)
     local a, b = st:match("^(.-)|(.-)|")
@@ -1523,6 +1644,18 @@ function CS.readCable(c, path, p, last)
         settling[key] = nil
     end
     local plugsChanged = not prev or prev:match("^(.*)|[^|]*$") ~= a .. "|" .. b
+    -- The plugs the others were last told of: a change read while the mod was
+    -- plugging the cable (applyingCable) was taken into prev unsent, and went
+    -- out later with the next change of length alone, past every check below.
+    -- The guest's line to the whale came out at the boat that way, and the
+    -- host removed the line in every game (2026-12-17, 01:41:34).
+    -- A cable seen for the first time is as the others have it (from the save,
+    -- or about to be sent as laid by us).
+    if (first or not cableStates[key]) and not NP.plugsSent[key] then NP.plugsSent[key] = a .. "|" .. b end
+    local told = NP.plugsSent[key]
+    if not first and prev and not plugsChanged and told and told ~= a .. "|" .. b then
+        plugsChanged, prev = true, told .. "|0"
+    end
     local isCopy = rawId and copies[rawId]
     -- Copies only report plug changes; their length follows the owner's.
     if not first and prev and plugsChanged and not isCopy and plugCount(st) > plugCount(prev)
@@ -1530,6 +1663,28 @@ function CS.readCable(c, path, p, last)
         local okE, near = pcall(endNearPlayer, c)
         if okE and not near then
             log.debug("cable %s: plugged in far from the player (%s -> %s), not sending", key, prev, st)
+            prev = st
+            plugsChanged = false
+        end
+    end
+    -- An end that came out with no player near is the world unloading the
+    -- actor its socket was on, not a hand. A guest who joined was set down at
+    -- its own place 2.3 km away; there the moored jet ski at the host's quay
+    -- unloaded, the line's end went out, and that went to everyone as the
+    -- guest letting go: the boat was handed to that guest, every cable on it
+    -- unplugged or removed in every game, and the boat followed the guest's
+    -- game, where it was unloading, out to sea (2026-12-16, 23:23).
+    if not first and prev and plugsChanged and not isCopy and plugCount(st) < plugCount(prev)
+        and (applyingCable[key] or 0) <= now() then
+        local okF, far = pcall(NP.farFromPlayer, c)
+        if okF and far then
+            log.debug("cable %s: came out far from the player (%s -> %s), the world unloading, not sending", key, prev, st)
+            prev = st
+            plugsChanged = false
+        elseif NP.othersNpc(prev) then
+            -- An end on a creature another game runs: here it is a copy put in
+            -- place each frame, and the line came out of it by itself.
+            log.debug("cable %s: came out at a creature another game runs (%s -> %s), not sending", key, prev, st)
             prev = st
             plugsChanged = false
         end
@@ -2971,6 +3126,7 @@ local consumedOf = {}        -- key -> the sender's ItemsConsumed
 local looseInfo = {}         -- key -> { held, back, pos, from } for the loose end; from: slot of the player holding it
 local retries = {}           -- key -> { n, at, path, args }: copies not yet plugged in as sent
 CFG.RETRY_COUNT, CFG.RETRY_SECONDS = 3, 1.5
+CFG.AWAY_COUNT = 20
 
 -- Puts a cable's end sphere at a point. False when the sphere or the point
 -- is not there. A cable can go while it is being plugged (the game removes one
@@ -2987,18 +3143,26 @@ end
 -- doing: a copy plugged in again after its shape was built).
 local function applyCable(cable, key, sockA, sockB, class, maxLen, len, from)
     applyingCable[key] = now() + 3
+    -- What the others have now; a change of it here is ours to tell.
+    NP.plugsSent[key] = sockA .. "|" .. sockB
     local pc = cable:GetComponentByClass(StaticFindObject(CFG.PERSIST_CLASS))
     local localId = pc and pc:IsValid() and pc.PersistentUniqueId
     -- Only copies take the sender's length; an original keeps its own, which
     -- decides how much cable is refunded when it is removed.
-    if copies[tostring(localId)] then
-        setLength(cable, maxLen, len)
+    local hereA, hereB = plugsOf(cable)
+    local isCopy = copies[tostring(localId)] ~= nil
+    local bothWanted = sockA ~= "-" and sockB ~= "-" and not (hereA == sockA and hereB == sockB)
+    -- A copy still to be plugged in at both ends gets its length after that:
+    -- given first, it had more segments than ConnectCable has room for (see
+    -- NP.plugFits), in every copy with both ends in.
+    local lengthLater = isCopy and bothWanted
+    if isCopy then
+        if not lengthLater then setLength(cable, maxLen, len) end
         -- The game saves ItemsConsumed and rebuilds the length from it on
         -- load: copies saved with 0 came back 96 cm long (2026-11-17).
         local consumed = consumedOf[key]
         if consumed then pcall(function() cable.ItemsConsumed = consumed end) end
     end
-    local hereA, hereB = plugsOf(cable)
     if hereA == sockA and hereB == sockB then
         -- Same plugs, the loose end let go or picked up: it stopped or starts
         -- following the puppet's hand.
@@ -3095,13 +3259,42 @@ local function applyCable(cable, key, sockA, sockB, class, maxLen, len, from)
     -- A copy already plugged in at one end hardly ever took its second end
     -- (logs 2026-11-15/16: 0 of 10), while a fresh copy given both ends at
     -- once did about half the time; so it is made again with both.
-    if copies[tostring(localId)] and sockA ~= "-" and sockB ~= "-" and (hereA == "-") ~= (hereB == "-") then
+    -- So is one with no end in that already got its length: ConnectCable has no
+    -- room for it. (Not without a class: that is a copy just built along its shape.)
+    local longer = class and hereA == "-" and hereB == "-" and NP.longer[pathOf(cable)]
+    if copies[tostring(localId)] and sockA ~= "-" and sockB ~= "-" and ((hereA == "-") ~= (hereB == "-") or longer) then
+        NP.longer[pathOf(cable)] = nil
         if localId and localId ~= 0 then props.suppressGone(tostring(localId)) end
         local cls = class or pathOf(cable:GetClass())
         require("persist").destroy(cable)
-        log.debug("cable %s: other end arrived, copy rebuilt with both", key)
+        log.debug("cable %s: other end arrived, copy rebuilt with both (length %s)", key, tostring(len))
         spawnCopy(key, cls, sockA, sockB, maxLen, len, from)
         return
+    end
+    -- A socket here not at its place yet (its zone is just loading): nothing is
+    -- moved or plugged in, it is looked at again. Not counted as an attempt;
+    -- after AWAY_COUNT looks (30 s, a zone loads in a few) it is one like any other
+    -- that did not go in.
+    if bothWanted then
+        local dist = NP.span(sockA, sockB)
+        if NP.apart(dist, isCopy and len or nil) then
+            local r = retries[key]
+            local away = (r and r.away or 0) + 1
+            if away == 1 then log("cable %s: its sockets are %.0f m apart here, the cable is %.0f m: waiting for them to be in place", key, dist / 100, (len or 0) / 100) end
+            if away <= CFG.AWAY_COUNT then
+                retries[key] = { n = r and r.n or 0, away = away, at = now() + CFG.RETRY_SECONDS, path = pathOf(cable),
+                    args = { sockA, sockB, class, maxLen, len, from } }
+                return
+            end
+            retries[key] = nil
+            log("cable %s: its sockets stayed %.0f m apart, not plugged in", key, dist / 100)
+            if isCopy and hereA == "-" and hereB == "-" then
+                follow[key] = nil
+                if localId and localId ~= 0 then props.suppressGone(tostring(localId)) end
+                pcall(function() require("persist").destroy(cable) end)
+            end
+            return
+        end
     end
     -- A loose end in the other player's hand is put at their puppet (left near
     -- our own pawn it gets plugged into our character); one lying loose is put
@@ -3142,8 +3335,10 @@ local function applyCable(cable, key, sockA, sockB, class, maxLen, len, from)
     local okT, res
     if M.plugBoth(cable, sockA, sockB) then
         okT, res = true, "ConnectCable"
-    else
+    elseif NP.hasTry() then
         okT, res = pcall(function() return cable:TryEstablishConnection(40) end)
+    else
+        okT, res = false, "not in this game version"
     end
     -- Gone in the plugging (see NP.putEnd): nothing left to place or try again.
     if not cable:IsValid() then
@@ -3178,8 +3373,23 @@ local function applyCable(cable, key, sockA, sockB, class, maxLen, len, from)
     -- TryEstablishConnection often misses on the first try; a few more tries.
     local nowA, nowB = plugsOf(cable)
     local r = retries[key]
-    if nowA == sockA and nowB == sockB then
+    -- The length waited for the plugs (above); a copy that has them, or is
+    -- left with one in after the last attempt, takes it now.
+    local done = nowA == sockA and nowB == sockB
+    if lengthLater and (done or (r and r.n >= CFG.RETRY_COUNT and (nowA ~= "-" or nowB ~= "-"))) then
+        setLength(cable, maxLen, len)
+    end
+    -- Without TryEstablishConnection (gone from the game since Update 8,
+    -- 2026-12-16) nothing plugs a single end: the copy of a cable with one end
+    -- in is kept, its end put at the socket above, drawn as the other has it.
+    -- It was removed after four tries, and no such cable or hose was seen by
+    -- the others any more (2026-12-17).
+    local oneEnd = (sockA == "-") ~= (sockB == "-")
+    if done then
         retries[key] = nil
+    elseif oneEnd and not NP.hasTry() and copies[tostring(localId)] then
+        retries[key] = nil
+        if log.debugOn then log.debug("cable %s: one end wanted, the game cannot plug a single end, kept at the socket", key) end
     elseif not r or r.n < CFG.RETRY_COUNT then
         retries[key] = { n = (r and r.n or 0) + 1, at = now() + CFG.RETRY_SECONDS, path = pathOf(cable),
             args = { sockA, sockB, class, maxLen, len, from } }
@@ -5073,6 +5283,10 @@ end
 function M.frame()
     FZ.followAt = now()
     FZ.followEnds()
+    for path, t in pairs(NP.taut) do
+        if mooringCopies[path] ~= t.len or not t.c:IsValid() then NP.taut[path] = nil
+        else pcall(mooringLength, t.c, t.len) end
+    end
 end
 
 function M.tick()
@@ -5289,7 +5503,7 @@ function M.reset()
     spawnLog, skippedMooring, blockedEnds, deferred, limited, missingSince = {}, {}, {}, {}, {}, {}
     lastShapeRound, shapeQueue, shapeSent, shapeWanted, shapeLast, shapeLogged, shapeBuilt, shapeSkip = -100, {}, {}, {}, {}, {}, {}, {}
     snapshotWanted, worldSince, readySent = {}, nil, false
-    dirWaiting, heldSent = {}, {}
+    dirWaiting, heldSent, NP.plugsSent, NP.taut = {}, {}, {}, {}
     pass, chargeSlice = nil, nil
     NP.CH.resume, NP.objs = nil, {}
     -- The old world's cable paths, fingerprints and addresses mean nothing in
@@ -5309,6 +5523,19 @@ function M.reset()
     NP.keptReal, NP.present = {}, {}
     NP.wish, NP.wishing, NP.wishFrom, NP.wishKept, NP.wishReg = {}, nil, nil, {}, false
     CS.stableSet, CS.stableAt = nil, nil
+end
+
+
+-- How every game names a thing and a socket on it, for placed.lua (mounted
+-- cables plug into the same sockets, the boat's own ones too): the key of a
+-- thing (keyOf), the thing of a key here (resolve), and "<key>#<socket name>".
+M.keyOf = function(actor) return keyOf(actor) end
+M.resolveKey = function(key) return resolve(key) end
+M.findSocket = function(sockKey) return findSocket(sockKey) end
+function M.socketKeyOf(sock)
+    local owner = sock:GetOwner()
+    if not (owner and owner:IsValid()) then return nil end
+    return keyOf(owner) .. "#" .. sock:GetFName():ToString()
 end
 
 return M
