@@ -97,9 +97,9 @@ function ACTOR:K2_GetActorLocation() return self.at end
 upval(boat.claim, "boats")[K] = ACTOR
 boat.gameMoors = false
 function boat.linesOf() return { "line" } end
-upval(boat.claim, "hold")[K] = { x = 0 }
-local _, i = upval(boat.claim, "sendState")
-debug.setupvalue(boat.claim, i, function() end)
+upval(upval(boat.claim, "own").takeNow, "hold")[K] = { x = 0 }
+local _, i = upval(upval(boat.claim, "own").takeNow, "sendState")
+debug.setupvalue(upval(boat.claim, "own").takeNow, i, function() end)
 '''
 
 

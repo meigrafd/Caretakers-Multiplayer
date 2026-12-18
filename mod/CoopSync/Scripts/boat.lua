@@ -3474,6 +3474,9 @@ function M.tick()
                     if isHost and quiet > own.SILENT then
                         local okT, errT = pcall(own.forcedTake, key, actor, string.format("player %d is silent", ownerId(key)))
                         if not okT then log.error("boat %s: takeover: %s", key, tostring(errT)) end
+                    elseif isHost then
+                        local okB, errB = pcall(own.handBack, key, actor, tickDt)
+                        if not okB then log.error("boat %s: taking back: %s", key, tostring(errB)) end
                     end
                 end
             end
@@ -3503,38 +3506,75 @@ function own.claimFar(actor)
     if ok and d and d > CFG.CLAIM_REACH then return d end
 end
 
+-- Why this game may not take the boat now, or nil.
+function own.cannotTake(actor, r)
+    local far = own.claimFar(actor)
+    if far then return string.format("but the boat is %.0f m from me", far / 100) end
+    if r and r.driving and now() - r.t < 1.0 then return string.format("player %s is driving", tostring(r.from)) end
+    local thr = control(actor, "GetThrottleActual")
+    if math.abs(thr) > CFG.CLAIM_THROTTLE then return string.format("throttle %.3f remains here", thr) end
+    return nil
+end
+
 function M.claim(why)
     for key, actor in pairs(boats) do
         if key:sub(1, 2) == "id" and actor:IsValid() and M.peerControls(key) then
-            local r = remote[key]
-            local far = own.claimFar(actor)
-            if far then
-                log("boat %s: %s, but the boat is %.0f m from me, not taking over", key, why, far / 100)
-            elseif r and r.driving and now() - r.t < 1.0 then
-                log("boat %s: %s, player %s is driving, not taking over", key, why, tostring(r.from))
-            elseif math.abs(control(actor, "GetThrottleActual")) > CFG.CLAIM_THROTTLE then
-                log("boat %s: %s, throttle %.3f remains here, not taking over", key, why, control(actor, "GetThrottleActual"))
+            local not_ = own.cannotTake(actor, remote[key])
+            if not_ then
+                log("boat %s: %s, %s, not taking over", key, why, not_)
             else
-                take(key)
-                -- Moored a moment ago (the line list is from before this change): hold it
-                -- here at once, hull physics staying off. Turned on and off again a second
-                -- later, it shook against the quay at each handover; and pulling the last
-                -- line, no hold here meant no release, the anchors stayed fastened from an
-                -- earlier hold and flew off with the boat (2026-11-22). Let go, the hold
-                -- releases it the usual way.
-                if #M.linesOf(key) > 0 and not M.gameMoors then
-                    if not hold[key] then startHold(key, actor, true) end
-                else
-                    setHullPhysics(key, actor, true)
-                    inheritMotion(key, actor)
-                    restartRaisedAnchors(key)
-                end
-                net.send("bclaim", key, epochOf(key))
-                sendState(key, actor, false, true)
-                log("boat %s: %s, I steer now", key, why)
+                own.takeNow(key, actor, why)
             end
         end
     end
+end
+
+-- The host takes the boat back from a guest that has had it HAND_BACK s
+-- without being at the helm (user 2026-12-18): a guest who handled the
+-- mooring lines took the boat (M.claim, so the line pulls the boat in the
+-- game of the one who set it) and kept it for good, and the host's machines
+-- on board then dropped their output frozen at the outlet (drops.lua, a boat
+-- this game does not move). 30 s: a guest moving lines did them 3 to 12 s
+-- apart (04:06:11 to 04:06:32), and a line he handles after that takes the
+-- boat again. Not while the boat sails with throttle (the levers follow the
+-- owner's, so the host's throttle is the guest's): a guest who left the
+-- helm with the boat under way keeps it.
+CFG.HAND_BACK = 30
+own.idle = {}               -- key -> { epoch, s }: owner's round and seconds not at the helm
+function own.handBack(key, actor, dt)
+    local r = remote[key]
+    if not (r and now() - r.t < 1.0) or r.driving then own.idle[key] = nil return end
+    local i = own.idle[key]
+    if not (i and i.epoch == epochOf(key)) then
+        i = { epoch = epochOf(key), s = 0 }
+        own.idle[key] = i
+    end
+    i.s = i.s + dt
+    if i.s < CFG.HAND_BACK then return end
+    i.s = 0
+    if own.cannotTake(actor, r) then return end
+    own.idle[key] = nil
+    own.takeNow(key, actor, string.format("player %s has not been at the helm for %d s", tostring(r.from), CFG.HAND_BACK))
+end
+
+function own.takeNow(key, actor, why)
+    take(key)
+    -- Moored a moment ago (the line list is from before this change): hold it
+    -- here at once, hull physics staying off. Turned on and off again a second
+    -- later, it shook against the quay at each handover; and pulling the last
+    -- line, no hold here meant no release, the anchors stayed fastened from an
+    -- earlier hold and flew off with the boat (2026-11-22). Let go, the hold
+    -- releases it the usual way.
+    if #M.linesOf(key) > 0 and not M.gameMoors then
+        if not hold[key] then startHold(key, actor, true) end
+    else
+        setHullPhysics(key, actor, true)
+        inheritMotion(key, actor)
+        restartRaisedAnchors(key)
+    end
+    net.send("bclaim", key, epochOf(key))
+    sendState(key, actor, false, true)
+    log("boat %s: %s, I steer now", key, why)
 end
 
 -- Every kind here goes to every player (net.send), so a guest also gets what
@@ -3643,7 +3683,7 @@ function M.reset()
     own.anchorsAt, own.anchorsHot, own.gravityFull = {}, {}, {}
     movementOff, catchup, orderedBoats, hold, rest, hulls = {}, {}, {}, {}, {}, {}
     boats, lastScan, remote, owner, described, lastPawnClass, bodies, bodySearch, lastSent = native.heldMap(), -100, {}, {}, {}, nil, native.heldMap(), {}, {}
-    own.forced, own.quiet, own.corrected, own.tickAt = {}, {}, {}, nil
+    own.forced, own.quiet, own.corrected, own.tickAt, own.idle = {}, {}, {}, nil, {}
     own.gates, own.modCache = {}, {}
     anchorParts, soft, throttleLow, anchorLiftAt, lastSet, trapLast, restartAnchors = {}, {}, {}, {}, {}, {}, {}
     LH.first, LH.hold, LH.taken = {}, {}, {}

@@ -180,10 +180,10 @@ upval(boat.claim, "boats")[K] = ACTOR
 boat.gameMoors = false
 boat.moored = true
 function boat.linesOf() return { "line" } end
-upval(boat.claim, "hold")[K] = { x = 0 }
+upval(upval(boat.claim, "own").takeNow, "hold")[K] = { x = 0 }
 states = 0
-local _, i = upval(boat.claim, "sendState")
-debug.setupvalue(boat.claim, i, function() states = states + 1 end)
+local _, i = upval(upval(boat.claim, "own").takeNow, "sendState")
+debug.setupvalue(upval(boat.claim, "own").takeNow, i, function() states = states + 1 end)
 '''
 
 
@@ -298,3 +298,54 @@ def test_taken_near_counts_only_a_boat_the_player_took_and_is_close_to(game):
     assert game.eval(f'boat.takenNear(2, {near}, 6000)') is True
     assert game.eval(f'boat.takenNear(2, {far}, 6000)') is False
     assert game.eval(f'boat.takenNear(3, {near}, 6000)') is False
+
+
+# The host takes the boat back from a guest not at the helm (user 2026-12-18:
+# a guest who handled the mooring lines kept the boat, and the host's machines
+# dropped their output frozen at the outlet).
+
+def _idle(game, seconds, step=1.0):
+    n = int(seconds / step)
+    game.run(f'for _ = 1, {n} do upval(boat.claim, "own").handBack(K, ACTOR, {step}) end')
+
+
+def _guest_owns(game, driving=False):
+    _claim_setup(game, 1, True)
+    game.run('state(4, K, 1) remote = upval(boat.handle, "remote")')
+    game.run(f'remote[K].driving = {"true" if driving else "false"} sent = {{}}')
+
+
+def test_the_host_takes_the_boat_back_from_a_guest_not_at_the_helm(game):
+    _guest_owns(game)
+    _idle(game, 29)
+    assert _owner(game) == (4, 1)
+    _idle(game, 1)
+    assert _owner(game) == (1, 2)
+    assert _sent(game) == [f"all|bclaim|{KEY}|2"]
+    assert any("player 4 has not been at the helm for 30 s, I steer now" in l for l in game.eval('logs').values())
+
+
+def test_a_guest_at_the_helm_keeps_it(game):
+    _guest_owns(game, driving=True)
+    _idle(game, 60)
+    assert _owner(game) == (4, 1)
+
+
+def test_a_guest_whose_boat_sails_with_throttle_keeps_it(game):
+    _guest_owns(game)
+    game.run('ACTOR.thr = 0.5')
+    _idle(game, 60)
+    assert _owner(game) == (4, 1)
+    game.run('ACTOR.thr = 0')
+    _idle(game, 30)
+    assert _owner(game) == (1, 2)
+
+
+def test_a_new_claim_by_the_guest_counts_anew(game):
+    _guest_owns(game)
+    _idle(game, 20)
+    game.run('state(4, K, 3) remote[K].driving = false')
+    _idle(game, 20)
+    assert _owner(game) == (4, 3)
+    _idle(game, 10)
+    assert _owner(game) == (1, 4)
