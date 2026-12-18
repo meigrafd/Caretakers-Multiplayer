@@ -514,7 +514,23 @@ end
 
 -- Scanning puts the item in the scanner's vault only (2026-11-15). New vault
 -- items are sent and added to the other's vault; nothing is ever taken out.
+-- Skills separate: what no skill gives (a scanned item) is still everyone's.
+-- A scan costs no points, and a mission that asks to scan parts waited for
+-- each player to scan them again (user 2026-12-18: a guest scanned the
+-- electro triode, the others had it neither in the build menu nor done).
+-- Only items of skills stay each player's own.
 local vaultKnown, vaultPrint = nil, nil
+local skillItems    -- defined below, by pruneVault
+-- Item path -> true for every item some skill gives; read once per world
+-- (the skills are assets, they do not change in a session).
+local bySkill
+function M.fromSkill(path)
+    if not bySkill then
+        local all = skillItems(nil)
+        if next(all) then bySkill = all else return true end
+    end
+    return bySkill[path] == true
+end
 
 local function vaultItems(vault)
     local set = {}
@@ -533,9 +549,11 @@ local function pollVault(pc)
     if fp == vaultPrint then return end
     vaultPrint = fp
     local set = vaultItems(vault)
-    if vaultKnown and M.shared() then
-        local new = {}
-        for path in pairs(set) do if not vaultKnown[path] then new[#new + 1] = path end end
+    if vaultKnown then
+        local shared, new = M.shared(), {}
+        for path in pairs(set) do
+            if not vaultKnown[path] and (shared or not M.fromSkill(path)) then new[#new + 1] = path end
+        end
         if #new > 0 then
             table.sort(new)
             net.send("vault", table.concat(new, ";"))
@@ -546,12 +564,14 @@ local function pollVault(pc)
 end
 
 local function addToVault(list)
-    -- Separate: what another unlocked is theirs (a sender of an older version).
-    if not M.shared() then return end
+    local shared = M.shared()
     local pc = localPC()
     local vault = pc and pc:GetInventoryComponent(PLAYER_VAULT)
     if not (vault and vault:IsValid()) then return end
     for path in (list or ""):gmatch("[^;]+") do
+        -- Separate: what another got by a skill is theirs (a sender of an
+        -- older version sent those too); a scanned item is everyone's.
+        if not shared and M.fromSkill(path) then goto next end
         local item = StaticFindObject(path)
         if not (item and item:IsValid()) then
             pcall(LoadAsset, path:match("^(.-)%.") or path)
@@ -562,6 +582,7 @@ local function addToVault(list)
             log.debug("progression: %s into the vault from another player: %s", path:match("[^%.]+$") or path, tostring(added))
         end
         if vaultKnown then vaultKnown[path] = true end
+        ::next::
     end
 end
 
@@ -618,10 +639,10 @@ end
 
 -- Item path -> true for every item some skill puts in the vault, and the
 -- items of the skills this player holds.
-local function skillItems(ps)
+function skillItems(ps)
     local all, mine = {}, {}
     for _, s in ipairs(assets("VoyageSkill")) do
-        local held = ps:HasSkill(s)
+        local held = ps and ps:HasSkill(s)
         pcall(function()
             s.Items:ForEach(function(_, e)
                 local it = e:get()
@@ -875,6 +896,7 @@ function M.reset()
     M.playerMissing = false
     restored, firstSeen, lastSaved, pruned = false, nil, nil, false
     assetCache = {}
+    bySkill = nil
 end
 
 return M

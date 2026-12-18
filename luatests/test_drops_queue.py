@@ -109,3 +109,12 @@ def test_reset_clears_the_queue(game):
     _setup(game)
     game.run('drop("h1", IRON, 100) drops.reset()')
     assert game.eval('#drops.spawnQueue()') == 0
+
+
+def test_a_drop_build_made_already_is_not_made_again(game):
+    # User 2026-12-18: a blueprint's item came as built and as a drop.
+    _setup(game)
+    game.run('package.loaded.build = { madeFor = { h1 = true } }')
+    game.run('drop("h1", IRON, 100) drop("h2", IRON, 200) tick()')
+    assert [x for _, x in _spawned(game)] == [200]
+    game.run('package.loaded.build = nil')

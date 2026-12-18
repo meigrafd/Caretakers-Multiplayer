@@ -53,7 +53,7 @@ local S = {
         add_friend = "Add friend", remove_question = "Remove %s?", no_worlds = "No multiplayer worlds yet",
         player_name = "Player name: %s", player_hint = "Your name", player_n = "Player %s", st_lan = "%s  playing on LAN",
         -- A player who came or went, shown in the world for a few seconds (notice.lua).
-        ntc_joined = "%s joined the game", ntc_left = "%s left the game", ntc_saved = "Saved", hs_savenote = "Autosave note: %s", hs_zone = "Zone range: %d m", hs_autokeep = "Autosaves kept: %d", hs_respawn = "Respawn range: %d m", hs_boatsafe = "Protect boat at anchor: %s",
+        ntc_joined = "%s joined the game", ntc_left = "%s left the game", ntc_saved = "Saved", ntc_steers = "%s is steering", hs_savenote = "Autosave note: %s", hs_zone = "Zone range: %d m", hs_autokeep = "Autosaves kept: %d", hs_respawn = "Respawn range: %d m", hs_boatsafe = "Protect boat at anchor: %s",
         player_ping = "%s  %d ms", player_lag = "%s  %d ms (laggy)",
         player_slot = "#%d  %s", link_ok = "ok", link_slow = "backed up", link_lost = "link lost", in_session_m = "%d min", in_session_h = "%d h %02d min",
         drift_hint = "Worlds out of sync: %s (click to report)", drift_mark = "out of sync", drift_build = "blueprints", drift_doors = "doors", drift_machines = "machines", drift_states = "switches and devices",
@@ -273,7 +273,7 @@ local S = {
         add_friend = "Lägg till vän", remove_question = "Ta bort %s?", no_worlds = "Inga multiplayer-världar än",
         player_name = "Spelarnamn: %s", player_hint = "Ditt namn", player_n = "Spelare %s", st_lan = "%s  spelar på LAN",
         -- A player who came or went, shown in the world for a few seconds (notice.lua).
-        ntc_joined = "%s gick med i spelet", ntc_left = "%s lämnade spelet", ntc_saved = "Sparat", hs_savenote = "Notis vid autosparning: %s", hs_zone = "Zonavstånd: %d m", hs_autokeep = "Autosparningar som behålls: %d", hs_respawn = "Återuppståndelseavstånd: %d m", hs_boatsafe = "Skydda båten för ankar: %s",
+        ntc_joined = "%s gick med i spelet", ntc_left = "%s lämnade spelet", ntc_saved = "Sparat", ntc_steers = "%s styr", hs_savenote = "Notis vid autosparning: %s", hs_zone = "Zonavstånd: %d m", hs_autokeep = "Autosparningar som behålls: %d", hs_respawn = "Återuppståndelseavstånd: %d m", hs_boatsafe = "Skydda båten för ankar: %s",
         player_ping = "%s  %d ms", player_lag = "%s  %d ms (laggar)",
         player_slot = "#%d  %s", link_ok = "ok", link_slow = "köar", link_lost = "länken bruten", in_session_m = "%d min", in_session_h = "%d h %02d min",
         drift_hint = "Världarna skiljer sig: %s (klicka för att rapportera)", drift_mark = "ur synk", drift_build = "ritningar", drift_doors = "dörrar", drift_machines = "maskiner", drift_states = "brytare och apparater",
@@ -342,7 +342,7 @@ local S = {
         add_friend = "Freund hinzufügen", remove_question = "%s entfernen?", no_worlds = "Noch keine Mehrspieler-Welten",
         player_name = "Spielername: %s", player_hint = "Dein Name", player_n = "Spieler %s", st_lan = "%s  spielt im LAN",
         -- A player who came or went, shown in the world for a few seconds (notice.lua).
-        ntc_joined = "%s ist dem Spiel beigetreten", ntc_left = "%s hat das Spiel verlassen", ntc_saved = "Gespeichert", hs_savenote = "Hinweis beim Autospeichern: %s", hs_zone = "Zonen-Reichweite: %d m", hs_autokeep = "Aufbewahrte Autosaves: %d", hs_respawn = "Respawn-Reichweite: %d m", hs_boatsafe = "Boot vor Anker schützen: %s",
+        ntc_joined = "%s ist dem Spiel beigetreten", ntc_left = "%s hat das Spiel verlassen", ntc_saved = "Gespeichert", ntc_steers = "%s steuert gerade", hs_savenote = "Hinweis beim Autospeichern: %s", hs_zone = "Zonen-Reichweite: %d m", hs_autokeep = "Aufbewahrte Autosaves: %d", hs_respawn = "Respawn-Reichweite: %d m", hs_boatsafe = "Boot vor Anker schützen: %s",
         player_ping = "%s  %d ms", player_lag = "%s  %d ms (laggt)",
         player_slot = "#%d  %s", link_ok = "ok", link_slow = "staut sich", link_lost = "Verbindung weg", in_session_m = "%d Min.", in_session_h = "%d Std. %02d Min.",
         drift_hint = "Welten nicht synchron: %s (klicken zum Melden)", drift_mark = "nicht synchron", drift_build = "Baupläne", drift_doors = "Türen", drift_machines = "Maschinen", drift_states = "Schalter und Geräte",
@@ -555,7 +555,7 @@ local S = {
         add_friend = "Ajouter un ami", remove_question = "Retirer %s ?", no_worlds = "Aucun monde multijoueur pour l'instant",
         player_name = "Nom du joueur : %s", player_hint = "Ton nom", player_n = "Joueur %s", st_lan = "%s  joue en LAN",
         -- A player who came or went, shown in the world for a few seconds (notice.lua).
-        ntc_joined = "%s a rejoint la partie", ntc_left = "%s a quitté la partie", ntc_saved = "Sauvegardé", hs_savenote = "Avis de sauvegarde auto : %s", hs_zone = "Portée des zones : %d m", hs_autokeep = "Sauvegardes auto conservées : %d",
+        ntc_joined = "%s a rejoint la partie", ntc_left = "%s a quitté la partie", ntc_saved = "Sauvegardé", ntc_steers = "%s est à la barre", hs_savenote = "Avis de sauvegarde auto : %s", hs_zone = "Portée des zones : %d m", hs_autokeep = "Sauvegardes auto conservées : %d",
         player_ping = "%s  %d ms", player_lag = "%s  %d ms (lag)",
         player_slot = "#%d  %s", link_ok = "ok", link_slow = "engorgé", link_lost = "liaison perdue", in_session_m = "%d min", in_session_h = "%d h %02d min",
         drift_hint = "Mondes désynchronisés : %s (cliquer pour signaler)", drift_mark = "désynchronisé", drift_build = "plans", drift_doors = "portes", drift_machines = "machines", drift_states = "interrupteurs et appareils",
@@ -626,7 +626,7 @@ local S = {
         add_friend = "Añadir amigo", remove_question = "¿Quitar a %s?", no_worlds = "Aún no hay mundos multijugador",
         player_name = "Nombre del jugador: %s", player_hint = "Tu nombre", player_n = "Jugador %s", st_lan = "%s  juega en LAN",
         -- A player who came or went, shown in the world for a few seconds (notice.lua).
-        ntc_joined = "%s se ha unido a la partida", ntc_left = "%s ha salido de la partida", ntc_saved = "Guardado", hs_savenote = "Aviso de autoguardado: %s", hs_zone = "Alcance de zona: %d m", hs_autokeep = "Autoguardados conservados: %d",
+        ntc_joined = "%s se ha unido a la partida", ntc_left = "%s ha salido de la partida", ntc_saved = "Guardado", ntc_steers = "%s lleva el timón", hs_savenote = "Aviso de autoguardado: %s", hs_zone = "Alcance de zona: %d m", hs_autokeep = "Autoguardados conservados: %d",
         player_ping = "%s  %d ms", player_lag = "%s  %d ms (lag)",
         player_slot = "#%d  %s", link_ok = "ok", link_slow = "atascado", link_lost = "enlace perdido", in_session_m = "%d min", in_session_h = "%d h %02d min",
         drift_hint = "Mundos desincronizados: %s (clic para informar)", drift_mark = "desincronizado", drift_build = "planos", drift_doors = "puertas", drift_machines = "máquinas", drift_states = "interruptores y aparatos",
@@ -697,7 +697,7 @@ local S = {
         add_friend = "Adicionar amigo", remove_question = "Remover %s?", no_worlds = "Ainda não há mundos multijogador",
         player_name = "Nome do jogador: %s", player_hint = "Seu nome", player_n = "Jogador %s", st_lan = "%s  jogando em LAN",
         -- A player who came or went, shown in the world for a few seconds (notice.lua).
-        ntc_joined = "%s entrou no jogo", ntc_left = "%s saiu do jogo", ntc_saved = "Salvo", hs_savenote = "Aviso de salvamento automático: %s",
+        ntc_joined = "%s entrou no jogo", ntc_left = "%s saiu do jogo", ntc_saved = "Salvo", ntc_steers = "%s está no leme", hs_savenote = "Aviso de salvamento automático: %s",
         player_ping = "%s  %d ms", player_lag = "%s  %d ms (lag)",
         player_slot = "#%d  %s", link_ok = "ok", link_slow = "congestionado", link_lost = "conexão perdida", in_session_m = "%d min", in_session_h = "%d h %02d min",
         drift_hint = "Mundos dessincronizados: %s (clique para relatar)", drift_mark = "dessincronizado", drift_build = "projetos", drift_doors = "portas", drift_machines = "máquinas", drift_states = "interruptores e aparelhos",
@@ -768,7 +768,7 @@ local S = {
         add_friend = "Aggiungi amico", remove_question = "Rimuovere %s?", no_worlds = "Ancora nessun mondo multigiocatore",
         player_name = "Nome giocatore: %s", player_hint = "Il tuo nome", player_n = "Giocatore %s", st_lan = "%s  gioca in LAN",
         -- A player who came or went, shown in the world for a few seconds (notice.lua).
-        ntc_joined = "%s è entrato nella partita", ntc_left = "%s ha lasciato la partita", ntc_saved = "Salvato", hs_savenote = "Avviso di salvataggio automatico: %s",
+        ntc_joined = "%s è entrato nella partita", ntc_left = "%s ha lasciato la partita", ntc_saved = "Salvato", ntc_steers = "%s è al timone", hs_savenote = "Avviso di salvataggio automatico: %s",
         player_ping = "%s  %d ms", player_lag = "%s  %d ms (lag)",
         player_slot = "#%d  %s", link_ok = "ok", link_slow = "intasato", link_lost = "connessione persa", in_session_m = "%d min", in_session_h = "%d h %02d min",
         drift_hint = "Mondi non sincronizzati: %s (clicca per segnalare)", drift_mark = "non sincronizzato", drift_build = "progetti", drift_doors = "porte", drift_machines = "macchine", drift_states = "interruttori e dispositivi",
@@ -839,7 +839,7 @@ local S = {
         add_friend = "Dodaj znajomego", remove_question = "Usunąć %s?", no_worlds = "Brak światów wieloosobowych",
         player_name = "Nazwa gracza: %s", player_hint = "Twoja nazwa", player_n = "Gracz %s", st_lan = "%s  gra w sieci LAN",
         -- A player who came or went, shown in the world for a few seconds (notice.lua).
-        ntc_joined = "%s dołącza do gry", ntc_left = "%s opuszcza grę", ntc_saved = "Zapisano", hs_savenote = "Powiadomienie o autozapisie: %s",
+        ntc_joined = "%s dołącza do gry", ntc_left = "%s opuszcza grę", ntc_saved = "Zapisano", ntc_steers = "%s steruje", hs_savenote = "Powiadomienie o autozapisie: %s",
         player_ping = "%s  %d ms", player_lag = "%s  %d ms (lagi)",
         player_slot = "#%d  %s", link_ok = "ok", link_slow = "zatkane", link_lost = "utracono połączenie", in_session_m = "%d min", in_session_h = "%d godz. %02d min",
         drift_hint = "Światy nie są zsynchronizowane: %s (kliknij, aby zgłosić)", drift_mark = "brak synchronizacji", drift_build = "projekty", drift_doors = "drzwi", drift_machines = "maszyny", drift_states = "przełączniki i urządzenia",
@@ -910,7 +910,7 @@ local S = {
         add_friend = "Добавить друга", remove_question = "Удалить %s?", no_worlds = "Пока нет миров для совместной игры",
         player_name = "Имя игрока: %s", player_hint = "Твоё имя", player_n = "Игрок %s", st_lan = "%s  играет по LAN",
         -- A player who came or went, shown in the world for a few seconds (notice.lua).
-        ntc_joined = "%s присоединяется к игре", ntc_left = "%s покидает игру", ntc_saved = "Сохранено", hs_savenote = "Уведомление об автосохранении: %s",
+        ntc_joined = "%s присоединяется к игре", ntc_left = "%s покидает игру", ntc_saved = "Сохранено", ntc_steers = "%s у штурвала", hs_savenote = "Уведомление об автосохранении: %s",
         player_ping = "%s  %d ms", player_lag = "%s  %d ms (лаги)",
         player_slot = "#%d  %s", link_ok = "ок", link_slow = "очередь", link_lost = "связь потеряна", in_session_m = "%d мин", in_session_h = "%d ч %02d мин",
         drift_hint = "Миры рассинхронизированы: %s (нажмите, чтобы сообщить)", drift_mark = "рассинхрон", drift_build = "чертежи", drift_doors = "двери", drift_machines = "машины", drift_states = "переключатели и устройства",
@@ -981,7 +981,7 @@ local S = {
         add_friend = "Додати друга", remove_question = "Видалити %s?", no_worlds = "Поки немає світів для спільної гри",
         player_name = "Ім'я гравця: %s", player_hint = "Твоє ім'я", player_n = "Гравець %s", st_lan = "%s  грає по LAN",
         -- A player who came or went, shown in the world for a few seconds (notice.lua).
-        ntc_joined = "%s приєднується до гри", ntc_left = "%s залишає гру", ntc_saved = "Збережено", hs_savenote = "Сповіщення про автозбереження: %s",
+        ntc_joined = "%s приєднується до гри", ntc_left = "%s залишає гру", ntc_saved = "Збережено", ntc_steers = "%s за штурвалом", hs_savenote = "Сповіщення про автозбереження: %s",
         player_ping = "%s  %d ms", player_lag = "%s  %d ms (лаги)",
         player_slot = "#%d  %s", link_ok = "ок", link_slow = "черга", link_lost = "зв'язок втрачено", in_session_m = "%d хв", in_session_h = "%d год %02d хв",
         drift_hint = "Світи розсинхронізовані: %s (натисніть, щоб повідомити)", drift_mark = "розсинхрон", drift_build = "креслення", drift_doors = "двері", drift_machines = "машини", drift_states = "перемикачі та пристрої",
@@ -1052,7 +1052,7 @@ local S = {
         add_friend = "Lisää kaveri", remove_question = "Poistetaanko %s?", no_worlds = "Ei vielä moninpelimaailmoja",
         player_name = "Pelaajan nimi: %s", player_hint = "Nimesi", player_n = "Pelaaja %s", st_lan = "%s  pelaa lähiverkossa",
         -- A player who came or went, shown in the world for a few seconds (notice.lua).
-        ntc_joined = "%s liittyi peliin", ntc_left = "%s poistui pelistä", ntc_saved = "Tallennettu", hs_savenote = "Ilmoitus automaattitallennuksesta: %s",
+        ntc_joined = "%s liittyi peliin", ntc_left = "%s poistui pelistä", ntc_saved = "Tallennettu", ntc_steers = "%s ohjaa", hs_savenote = "Ilmoitus automaattitallennuksesta: %s",
         player_ping = "%s  %d ms", player_lag = "%s  %d ms (lagaa)",
         player_slot = "#%d  %s", link_ok = "ok", link_slow = "ruuhkautunut", link_lost = "yhteys katkesi", in_session_m = "%d min", in_session_h = "%d h %02d min",
         drift_hint = "Maailmat eivät ole tahdissa: %s (napsauta ilmoittaaksesi)", drift_mark = "ei tahdissa", drift_build = "piirustukset", drift_doors = "ovet", drift_machines = "koneet", drift_states = "kytkimet ja laitteet",
@@ -1123,7 +1123,7 @@ local S = {
         add_friend = "フレンドを追加", remove_question = "%s を削除しますか?", no_worlds = "マルチプレイのワールドはまだありません",
         player_name = "プレイヤー名: %s", player_hint = "あなたの名前", player_n = "プレイヤー %s", st_lan = "%s  LAN でプレイ中",
         -- A player who came or went, shown in the world for a few seconds (notice.lua).
-        ntc_joined = "%sがゲームに参加しました", ntc_left = "%sがゲームから退出しました", ntc_saved = "保存しました", hs_savenote = "オートセーブの通知: %s",
+        ntc_joined = "%sがゲームに参加しました", ntc_left = "%sがゲームから退出しました", ntc_saved = "保存しました", ntc_steers = "%sが操縦中です", hs_savenote = "オートセーブの通知: %s",
         player_ping = "%s  %d ms", player_lag = "%s  %d ms (遅延)",
         player_slot = "#%d  %s", link_ok = "正常", link_slow = "遅延中", link_lost = "接続切断", in_session_m = "%d 分", in_session_h = "%d 時間 %02d 分",
         drift_hint = "ワールドが同期していません: %s (クリックで報告)", drift_mark = "非同期", drift_build = "設計図", drift_doors = "ドア", drift_machines = "機械", drift_states = "スイッチと装置",
@@ -1194,7 +1194,7 @@ local S = {
         add_friend = "添加好友", remove_question = "移除 %s?", no_worlds = "还没有多人游戏世界",
         player_name = "玩家名称: %s", player_hint = "你的名字", player_n = "玩家 %s", st_lan = "%s  正在局域网游玩",
         -- A player who came or went, shown in the world for a few seconds (notice.lua).
-        ntc_joined = "%s 加入了游戏", ntc_left = "%s 离开了游戏", ntc_saved = "已保存", hs_savenote = "自动保存提示：%s",
+        ntc_joined = "%s 加入了游戏", ntc_left = "%s 离开了游戏", ntc_saved = "已保存", ntc_steers = "%s 正在驾驶", hs_savenote = "自动保存提示：%s",
         player_ping = "%s  %d ms", player_lag = "%s  %d ms (延迟高)",
         player_slot = "#%d  %s", link_ok = "正常", link_slow = "拥塞", link_lost = "连接中断", in_session_m = "%d 分钟", in_session_h = "%d 小时 %02d 分钟",
         drift_hint = "世界不同步：%s（点击报告）", drift_mark = "不同步", drift_build = "蓝图", drift_doors = "门", drift_machines = "机器", drift_states = "开关和设备",

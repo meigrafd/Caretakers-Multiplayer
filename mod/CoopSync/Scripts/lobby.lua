@@ -53,6 +53,8 @@ local store = require("store")
 -- 0.5.7-mp8: colour, the colour a guest chose for itself (marks.lua, colors.choose);
 -- wsnd, the sounds of a held tool (zap.lua); plc and plcx, a placed thing as the
 -- game's save record and its removal (placed.lua).
+-- 0.5.8-mp8: sigset, a signal module's saved settings, and sensv, the host's sensor readings (sigsync.lua); questtrig, a quest trigger that turned on (quests.lua); worldname
+-- field 4, the world's id the guests keep their things by (lobby.worldId).
 -- Raise it once per release that changes the wire, in the smallest step (user
 -- 2026-12-06: after 0.5.2-mp8 came 0.5.3-mp8, never a jump like 0.6),
 -- not again for further changes before that release: a kind added, removed
@@ -62,10 +64,10 @@ local store = require("store")
 -- switches debug output (hostset.lua debuglog) instead of the echo of every
 -- line: a 0.3.0 game still reads it as its echo, which only shows or hides
 -- lines in its UE4SS console, so the two still play together.
-M.VERSION = "0.5.7-mp8"
+M.VERSION = "0.5.8-mp8"
 -- Hash of the kinds sent and handled (luatests/wire_kinds.txt). Only the test
 -- reads it: a reminder to raise VERSION, not something compared on the wire.
-M.WIRE_SIG = "529a80ee2c24122d"
+M.WIRE_SIG = "c94fde9b43fd67a9"
 -- Which build of the mod this is (package.py: the version and every script).
 -- Two builds with the same message kinds still act differently, and played
 -- together that showed as bugs nobody could explain (analysis 2026-12-14; on
@@ -191,6 +193,9 @@ local JOIN_TIMEOUT = 30
 -- game" with the game closed), so the game's own boot uses none of the 30 s.
 local joinAttempt, joinClock = 0, nil
 local hostWorld              -- the host's world name, sent before the world file
+-- The host's world by what it is, not by its slot (worldIds below): the guest's
+-- own things are kept under it. nil from a host that sends none.
+local hostWorldId
 -- The host's worlds counted: up by one each time the host leaves the map. It
 -- rides on the worldname sent with the world file (hostSend), and a guest
 -- takes it over with the file (nextGen until then). prog.lua binds every
@@ -342,6 +347,29 @@ end
 -- next world's name goes to each guest before its file (hostSend).
 local function setWorld(name)
     world, home = name, originOf(name)
+end
+
+-- The host's worlds by what they are, not by their slot: the guests keep
+-- their own things (inventory, skills, place) under this id. A world saved
+-- into another slot keeps its id there, so the guests in it keep theirs, and
+-- the world that slot held before keeps its own under its old id. Under the
+-- slot name, saving a test world into the real slot made the guests write
+-- the test world's things over their real ones (user 2026-12-17).
+-- Section worldIds in state.json: slot name -> id. A slot without an entry
+-- is its own id (the slot name), as every world was before, so the files
+-- the guests already have keep their names.
+local function worldIdOf(name)
+    local o = originOf(name)
+    if not o then return nil end
+    local id = store.getIn("worldIds", o)
+    return type(id) == "string" and id ~= "" and id or o
+end
+function M.worldId() return worldIdOf(home) end
+
+-- A new world's id: never a slot name, so no guest file of an earlier world
+-- in the same slot is taken for it.
+local function freshWorldId()
+    return "w" .. os.date("%Y%m%d%H%M%S") .. tostring(math.random(100, 999))
 end
 
 local function readModList()
@@ -583,7 +611,11 @@ function M.lanList()
     return out
 end
 
-function M.deleteWorld(name) net.send("save", "delete", name) end
+function M.deleteWorld(name)
+    -- A slot emptied: a world made in it later gets an id of its own.
+    if name and not M.isAuto(name) then store.setIn("worldIds", name, nil) end
+    net.send("save", "delete", name)
+end
 
 function M.role() return role end
 function M.world() return world end
@@ -618,12 +650,13 @@ function M.hostCopy() return hostCopy end
 -- id, LAN address, which changes), and a friend coming back another way started empty.
 function M.guestNameKey()
     if role ~= "guest" or not hostWorld or not M.peerName or M.peerName == "" then return nil end
-    return "name_" .. namePart(M.peerName) .. "_" .. hostWorld:gsub("[^%w_-]", "_")
+    return "name_" .. namePart(M.peerName) .. "_" .. (hostWorldId or hostWorld):gsub("[^%w_-]", "_")
 end
--- The guest keeps its own inventory per host and world.
+-- The guest keeps its own inventory per host and world: the world's id
+-- (worldIds), which is its slot name for every world older than the ids.
 function M.guestKey()
     if role ~= "guest" or not hostWorld then return nil end
-    return ((joinPeer or "okand"):gsub("[^%w_-]", "_")) .. "_" .. hostWorld:gsub("[^%w_-]", "_")
+    return ((joinPeer or "okand"):gsub("[^%w_-]", "_")) .. "_" .. (hostWorldId or hostWorld):gsub("[^%w_-]", "_")
 end
 
 local COOPNET = [[ue4ss\Mods\CoopSync\coopnet\coopnet.exe]]
@@ -773,6 +806,7 @@ function M.newWorld(name, mode)
     -- periodic saves off: the world needs its file).
     lastSave = -1e9
     firstSave = true
+    if res then store.setIn("worldIds", name, freshWorldId()) end
     return true
 end
 
@@ -801,12 +835,14 @@ function M.saveNow(name)
     end
     M.saveResult = "saving"
     local was = home
+    -- The world keeps its id in the slot it now goes to: the guests in it
+    -- keep their things, and what they had in the world that slot held
+    -- stays theirs under that world's id.
+    if was and originOf(name) ~= was then store.setIn("worldIds", originOf(name), worldIdOf(was)) end
     setWorld(name)
-    -- The guest keeps its inventory per world name: told only at join, it went
-    -- on writing the old name after the host saved into another slot and
-    -- started empty there next time (user 2026-12-01). The same world under
-    -- a new name, so the guests in it take it over (before hsaved).
-    if was and home ~= was then pcall(net.send, "worldname", home) end
+    -- The new slot name goes to the guests (their copies of a world are named
+    -- after it); the id is the same, so their files stay the same.
+    if was and home ~= was then pcall(net.send, "worldname", home, "", M.worldId() or "") end
     -- The guest's copy follows the host's own saves too.
     hostSaved = false
     net.send("hsaved", M.playerName or "", home or "")
@@ -973,7 +1009,7 @@ local function hostSend()
     local n = 0
     for id in pairs(job.targets) do
         if M.players[id] then
-            net.sendTo(id, "worldname", home, worldGen)
+            net.sendTo(id, "worldname", home, worldGen, M.worldId() or "")
             net.sendTo(id, "sendfile", path, CLIENT .. ".sav")
             sending[id] = job.name
             n = n + 1
@@ -1049,6 +1085,7 @@ leave = function()
         if M.onPlayerLeft then pcall(M.onPlayerLeft, id) end
     end
     role, world, home, hostWorld, joinPeer, M.peerName, M.hostMode, hostCopy = nil, nil, nil, nil, nil, nil, nil, nil
+    hostWorldId = nil
     firstSave, saveWatch, M.saveResult, nextGen = false, nil, nil, nil
     wasInMp, onTitleSince, sentName = false, nil, nil
     followHost, staleWorld, joinClock, creatingUntil = false, false, nil, 0
@@ -1549,6 +1586,7 @@ function M.handle(msg)
     elseif kind == "worldname" then
         if fromHost then
             hostWorld = msg[3]
+            hostWorldId = (msg[5] or "") ~= "" and msg[5] or nil
             -- Only the one sent with the file has a number (not a rename).
             if tonumber(msg[4]) then nextGen = tonumber(msg[4]) end
         end

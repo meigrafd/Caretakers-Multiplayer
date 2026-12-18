@@ -29,6 +29,14 @@ local POLL_SECONDS = 3
 local CFG = {
     START = true,    -- begin a quest another player got
     START_WAIT = 10, -- s after which a quest begun here must show in the player's state
+    TRIG_CLASS = "BP_PersistentOverlapTrigger_Actor_C",
+    TRIG_PATH = "/Game/Data/Assets/Quests/Logic/BP_PersistentOverlapTrigger_Actor.BP_PersistentOverlapTrigger_Actor_C",
+    -- The trigger's functions the DLL tells of (native.onCall). Load: its saved
+    -- state is in, nothing to send. Check: it looked at what is in it and may
+    -- have turned on.
+    TRIG_LOAD_FNS = { "OnPersistentActorPostLoad", "ReceiveBeginPlay" },
+    TRIG_CHECK_FNS = { "CheckTrigger", "RunBlueprintLogic" },
+    TRIG_HOOK_EVERY = 5, -- s between tries to hook them until the class is loaded
 }
 M.CFG = CFG
 local STATUS = { [0] = "None", "Available", "Unavailable", "Starting", "InProgress", "Ready", "Completed", "Failed", "Aborted" }
@@ -64,15 +72,17 @@ function M.init(netModule, logFn, localPCFn)
     net, log, localPC = netModule, log.of(logFn), localPCFn
 end
 
+-- name -> a hold (native.hold): a quest asset no longer used is freed by the
+-- game's collector, and IsValid on that memory is a crash.
 local questCache = {}
 local function questAsset(name)
-    local c = questCache[name]
-    if c and c:IsValid() then return c end
+    local c = require("native").held(questCache[name])
+    if c then return c end
     for _, q in ipairs(FindObjects(0, "VoyageQuest", "", 0, 0, false) or {}) do
         local ok, hit = pcall(function()
             return q:IsValid() and q:GetFName():ToString() == name and not q:GetFullName():find("Default__", 1, true)
         end)
-        if ok and hit then questCache[name] = q return q end
+        if ok and hit then questCache[name] = require("native").hold(q) return q end
     end
 end
 
@@ -172,7 +182,114 @@ local function handleStart(name, from)
     log("quest %s: got by player %s, begun here: %s", name, tostring(from or "?"), ok and res or tostring(res))
 end
 
+-- Quest triggers. A task of the game's own logic (type 18) waits on a trigger
+-- in the world: BP_QuestLogic_OverlapTrigger reads the Triggered flag of a
+-- BP_PersistentOverlapTrigger_Actor_C (DA_..._QuestReference_SharkQuestRoom2
+-- -> Shark_Room_2, read live 2026-12-17). Each game checks its overlaps alone,
+-- and one player entering the tower room at Omega finished "Bring 2 Talon ship
+-- sharks to bay 2 and get into the locked tower" in that player's game only:
+-- the host's trigger stayed off, its task open, and questtask did nothing there
+-- (CompleteTask leaves logic tasks alone). A trigger that stays triggered once
+-- set (RemainTriggered) and turns on in one game is now sent (questtrig) and set
+-- in the others, so each game's own quest logic finishes the task. Triggers
+-- that go off again (the bays' shark counters) follow what is in them, which
+-- the creature sync shows everywhere.
+-- Heard through the DLL, not looked at: the game tells of each call of the
+-- trigger's functions (native.onCall, after the call, the actor handed out
+-- only while it lives). The first version kept the triggers FindAllOf found
+-- for a minute and read their flags every 3 s; one unloaded in between (the
+-- boat sailing on, a save) was read anyway, and the game crashed twice in the
+-- mod's tick (2026-12-18 00:23:49 and 00:33:11, access violation in UE4SS'
+-- property lookup on a freed object). Nothing here keeps a trigger past the
+-- call that names it.
+local trig = { seen = {}, set = {}, pending = {}, tryAt = -100, heard = {} }
+local hookedAt = {}   -- function name -> the address it was hooked at (kept over worlds)
+
+local function trigName(a) return a:GetFName():ToString() end
+
+local function setTrig(a, name, from)
+    local ok, err = pcall(function()
+        if a.Triggered then return end
+        a.Triggered = true
+    end)
+    trig.set[name], trig.seen[name], trig.pending[name] = true, true, nil
+    log("quest trigger %s: triggered by player %s, set here: %s", name, tostring(from or "?"), ok and "ok" or tostring(err))
+end
+
+-- One call of a trigger's function, told by the DLL at the next pump.
+local function heard(fnName, isLoad)
+    return function(a)
+        if not trig.heard[fnName] then
+            trig.heard[fnName] = true
+            log.debug("quest triggers: %s heard (first this world)", fnName)
+        end
+        local name = trigName(a)
+        local on, remain = a.Triggered, a.RemainTriggered
+        if trig.pending[name] then
+            if on then trig.pending[name] = nil else setTrig(a, name, trig.pending[name]) end
+            return
+        end
+        if not (on and remain) or trig.seen[name] then return end
+        trig.seen[name] = true
+        -- On from its save (the world has it for everyone), or set here on
+        -- another player's word: not sent.
+        if isLoad or trig.set[name] then return end
+        log("quest trigger %s: triggered here, sent", name)
+        net.send("questtrig", name)
+    end
+end
+
+-- Hooked once the class is loaded; again only when it was loaded anew at
+-- another place (a hook at the same function twice would tell each call twice).
+function M.hookTriggers(t)
+    if trig.hooked or t - trig.tryAt < CFG.TRIG_HOOK_EVERY then return end
+    trig.tryAt = t
+    local native = package.loaded.native or require("native")
+    if not native.hooks() then
+        trig.hooked = true
+        log.warn("quest triggers: not heard without the DLL's hooks, not shared")
+        return
+    end
+    local all = true
+    local function hook(list, isLoad)
+        for _, fnName in ipairs(list) do
+            local path = CFG.TRIG_PATH .. ":" .. fnName
+            local f = StaticFindObject(path)
+            if f and f:IsValid() then
+                local addr = f:GetAddress()
+                if hookedAt[fnName] ~= addr then
+                    if native.onCall(path, heard(fnName, isLoad)) then hookedAt[fnName] = addr else all = false end
+                end
+            else
+                all = false
+            end
+        end
+    end
+    hook(CFG.TRIG_LOAD_FNS, true)
+    hook(CFG.TRIG_CHECK_FNS, false)
+    if all then
+        trig.hooked = true
+        log.debug("quest triggers: heard through the DLL (%s, %s)", table.concat(CFG.TRIG_LOAD_FNS, ", "), table.concat(CFG.TRIG_CHECK_FNS, ", "))
+    end
+end
+
+-- Another player's trigger: looked for now and set at once, or set when the
+-- DLL tells that it loaded here.
+local function handleTrig(name, from)
+    if not name or name == "" then return end
+    for _, a in ipairs(FindAllOf(CFG.TRIG_CLASS) or {}) do
+        local ok, n = pcall(function() return a:IsValid() and trigName(a) end)
+        if ok and n == name then setTrig(a, name, from) return end
+    end
+    trig.pending[name] = from or true
+    log("quest trigger %s: triggered by player %s, not loaded here, set when it loads", name, tostring(from or "?"))
+end
+
 function M.handle(msg)
+    if msg[1] == "questtrig" then
+        handleTrig(msg[3], msg.from)
+        return true
+    end
     if msg[1] == "questtask" then
         handleTask(msg[3], tonumber(msg[4]))
         return true
@@ -213,6 +330,8 @@ function M.tick(t)
         return
     end
     if not now then return end
+    local okT, errT = pcall(M.hookTriggers, t)
+    if not okT then log.error("quest triggers: %s", tostring(errT)) end
     if not known then
         local list, n = {}, 0
         for name, s in pairs(now) do n = n + 1 list[#list + 1] = name .. " " .. s end
@@ -268,6 +387,7 @@ end
 function M.reset()
     known, lastPoll, applied, appliedTask, questCache, otherTasks = nil, -100, {}, {}, {}, {}
     started, toStart = {}, {}
+    trig = { seen = {}, set = {}, pending = {}, tryAt = -100, heard = {} }
 end
 
 return M

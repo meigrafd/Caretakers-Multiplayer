@@ -112,3 +112,42 @@ def test_a_boat_far_from_the_player_is_not_taken(game):
     # Standing on the quay beside it (the hull reaches 25 m, a line 21 m).
     game.run('ACTOR.at = { X = 4800, Y = 0, Z = 0 } boat.claim("mooring")')
     assert game.eval('boat.controller(K)') == 5
+
+
+def test_plugs_of_the_other_this_game_could_not_take_are_not_sent(game):
+    # The host moved data cables on the whale; a guest's game unplugged them
+    # to follow, could not plug them in again, and sent them as unplugged by
+    # its own player: the host's game took them for removed (2026-12-17).
+    game.run(GATE_SETUP + FAR)
+    g = game.lua.globals()
+    game.run('place(c1, 2100) poll() poll()')
+    game.run('power.NP.wanted.i101 = power.NP.plugsSent.i101')
+    game.run('c1.socks.A = nil poll() poll() poll()')
+    assert _lines(g, "i101") == []
+    assert game.eval('power.NP.wanted.i101') is not None
+
+
+def test_once_the_plugs_are_the_others_the_player_unplugging_is_sent(game):
+    game.run(GATE_SETUP + FAR)
+    g = game.lua.globals()
+    game.run('place(c1, 2100) poll() poll()')
+    game.run('power.NP.wanted.i101 = power.NP.plugsSent.i101 A = c1.socks.A')
+    game.run('c1.socks.A = nil poll()')
+    assert _lines(g, "i101") == []
+    # Plugged in here at last (a later try): the plugs are the other's.
+    game.run('c1.socks.A = A poll()')
+    assert game.eval('power.NP.wanted.i101') is None
+    game.run('c1.socks.A = nil poll()')
+    assert len(_lines(g, "i101")) == 1
+
+
+def test_a_copy_the_game_could_not_plug_is_not_sent_as_unplugged(game):
+    # The owner's data cable between two sensors 81 cm apart: the copy here
+    # could not be plugged and read "-|-"; that went out as unplugged here,
+    # and the owner's game took its cable away (2026-12-17, 21:23).
+    game.run(GATE_SETUP + FAR)
+    g = game.lua.globals()
+    game.run('place(c1, 2100) poll() poll()')
+    game.run('power.NP.copies["101"] = 2 power.NP.wanted.i101 = power.NP.plugsSent.i101')
+    game.run('c1.socks.A, c1.socks.B = nil, nil poll() poll()')
+    assert _lines(g, "i101") == []

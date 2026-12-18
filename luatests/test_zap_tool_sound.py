@@ -59,7 +59,16 @@ CoopNativeNameEvents = function()
     return 0, hookedName, e[1], e[2]
 end
 function trigger(c, name) named[#named + 1] = { c, name } end
-package.loaded.assets = { failed = function() return false end, want = function(p) return { IsValid = function() return true end, path = p } end, pending = function() return false end }
+-- Loaded assets as the game has them: an address the DLL can hold.
+assetAt = 9000
+package.loaded.assets = { failed = function() return false end, pending = function() return false end,
+    want = function(p)
+        assetAt = assetAt + 1
+        local o = { IsValid = function() return true end, path = p, at = assetAt }
+        function o:GetAddress() return self.at end
+        byAddr[assetAt] = o
+        return o
+    end }
 spawned = {}
 local find0 = StaticFindObject
 StaticFindObject = function(path)

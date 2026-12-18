@@ -13,6 +13,7 @@
 --     it tells the light every frame that there is no power: it is not shown its
 --     light meanwhile.
 local log = require("log")
+local native = require("native")
 local M = {}
 
 -- The light's power swings with the module's small store: on if it was on within this.
@@ -33,6 +34,10 @@ M.STEP = { throttle = 0.01, steering = 0.5, speed = 0.1, water = 2, rotor = 0.01
 local PHYSICAL_ENERGY = 5   -- EModuleResourceType
 
 local shown = {}            -- vehicle key -> { kind, a, addr, at, againAt, light, inputs, ... }
+-- The copy and its taken lamp are held (native.heldFields): kept while the
+-- driver drives, and a copy streamed out (or a world left: M.reset gives them
+-- back) is freed without the game destroying it first.
+local shownEntry = native.heldFields("a", "lampComp")
 local litAt, ranAt = {}, {} -- vehicle key -> when its own light had power / engine energy
 
 local function valid(o) return o ~= nil and o:IsValid() end
@@ -167,7 +172,8 @@ function forklift.show(s, a, j, _, t, again)
 end
 
 function forklift.give(s, a)
-    if s.lampComp and s.lampComp:IsValid() then a.LightChildActor = s.lampComp end
+    local lamp = s.lampComp
+    if lamp then a.LightChildActor = lamp end
     a.Acceleration = 0
     if (s.horn or 0) ~= 0 then a:SetHornInput(0) end
     if s.started and not a.bIsEnginePlaying and valid(a.EngineAudio) then trigger(s, a, false) end
@@ -203,7 +209,7 @@ function M.show(kind, key, a, j, speed, t)
     local addr = a:GetAddress()
     local s = shown[key]
     if not s or s.addr ~= addr then
-        s = { key = key, kind = kind, a = a, addr = addr, at = -100, againAt = -100, heardAt = -100, inputs = {} }
+        s = shownEntry({ key = key, kind = kind, a = a, addr = addr, at = -100, againAt = -100, heardAt = -100, inputs = {} })
         shown[key] = s
         log.debug("ridden %s: sound and light as its driver has them", key)
     end
@@ -228,10 +234,11 @@ end
 
 local function give(key, s)
     shown[key] = nil
-    if not s.a:IsValid() then return end
+    local a = s.a
+    if not a then return end
     -- The Tick first: whatever fails after it, the vehicle drives.
-    if s.kind.tickOff then s.a:SetActorTickEnabled(true) end
-    if s.kind.give then s.kind.give(s, s.a) end
+    if s.kind.tickOff then a:SetActorTickEnabled(true) end
+    if s.kind.give then s.kind.give(s, a) end
     log.debug("ridden %s: left to this game again", key)
 end
 

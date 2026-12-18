@@ -196,7 +196,15 @@ end
 -- FindObjects takes 3 ms for 1800 inventories, the calls on each 41 ms, every
 -- 2 s a stall (2026-11-24). What an inventory is, is kept by address and looked
 -- at again after 20-40 s, spread out; one without a save id yet soon.
-local invCache = {}         -- address -> { untilT, cand = { path, id }, owner } or { untilT }
+local invCache = {}         -- address -> { untilT, comp, cand = { path, id, inv }, owner } or { untilT, comp }
+-- The inventory, its owner and the candidate's inventory are holds
+-- (native.heldFields): kept 20-40 s and read every 0.5 s, while the game frees
+-- crates (a mine going off, a buoy sinking, one dismantled, the sea streamed
+-- out). A freed one reads nil, not freed memory; an entry whose own inventory
+-- is gone is one for another object at a reused address, and is made anew.
+local cacheEntry = native.heldFields("comp", "owner")
+local candEntry = native.heldFields("inv")
+M.candEntry = candEntry   -- tests
 local RECHECK, RECHECK_SPREAD, RECHECK_EMPTY = 20, 20, 2
 local MAX_CHECKS = 300      -- after loading every inventory is new
 
@@ -207,8 +215,9 @@ local MAX_CHECKS = 300      -- after loading every inventory is new
 -- at the wheel (user 2026-12-13).
 function M.invOf(cand)
     local inv = cand.inv
-    if inv and inv:IsValid() then return inv end
+    if inv then return inv end
     inv = StaticFindObject(cand.path)
+    if not (inv and inv:IsValid()) then return nil end
     cand.inv = inv
     return inv
 end
@@ -224,22 +233,24 @@ local function scan()
         pcall(function()
             local addr = c:GetAddress()
             local e = invCache[addr]
+            if e and e.comp == nil then e = nil end
             -- Over the cap an expired entry is used once more; a new one waits.
             if not (e and e.untilT > t) and checked >= MAX_CHECKS then
                 if not e then return end
             elseif not (e and e.untilT > t) then
                 checked = checked + 1
-                e = { untilT = t + RECHECK + math.random() * RECHECK_SPREAD }
+                e = cacheEntry({ untilT = t + RECHECK + math.random() * RECHECK_SPREAD, comp = c })
                 local owner = c:GetOwner()
                 if owner and owner:IsValid() and isContainer(owner) then
                     local id = idOfActor(owner, persistCls)
-                    if id then e.cand, e.owner = { path = pathOf(c), id = id, inv = c }, owner
+                    if id then e.cand, e.owner = candEntry({ path = pathOf(c), id = id, inv = c }), owner
                     else e.untilT = t + RECHECK_EMPTY end
                 end
             end
             cache[addr] = e
             -- The puppet's box is told apart only after it is made.
-            if e.cand and not (M.skip and M.skip(e.owner)) then candidates[#candidates + 1] = e.cand end
+            local ow = e.cand and e.owner
+            if ow and not (M.skip and M.skip(ow)) then candidates[#candidates + 1] = e.cand end
         end)
     end
     invCache = cache

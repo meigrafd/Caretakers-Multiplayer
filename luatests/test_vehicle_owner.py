@@ -170,3 +170,55 @@ def test_a_player_who_leaves_takes_only_its_own_vehicles(game):
     game.run('veh(4, true)')
     game.run('leave(6)')
     assert game.eval('owner()') == 4
+
+
+TOW = '''
+fakeBoat = { mooringLines = "i9#MooringSocket|pBarge.Socket_4#View|3", ctl = 2 }
+function fakeBoat.boatOfSocket(s) if s:find("Barge", 1, true) then return "id5" end end
+function fakeBoat.controller(k) if k == "id5" then return fakeBoat.ctl end end
+function startTow(me, host)
+    fakeNet.me, fakeNet.host = me, host
+    vehicles.reset()
+    vehicles.init(fakeNet, function() end, function() return { Pawn = walker } end, function() return clock end, fakeBoat)
+    vehicles.tick()
+end
+'''
+
+
+def test_the_game_that_moves_the_boat_takes_the_vehicle_it_tows(game):
+    """User 2026-12-17: the jet ski on a line held the barge; it ran in the
+    game of the player who rode it last, a still copy in the boat's game."""
+    game.run(SETUP + TOW)
+    game.run('LINE = fakeBoat.mooringLines fakeBoat.mooringLines = ""')
+    game.run('startTow(2, false)')
+    game.run('veh(3, false)')                        # player 3 rode it last
+    assert game.eval('owner()') == 3
+    game.run('fakeBoat.mooringLines = LINE')         # then it was tied to the barge
+    game.run('clock = clock + 1.5 vehicles.tick()')
+    assert game.eval('vehicles.towedBy("v9")') == "id5"
+    assert game.eval('owner()') == "me"
+    assert game.eval('physics') is True
+    # Player 3's late lines (not sitting in it) no longer take it back.
+    game.run('veh(3, false)')
+    assert game.eval('owner()') == "me"
+
+
+def test_the_others_follow_the_boats_mover_for_a_towed_vehicle(game):
+    game.run(SETUP + TOW)
+    game.run('startTow(1, true)')
+    game.run('veh(3, false)')
+    assert game.eval('owner()') == 3
+    game.run('veh(2, false)')                        # the boat's mover sends it
+    assert game.eval('owner()') == 2
+    # Not towed any more: a line of someone else not sitting in it is not taken.
+    game.run('fakeBoat.mooringLines = "" clock = clock + 2')
+    game.run('veh(3, false)')
+    assert game.eval('owner()') == 2
+
+
+def test_a_towed_vehicle_someone_sits_in_stays_theirs(game):
+    game.run(SETUP + TOW)
+    game.run('startTow(2, false)')
+    game.run('veh(3, true)')                         # player 3 sits in it
+    game.run('clock = clock + 0.5 vehicles.tick()')
+    assert game.eval('owner()') == 3

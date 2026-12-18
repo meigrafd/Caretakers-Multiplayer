@@ -12,6 +12,14 @@
 local M = {}
 local log = require("log")
 local native = require("native")
+-- A queued actor is a hold (native.heldFields): one of a level streaming in can
+-- wait seconds for its turn, and a level streamed out again meanwhile frees it
+-- without the game destroying it first; entry.actor is nil then.
+local queueEntry = native.heldFields("actor")
+-- The same for a followed landing's root, and a pending copy's boat and actor:
+-- kept for seconds, a cell streamed out meanwhile frees them.
+local followEntry = native.heldFields("comp")
+local pendingEntry = native.heldFields("boat", "actor")
 local alive = require("alive")
 local piecekeep = require("piecekeep")
 
@@ -248,7 +256,7 @@ local function onBeginPlay(ctx)
     -- find what it missed (P18). No game call. (This hook is registered
     -- once, arm(): twice, every count would double.)
     pcall(props.noteBegin)
-    local entry = { module = module, actor = actor }
+    local entry = queueEntry({ module = module, actor = actor })
     if spawning then
         -- The copy of another player's drop: never crafted, never an own drop,
         -- and ocean.lua must not take it for new loot before it is linked.
@@ -437,8 +445,8 @@ local function releaseMachineOutput()
     root:WakeAllRigidBodies()
     piecekeep.set(root, m.id, "fall")
     local l = root:K2_GetComponentLocation()
-    following[#following + 1] = { comp = root, id = m.id, untilT = now() + FOLLOW_SECONDS, still = 0,
-        start = { X = l.X, Y = l.Y, Z = l.Z }, nudges = 0 }
+    following[#following + 1] = followEntry({ comp = root, id = m.id, untilT = now() + FOLLOW_SECONDS, still = 0,
+        start = { X = l.X, Y = l.Y, Z = l.Z }, nudges = 0 })
 end
 local WAIT_FOR_REST = FOLLOW_SECONDS + 10
 
@@ -538,8 +546,9 @@ local function claimForPeer(actor, item, loc, bound)
             local id, pc = saveId(actor)
             -- The boat sailed on between spawn and claim: placed where it was, the
             -- copy stood frozen in the world ahead of the hull (user 2026-11-27).
-            if p.boat and p.boat:IsValid() then
-                p.loc = const(KML):TransformLocation(p.boat:GetTransform(), p.rel)
+            local pb = p.boat
+            if pb then
+                p.loc = const(KML):TransformLocation(pb:GetTransform(), p.rel)
             end
             actor:K2_SetActorLocationAndRotation(p.loc, p.rot, false, {}, true)
             if id then props.alias(p.peerId, id, pc) end
@@ -807,7 +816,7 @@ local function examine(entry)
     elseif b and props.ownsPhysicsAt(loc) and not machine then
         props.watch(id, actor.RootComponent, true)
     else
-        following[#following + 1] = { comp = actor.RootComponent, id = id, untilT = now() + FOLLOW_SECONDS, still = 0 }
+        following[#following + 1] = followEntry({ comp = actor.RootComponent, id = id, untilT = now() + FOLLOW_SECONDS, still = 0 })
     end
     if log.debugOn then
         log.debug("dropped %s (id %s = %s, %.0f cm from me, count %d%s)", pathOf(item), rawId, id, d, countOf(actor, item), entry.frozen and ", frozen on the boat" or "")
@@ -954,8 +963,8 @@ local function linkLoose(rec)
         if not a then return false end
     end
     if not saveId(a) and not (props.giveId and props.giveId(a)) then return false end
-    local pending = { from = rec.from, peerId = rec.peerId, item = rec.path, loc = rec.loc, rot = rec.rot, t = now(),
-        count = rec.count, world = rec.mode == "w", frozen = false, state = rec.state, flags = rec.flags, map = rec.map }
+    local pending = pendingEntry({ from = rec.from, peerId = rec.peerId, item = rec.path, loc = rec.loc, rot = rec.rot, t = now(),
+        count = rec.count, world = rec.mode == "w", frozen = false, state = rec.state, flags = rec.flags, map = rec.map })
     pendingPeer[#pendingPeer + 1] = pending
     local claimed = claimForPeer(a, itemOf(a), a:K2_GetActorLocation(), pending)
     if not claimed then
@@ -1226,15 +1235,16 @@ function M.followTick()
     local thin = M.peers ~= nil and M.peers.count() > 1
     for i = #following, 1, -1 do
         local f = following[i]
-        if not f.comp:IsValid() then
+        local comp = f.comp
+        if not comp then
             table.remove(following, i)
         else
             -- Relative to the boat with its key: in world coordinates the
             -- copy got physics back on a following boat and bounced.
             f.odd = not f.odd
             local sent = not thin or f.odd
-            if sent then props.sendProp(f.id, f.comp) end
-            local l = f.comp:K2_GetComponentLocation()
+            if sent then props.sendProp(f.id, comp) end
+            local l = comp:K2_GetComponentLocation()
             if f.last and dist(l, f.last) < REST_MOVE then f.still = f.still + 1 else f.still = 0 end
             f.last = { X = l.X, Y = l.Y, Z = l.Z }
             -- Followed until it rests (it was 3 s, and an item still rolling
@@ -1246,9 +1256,9 @@ function M.followTick()
                 table.remove(following, i)
                 -- The copies rest at the last pose sent: that must be this one,
                 -- and it must arrive (prop lines go unreliable).
-                props.sendProp(f.id, f.comp, nil, true)
+                props.sendProp(f.id, comp, nil, true)
                 net.send("rest", f.id)
-                if props.noteRested then pcall(props.noteRested, f.id, f.comp) end
+                if props.noteRested then pcall(props.noteRested, f.id, comp) end
             end
         end
     end
@@ -1313,9 +1323,9 @@ local function spawnNow(rec)
     -- from: who dropped it (for the log; the copy is found by the spawn itself
     -- or by item and place, and peerId is that player's id for it, kept as sent).
     -- t is the spawn, not the receipt: PENDING_TIMEOUT counts from here.
-    local pending = { from = rec.from, peerId = rec.peerId, item = rec.path, loc = loc, rel = rel, boat = b, rot = rec.rot, t = now(),
+    local pending = pendingEntry({ from = rec.from, peerId = rec.peerId, item = rec.path, loc = loc, rel = rel, boat = b, rot = rec.rot, t = now(),
         count = rec.count, world = rec.mode == "w", frozen = rec.mode == "f" or rec.mode == "m", machineOut = rec.mode == "m",
-        state = rec.state, flags = rec.flags, map = rec.map }
+        state = rec.state, flags = rec.flags, map = rec.map })
     pendingPeer[#pendingPeer + 1] = pending
     local transform = {
         Translation = loc,
@@ -1372,6 +1382,16 @@ spawnQueued = function()
             if gone and gone >= r.tq then
                 table.remove(spawnQueue, i)
                 log.debug("drop from player %s: %s gone before the copy, not created", tostring(r.from), r.peerId)
+            end
+        end
+        -- Made here already for the blueprint it came out of (build.lua
+        -- M.madeFor): one piece, not two in one spot.
+        local bld = package.loaded.build
+        for i = #spawnQueue, 1, -1 do
+            local r = spawnQueue[i]
+            if bld and bld.madeFor and bld.madeFor[r.peerId] then
+                table.remove(spawnQueue, i)
+                log.debug("drop from player %s: %s made here already from their blueprint, no second one", tostring(r.from), r.peerId)
             end
         end
         if #spawnQueue == 0 then break end

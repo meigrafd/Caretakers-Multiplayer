@@ -49,8 +49,13 @@ M.CFG = CFG
 
 local function now() return os.clock() end
 
+-- The meshes and materials are holds (native.hold): a mesh goes with its
+-- character or puppet, and IsValid on it once freed is an access violation
+-- past every pcall. A held field reads nil once it is gone.
+local ownEntry = native.heldFields("mesh")
+local viewEntry = native.heldFields("mesh", "mid")
 -- Sender: the own character's mesh and what was sent last.
-local own = { mesh = nil, pawn = nil, at = -100, found = -100, sent = nil, follower = nil, failed = nil }
+local own = ownEntry({ pawn = nil, at = -100, found = -100, sent = nil, follower = nil, failed = nil })
 -- Receiver: player id -> { want = the last route, mesh, mid, frame, color, drawn }
 local views = {}
 local lastRetry = -100
@@ -73,8 +78,8 @@ local function ownMesh()
             if okO and o == pa then own.mesh = c end
         end
     end
-    if valid(own.mesh) then return own.mesh end
-    own.mesh = nil
+    local m = own.mesh
+    if m then return m end
     if own.follower and own.found > -100 then return nil end
     if now() - own.found < CFG.FIND_EVERY then return nil end
     own.found = now()
@@ -159,13 +164,15 @@ end
 -- Receiver ---------------------------------------------------------------
 
 local function hide(v)
-    if valid(v.mesh) then pcall(function() v.mesh:ClearAllMeshSections() end) end
+    local m = v.mesh
+    if m then pcall(function() m:ClearAllMeshSections() end) end
     v.drawn = nil
 end
 
 -- The view's mesh on the player's puppet, made once a puppet.
 local function meshFor(v, puppet)
-    if valid(v.mesh) and v.puppet == puppet:GetAddress() then return v.mesh end
+    local m = v.mesh
+    if m and v.mid and v.puppet == puppet:GetAddress() then return m end
     v.mesh, v.mid, v.frame, v.color, v.puppet = nil, nil, nil, nil, puppet:GetAddress()
     local mat = StaticFindObject(CFG.MATERIAL)
     if not valid(mat) then return nil, "the game's preview material is not loaded" end
@@ -202,17 +209,24 @@ local function draw(id)
         if frameActor then
             mesh:K2_AttachToComponent(frameActor.RootComponent, FName("None"), 2, 2, 2, false)
         else
-            mesh:K2_DetachFromComponent(1, 1, 1)
+            mesh:K2_DetachFromComponent(1, 1, 1, false)
             mesh:K2_SetWorldLocationAndRotation({ X = 0, Y = 0, Z = 0 }, { Pitch = 0, Yaw = 0, Roll = 0 }, false, {}, true)
         end
         v.frame = w.frame
     end
     if v.color ~= w.color then
-        v.mid:SetVectorParameterValue(FName(CFG.COLOR), { R = w.r, G = w.g, B = w.b, A = 1 })
+        local mid = v.mid
+        if not mid then return false end
+        mid:SetVectorParameterValue(FName(CFG.COLOR), { R = w.r, G = w.g, B = w.b, A = 1 })
         v.color = w.color
     end
     local ok, err = native.tubeDraw(mesh, w.sides, w.radius, w.line)
     if not ok then
+        -- The DLL leaves the tube it drew before. The host's last route as a
+        -- hose was built (a point or two at its socket) drew nothing, and the
+        -- route before it stood green on the wall in the guest's game where
+        -- the hose was built (user 2026-12-18, guest log 04:05:30).
+        if v.drawn then hide(v) end
         if v.said ~= err then
             v.said = err
             log.debug("layview: player %s's route not drawn: %s", tostring(id), tostring(err))
@@ -232,7 +246,7 @@ local function onRoute(msg)
     local line = msg[7]
     if not (msg[3] and sides and radius and r and type(line) == "string") then return end
     if sides < 3 or sides > CFG.MAX_SIDES or sides % 1 ~= 0 or not (radius > 0 and radius <= CFG.MAX_RADIUS) then return end
-    local v = views[id] or {}
+    local v = views[id] or viewEntry({})
     views[id] = v
     v.want = { frame = msg[3], color = msg[4], r = tonumber(r), g = tonumber(g), b = tonumber(b), sides = sides, radius = radius, line = line }
     v.waiting = not draw(id)
@@ -272,7 +286,7 @@ function M.init(netModule, logFn, localPCFn)
 end
 
 function M.reset()
-    own = { mesh = nil, pawn = nil, at = -100, found = -100, sent = nil, follower = nil, failed = nil }
+    own = ownEntry({ pawn = nil, at = -100, found = -100, sent = nil, follower = nil, failed = nil })
     views, lastRetry = {}, -100
 end
 

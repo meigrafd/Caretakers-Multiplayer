@@ -51,7 +51,12 @@ local boxes = {}            -- container path -> { a, path, addr, hinges = { nam
 local order = {}            -- container paths, for the rounds
 local byAddr = {}           -- container address -> box
 local known = {}            -- hinge component address -> { c = comp, path, name }
-local queue = {}            -- hinge components not taken in yet
+local queue = {}            -- holds (native.hold) of hinge components not taken in yet
+-- Containers, hinges and leaves are kept as holds (native.hold) and taken out
+-- at each use (native.held): a container picked up, dismantled or streamed out
+-- is freed by the game between ticks, and a kept object asked IsValid then is
+-- an access violation past every pcall (the crashes of 2026-12-18 were such a
+-- read in the tick).
 local shared = {}           -- key -> pose (text) every game has
 local version, lastList, listed = nil, -100, 0
 local boxAt, leafAt = 1, 1
@@ -79,10 +84,17 @@ end
 local function conj(q) return { -q[1], -q[2], -q[3], q[4] } end
 local function turn(q, x, y, z) return require("xform").rotate(q[1], q[2], q[3], q[4], x, y, z) end
 
+-- A leaf's mesh and hinge while both live, else nil.
+local function objs(lf)
+    local c, h = native.held(lf.ch), native.held(lf.hh)
+    if c and h then return c, h end
+    return nil
+end
+
 -- The leaf's pose in its hinge's frame: { x, y, z, pitch, yaw, roll }.
-local function poseOf(lf)
-    local hl, hr = lf.hinge:K2_GetComponentLocation(), lf.hinge:K2_GetComponentRotation()
-    local l, r = lf.c:K2_GetComponentLocation(), lf.c:K2_GetComponentRotation()
+local function poseOf(lf, c, hinge)
+    local hl, hr = hinge:K2_GetComponentLocation(), hinge:K2_GetComponentRotation()
+    local l, r = c:K2_GetComponentLocation(), c:K2_GetComponentRotation()
     local hq = quat(hr)
     local back = conj(hq)
     local x, y, z = turn(back, l.X - hl.X, l.Y - hl.Y, l.Z - hl.Z)
@@ -90,17 +102,17 @@ local function poseOf(lf)
     return { x, y, z, p, yw, ro }
 end
 
-local function place(lf, pose)
-    local hl, hr = lf.hinge:K2_GetComponentLocation(), lf.hinge:K2_GetComponentRotation()
+local function place(lf, pose, c, hinge)
+    local hl, hr = hinge:K2_GetComponentLocation(), hinge:K2_GetComponentRotation()
     local hq = quat(hr)
     local x, y, z = turn(hq, pose[1], pose[2], pose[3])
     local p, yw, ro = require("vehicles").rotOf(mul(hq, require("vehicles").quat(pose[4], pose[5], pose[6])))
     x, y, z = x + hl.X, y + hl.Y, z + hl.Z
-    if not native.set(lf.c, "world", x, y, z, p, yw, ro, true) then
-        lf.c:K2_SetWorldLocationAndRotation({ X = x, Y = y, Z = z }, { Pitch = p, Yaw = yw, Roll = ro }, false, {}, true)
+    if native.set(c, "world", x, y, z, p, yw, ro, true) == false then
+        c:K2_SetWorldLocationAndRotation({ X = x, Y = y, Z = z }, { Pitch = p, Yaw = yw, Roll = ro }, false, {}, true)
     end
-    lf.c:SetPhysicsLinearVelocity(ZERO, false, FName("None"))
-    lf.c:SetPhysicsAngularVelocityInDegrees(ZERO, false, FName("None"))
+    c:SetPhysicsLinearVelocity(ZERO, false, FName("None"))
+    c:SetPhysicsAngularVelocityInDegrees(ZERO, false, FName("None"))
     lf.pose, lf.raw = pose, yw
 end
 
@@ -125,8 +137,9 @@ local function apart(a, b)
 end
 
 -- A new hinge component: its container is noted.
-local function takeIn(c)
-    if not c:IsValid() then return end
+local function takeIn(k)
+    local c = native.held(k)
+    if not c then return end
     local owner = c:GetOwner()
     if not (owner and owner:IsValid()) then return end
     local full = owner:GetFullName()
@@ -137,12 +150,12 @@ local function takeIn(c)
     local b = boxes[path]
     if not b or b.addr ~= addr then
         if b then byAddr[b.addr] = nil else order[#order + 1] = path end
-        b = { a = owner, path = path, addr = addr, hinges = {}, leaves = {}, n = 0, tries = 0 }
+        b = { ah = native.hold(owner), path = path, addr = addr, hinges = {}, leaves = {}, n = 0, tries = 0 }
         boxes[path], byAddr[addr] = b, b
     end
     local name = c:GetFName():ToString()
     if not b.hinges[name] then b.n = b.n + 1 end
-    b.hinges[name] = c
+    b.hinges[name] = native.hold(c)
     b.leaves, b.built, b.tries = {}, false, 0
     local e = known[c:GetAddress()]
     if e then e.path = path end
@@ -155,6 +168,10 @@ local function drop(path)
     for name in pairs(b.leaves) do moving[path .. "#" .. name] = nil end
     boxes[path] = nil
     for i, p in ipairs(order) do if p == path then table.remove(order, i) break end end
+    -- Its leaves out of the looked-at list at once, not at the next change.
+    local keep = {}
+    for _, lf in ipairs(near) do if boxes[lf.key:match("^(.*)#[^#]+$")] then keep[#keep + 1] = lf end end
+    near = keep
 end
 
 -- The hinge components made and gone since the last look.
@@ -171,7 +188,7 @@ local function list(t)
         here[addr] = true
         if not known[addr] then
             known[addr] = { path = nil }
-            queue[#queue + 1] = c
+            queue[#queue + 1] = native.hold(c)
         end
     end
     for addr, e in pairs(known) do
@@ -183,7 +200,7 @@ local function list(t)
     -- A container dropped for one hinge comes back with those still here.
     for _, c in ipairs(all) do
         local e = known[c:GetAddress()]
-        if e and e.path and not boxes[e.path] then e.path = nil queue[#queue + 1] = c end
+        if e and e.path and not boxes[e.path] then e.path = nil queue[#queue + 1] = native.hold(c) end
     end
 end
 
@@ -191,8 +208,10 @@ end
 -- A leaf turns about its own origin, so it stays at its hinge, open or not.
 local function build(b)
     b.tries = b.tries + 1
+    local a = native.held(b.ah)
+    if not a then return false, "the container is gone" end
     local cand = {}
-    for _, e in ipairs(b.a:K2_GetComponentsByClass(StaticFindObject(MESH)) or {}) do
+    for _, e in ipairs(a:K2_GetComponentsByClass(StaticFindObject(MESH)) or {}) do
         local okG, c = pcall(function() return e:get() end)
         c = okG and c or e
         if c:IsValid() and c:GetFName():ToString():match("^StaticMeshComponent_%d+$") and c:IsSimulatingPhysics(FName("None")) then
@@ -201,8 +220,9 @@ local function build(b)
     end
     if #cand < b.n then return false end
     local leaves, used = {}, {}
-    for name, h in pairs(b.hinges) do
-        if not h:IsValid() then return false end
+    for name, hk in pairs(b.hinges) do
+        local h = native.held(hk)
+        if not h then return false end
         local hl = h:K2_GetComponentLocation()
         local best, d1, d2
         for _, k in ipairs(cand) do
@@ -214,17 +234,19 @@ local function build(b)
             return false, string.format("%s: leaves %.0f and %.0f cm off", name, d1 or -1, d2 or -1)
         end
         used[best] = true
-        leaves[name] = { c = best.c, hinge = h, key = b.path .. "#" .. name, addr = best.c:GetAddress(), off = d1 }
+        leaves[name] = { ch = native.hold(best.c), hh = native.hold(h), key = b.path .. "#" .. name, addr = best.c:GetAddress(), off = d1 }
     end
     b.leaves, b.built = leaves, true
     for _, lf in pairs(leaves) do
-        lf.pose = poseOf(lf)
-        lf.base, lf.raw, lf.turnedAt = lf.pose, lf.c:K2_GetComponentRotation().Yaw, -100
+        local c, h = objs(lf)
+        if not c then return false end
+        lf.pose = poseOf(lf, c, h)
+        lf.base, lf.raw, lf.turnedAt = lf.pose, c:K2_GetComponentRotation().Yaw, -100
         log.debug("container door %s: leaf %.0f cm from its hinge, turned %.0f", short(lf.key), lf.off, lf.pose[5])
         local s = shared[lf.key]
         local p = s and parse(s)
         if p and apart(p, lf.pose) > CFG.MOVED then
-            place(lf, p)
+            place(lf, p, c, h)
             lf.base, lf.quiet = p, now() + CFG.QUIET
         end
     end
@@ -244,8 +266,9 @@ local function rounds()
         boxAt = boxAt + 1
         local b = boxes[path]
         local ok, err = pcall(function()
-            if not b.a:IsValid() then drop(path) changed = true return end
-            local l = b.a:K2_GetActorLocation()
+            local a = native.held(b.ah)
+            if not a then drop(path) changed = true return end
+            local l = a:K2_GetActorLocation()
             local is = (l.X - me.X) ^ 2 + (l.Y - me.Y) ^ 2 + (l.Z - me.Z) ^ 2 < CFG.NEAR ^ 2
             local want = is
             if not b.built and not is then
@@ -277,8 +300,10 @@ local function rounds()
 end
 
 local function look(lf, t)
-    if moving[lf.key] or not lf.c:IsValid() then return end
-    local raw = lf.c:K2_GetComponentRotation().Yaw
+    if moving[lf.key] then return end
+    local c, h = objs(lf)
+    if not c then return end
+    local raw = c:K2_GetComponentRotation().Yaw
     local turned = math.abs(norm(raw - lf.raw)) > CFG.STEP
     if turned then lf.raw, lf.turnedAt = raw, t end
     if t < (lf.quiet or -100) then
@@ -287,11 +312,11 @@ local function look(lf, t)
     end
     if lf.settle then
         -- What it did by itself after the received pose is nobody's word.
-        lf.settle, lf.base, lf.turnedAt, lf.open = nil, poseOf(lf), -100, nil
+        lf.settle, lf.base, lf.turnedAt, lf.open = nil, poseOf(lf, c, h), -100, nil
         return
     end
     if not turned and not lf.open then return end
-    local p = poseOf(lf)
+    local p = poseOf(lf, c, h)
     if not lf.open then
         if apart(p, lf.base) < CFG.MOVED then return end
         lf.open = true
@@ -311,21 +336,22 @@ local function look(lf, t)
 end
 
 local function glide(key, lf, t)
-    if not lf.c:IsValid() then moving[key] = nil return end
+    local c, h = objs(lf)
+    if not c then moving[key] = nil return end
     local to = lf.target
     -- Taken hold of here meanwhile: the local hand wins.
-    if lf.addr == heldAddr or lf.set and math.abs(norm(lf.c:K2_GetComponentRotation().Yaw - lf.raw)) > CFG.HAND then
+    if lf.addr == heldAddr or lf.set and math.abs(norm(c:K2_GetComponentRotation().Yaw - lf.raw)) > CFG.HAND then
         moving[key], lf.set, lf.target = nil, nil, nil
-        lf.raw, lf.turnedAt, lf.quiet = lf.c:K2_GetComponentRotation().Yaw, t, nil
+        lf.raw, lf.turnedAt, lf.quiet = c:K2_GetComponentRotation().Yaw, t, nil
         return
     end
-    local from = lf.set and lf.pose or poseOf(lf)
+    local from = lf.set and lf.pose or poseOf(lf, c, h)
     local last = apart(from, to) < 1
     local k = last and 1 or CFG.GLIDE
     local p = {}
     for i = 1, 3 do p[i] = from[i] + (to[i] - from[i]) * k end
     for i = 4, 6 do p[i] = norm(from[i] + norm(to[i] - from[i]) * k) end
-    place(lf, last and to or p)
+    place(lf, last and to or p, c, h)
     lf.set = true
     if last then
         moving[key], lf.set, lf.target = nil, nil, nil

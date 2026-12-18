@@ -5,6 +5,7 @@ NP.AGREED_SECONDS without a charge line for the tank (the guest was away,
 out of CHARGE_RADIUS) it is not trusted, and the host's level counts. A
 guest who came back no longer overwrote what the host had filled in."""
 from test_power_p17 import SETUP
+from conftest import table
 
 GUEST = '''
 backs = {}
@@ -112,3 +113,16 @@ def test_after_reset_the_first_line_is_taken(game):
     _guest(game)
     game.run('charge(1, 100) power.reset() tank.level = 40 clock = clock + 2 charge(1, 90)')
     assert game.eval('tank.level') == 90 and game.eval('#backs') == 0
+
+
+def test_a_set_that_does_not_take_is_not_sent_back_as_a_change(game):
+    # User 2026-12-18: the host filled the gyro, the guest's tank did not take
+    # the host's level and sent its 0 back every round; the host's tank was
+    # emptied as it was filled and saved empty.
+    _guest(game)
+    game.run('tank.level = 0 charge(1, 0)')
+    game.run('function tank:ForceAddResource() end')     # does not take here
+    for v in (44, 106, 120, 56):
+        game.run('clock = clock + 2 charge(1, %d)' % v)
+    assert game.eval('#backs') == 0
+    assert [l for l in table(game.eval('logs')) if "not sent back" in l]

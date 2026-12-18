@@ -38,6 +38,8 @@ local SACK_SECONDS, SACK_MOVE = 1, 20
 local sentSacks = {}           -- host: wire id -> { path, h = DLL handle or nil }
 local sackSent = {}            -- host: wire id -> last place sent
 local sackFollow = {}          -- guest: wire id -> { comp, from, to, t0, span }
+-- The sack's root is a hold: it bursts or is taken between ocean turns.
+local followEntry = require("native").heldFields("comp")
 local lastSacks = -100
 
 local function f1(v) return string.format("%.1f", v or 0) end
@@ -49,6 +51,10 @@ local function f1(v) return string.format("%.1f", v or 0) end
 -- again after 20-40 s, spread so the items do not all come due at once; an
 -- item without loot yet is looked at again soon.
 local itemCache = {}           -- address -> { untilT, id, item, sack } or { untilT, none = true }
+-- The actor and its item are holds (native.heldFields): kept 20-40 s, the
+-- item is handed on to the callers, and an address taken by a new actor
+-- meanwhile must not get the old one's id (the old hold answers nil).
+local itemEntry = native.heldFields("a", "item")
 local RECHECK, RECHECK_SPREAD, RECHECK_EMPTY = 20, 20, 4
 -- After loading every item is new: 1900 checks a scan took 20-38 ms for the
 -- first minute. The rest wait for the next scans.
@@ -66,6 +72,7 @@ local function loot()
         pcall(function()
             local addr = a:GetAddress()
             local c = itemCache[addr]
+            if c and not c.none and not (c.a and c.item) then c = nil end
             -- Over the cap an expired entry is used once more; a new one waits.
             if not (c and c.untilT > t) and checked >= MAX_CHECKS then
                 if not c then return end
@@ -83,7 +90,7 @@ local function loot()
                         -- placed in the level (_UAID_) is part of the map in every game.
                         local okZ, zone = pcall(function() return pc.LastStoredZoneId:ToString() end)
                         local placed = a:GetFName():ToString():find("_UAID_", 1, true) ~= nil
-                        c = { untilT = t + RECHECK + math.random() * RECHECK_SPREAD, id = tostring(id), item = it,
+                        c = itemEntry { untilT = t + RECHECK + math.random() * RECHECK_SPREAD, id = tostring(id), item = it, a = a,
                             sack = a:GetClass():GetFName():ToString():find("Eggsack", 1, true) ~= nil,
                             saved = placed or (okZ and zone ~= "None" and zone ~= "") }
                     end
@@ -296,14 +303,14 @@ local function receiveSacks(msg)
         local okR, errR = pcall(function()
             local to = { X = tonumber(x), Y = tonumber(y), Z = tonumber(z) }
             local f = sackFollow[id]
-            if not (f and f.comp:IsValid()) then
+            if not (f and f.comp) then
                 local pc = props.findById(id)
                 local owner = pc and pc:GetOwner()
                 local root = owner and owner:IsValid() and owner.RootComponent
                 if not (root and root:IsValid()) then return end
                 root:SetSimulatePhysics(false)
                 root:K2_SetWorldLocation(to, false, {}, true)
-                sackFollow[id] = { comp = root, from = to, to = to, t0 = now(), span = SACK_SECONDS }
+                sackFollow[id] = followEntry({ comp = root, from = to, to = to, t0 = now(), span = SACK_SECONDS })
                 log.debug("egg sac %s follows host", id)
                 return
             end
@@ -320,9 +327,10 @@ local function followSacks()
     local t = now()
     for id, f in pairs(sackFollow) do
         local ok = pcall(function()
-            if not f.comp:IsValid() then error("gone") end
+            local c = f.comp
+            if not c then error("gone") end
             local k = math.min(1, (t - f.t0) / f.span)
-            f.comp:K2_SetWorldLocation({ X = f.from.X + (f.to.X - f.from.X) * k, Y = f.from.Y + (f.to.Y - f.from.Y) * k,
+            c:K2_SetWorldLocation({ X = f.from.X + (f.to.X - f.from.X) * k, Y = f.from.Y + (f.to.Y - f.from.Y) * k,
                 Z = f.from.Z + (f.to.Z - f.from.Z) * k }, false, {}, true)
         end)
         if not ok then sackFollow[id] = nil end

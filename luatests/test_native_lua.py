@@ -63,7 +63,7 @@ def test_an_invalid_object_gets_no_handle(game):
 def test_a_gone_object_lets_its_handle_go_and_a_new_one_at_the_address_gets_a_new(game):
     game.run(SETUP)
     game.run('a = obj(100) native.set(a, "actor", 0,0,0,0,0,0, true) alive[1] = nil')
-    assert game.eval('native.set(a, "actor", 0,0,0,0,0,0, true)') is False
+    assert game.eval('native.set(a, "actor", 0,0,0,0,0,0, true)') is None    # gone: not to be touched from Lua either
     game.run('b = obj(100)')
     assert game.eval('native.set(b, "actor", 0,0,0,0,0,0, true)') is True
     assert game.eval('nextH') == 2

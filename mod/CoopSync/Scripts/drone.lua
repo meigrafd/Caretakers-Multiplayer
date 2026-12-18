@@ -98,7 +98,12 @@ end
 --   missing   a part could not be built: its mesh was not loaded
 --   target    the place last received, heardAt when
 local drones = {}
-local cache = {}
+-- Meshes and parts are holds (native.hold): a mesh nothing holds any more is
+-- unloaded, a part goes with its puppet; IsValid on either once freed is an
+-- access violation past every pcall.
+local native = require("native")
+local cache = native.heldMap()      -- mesh path -> mesh, held
+local partEntry = native.heldFields("comp")
 local kmlObj
 
 local function droneOf(slot)
@@ -115,7 +120,7 @@ end
 -- crashed the game (anim.lua); there a mesh is only looked up.
 local function load(path, canLoad)
     local o = cache[path]
-    if o and o:IsValid() then return o end
+    if o then return o end
     o = StaticFindObject(path)
     if not (o and o:IsValid()) and canLoad then
         local ok, l = pcall(LoadAsset, path)
@@ -128,7 +133,7 @@ local IDENTITY = { Translation = { X = 0, Y = 0, Z = 0 }, Rotation = { X = 0, Y 
 
 local function partOf(s)
     local c = s.comp
-    if c and c:IsValid() then return c end
+    if c then return c end
     c = StaticFindObject(s.path)
     if c and c:IsValid() then
         s.comp = c
@@ -175,8 +180,8 @@ local function build(slot, d, puppet)
             pcall(function() c:SetCollisionEnabled(0) end)
             c:SetAbsolute(true, true, true)
             c:SetWorldScale3D({ X = tonumber(sx), Y = tonumber(sy), Z = tonumber(sz) })
-            shown[#shown + 1] = { comp = c, path = pathOf(c), loc = { X = tonumber(lx), Y = tonumber(ly), Z = tonumber(lz) },
-                rot = rot(tonumber(rp), tonumber(ry), tonumber(rr)) }
+            shown[#shown + 1] = partEntry({ comp = c, path = pathOf(c), loc = { X = tonumber(lx), Y = tonumber(ly), Z = tonumber(lz) },
+                rot = rot(tonumber(rp), tonumber(ry), tonumber(rr)) })
         end)
         if not ok then log.error("drone error: %s", tostring(err)) end
     end

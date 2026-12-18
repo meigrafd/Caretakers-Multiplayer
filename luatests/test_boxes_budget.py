@@ -83,9 +83,10 @@ def test_the_poll_keeps_the_inventory_the_scan_found():
         local find = StaticFindObject
         StaticFindObject = function(path) finds = finds + 1 return find(path) end
         -- The inventory the scan found, still valid: kept, not looked up.
-        cand = { path = many[1].path, id = 1, inv = many[1] }
+        cand = boxes.candEntry({ path = many[1].path, id = 1, inv = many[1] })
         assert(boxes.invOf(cand) == many[1] and finds == 0)
         -- Gone: looked up once by its path, and the result kept.
-        cand = { path = many[1].path, id = 1, inv = { IsValid = function() return false end } }
+        local g = { on = true } function g:IsValid() return self.on end
+        cand = boxes.candEntry({ path = many[1].path, id = 1, inv = g }) g.on = false
         assert(boxes.invOf(cand) == many[1] and finds == 1 and cand.inv == many[1])
     ''')

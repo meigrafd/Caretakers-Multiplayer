@@ -342,10 +342,11 @@ local function parseParticle(msg, at)
 end
 
 local function template(path)
-    local t = templates[path]
-    if t and t:IsValid() then return t end
+    -- Held (native.hold): a template of a level streamed out is freed.
+    local t = native.held(templates[path])
+    if t then return t end
     t = StaticFindObject(path)
-    if t and t:IsValid() then templates[path] = t return t end
+    if t and t:IsValid() then templates[path] = native.hold(t) return t end
 end
 
 local function spawn(h, p)

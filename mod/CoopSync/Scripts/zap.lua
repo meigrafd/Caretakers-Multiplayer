@@ -186,30 +186,35 @@ local othersFlash = {}
 -- apart, and a weapon drawn and fired within it sent no rays. The weapons
 -- are gear's list (every POLL_SECONDS), their actors kept until it changes.
 local HAND_EVERY = 0.1
-local hand = { at = -100, weapon = nil, list = nil, actors = {} }
+-- The weapon and the actors are holds (native.hold): a weapon put away or
+-- dropped is freed, and IsValid on it then is an access violation past every
+-- pcall. hand.has: a weapon was found (hand.weapon nil then means gone).
+local hand = { at = -100, has = false, list = nil, actors = native.heldMap() }
+native.heldFields("weapon")(hand)
 local function heldWeapon()
     local t = now()
     if t - hand.at < HAND_EVERY then
         local w = hand.weapon
-        if w == nil or w:IsValid() then return w end
+        if w or not hand.has then return w end
     end
     hand.at = t
     local okG, gear = pcall(require, "gear")
-    if not okG then hand.weapon = nil return nil end
+    if not okG then hand.weapon, hand.has = nil, false return nil end
     local paths = gear.weaponPaths or {}
     if paths ~= hand.list then
-        hand.list, hand.actors = paths, {}
+        hand.list, hand.actors = paths, native.heldMap()
     end
-    hand.weapon = nil
+    hand.weapon, hand.has = nil, false
     for i, path in ipairs(paths) do
         local a = hand.actors[i]
-        if not (a and a:IsValid()) then
+        if not a then
+            -- Gone from gear's holds: not looked up by path (13 ms a miss).
             a = gear.weaponActors and gear.weaponActors[i]
-            if a == nil then a = StaticFindObject(path) end
+            if a == nil and not gear.weaponActors then a = StaticFindObject(path) end
             hand.actors[i] = a
         end
         if a and a:IsValid() and a.RootComponent:GetAttachSocketName():ToString():find("hand", 1, true) then
-            hand.weapon = a
+            hand.weapon, hand.has = a, true
             return a
         end
     end
@@ -600,7 +605,7 @@ local cache = {}
 local function stateOf(id)
     local st = rx[id]
     if not st then
-        st = { drawn = {}, obj = {}, geo = {}, drawnFor = nil, hideAt = 0, fx = {}, fxFor = nil, want = {}, applied = {},
+        st = { drawn = {}, obj = native.heldMap(), geo = {}, drawnFor = nil, hideAt = 0, fx = {}, fxFor = nil, want = {}, applied = {},
             vis = {}, hdr = nil, pending = nil, snd = {} }
         rx[id] = st
     end
@@ -631,13 +636,15 @@ local LOAD_RETRY = 30
 local loadFailed = {}
 local function load(path)
     if not path or path == "-" then return nil end
-    local o = cache[path]
-    if o and o:IsValid() then return o end
+    -- Held (native.hold): nothing keeps a loaded effect or sound in memory, the
+    -- game's collector frees it after use; asked IsValid then, freed memory.
+    local o = native.held(cache[path])
+    if o then return o end
     if loadFailed[path] and now() - loadFailed[path] < LOAD_RETRY then return nil end
     -- In the background (assets.lua): nil until it is in, the line or effect
     -- drawn meanwhile goes without it.
     o = assets.want(path)
-    if o and o:IsValid() then cache[path], loadFailed[path] = o, nil return o end
+    if o and o:IsValid() then cache[path], loadFailed[path] = native.hold(o), nil return o end
     if assets.pending(path) then return nil end
     loadFailed[path] = now()
     log.debug("lightning: %s does not load", path)
@@ -647,9 +654,11 @@ local IDENTITY = { Translation = { X = 0, Y = 0, Z = 0 }, Rotation = { X = 0, Y 
 
 local function rayComponent(st, puppet, i, mesh, material)
     -- The component itself is kept (st.obj): a path lookup per ray per line
-    -- was part of the 20 ms a guest's held beam cost here (2026-12-11).
+    -- was part of the 20 ms a guest's held beam cost here (2026-12-11). Held
+    -- (native.hold): it goes with its puppet, and IsValid on it then is an
+    -- access violation past every pcall.
     local c = st.obj[i]
-    if c and c:IsValid() then return c end
+    if c then return c end
     c = st.drawn[i] and StaticFindObject(st.drawn[i])
     if c and c:IsValid() then st.obj[i] = c return c end
     -- A crash crumb (crumb.lua): main.lua only counts the ray lines between
@@ -936,7 +945,7 @@ local function drawZap(from, st, rayField)
     local addr = puppet:GetAddress()
     if st.drawnFor ~= addr then
         destroyAll(st.drawn)
-        st.drawn, st.obj, st.geo, st.drawnFor, st.applied, st.vis = {}, {}, {}, addr, {}, {}
+        st.drawn, st.obj, st.geo, st.drawnFor, st.applied, st.vis = {}, native.heldMap(), {}, addr, {}, {}
     end
     st.applied, st.vis = st.applied or {}, st.vis or {}
     local mesh, material = load(st.mesh), load(st.material)
@@ -1169,7 +1178,7 @@ M.drawPending = drawPending
 
 function M.reset()
     rays, lastRefresh, wasVisible, raysFor, lastGeo = {}, -100, false, nil, nil
-    hand.at, hand.weapon, hand.list, hand.actors = -100, nil, nil, {}
+    hand.at, hand.weapon, hand.has, hand.list, hand.actors = -100, nil, false, nil, native.heldMap()
     held, flashMark, heldGun, heldAmmo = nil, nil, nil, nil
     releaseFx()
     fxHeld, fxComps, fxOn, fxScanAt = nil, {}, {}, -100

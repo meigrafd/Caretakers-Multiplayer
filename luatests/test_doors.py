@@ -127,3 +127,57 @@ def test_the_ledger_holds_what_was_sent_and_received(game):
     game.run('L = doors.ledger()')
     assert game.eval('L["/Game/A.Door1"]') == "2"
     assert game.eval('L["/Game/A.Door2"]') == "2"      # an old game's raw 1 means open
+
+
+def test_a_door_its_motor_moves_sends_its_state_but_no_positions(game):
+    """The harbour gate a guest opened sounded switched on and off at the host
+    (user 2026-12-17): its motor's positions went out and were set over the
+    other game's own motor."""
+    _setup(game)
+    game.run('d = addDoor("/Game/A.Gate") d.DoorState = 0 doors.flush()')
+    game.clock += 1
+    game.run('d.DoorStateDesired = 2 d.DoorState = 1 doors.flush()')
+    for p in (0.1, 0.3, 0.6, 1.0):
+        game.clock += 0.1
+        game.run(f'd.DoorPosition = {p} doors.flush()')
+    game.run('d.DoorState = 2 doors.flush()')
+    assert game.eval('sent("doorstate|/Game/A.Gate|2")') == 1
+    assert game.eval('sent("doorpos")') == 0
+
+
+def test_a_door_moved_by_hand_sends_its_positions(game):
+    _setup(game)
+    game.run('d = addDoor("/Game/A.Door1") d.DoorState = 4 doors.flush()')
+    game.clock += 1
+    game.run('d.Grabbing = true d.DoorPosition = 0.3 doors.flush()')
+    assert game.eval('sent("doorpos|/Game/A.Door1|0.3")') == 1
+    game.clock += 0.1
+    game.run('d.Grabbing = false d.DoorPosition = 0.5 doors.flush()')  # let go, swinging on: Paused
+    assert game.eval('sent("doorpos|/Game/A.Door1|0.5")') == 1
+
+
+MAP = '''
+function consumption(n)
+    return { ForEach = function(self, fn) for i = 1, n do fn(i - 1, 1) end end }
+end
+'''
+
+
+def test_a_motor_gate_without_power_gets_the_state_but_stays_where_it_is(game):
+    # User 2026-12-17: the host's gate wanted open without power and stood shut;
+    # the guests had it put wide open.
+    _setup(game, me=2)
+    game.run(MAP)
+    game.run('g = addDoor("/Game/A.Gate") g.ElectricityConsumption = consumption(5)'
+             ' g.ModuleComponent.HasPower = function() return false end doors.flush()')
+    game.run('doors.handle({ "doorstate", "1", "/Game/A.Gate", "2" })')
+    assert game.eval('g.states[1]') == 2
+    assert game.eval('g.DoorPosition') == 0
+
+
+def test_a_door_without_a_motor_is_put_at_its_end(game):
+    _setup(game, me=2)
+    game.run(MAP)
+    game.run('h = addDoor("/Game/A.Hand") h.ModuleComponent = nil doors.flush()')
+    game.run('doors.handle({ "doorstate", "1", "/Game/A.Hand", "2" })')
+    assert game.eval('h.DoorPosition') == 1

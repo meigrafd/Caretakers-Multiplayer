@@ -6,6 +6,15 @@
 local M = {}
 local log = require("log")
 local assets = require("assets")
+-- Game objects kept from one frame to the next are holds (native.hold): an
+-- anim instance, montage or loaded asset can be freed in between (the body
+-- gone, a world change, the collector), and IsValid on freed memory is an
+-- access violation past every pcall. A held field reads nil once it is gone.
+local native = require("native")
+local stateEntry = native.heldFields("ai", "pawnAiObj", "eqInst", "eqCls", "seatLayer")
+local climbEntry = native.heldFields("montage")
+local windEntry = native.heldFields("comp")
+local quietEntry = native.heldFields("seq")
 local net
 -- Taken at load, before main.lua puts its logging pcall in place: a hook on a
 -- function a class does not have is expected to fail (hookEquip), no error.
@@ -123,14 +132,15 @@ end
 -- calls per send fewer. Looked up again when the body changes, when it is no
 -- longer valid, and every AI_REFRESH s (the game may swap the anim class).
 local AI_REFRESH = 1
-local cur = { addr = nil, ai = nil, at = -100 }
+local cur = native.heldFields("ai")({ addr = nil, at = -100 })
 
 -- addr: the body's address when the caller has it, else it is read here.
 local function ownAnimInstance(pawn, addr)
     addr = addr or pawn:GetAddress()
     local c = cur
     local t = os.clock()
-    if c.ai and c.addr == addr and t - c.at < AI_REFRESH and c.ai:IsValid() then return c.ai end
+    local held = c.ai
+    if held and c.addr == addr and t - c.at < AI_REFRESH then return held end
     local ai = pawn.Mesh:GetAnimInstance()
     if not (ai and ai:IsValid()) then
         c.ai = nil
@@ -183,7 +193,7 @@ end
 --   stampedAt      when a state last came with a position (M.stamped)
 --   ratio          GroundSpeed per cm/s, learned (see learnRatio)
 function M.newState()
-    return {
+    return stateEntry({
         want = nil, playing = nil, blend = { x = 0, y = 0 },
         action = nil, actionAt = 0, actionPlaying = nil, stampedAt = -100,
         ratio = 0.5, ratioLog = 0, lastRate = nil,
@@ -197,11 +207,11 @@ function M.newState()
         -- velocity was last written, whether as still, and the table for it.
         pawnAiObj = nil, pawnAiAt = -100, pawnWant = nil, velAt = -100, velStill = nil,
         velW = { X = 0, Y = 0, Z = 0 },
-    }
+    })
 end
 
 -- Loaded assets are the same for every puppet.
-local cache = {}
+local cache = native.heldMap()   -- key -> loaded asset, held
 local lastLog = 0
 
 -- Animations are played from the frame hook, and LoadAsset there flushes async
@@ -216,7 +226,7 @@ local equipHooked, equipWanted = {}, {}
 
 local function find(cacheKey, path)
     local a = cache[cacheKey]
-    if a and a:IsValid() then return a end
+    if a then return a end
     a = StaticFindObject(path)
     if a and a:IsValid() then cache[cacheKey] = a return a end
     toLoad[path] = cacheKey
@@ -259,7 +269,7 @@ function M.load()
     end
     -- One ahead per tick, only when nothing was asked for now.
     local path = table.remove(warm)
-    if path and not (cache[path] and cache[path]:IsValid()) then
+    if path and not cache[path] then
         -- Asked for only: the frame finds it once it is in (find above).
         local a = assets.want(path)
         if a then cache[path] = a end
@@ -523,7 +533,8 @@ local SEAT_SLOT = "DefaultSlot"
 local quiet = {}
 local function quietPlay(m, path)
     local q = quiet[path]
-    if q == nil then
+    -- Its sequence gone (held): looked for again.
+    if q == nil or (q and not q.seq) then
         q = false
         pcall(function()
             local hand = false
@@ -535,7 +546,7 @@ local function quietPlay(m, path)
             end
             local tr = hand and m.SlotAnimTracks[1]
             local seq = tr and tr.AnimTrack.AnimSegments[1].AnimReference
-            if seq and seq:IsValid() then q = { seq = seq, slot = FName(tr.SlotName:ToString()) } end
+            if seq and seq:IsValid() then q = quietEntry({ seq = seq, slot = FName(tr.SlotName:ToString()) }) end
         end)
         quiet[path] = q
     end
@@ -549,7 +560,7 @@ end
 function M.applyPawn(st, puppet, vel, delay, seated, show, skc, veh)
     local t = realTime()
     local ai = st.pawnAiObj
-    if not (ai and t - st.pawnAiAt < AI_KEEP and t >= st.pawnAiAt and ai:IsValid()) then
+    if not (ai and t - st.pawnAiAt < AI_KEEP and t >= st.pawnAiAt) then
         ai = (skc or puppet.Mesh):GetAnimInstance()
         if not (ai and ai:IsValid()) then st.pawnAiObj = nil return end
         local addr = ai:GetAddress()
@@ -565,8 +576,9 @@ function M.applyPawn(st, puppet, vel, delay, seated, show, skc, veh)
         local m = montage(st.action)
         if m then
             local q = quietPlay(m, st.action)
-            if q and q.seq:IsValid() then
-                ai:PlaySlotAnimationAsDynamicMontage(q.seq, q.slot, 0.2, 0.2, 1.0, 1, -1.0, 0.0)
+            local seq = q and q.seq
+            if seq then
+                ai:PlaySlotAnimationAsDynamicMontage(seq, q.slot, 0.2, 0.2, 1.0, 1, -1.0, 0.0)
             else
                 ai:Montage_Play(m, 1.0, 0, 0.0, true)
             end
@@ -658,13 +670,14 @@ function M.climb(st, ai, addr, speed)
         local a = asset(key)
         if not a then return end
         local ok, m = pcall(function() return ai:PlaySlotAnimationAsDynamicMontage(a, FName(SEAT_SLOT), 0.2, 0.2, 1.0, 100000, -1.0, 0.0) end)
-        c = { addr = addr, key = key, montage = ok and m or nil, rate = 1 }
+        c = climbEntry({ addr = addr, key = key, montage = ok and m or nil, rate = 1 })
         st.climb = c
         log.debug("puppet: on a ladder, %s %s", key, ok and "played" or tostring(m))
     end
     if c.rate ~= rate then
         c.rate = rate
-        pcall(function() if c.montage and c.montage:IsValid() then ai:Montage_SetPlayRate(c.montage, rate) end end)
+        local m = c.montage
+        if m then pcall(function() ai:Montage_SetPlayRate(m, rate) end) end
     end
 end
 
@@ -679,12 +692,13 @@ function M.seatWind(st, puppet, seated, t)
     if not seated then
         if not w then return end
         st.wind = nil
-        if w.comp and w.comp:IsValid() then pcall(function() w.comp:SetVolumeMultiplier(w.volume) end) end
+        local comp = w.comp
+        if comp then pcall(function() comp:SetVolumeMultiplier(w.volume) end) end
         return
     end
     local addr = puppet:GetAddress()
     if w and w.addr == addr and (w.comp or (t - w.at < WIND_AGAIN and t >= w.at)) then return end
-    w = { addr = addr, at = t }
+    w = windEntry({ addr = addr, at = t })
     st.wind = w
     local ok, err = pcall(function()
         for _, e in ipairs(puppet:K2_GetComponentsByClass(StaticFindObject("/Script/Engine.AudioComponent")) or {}) do
@@ -764,7 +778,7 @@ function M.setEquip(id, path, pose)
     if st.eqPath == path then return end
     st.eqPath = path
     if path then
-        if not (cache[path] and cache[path]:IsValid()) and not assets.failed(path) then toLoad[path] = path end
+        if not cache[path] and not assets.failed(path) then toLoad[path] = path end
         if not equipHooked[path] then equipWanted[path] = true end
         log.debug("puppet: arm pose layer %s for player %s", path:match("[^.]+$") or path, tostring(id))
     end
@@ -806,7 +820,7 @@ end
 local function hookWanted()
     for path in pairs(equipWanted) do
         local cls = cache[path]
-        if cls and cls:IsValid() then
+        if cls then
             local ok, err = pcall(hookEquip, path, cls)
             if not ok then log.error("puppet: arm pose hook for %s: %s", path, tostring(err)) end
         elseif not toLoad[path] then
@@ -832,7 +846,7 @@ function M.equipLayer(st, mesh, want, t)
         if not path then return end
         local cls = cache[path]
         -- Still loading (M.load takes it in), or it would not load: no link.
-        if not (cls and cls:IsValid()) then return end
+        if not cls then return end
         local ok, err = pcall(function() mesh:LinkAnimClassLayers(cls) end)
         st.eqLinkedPath = path
         if ok then st.eqCls, st.eqInstAt = cls, -100 end
@@ -842,7 +856,7 @@ function M.equipLayer(st, mesh, want, t)
     local cls = st.eqCls
     if not cls then return end
     local inst = st.eqInst
-    if not (inst and t - st.eqInstAt < AI_KEEP and t >= st.eqInstAt and inst:IsValid()) then
+    if not (inst and t - st.eqInstAt < AI_KEEP and t >= st.eqInstAt) then
         st.eqInstAt = t
         local okI, got = pcall(function() return mesh:GetLinkedAnimLayerInstanceByClass(cls) end)
         inst = (okI and got and got:IsValid()) and got or nil

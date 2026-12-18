@@ -48,6 +48,7 @@
 // (ModulesConnectCable); the next new kind should come over without a new mod.
 #pragma once
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
@@ -57,6 +58,7 @@
 #include <string>
 
 #include "objects.hpp"
+#include "persist_rec.hpp"
 #include "ue4ss_abi.hpp"
 
 namespace coopsync::persist
@@ -283,6 +285,10 @@ namespace coopsync::persist
     {
         const int64_t a = lua.is_integer() ? lua.get_integer() : 0;
         const int64_t c = lua.is_integer() ? lua.get_integer() : 0;
+        // 1: the record of the thing as it is now, written anew first. The
+        // stored one is the last save's: a signal chip's new program was not
+        // in it, and nothing was ever sent (2026-12-17, 21:23).
+        const bool fresh = (lua.is_integer() ? lua.get_integer() : 0) == 1;
         UObject* sub = object(a);
         UObject* comp = object(c);
         if (!sub || !comp) return fail(lua, "an object is gone");
@@ -301,7 +307,7 @@ namespace coopsync::persist
         // A thing placed since the last save has no record until the next
         // save writes it (a mounted cable just built: none two minutes later,
         // user's game 2026-12-17). The save's own call writes it now (0 ms).
-        if (!flag(get, at(s.get, L"ReturnValue")) && s.serialize.ok)
+        if ((fresh || !flag(get, at(s.get, L"ReturnValue"))) && s.serialize.ok)
         {
             auto* fSer = static_cast<UFunction*>(s.serialize.fn.get());
             UObject* owner = comp->GetOuterPrivate();
@@ -334,29 +340,6 @@ namespace coopsync::persist
         if (!arr->data || arr->num <= 0 || static_cast<size_t>(arr->num) > BYTES_MAX) return fail(lua, "the record is empty or too large");
         lua.set_string(reinterpret_cast<const char*>(arr->data), static_cast<size_t>(arr->num));
         return 1;
-    }
-
-    // Where the saved properties sit in the record's bytes. The game writes
-    // them last, as a byte array (int32 count, then the bytes), followed only
-    // by the record's uint16 version; its reader leaves them out of the
-    // struct (tested 2026-12-17: ByteData came back empty), so they are taken
-    // from the bytes. The longest array that ends there, or npos.
-    inline size_t props_at(const std::string_view rec, size_t& count)
-    {
-        count = 0;
-        if (rec.size() < 2 + 4 + 1) return std::string_view::npos;
-        const size_t end = rec.size() - 2;
-        for (size_t n = end - 4; n >= 1; --n)
-        {
-            int32_t len = 0;
-            std::memcpy(&len, rec.data() + end - n - 4, 4);
-            if (len == static_cast<int32_t>(n))
-            {
-                count = n;
-                return end - n;
-            }
-        }
-        return std::string_view::npos;
     }
 
     inline int apply_props(const RC::Lua& lua)

@@ -427,13 +427,18 @@ local function save(path, extra, force, tail)
         lines, unreadable = snapshot()
     else
         if not pass then
-            pass = { path = path, fp = fp, list = inventories(), i = 1, st = { lines = {}, unreadable = 0, types = {} } }
+            -- Holds (native.hold): the pass runs over several turns, and an
+            -- inventory freed meanwhile (a box broken, a world streamed out)
+            -- is read nil, not asked IsValid in freed memory.
+            local list = {}
+            for i, inv in ipairs(inventories()) do list[i] = native.hold(inv) or false end
+            pass = { path = path, fp = fp, list = list, i = 1, st = { lines = {}, unreadable = 0, types = {} } }
             savePass = pass
         end
         local c0 = os.clock()
         while pass.i <= #pass.list do
-            local inv = pass.list[pass.i]
-            if not inv:IsValid() then
+            local inv = pass.list[pass.i] and native.held(pass.list[pass.i])
+            if not inv then
                 savePass, passDropped = nil, passDropped + 1
                 return "pending"
             end
@@ -839,7 +844,14 @@ local function restore(path, clear)
             -- materials when picked up (todo 21/11); the state is written into each
             -- one's slot once they exist (wornTick).
             local withState = {}
-            for _, w in ipairs(wornItems) do if #w.bytes > 0 or (w.map or "") ~= "" then withState[#withState + 1] = w end end
+            -- The item asset is a hold (native.hold): it is looked for in the
+            -- ground's inventories for up to 5 s.
+            for _, w in ipairs(wornItems) do
+                if #w.bytes > 0 or (w.map or "") ~= "" then
+                    w.itemK = native.hold(w.item)
+                    withState[#withState + 1] = w
+                end
+            end
             if #withState > 0 then pendingWorn = { at = os.clock() + 1, loc = transform.Translation, items = withState, tries = 0 } end
         end)
         for _, w in ipairs(wornItems) do
@@ -975,7 +987,8 @@ local function wornTick()
             local inv = a:GetComponentByClass(cls)
             if not (inv and inv:IsValid()) then return end
             for i, w in ipairs(pw.items) do
-                if inv:GetNumItems(w.item) > 0 then
+                local item = native.held(w.itemK)
+                if item and inv:GetNumItems(item) > 0 then
                     local done = false
                     inv.Items:ForEach(function(_, v)
                         if done then return end
@@ -1171,10 +1184,35 @@ local function keepAside(missed)
     log.error("inventory: %d lines could not be put back, kept in %s", #missed, aside)
 end
 
+-- Guest: the file as it was when this world was entered, kept once per
+-- world before the first write, in .bak1 (the newest) to .bak5. The file is
+-- the only copy of the guest's things: a write from the wrong world took them
+-- all, with nothing to give back (user 2026-12-17). Five: one per world entered,
+-- which covers an evening's rejoins and the day before.
+M.BACKUPS_KEPT = 5
+local backedUp = {}
+local function backupOnce(path)
+    if not path or backedUp[path] then return end
+    backedUp[path] = true
+    local src = io.open(path, "r")
+    if not src then return end
+    local data = src:read("a")
+    src:close()
+    if not data or data == "" then return end
+    os.remove(path .. ".bak" .. M.BACKUPS_KEPT)
+    for i = M.BACKUPS_KEPT - 1, 1, -1 do os.rename(path .. ".bak" .. i, path .. ".bak" .. (i + 1)) end
+    local dst = io.open(path .. ".bak1", "w")
+    if not dst then log.error("inventory: no backup of %s", path) return end
+    dst:write(data)
+    dst:close()
+    log.debug("inventory: %s kept as it was in .bak1", path)
+end
+
 -- Guest: the file, and the copy under the host's name (namePath).
 local function guestSave(force)
     -- The body too (battery, health): without it a guest took over the
     -- host's values at every join (user 2026-12-10). Not while dead.
+    backupOnce(filePath())
     local r = save(filePath(), function()
         local p = ownPawn()
         local okD, dead = pcall(function() return survival(p):IsDead() end)
@@ -1312,6 +1350,7 @@ end
 -- A new world load starts over.
 function M.reset()
     restored, hostSeen, pendingWorn, pendingEquip, guestBroken, carried = false, nil, nil, nil, false, {}
+    backedUp = {}
     pendingMaps, wornTypes = nil, {}
     savePass, passDropped = nil, 0
     bodyPawn, seated = nil, nil

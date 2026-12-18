@@ -36,6 +36,15 @@ function M.prevFrameNow()
     return b and b.prevFrameNow and b.prevFrameNow() or now()
 end
 local held, heldId = nil, nil
+-- The DLL's hold on held (native.hold), taken where held is set: from one tick
+-- to the next held is only read through it (heldNow), never asked IsValid
+-- itself, so a component the game freed meanwhile is nil, not freed memory.
+local heldK = nil
+local function heldNow()
+    if held == nil then return nil end
+    held = native.held(heldK)
+    return held
+end
 -- The held component's path, to see whether it still exists: the recycler
 -- destroys an item let go into it, and once the game had freed it, the next
 -- call through the kept object read freed memory and crashed the game
@@ -67,6 +76,10 @@ local weldSent = false
 --   released = the carrier let go: the next stream, rest or weld is anyone's,
 --   waitUntil = no timeout before this time, waited = it has had its extra wait }
 local remote = {}
+-- A remote entry's piece and its owner are holds (native.heldFields): read
+-- every frame, and the game frees the piece (recycler, pile merge, pickup,
+-- streaming) between frames; rem.comp is nil then, not freed memory.
+local remEntry = native.heldFields("comp", "owner")
 -- With several players two of them can stream the same object for a moment (two
 -- grabs at once, or the physics owner's watch still running when someone
 -- grabs). While both streams are live a carrier beats a watch and otherwise
@@ -106,7 +119,10 @@ end
 -- Persistent components are looked up on demand. NotifyOnNewObject is not used
 -- here: thousands of them are created on the streaming thread, and entering Lua
 -- from there while the game thread runs the mod crashes UE4SS.
-local byId = {}
+-- Held (native.heldMap): kept for the whole world and read for every prop
+-- message; a component the game freed (picked up, recycled, streamed out)
+-- reads nil instead of an access violation in IsValid.
+local byId = native.heldMap()
 local indexed = {}          -- component address -> raw save id once in byId
 
 -- The index pass (P18). A miss used to walk every persistent component right
@@ -194,7 +210,7 @@ CFG.DOOR_CLASS = "/Game/Blueprints/Modules/Utility/Door/BP_DoorBase.BP_DoorBase_
 -- Both games start from the same save, so they hand out the same new save
 -- ids: the guest's copy of one host drop got the id of another host drop, and
 -- the scan below let it answer for that one (2026-11-15). Paired ids win.
-local aliased = {}          -- peer id -> our component
+local aliased = native.heldMap()   -- peer id -> our component (held)
 -- The game may give a thing a new save id while the others know it by the
 -- old one: loose loot adopted with a made-up id (adoptLoose) had a game id
 -- two seconds later, the guest's pallet was carried and let go on the
@@ -202,7 +218,7 @@ local aliased = {}          -- peer id -> our component
 -- and stayed on the quay for the host (user 2026-12-04). See stableId.
 local remember, stableId
 local known = {}            -- component address -> { id, name } it was linked under
-local renamed = {}          -- our old id -> component, after the game renamed it
+local renamed = native.heldMap()   -- our old id -> component, after the game renamed it (held)
 local pairedLocal = {}      -- our ids that are copies of a peer object
 
 -- Things made during the session carry their maker on the wire: "h<id>" was
@@ -443,8 +459,14 @@ function M.muteGone(seconds) muteUntil = os.time() + seconds end
 -- at most the stack. Cables are power.lua's (they go to whoever removed them).
 IX.RACE_SECONDS = 3
 IX.PLAYER_INVENTORY = 1   -- EVoyageInventoryType::PlayerInventory
+-- The item is held (native.heldFields): read again when another player's gone
+-- crosses this one, seconds later.
+local ownGoneEntry = native.heldFields("item")
+-- Watched and awaited components are held too: a weld or a rest is waited
+-- for over many ticks, and the game may free the piece meanwhile.
+local watchEntry = native.heldFields("comp")
 function IX.noteOwnGone(actor, key)
-    local e = { at = now() }
+    local e = ownGoneEntry({ at = now() })
     local cableClass = StaticFindObject("/Script/Voyage.ModulesConnectCable")
     if cableClass and cableClass:IsValid() and actor:IsA(cableClass) then e.cable = true end
     if not e.cable then
@@ -631,8 +653,12 @@ local function indexStep()
     end
     local c0 = os.clock()
     local arr, i = IX.arr, IX.cursor
+    -- The list is walked over several ticks: one the game freed since is
+    -- skipped by the DLL's live list, not asked IsValid (freed memory).
+    local live = native.liveSet("VoyagePersistentActorComponent")
     while i <= #arr do
-        pcall(indexOne, arr[i])
+        local pc = arr[i]
+        if not live or live[pc:GetAddress()] then pcall(indexOne, pc) end
         i = i + 1
         if (os.clock() - c0) * 1000 >= IX.SLICE_MS then break end
     end
@@ -1352,6 +1378,15 @@ local function deckBoat(l, ignore)
 end
 M.deckBoat = deckBoat
 
+-- The boat's key and transform where l stands on its deck (deckBoat), else nil.
+-- vehicles.lua: a vehicle's resting place goes in the boat's frame.
+function M.boatFrameAt(l, ignore)
+    if not deckBoat(l, ignore) then return nil end
+    local _, key, tf = boatAt(l)
+    return key, tf
+end
+function M.kml() return IX.kml() end
+
 -- Physics on a boat runs in the game that moves the boat (whoever drives or
 -- moored last, boat.lua); the other game places its boat every frame and
 -- crates there bounce metres. Off a boat the host keeps it, as before.
@@ -1545,7 +1580,7 @@ M.setWelded = setWelded
 -- removed where it gives full collision back (3); refreshBoxes adds any box
 -- found query only every BOX_LIST s, so one fastened some other way is
 -- caught after that at the latest. address -> component.
-local queryOnly = {}
+local queryOnly = native.heldMap()   -- held: read every frame, kept for good
 -- Player boxes registered by build.lua before the next box list has them in
 -- boxByAddr: catchFallingBoxes checks these too, so a box built or moved on a
 -- boat is caught at once, not up to BOX_LIST s later. Cleared by that list.
@@ -1874,7 +1909,7 @@ local function handOver(id, comp, b, key)
         local okK, k = pcall(function() return require("boat").keyOf(b) end)
         key = okK and k or nil
     end
-    remote[id] = { comp = root, path = pathOf(root), lastUpdate = now() + CFG.FREEZE_GRACE, boatKey = key, released = true, waited = true }
+    remote[id] = remEntry({ comp = root, path = pathOf(root), lastUpdate = now() + CFG.FREEZE_GRACE, boatKey = key, released = true, waited = true })
     -- The pose watchTick just sent went unreliable: once more, reliably.
     pcall(sendProp, id, comp, nil, true)
     net.send("letgo", id, f1(v.X), f1(v.Y), f1(v.Z), key or "")
@@ -1952,7 +1987,7 @@ local function watchTick(id, w)
         pcall(IX.noteRest, comp)
         sendProp(id, comp, nil, true)
         net.send("rest", id)
-        awaiting[id] = { comp = comp, path = w.path, untilT = now() + CFG.AWAIT_WELD_SECONDS }
+        awaiting[id] = watchEntry({ comp = comp, path = w.path, untilT = now() + CFG.AWAIT_WELD_SECONDS })
         log.debug("own crate %s at rest, the game welds it itself", id)
         return
     end
@@ -1978,7 +2013,7 @@ function M.onBoat(l) return boatAt(l) ~= nil end
 M.boatAt = boatAt
 -- own: this game's own drop (the game welds it itself), not another player's copy.
 function M.watch(id, comp, own)
-    watching[id] = { comp = comp, path = pathOf(comp), untilT = now() + CFG.WATCH_SECONDS, still = 0, own = own or nil }
+    watching[id] = watchEntry({ comp = comp, path = pathOf(comp), untilT = now() + CFG.WATCH_SECONDS, still = 0, own = own or nil })
 end
 
 -- This game's own piece after its watch: only the game's weld is looked for,
@@ -2101,7 +2136,7 @@ function M.takeOver(id, asOwner)
         pcall(function() rem.comp:SetSimulatePhysics(true) end)
         pcall(function() rem.comp:WakeAllRigidBodies() end)
         if rem.throw then pcall(function() rem.comp:SetPhysicsLinearVelocity(rem.throw, false, FName("None")) end) end
-        watching[id] = { comp = rem.comp, path = rem.path, untilT = now() + CFG.WATCH_SECONDS, still = 0 }
+        watching[id] = watchEntry({ comp = rem.comp, path = rem.path, untilT = now() + CFG.WATCH_SECONDS, still = 0 })
         if log.debugOn then log.debug("taking over the other's crate %s: %s (last %s), %s", id, where(rem.comp), rem.boatKey and "relative to the boat" or "in the world", physState(rem.comp)) end
         return
     end
@@ -2173,8 +2208,11 @@ function M.settle(id)
     end
     -- On land the copy keeps physics: frozen, the game's grab could not lift it
     -- (2026-11-17). Only the guest's boat is too unsteady for physics.
-    pcall(function() rem.comp:SetCollisionEnabled(3) end)
-    unwatch(rem.comp)
+    -- Loosened in full, as the game's grab leaves a piece it lifted (type 5,
+    -- weld tags gone): a quest tube fastened at the fabricator and then carried
+    -- off by the host kept the welded type and tags here, and the guest could
+    -- not pick it up where the host could (user 2026-12-18, both logs).
+    loosen(rem.comp)
     pcall(function() rem.comp:SetSimulatePhysics(true) end)
     pcall(IX.noteRest, rem.comp)
     if log.debugOn then log.debug("prop %s rests with the owner, lies here with physics: %s", id, where(rem.comp)) end
@@ -2324,6 +2362,7 @@ local function checkBack()
             onBack[w] = nil
             sendProp(w, root, nil, true)
             held, heldId, weldSent = root, localId, false
+            heldK = native.hold(root)
             heldPath = pathOf(root)
             releasedAt = now()
             log.debug("crate %s off the back", tostring(localId))
@@ -2376,6 +2415,8 @@ end
 CFG.FAB_TAGS = { "Fabricated", "ExcludeFromModuleGroups" }
 CFG.BOX_POLL, CFG.BOX_LIST, CFG.BOX_MOVE = 0.5, 5, 10
 local boxes, boxListAt, boxPollAt = {}, -100, -100
+-- A box entry's actor and root are holds: polled every 0.5 s, kept 5 s.
+local boxEntryOf = native.heldFields("actor", "root")
 local boxByAddr = {} -- root address -> entry of boxes
 
 -- One box of the list into the new one (refreshBoxes).
@@ -2403,12 +2444,13 @@ function IX.boxEntry(a, cls, sure, old, list, byAddr)
     for _, t in ipairs(CFG.FAB_TAGS) do
         if not a:ActorHasTag(FName(t)) then a.Tags[a.Tags:GetArrayNum() + 1] = FName(t) end
     end
-    local e = { actor = a, root = a.RootComponent }
+    local e = boxEntryOf({ actor = a, root = a.RootComponent })
     list[#list + 1] = e
     local addr = e.root:GetAddress()
     byAddr[addr] = e
     list.byActor[aAddr] = e
-    if was and was.root:GetAddress() == addr then e.seen = was.seen end
+    local wasRoot = was and was.root
+    if wasRoot and wasRoot:GetAddress() == addr then e.seen = was.seen end
     -- The watch set's safety net: query only by any way at all.
     if e.root:GetCollisionEnabled() == 1 then queryOnly[addr] = e.root end
 end
@@ -2551,7 +2593,9 @@ function IX.pollBox(e)
     if key ~= 0 and onPlayerBody(pa:GetOwner()) then return end
     -- A box that fell or was knocked is physics; F places it still.
     if root:IsSimulatingPhysics(FName("None")) then return end
-    local pc = e.actor:GetComponentByClass(IX.cls(CFG.PERSIST_CLASS))
+    local act = e.actor
+    if not act then return end
+    local pc = act:GetComponentByClass(IX.cls(CFG.PERSIST_CLASS))
     local id = pc and pc:IsValid() and idOf(pc)
     if not id then return end
     sendProp(wire(id), root, nil, true)
@@ -2595,7 +2639,7 @@ local function checkBox(addr, root)
 end
 
 local function catchFallingBoxes()
-    if next(queryOnly) == nil then return end
+    if not native.any(queryOnly) then return end
     for addr, root in pairs(queryOnly) do
         -- Player boxes only, as before: a crate fastened query only and then
         -- grabbed has physics in the hand until the tick gives it collision.
@@ -2750,9 +2794,14 @@ local function freeStuckOnBoat()
     end
     local pass = ST.pass
     local last = math.min(pass.i + ST.PER_TICK - 1, #pass.list)
+    -- Walked over several ticks: freed ones are skipped by the DLL's live lists.
+    local liveM, liveS = native.liveSet("BP_DynamicMeshActor_C"), native.liveSet("BP_DynamicSkeletalMeshActor_C")
     for i = pass.i, last do
         local a = pass.list[i]
-        local okV, valid = pcall(function() return a:IsValid() end)
+        local addr = a:GetAddress()
+        local gone = liveM and liveS and not (liveM[addr] or liveS[addr])
+        local okV, valid = false, false
+        if not gone then okV, valid = pcall(function() return a:IsValid() end) end
         if okV and valid then
             pcall(ST.check, a, pass)
         end
@@ -2826,6 +2875,11 @@ end
 
 -- The own hand. Returns the component held now, or nil.
 function IX.ownHand()
+    -- Gone since the last tick (recycled, removed, streamed out): let go here.
+    if held and not heldNow() then
+        log.debug("released id %s: no longer there (recycled or removed)", tostring(heldId))
+        held, heldId, releasedAt, weldSent, heldPath = nil, nil, nil, false, nil
+    end
     local comp, id = grabbed()
     -- A container's door leaf is no prop: it went out as a pose of the whole
     -- container, which stands still (cdoors.lua shares the doors).
@@ -2928,6 +2982,7 @@ function IX.ownHand()
                 if not (okN and sent) then pcall(IX.sendSame, comp, id) end
             end
             held, heldId, weldSent = comp, id, false
+            heldK = native.hold(comp)
             heldPath = pathOf(comp)
             -- In the hand it is nobody else's: a watch of it here (let go a
             -- moment ago, or taken over from another player) welded it into
@@ -3001,7 +3056,7 @@ function IX.ownHand()
             end)
             key = okK and key or nil
             if alive.of(root) then
-                remote[wire(heldId)] = { comp = root, path = pathOf(root), lastUpdate = now() + CFG.FREEZE_GRACE, boatKey = key, released = true, waited = true }
+                remote[wire(heldId)] = remEntry({ comp = root, path = pathOf(root), lastUpdate = now() + CFG.FREEZE_GRACE, boatKey = key, released = true, waited = true })
             end
             -- The carry stream's last pose, reliably: the others take the
             -- throw from where their copy is (props were unreliable).
@@ -3020,7 +3075,7 @@ function IX.ownHand()
             if log.debugOn and okC and n > 0 then log.debug("released id %s: collision with the boat back on (%d)", tostring(heldId), n) end
         end
         if heldId and held:IsValid() and not weldSent then
-            watching[wire(heldId)] = { comp = held, path = heldPath, untilT = now() + CFG.WATCH_SECONDS, still = 0, own = true }
+            watching[wire(heldId)] = watchEntry({ comp = held, path = heldPath, untilT = now() + CFG.WATCH_SECONDS, still = 0, own = true })
         end
         if heldId and held:IsValid() then sendLevels(held, wire(heldId)) end
         log.debug("released id %s, welded %s", tostring(heldId), tostring(weldSent))
@@ -3573,7 +3628,7 @@ end
 
 -- A named function, not a closure per crate per frame.
 local function placeOne(id, rem, t)
-    if rem.comp:IsValid() then place(rem, t) else remote[id] = nil end
+    if rem.comp then place(rem, t) else remote[id] = nil end
 end
 
 -- Every frame (from boat.lua, after the boat has been placed), so a crate
@@ -3583,9 +3638,9 @@ function M.frame() return IX.withBoats(true, IX.frame) end
 function IX.frame()
     local t = now()
     catchFallingBoxes()
-    if held and heldId and t - lastHeldSent >= CFG.HELD_INTERVAL * M.heldStep() then
+    if heldNow() and heldId and t - lastHeldSent >= CFG.HELD_INTERVAL * M.heldStep() then
         lastHeldSent = t
-        pcall(function() if held:IsValid() then sendProp(wire(heldId), held, true, nil, M.prevFrameNow()) end end)
+        pcall(function() sendProp(wire(heldId), held, true, nil, M.prevFrameNow()) end)
     end
     for id, rem in pairs(remote) do
         if rem.to and t >= (rem.lastUpdate or 0) then
@@ -3756,7 +3811,7 @@ local function offLeaversBack(id)
         local b = boatAt(root:K2_GetComponentLocation())
         key = b and require("boat").keyOf(b) or nil
     end)
-    remote[id] = { comp = root, path = pathOf(root), lastUpdate = now(), boatKey = key, released = true, waited = true }
+    remote[id] = remEntry({ comp = root, path = pathOf(root), lastUpdate = now(), boatKey = key, released = true, waited = true })
     if ownsPhysicsForKey(key) then M.takeOver(id, true) end
     log.debug("crate %s was on the back of a player who left, copy visible again", id)
 end
@@ -3995,7 +4050,7 @@ function M.handle(msg)
             if pa and pa:IsValid() then root:K2_DetachFromComponent(1, 1, 1, false) end
         end)
         pcall(function() root:SetSimulatePhysics(false) end)
-        rem = { comp = root, path = pathOf(root) }
+        rem = remEntry({ comp = root, path = pathOf(root) })
         remote[id] = rem
         if log.debugOn then log.debug("receiving prop %s: %s", id, owner:GetFullName()) end
     end
@@ -4043,7 +4098,7 @@ function M.peerJoined()
     local n = 0
     for _ in pairs(ownNew) do n = n + 1 end
     for _ in pairs(toPeer) do n = n + 1 end
-    aliased, pairedLocal, ownNew, toPeer, removedByPeer = {}, {}, {}, {}, {}
+    aliased, pairedLocal, ownNew, toPeer, removedByPeer = native.heldMap(), {}, {}, {}, {}
     remote, missing, early = {}, {}, {}
     log("items: the guest gets the world, %d own marks and pairings forgotten", n)
 end
@@ -4063,14 +4118,14 @@ function M.reset()
     guestTag, saved, savedLocal, madeAt, firstSeen, saveAt, sendQueue = nil, {}, {}, {}, {}, {}, {}
     M.sentDrops, M.claimedPaths = {}, {}
     M.worldIds, M.worldLoot = {}, {}
-    byId, indexed = {}, {}
+    byId, indexed = native.heldMap(), {}
     -- A seed pass for the new world on its first tick; nothing parked carries over.
     IX.reset()
     -- A stuck-piece pass of the old world ends here: its list holds the old
     -- world's actors and its addresses mean nothing in the next (audit #38).
     ST.seen, ST.pass, ST.last = {}, nil, -100
-    aliased, pairedLocal, ownNew, toPeer, removedByPeer = {}, {}, {}, {}, {}
-    known, renamed = {}, {}
+    aliased, pairedLocal, ownNew, toPeer, removedByPeer = native.heldMap(), {}, {}, {}, {}
+    known, renamed = {}, native.heldMap()
     -- The handles of what was still queued go back to the DLL.
     for _, d in ipairs(detached) do pcall(IX.detachedObjects, d) end
     for _, m in ipairs(IX.moved) do native.release(m.h) end
@@ -4080,7 +4135,7 @@ function M.reset()
     HO.list = {}
     muteUntil, goneQueue = 0, {}
     boxes, boxListAt, boxPollAt, boxQuiet = {}, -100, -100, {}
-    boxByAddr, queryOnly, queryOnlyBox, IX.libs = {}, {}, {}, {}
+    boxByAddr, queryOnly, queryOnlyBox, IX.libs = {}, native.heldMap(), {}, {}
     IX.bt.open, IX.bt.list, IX.bt.keys = false, nil, nil
     live, paused = false, false
     idsDone, idsFrom = false, nil

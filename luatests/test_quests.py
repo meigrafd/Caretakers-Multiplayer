@@ -351,3 +351,64 @@ def test_the_log_says_who_got_the_quest_and_whether_the_game_lets_this_player_ac
     assert any("quest R: got by player 4, begun here: the game would not let this player accept it" in l
                for l in game.eval('logs').values())
     assert sorted(game.eval('started').values()) == ["Q", "R"]   # begun either way
+
+
+TRIG = '''
+TRIGS = {}
+HOOKS = {}
+function addTrig(name, on, remain)
+    local a = { n = name, Triggered = on, RemainTriggered = remain }
+    function a:IsValid() return true end
+    function a:GetFName() return { ToString = function() return self.n end } end
+    TRIGS[#TRIGS + 1] = a
+    return a
+end
+FindAllOf = function(cls) if cls == "BP_PersistentOverlapTrigger_Actor_C" then return TRIGS end end
+StaticFindObject = function(p) return { IsValid = function() return true end, GetAddress = function() return 7 end } end
+package.loaded.native = { hooks = function() return true end,
+    onCall = function(path, fn) local n = path:match(":(.+)$") HOOKS[n] = (HOOKS[n] or 0) + 1 _G["on" .. n] = fn return true end }
+function read() end
+clock = 0
+function tick(t) clock = t quests.hookTriggers(t) end
+'''
+
+
+def test_the_trigger_functions_are_hooked_once_through_the_dll(game):
+    game.run(SETUP + TRIG)
+    game.run('tick(1) tick(10) quests.reset() tick(20)')
+    assert dict(game.eval("HOOKS").items()) == {"CheckTrigger": 1, "RunBlueprintLogic": 1, "OnPersistentActorPostLoad": 1, "ReceiveBeginPlay": 1}
+
+
+def test_a_trigger_that_stays_on_is_sent_when_it_turns_on_here(game):
+    game.run(SETUP + TRIG)
+    game.run('room = addTrig("Room2", false, true) bay = addTrig("Bay2", false, false) old = addTrig("Old", true, true) tick(1)')
+    game.run('onOnPersistentActorPostLoad(old) onCheckTrigger(old) onCheckTrigger(room)')
+    assert game.eval('nSent("questtrig")') == 0            # on from its save; Room2 still off
+    game.run('room.Triggered = true bay.Triggered = true onCheckTrigger(room) onCheckTrigger(bay) onRunBlueprintLogic(room)')
+    assert list(game.eval('sent').values()) == ["questtrig|Room2"]
+
+
+def test_no_trigger_is_kept_or_read_between_calls(game):
+    game.run(SETUP + TRIG)
+    game.run('room = addTrig("Room2", false, true) tick(1)')
+    game.run('setmetatable(room, { __index = function() error("read outside a call") end })')
+    game.run('for i = 1, 200 do tick(1 + i) end')        # ticks alone touch no trigger
+    assert game.eval('nSent("questtrig")') == 0
+
+
+def test_a_trigger_from_another_player_is_set_here_and_not_sent_back(game):
+    game.run(SETUP + TRIG)
+    game.run('room = addTrig("Room2", false, true) tick(1)')
+    game.run('msg("questtrig", 2, "Room2")')
+    assert game.eval('room.Triggered') is True
+    game.run('onCheckTrigger(room)')
+    assert game.eval('nSent("questtrig")') == 0
+
+
+def test_a_trigger_not_loaded_yet_is_set_when_it_loads(game):
+    game.run(SETUP + TRIG)
+    game.run('addTrig("Other", false, true) tick(1)')
+    game.run('msg("questtrig", 2, "Room3")')
+    game.run('late = addTrig("Room3", false, true) onOnPersistentActorPostLoad(late)')
+    assert game.eval('late.Triggered') is True
+    assert game.eval('nSent("questtrig")') == 0

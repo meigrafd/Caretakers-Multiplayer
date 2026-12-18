@@ -200,8 +200,11 @@ def test_an_old_copy_in_the_gyros_socket_makes_room_but_an_own_line_stays(game):
     assert game.eval("suppressed['201']") is True
 
 
-def test_a_line_taken_off_the_gyro_here_is_told_and_one_out_of_reach_is_not(game):
-    for near, told in ((True, True), (False, False)):
+def test_a_line_taken_off_the_gyro_here_is_told_and_one_not_in_hand_is_not(game):
+    # Not in hand: the copy the game could not plug hung loose at the gyro's
+    # socket beside the guest on deck, and its removal took the host's real
+    # line away (user 2026-12-18).
+    for inHand, told in ((True, True), (False, False)):
         game.run(SETUP)
         game.run('''
         NP.copies["201"] = 3
@@ -210,8 +213,7 @@ def test_a_line_taken_off_the_gyro_here_is_told_and_one_out_of_reach_is_not(game
         clock = clock + 10
         line.socks = {}
         ''')
-        if not near:
-            game.run('NP.endNear = function() return false end')
+        game.run('NP.endNear = function() return true end NP.grabbing = function() return %s end' % ("true" if inHand else "false"))
         game.run('NP.keepMooringCopies()')
         assert game.eval("destroyed[1] == line.path") is True
         assert (game.eval("suppressed['201']") is None) is told

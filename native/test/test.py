@@ -189,6 +189,15 @@ def check_tube():
     print("ok  tube: made and read back, the game's ring order, the line, refused without the game's mesh")
 
 
+def check_persist_rec():
+    """persist_rec.hpp: where a save record keeps the saved properties (persist_rec_test.cpp)."""
+    OUT.mkdir(parents=True, exist_ok=True)
+    build.run("cl", *build.FLAGS, HERE / "persist_rec_test.cpp", "/Fe:persist_rec_test.exe", cwd=OUT)
+    text = subprocess.run([str(OUT / "persist_rec_test.exe")], capture_output=True, text=True).stdout
+    assert text.strip() == "ok", text
+    print("ok  persist record: tagged and older layouts, none, cut short")
+
+
 def check_find():
     """CoopNativeFind: by path through UE4SS' object tables."""
     text = host(HERE / "find.lua").communicate()[0]
@@ -218,6 +227,7 @@ if __name__ == "__main__":
     check_hooks()
     check_spawn()
     check_persist()
+    check_persist_rec()
     check_tube()
     check_find()
     check_link()

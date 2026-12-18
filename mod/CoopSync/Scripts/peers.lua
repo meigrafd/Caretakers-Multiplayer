@@ -112,8 +112,12 @@ local function valid(a)
     return a ~= nil and a:IsValid()
 end
 
+-- The puppet, its parts, its helper and name tag are held (native.heldFields):
+-- kept for the whole session, and a world left or a cell streamed out frees
+-- them without the game destroying them first. A gone one reads nil.
+local playerEntry = native.heldFields("puppet", "root", "skc", "helper", "tag")
 local function newPlayer(id)
-    return {
+    return playerEntry({
         id = id, name = nil, puppet = nil, target = nil,
         posBuf = {}, seq = nil, run = nil, delay = RT.BASE,
         -- Gaps over 0.1 s, for the log: in the arrival times (transport) and in
@@ -140,7 +144,7 @@ local function newPlayer(id)
         -- The player character puppet (PP): when it was last spawned, checked.
         spawnedAt = -100, brokenAt = -100,
         anim = anim.newState(),
-    }
+    })
 end
 
 function M.init(logFn, localPCFn, realTimeFn, consoleFn, ioName)
@@ -974,7 +978,8 @@ local function placePuppet(p, checked)
             -- Its hit result out parameter leaked in UE4SS 3.0.1 only; the
             -- world setter with the same parameter no longer does in 4.x
             -- (boat.lua moveActor, bench 2026-11-17), hence the same gate.
-            if not native.set(root, "relative", loc.X, loc.Y, loc.Z, rot.Pitch, rot.Yaw, rot.Roll, true) then
+            -- false: not taken by the DLL, set from Lua; nil: the root is gone.
+            if native.set(root, "relative", loc.X, loc.Y, loc.Z, rot.Pitch, rot.Yaw, rot.Roll, true) == false then
                 root:K2_SetRelativeLocationAndRotation(loc, rot, false, {}, true)
             end
             return

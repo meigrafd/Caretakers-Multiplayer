@@ -277,3 +277,33 @@ def test_real_copy_without_description_knows_modules_already_there(game):
         actors[L .. "Copy"].alive = false tick()
     ''')
     assert game.eval('took()') == "bpgone 2:7"
+
+
+def test_a_cancelled_blueprint_is_never_built_into_a_carried_lamp(game):
+    # User 2026-12-18: a cancelled wall stair was sent as built into the
+    # host's own headlamp, an equipment actor with a module component.
+    start(game)
+    game.run('''
+        EQUIP = { IsValid = function() return true end }
+        local sfo = StaticFindObject
+        StaticFindObject = function(p) if p == "/Script/Voyage.VoyageEquipmentActor" then return EQUIP end return sfo(p) end
+        blueprint(L .. "FabStair", 0, "104") tick() took()
+        lamp = module(L .. "HeadLight", 30, "504")
+        function lamp:IsA(c) return c == EQUIP end
+        actors[L .. "FabStair"].alive = false tick()
+    ''')
+    assert game.eval('took()') == "bpgone 104"
+
+
+def test_a_module_loaded_from_the_save_is_never_the_guess(game):
+    # 2026-12-16 23:23 (found 2026-12-18): saved blueprints and the modules around
+    # them loaded in the same second; each blueprint was taken as built into a
+    # module that had stood there all along, and three turbines stood in one place.
+    start(game)
+    game.run('''
+        blueprint(L .. "FabTurbine", 0, "105") tick() took()
+        old = module(L .. "Turbine", 30, "505")
+        function old:ActorHasTag(t) return t == "Restored" end
+        actors[L .. "FabTurbine"].alive = false tick()
+    ''')
+    assert game.eval('took()') == "bpgone 105"

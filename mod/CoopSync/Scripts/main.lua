@@ -220,19 +220,21 @@ function pcall(f, ...) return pcallDone(rawPcall(f, ...)) end
 -- In a block, for the same 200-local limit as log.
 local localPC
 do
+    -- A hold (native.hold): the old world's controller is freed while a new
+    -- map loads, and the first tick after asked IsValid of it (freed memory).
     local cachedPC, cachedPCAt = nil, -100
-    local function pcValid(pc) return pc:IsValid() end
     local function pcIsLocal(pc) return pc:IsValid() and pc:IsLocalController() end
     localPC = function()
         local t = os.clock()
+        local native = require("native")
         if cachedPC and t - cachedPCAt < 2 then
-            local ok, valid = pcall(pcValid, cachedPC)
-            if ok and valid then return cachedPC end
+            local pc = native.held(cachedPC)
+            if pc then return pc end
         end
         cachedPCAt = t
         for _, pc in ipairs(FindAllOf("PlayerController") or {}) do
             local ok, isLocal = pcall(pcIsLocal, pc)
-            if ok and isLocal then cachedPC = pc return pc end
+            if ok and isLocal then cachedPC = native.hold(pc) return pc end
         end
         cachedPC = nil
         return UEHelpers.GetPlayerController()
@@ -312,6 +314,18 @@ end
 local function deckPosition(pawn)
     pcall(measureBoat)
     if boat.isBoat(pawn) then
+        -- At the wheel: where the game put the driver on this boat (it rides
+        -- mounted, bMountCharacterWithVehicle). The place kept from walking
+        -- was sent instead, and the others saw the driver standing where they
+        -- had taken the wheel from, not at it (user 2026-12-17).
+        local okD, d = pcall(function() return pawn:GetDriver() end)
+        if okD and d and d:IsValid() then
+            local dl = d:K2_GetActorLocation()
+            local rel = UEHelpers.GetKismetMathLibrary():InverseTransformLocation(pawn:GetTransform(), dl)
+            onDeck = { key = boat.keyOf(pawn), x = rel.X, y = rel.Y, z = rel.Z,
+                yaw = d:K2_GetActorRotation().Yaw - pawn:K2_GetActorRotation().Yaw }
+            return onDeck
+        end
         if onDeck and onDeck.key == boat.keyOf(pawn) then return onDeck end
         return nil
     end
@@ -479,9 +493,10 @@ end
 -- puppet flew around (2026-11-18). The body stays where it stood, so for any
 -- pawn that is neither the character nor a vehicle the character is sent.
 local ownCharPath, bodyFor, bodyIsPawn, pawnIsChar
--- The character found by ownCharPath, kept and checked with IsValid instead of
--- a StaticFindObject per send while the drone flies (P25); and the vehicle
--- pawn class, looked up once.
+-- The character found by ownCharPath, kept instead of a StaticFindObject per
+-- send while the drone flies (P25): a hold (native.hold), since a world change
+-- frees it and IsValid on freed memory is a crash. And the vehicle pawn class,
+-- looked up once.
 local ownChar, vehClass
 local function ownBody(pawn)
     local addr = pawn:GetAddress()
@@ -511,8 +526,12 @@ local function ownBody(pawn)
         if okD and d and d:IsValid() then return d, true end
     end
     if bodyIsPawn then return pawn end
-    if not (ownChar and ownChar:IsValid()) then ownChar = ownCharPath and StaticFindObject(ownCharPath) or nil end
-    if ownChar and ownChar:IsValid() then return ownChar end
+    local native = require("native")
+    local c = native.held(ownChar)
+    if c then return c end
+    c = ownCharPath and StaticFindObject(ownCharPath) or nil
+    ownChar = native.hold(c)
+    if ownChar then return c end
     return pawn
 end
 
@@ -719,7 +738,7 @@ local function handle(msg, inWorld)
         return
     end
     if doors.handle(msg) or ladders.handle(msg) or quests.handle(msg) or swarms.handle(msg) or props.handle(msg) or drops.handle(msg) or paint.handle(msg) or gear.handle(msg) or shots.handle(msg) or zap.handle(msg) or drone.handle(msg) or power.handle(msg) or mods.handle(msg) or prog.handle(msg) or build.handle(msg) or boat.handle(msg) or weather.handle(msg) or npc.handle(msg) or boxes.handle(msg) or machines.handle(msg) or repair.handle(msg) or vehicles.handle(msg) or lamp.handle(msg) or phone.handle(msg) or mapicons.handle(msg) or terminals.handle(msg) or rocket.handle(msg) or npcfx.handle(msg) or peerinv.handle(msg) or peerpower.handle(msg) or anim.handle(msg) or ocean.handle(msg) or require("zone").handle(msg)
-        or require("hoop").handle(msg) or require("cdoors").handle(msg) or require("placed").handle(msg) or require("layview").handle(msg) then return end
+        or require("hoop").handle(msg) or require("cdoors").handle(msg) or require("placed").handle(msg) or require("layview").handle(msg) or require("sigsync").handle(msg) then return end
 end
 
 local sectionCost, sectionAt = {}, os.time()
@@ -857,6 +876,7 @@ local worldModules = {
     { "hoop", function() return require("hoop").tick() end, "hoop error" },
     { "placed", function() return require("placed").tick() end, "placed error" },
     { "layview", function() return require("layview").tick() end, "layview error" },
+    { "sigsync", function() return require("sigsync").tick() end, "sigsync error" },
     { "npcfx", function() return npcfx.tick() end, "npcfx error" },
     { "peerinv", function() return peerinv.tick() end, "backpack error" },
     { "peerpower", function() return peerpower.tick() end, "power error" },
@@ -877,6 +897,7 @@ local lane = { EVERY = 0.04, last = -100, runs = 0, gapMax = 0 }
 -- (crumb.frameIn/frameOut): frameCost is skipped for a frame after a hitch.
 boat.frameCost = heap.step
 
+local worldState, worldStateAt = nil, -100   -- hold on the world's game state (reload check)
 local function tick()
     -- A name asked of an object that is not there ends the game: made an error.
     if not nullguard.done then nullguard.arm() end
@@ -912,7 +933,19 @@ local function tick()
     timed("assets", assets.tick)
     timed("zap", zap.tick)
     if not role then return end
-    if curLevel == "Empty" then
+    -- The game can load the world anew without the Empty level in between:
+    -- the host's own respawn after a death did (user 2026-12-18). Nothing was
+    -- reset, and placed.lua took the whole reloaded world (the station's
+    -- containers, spawners) for things the player had just built: sent to the
+    -- guest, made there a second time inside the first, and its records read
+    -- every second (2.7 MB, 13 ms a tick). The world's game state is held
+    -- through the DLL (native.hold, an index and serial, no memory read): once
+    -- the engine has freed it, the world was loaded anew.
+    local reloaded = curLevel ~= "Empty" and worldSince ~= nil and worldState ~= nil
+        and require("native").holdOn and not require("native").held(worldState)
+    if reloaded then log("world: loaded anew without a level change (a respawn), everything of the old one let go") end
+    if curLevel == "Empty" or reloaded then
+        worldState, worldStateAt = nil, -100
         local leftWorld = worldSince ~= nil
         if leftWorld then
             -- Left a world (the guest follows the host to a reload or another world):
@@ -926,11 +959,17 @@ local function tick()
         -- GetRealTimeSeconds starts over with each world: with the old stamps kept, no own
         -- position was sent and the other's new ones were dropped as older (user 2026-11-27).
         lastPosSent = -100 posStep = 1 posGate = gate.newPos() peers.worldLeft() lane.last = -100
-        worldSince = nil posReady = false death.reset() inv.reset() build.reset() boat.reset() weather.reset() ocean.reset() swarms.reset() npc.reset() loading.reset() boxes.reset() machines.reset() repair.reset() vehicles.reset() lamp.reset() phone.reset() paint.reset() gear.reset() shots.reset() zap.reset() assets.reset() drone.reset() mapicons.reset() terminals.reset() rocket.reset() npcfx.reset() peerinv.reset() peerpower.reset() hostlost.reset() notice.reset() pausemenu.reset() require("spot").reset() require("zone").reset() require("resync").reset() require("native").reset() require("pending").reset() require("hoop").reset() require("cdoors").reset() require("placed").reset() require("layview").reset()
+        worldSince = nil posReady = false death.reset() inv.reset() build.reset() boat.reset() weather.reset() ocean.reset() swarms.reset() npc.reset() loading.reset() boxes.reset() machines.reset() repair.reset() vehicles.reset() lamp.reset() phone.reset() paint.reset() gear.reset() shots.reset() zap.reset() assets.reset() drone.reset() mapicons.reset() terminals.reset() rocket.reset() npcfx.reset() peerinv.reset() peerpower.reset() hostlost.reset() notice.reset() pausemenu.reset() require("spot").reset() require("zone").reset() require("resync").reset() require("native").reset() require("pending").reset() require("hoop").reset() require("cdoors").reset() require("placed").reset() require("layview").reset() require("sigsync").reset() require("tow").reset()
         if leftWorld then heap.clean("world change") end
         return
     end
     worldSince = worldSince or realTime()
+    if not worldState and realTime() - worldStateAt >= 1 then
+        worldStateAt = realTime()
+        local native = require("native")
+        local gs = native.first("GameStateBase")
+        worldState = gs and native.hold(gs) or nil
+    end
     updateSettle()
     timed("notice", notice.tick, realTime(), settledAt ~= nil and curLevel == "VoyageWorld2")
     timed("rapportnot", reportstate.tick)
@@ -1054,6 +1093,7 @@ require("hoop").init(net, log)
 require("cdoors").init(net, log, localPC)
 require("placed").init(net, log, localPC)
 require("layview").init(net, log, localPC)
+require("sigsync").init(net, log, localPC)
 quests.init(net, log, localPC)
 props.init(net, log, localPC, realTime)
 drops.init(net, log, localPC, realTime, props)

@@ -188,7 +188,13 @@ local function scan()
     local n = #P.list
     -- Past PASS_MAX the rest goes now: the list's UObjects are not kept longer.
     local last = (now() - P.at > PASS_MAX) and n or math.min(n, P.i + math.ceil(n / SLICES) - 1)
-    for i = P.i, last do pcall(visit, P.list[i], P.pos, P.found) end
+    -- Walked over several ticks: one the game freed since is skipped by the
+    -- DLL's live list, not asked IsValid (freed memory).
+    local live = native.liveSet("VoyageModuleComponent")
+    for i = P.i, last do
+        local c = P.list[i]
+        if not live or live[c:GetAddress()] then pcall(visit, c, P.pos, P.found) end
+    end
     P.i = last + 1
     P.ms = P.ms + (os.clock() - c0) * 1000
     if P.i <= n then return end

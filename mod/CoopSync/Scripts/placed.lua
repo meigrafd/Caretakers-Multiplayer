@@ -90,6 +90,12 @@ local CFG = {
         "/Script/Voyage.VoyageModuleComponent",         -- modules (build, drops, boxes)
         "/Script/Voyage.PhysicsGrabComponent",          -- what can be carried (props)
         "/Script/Voyage.VoyageBaseInventoryComponent",  -- crates and chests (boxes)
+        -- Storm volumes (weather): each game's mirror of the host's, sent from
+        -- here as new, was made again in every other game and sent back from
+        -- there, round and round, 853 lines in one evening; a guest stood in
+        -- storms stacked on him at the host (user 2026-12-17: "my friend explodes
+        -- for me but walks on normally").
+        "/Script/Voyage.VoyageWeatherVolume",
     },
     SKIP_NAMES = {
         BP_Location_Fabricator_C = true,                -- blueprints (build): never made by the mod
@@ -208,6 +214,11 @@ local function on() return CFG.ENABLED and native.persistOn end
 local function skip(actor)
     local name = actor:GetClass():GetFName():ToString()
     if CFG.SKIP_NAMES[name] then return name end
+    -- A child actor (a gyrocopter's light) is made by its parent in every
+    -- game: sent as well, each game had two, and the copy went round as
+    -- "changed, made anew" while the gyrocopter moved (user 2026-12-18).
+    local okP, parent = pcall(function() return actor:GetParentActor() end)
+    if okP and parent and parent:IsValid() then return "child actor" end
     for _, path in ipairs(CFG.SKIP_CLASSES) do
         local c = const(path)
         if c and c:IsValid() and actor:IsA(c) then return path end
@@ -231,12 +242,25 @@ local function idOf(pc)
     return id
 end
 
+-- Measured to the nearest point of the thing's bounds, not to its origin: a
+-- mounted cable's origin is its first end, and a fuel hose laid 33 m up a
+-- wall had it at the top while the player stood at the bottom, 34.7 m away
+-- (user 2026-12-18): the hose was never sent, and the guest saw only the
+-- green route of it. A cable is laid 50 m at most.
 local function near(actor)
     local pc = localPC()
     local p = pc and pc.Pawn
     if not (p and p:IsValid()) then return false end
-    local a, b = actor:K2_GetActorLocation(), p:K2_GetActorLocation()
-    local dx, dy, dz = a.X - b.X, a.Y - b.Y, a.Z - b.Z
+    local b = p:K2_GetActorLocation()
+    local a, e = actor:K2_GetActorLocation(), { X = 0, Y = 0, Z = 0 }
+    pcall(function()
+        local o, x = {}, {}
+        actor:GetActorBounds(false, o, x, false)   -- once a new thing (q.checked)
+        local c, h = (o.X and o) or o.Origin, (x.X and x) or x.BoxExtent
+        if c and c.X and h and h.X then a, e = c, h end
+    end)
+    local function off(c, h, v) return math.max(math.abs(v - c) - h, 0) end
+    local dx, dy, dz = off(a.X, e.X, b.X), off(a.Y, e.Y, b.Y), off(a.Z, e.Z, b.Z)
     return dx * dx + dy * dy + dz * dz <= CFG.REACH * CFG.REACH
 end
 
@@ -314,11 +338,15 @@ local function kml() return const(CFG.KML) end
 local function fmt(n) return string.format("%.3f", n) end
 
 local function send(id, e, bytes, actor)
-    local text = hex(bytes)
-    if #text > CFG.MAX_HEX then
+    -- Too large is too large for good: not read again every second (check),
+    -- a 2 MB record took 15 ms a read (2026-12-18). The size is known before
+    -- the hex text is made.
+    if 2 * #bytes > CFG.MAX_HEX then
+        e.big = true
         once("big" .. id, "placed: %s %s has a record of %d bytes, too large to send", e.cls, id, #bytes)
         return
     end
+    local text = hex(bytes)
     local root = actor.RootComponent
     local parent = root and root:IsValid() and root:GetAttachParent()
     local pref, part, tf = "-", "-", nil
@@ -384,7 +412,7 @@ local function look(q, ps, t)
             return true
         end
         if not near(actor) then
-            once("far" .. cls, "placed: new %s %s is farther than %d cm, not sent", cls, key, CFG.REACH)
+            once("far" .. key, "placed: new %s %s is farther than %d cm, not sent", cls, key, CFG.REACH)
             return true
         end
         q.checked = true
@@ -425,7 +453,7 @@ local function check(ps, t)
         local actor = pc and pc:IsValid() and pc:GetOwner()
         if not (actor and actor:IsValid()) then
             own[key] = nil
-        else
+        elseif not e.big then
             local bytes = record(ps, pc)
             if bytes and bytes ~= e.sent then send(key, e, bytes, actor) end
         end

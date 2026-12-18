@@ -180,3 +180,19 @@ def test_my_load_is_streamed_as_one_and_rests_after_the_fork(game):
 def test_a_piece_another_player_carries_is_not_my_load(game):
     game.run(PIECE + 'pose("1", 50)')
     assert game.eval('props.load(root, clock)') is False
+
+
+def test_a_copy_fastened_at_a_machine_is_loosened_in_full_where_it_comes_to_rest(game):
+    # user 2026-12-18: quest tubes fastened at the fabricator, carried off by the host,
+    # kept the welded type and weld tags in the guest's game and could not be picked up.
+    game.run(PIECE + '''
+        owner.Tags = tagList("Restored", "Detachable", "WeldChain")
+        root.type = 22
+        function root:SetCollisionObjectType(t) self.type = t end
+        function root:SetCollisionResponseToChannel() end
+        pose("2", 50) pose("2", 60) props.settle("-60")
+    ''')
+    assert game.eval('root.type') == 5
+    assert game.eval('hasTag(owner, "Detachable")') is False and game.eval('hasTag(owner, "WeldChain")') is False
+    assert game.eval('hasTag(owner, "Restored")') is True
+    assert game.eval('root.col') == 3 and game.eval('root.sim') is True

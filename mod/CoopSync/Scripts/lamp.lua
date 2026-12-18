@@ -24,6 +24,9 @@ local sentOn, sentParams = false, {}
 -- slot -> { light, on, params, dirty, puppetAddr }: that player's lamp as it
 -- last said, and the SpotLightComponent on its puppet that shows it here.
 local shown = {}
+-- The light is a hold (native.hold): it goes with its puppet, and IsValid on
+-- it once freed is an access violation past every pcall.
+local lightEntry = require("native").heldFields("light")
 
 local function pathOf(obj)
     return obj:GetFullName():match("%S+%s+(%S+)")
@@ -178,7 +181,7 @@ local function applyShown(id, s)
     if not (puppet and puppet:IsValid()) then return end
     local addr = puppet:GetAddress()
     local l = s.light
-    if not (l and l:IsValid() and s.puppetAddr == addr) then
+    if not (l and s.puppetAddr == addr) then
         s.light = nil
         -- Off and nothing made yet: nothing to show.
         if not s.on then s.dirty = false return end
@@ -205,7 +208,7 @@ local function peerLeft(id)
     shown[id] = nil
     local l = s and s.light
     -- The owner as the argument: given anything else UE refuses ("May not destroy component").
-    if l and l:IsValid() then pcall(function() l:K2_DestroyComponent(l:GetOwner()) end) end
+    if l then pcall(function() l:K2_DestroyComponent(l:GetOwner()) end) end
 end
 
 local listening = false
@@ -261,7 +264,7 @@ function M.handle(msg)
     if not id then return true end
     local s = shown[id]
     if not s then
-        s = { light = nil, on = false, params = nil }
+        s = lightEntry({ on = false, params = nil })
         shown[id] = s
     end
     s.on = msg[3] == "1"

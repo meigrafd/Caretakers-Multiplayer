@@ -89,9 +89,19 @@ local function actorsNear(loc)
     for _, mc in ipairs(listOf("VoyageModuleComponent")) do
         pcall(function()
             local a = mc:GetOwner()
+            -- By path only: the set is kept while the blueprint stands, and an
+            -- actor in it would be one kept across ticks.
             if a and a:IsValid() and dist(a:K2_GetActorLocation(), loc) < NEAR then set[pathOf(a)] = a end
         end)
     end
+    return set
+end
+
+-- The same by path only, for a blueprint's near set: kept while the blueprint
+-- stands, so no actor in it (one kept across ticks may be freed meanwhile).
+local function pathsNear(loc)
+    local set = {}
+    for p in pairs(actorsNear(loc)) do set[p] = true end
     return set
 end
 
@@ -118,7 +128,7 @@ local function describe(fab)
     return {
         raw = raw, key = props.wire(raw or ""), item =(item and item:IsValid()) and pathOf(item) or nil,
         loc = { X = v.X, Y = v.Y, Z = v.Z }, rot = Rot(RotP(r) or 0, r.Yaw or 0, r.Roll or 0),
-        near = actorsNear(v), mount = { mountOf(fab) },
+        near = pathsNear(v), mount = { mountOf(fab) },
     }
 end
 
@@ -408,7 +418,7 @@ local function realCopy(key, itemPath, loc, rot, m, from)
     if not okD then
         -- Without the modules already there, any of them was taken for what
         -- the copy became once it was removed.
-        local okN, near = pcall(actorsNear, wl)
+        local okN, near = pcall(pathsNear, wl)
         f = { loc = wl, near = okN and near or {}, mount = { "-", "0", "0", "0", "0", "0", "0" } }
     end
     f.key, f.item, f.copy, f.owner = key, itemPath, true, from
@@ -544,7 +554,21 @@ local function boatAbove(a)
     end
 end
 
+-- A vehicle (a pawn: gyrocopter, jet ski) is never fastened: the game leaves
+-- one built on deck loose with its own physics. Welded into the hull, the
+-- gyrocopter a guest built turned the host's boat round and round faster and
+-- faster until everyone was thrown off the deck (user 2026-12-18).
+local PAWN_CLASS = "/Script/Engine.Pawn"
+function M.isVehicle(a)
+    local ok, yes = pcall(function()
+        local c = StaticFindObject(PAWN_CLASS)
+        return c and c:IsValid() and a:IsA(c)
+    end)
+    return ok and yes == true
+end
+
 local function fastenOnBoat(a)
+    if M.isVehicle(a) then return false end
     local root = a.RootComponent
     local l = root:K2_GetComponentLocation()
     local b = boatAbove(a)
@@ -592,10 +616,24 @@ end
 -- Two games finishing the same blueprint at once (the placer's own and a
 -- copy, or two copies) each send built, and every game ends with both modules:
 -- the same in all games, as it was with two players.
+-- A blueprint can turn into a loose item (a decoration: BP_DynamicMeshActor_C,
+-- DA_ItemLoot_Trash_SmallTable_03, user 2026-12-18). The placer's game sent it
+-- twice, as its drop (drops.lua) and as what the blueprint became (built,
+-- the same id), and the others made two pieces in one spot: they shoved each
+-- other off the rock, one was gone, the other lay 108 m lower under water
+-- (read live at the host). Whichever comes first makes the piece: built
+-- leaves one its id already names alone, and drops.lua makes none for an id
+-- built made (M.madeFor).
+M.madeFor = {}              -- peer id -> true: made here by built
 local function buildRemote(key, classPath, loc, rot, peerModuleId, itemPath, m, from)
     removeRemote(key, "built at " .. who(from))
     recentRemote[#recentRemote + 1] = { loc = loc, t = now() }
     if M.notModule(classPath) then log("build: %s is not a module, not created", classPath) return end
+    if peerModuleId and peerModuleId ~= "" and props.findByIdNow and props.findByIdNow(peerModuleId) then
+        log.debug("build: blueprint %s of %s turned into %s, already here as their drop, no second one", key, who(from), peerModuleId)
+        return
+    end
+    if peerModuleId and peerModuleId ~= "" then M.madeFor[peerModuleId] = true end
     if itemPath and itemPath ~= "" then M.learn(itemPath, classPath) end
     -- A summoned module registers before it has a save id, gets address 0 and
     -- never joins the power grid: cables to the peer's modules never plugged
@@ -605,12 +643,15 @@ local function buildRemote(key, classPath, loc, rot, peerModuleId, itemPath, m, 
     -- Summon puts it in front of the player, often inside the boat; with
     -- collision on it shoved the boat before it was moved.
     pcall(function() a:SetActorEnableCollision(false) end)
+    -- A vehicle keeps its own physics as the game made it (never fastened,
+    -- fastenOnBoat); its physics is not switched here either.
+    local vehicle = M.isVehicle(a)
     place(a, loc, rot, m, 13)
     local placed = pathOf(a)
     claim(placed)
     local okB, onBoat = pcall(fastenOnBoat, a)
     if not okB then log.error("build: attach to boat: %s", tostring(onBoat)) end
-    log.debug("build: %s on the boat: %s", placed, tostring(okB and onBoat))
+    log.debug("build: %s on the boat: %s%s", placed, tostring(okB and onBoat), vehicle and " (a vehicle: loose, its own physics)" or "")
     if okB and onBoat then placed = nil end
     if placed then ExecuteInGameThreadWithDelay(500, function()
         local m2 = StaticFindObject(placed)
@@ -692,13 +733,43 @@ end
 -- Copies of other players' drops (props.claimedPaths) and the hidden batteries
 -- on their puppets (peerpower) are never it either.
 local MODULE_COMPONENT = "/Script/Voyage.VoyageModuleComponent"
+-- Nor a tool or lamp a player carries or wears: a cancelled wall stair's
+-- blueprint was taken as built into the host's own headlamp
+-- (BP_Equipment_Light_Nebular_V2_Headlight_C on BP_FirstPersonCharacter,
+-- user 2026-12-18), and every game got that instead of the blueprint's end.
+-- Held tools are VoyageEquipmentActor (gear.lua sends them); anything hanging
+-- on a pawn belongs to that pawn.
+local EQUIPMENT, PAWN = "/Script/Voyage.VoyageEquipmentActor", "/Script/Engine.Pawn"
+local function carried(a)
+    local ok, yes = pcall(function()
+        local e = StaticFindObject(EQUIPMENT)
+        if e and e:IsValid() and a:IsA(e) then return true end
+        local pa, pw = a:GetAttachParentActor(), StaticFindObject(PAWN)
+        return (pa and pa:IsValid() and pw and pw:IsValid() and pa:IsA(pw)) == true
+    end)
+    return ok and yes
+end
+M.carried = carried
+-- Nor a module loaded from the save (tag Restored, props.lua ST): one that
+-- streams in after the blueprint was first seen is not in f.near either. A
+-- joiner set down 2.3 km away saw four saved turbine blueprints and the
+-- modules around them load in the same second; the blueprints went, and each
+-- was taken as built into a module that had stood there all along (a sonar,
+-- two switches, a wind turbine). The others got a module for each, and three
+-- turbines stood in one place in the host's save for good (2026-12-16 23:23,
+-- found 2026-12-18).
+local function restored(a)
+    local ok, yes = pcall(function() return a:ActorHasTag(FName("Restored")) end)
+    return ok and yes == true
+end
+M.restored = restored
 local function guessModule(f)
     local modCls = StaticFindObject(MODULE_COMPONENT)
     local pp = package.loaded.peerpower
     local best, bestD
     for p, a in pairs(actorsNear(f.loc)) do
         if not f.near[p] and not (props.claimedPaths and props.claimedPaths[p]) and not (pp and pp.playerOfSocket(p))
-            and not notModule(pathOf(a:GetClass())) then
+            and not notModule(pathOf(a:GetClass())) and not carried(a) and not restored(a) then
             local c = a:GetComponentByClass(modCls)
             if c and c:IsValid() then
                 local d = dist(a:K2_GetActorLocation(), f.loc)
@@ -1466,6 +1537,7 @@ function M.reset()
     ghostSaid, heardLook, asks = {}, {}, {}
     sentLook = {}
     spawnedBy, waitingId = {}, {}
+    M.madeFor = {}
     describeTried, recentRemote, dormant = {}, {}, {}
     quietUntil, askTurn, hostAsked, lastAsk = {}, {}, {}, -100
     hand.pending = {}

@@ -32,6 +32,9 @@ local log = require("log")
 local native = require("native")
 local net
 local things = {}           -- path -> { a = actor, board = bool, now = text }
+-- th.a is a hold (native.hold): a hoop or board of a cell streamed out is
+-- freed, and IsValid on it then is an access violation past every pcall.
+local thingEntry = native.heldFields("a")
 local shared = {}           -- path -> the value every game has (text), once one was said
 local heard = {}            -- path -> { at, home, guest }: steps of the last hit another player sent
 local versions, lastList, lastCheck = {}, -100, -100
@@ -96,8 +99,9 @@ local function list(t)
                 if not path or path:find("Default__", 1, true) then return end
                 seen[path] = true
                 local th = things[path]
-                if th and th.a:IsValid() and th.a:GetAddress() == a:GetAddress() then return end
-                th = { a = a, board = i == 2 }
+                local had = th and th.a
+                if had and had:GetAddress() == a:GetAddress() then return end
+                th = thingEntry({ a = a, board = i == 2 })
                 -- As it loads is no change by a player: the save's value, the
                 -- same in every game, or what was said since.
                 th.now = read(th)
@@ -125,7 +129,7 @@ local function isEcho(path, was, is, t)
 end
 
 local function look(path, th, t)
-    if not th.a:IsValid() then things[path] = nil return end
+    if not th.a then things[path] = nil return end
     local v = read(th)
     if v == th.now then return end
     if not th.board and isEcho(path, th.now, v, t) then
@@ -164,7 +168,7 @@ function M.handle(msg)
     local t = now()
     shared[path] = v
     local th = things[path]
-    if not (th and th.a:IsValid()) then return true end
+    if not (th and th.a) then return true end
     local ok, err = pcall(function()
         -- Scored here since the last look: the newer word is the one that
         -- came (net.lua let it through); this one's own hit is added to it

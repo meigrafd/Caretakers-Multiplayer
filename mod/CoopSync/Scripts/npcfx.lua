@@ -18,6 +18,16 @@
 --    component they hang on, socket and relative pose; the copies spawn the
 --    same there. Each gets a number; when it ends at the leader, "x" ends it
 --    at the copies.
+--  * the variables of its anim blueprint ("a"): the laser shark's cannon came
+--    out and turned at the target in the leader's game only (user 2026-12-17:
+--    a guest saw the shark, never its gun nor that it shot). Its blueprint
+--    (AnimBP_NPC_Shark_Laser_C, read live) moves the gun by its own
+--    AttackingRanged, HasTarget, TargetLocation, LookAtRotation and
+--    LaserAnimationBlendAlpha, worked out from the AI and its target, which a
+--    copy has off. Every plain variable of the creature's anim blueprint
+--    (bool, number, vector, rotator; read off the class, not named here) goes
+--    while it fights and a little after; the copy writes them over its own
+--    right after each update of its blueprint (the puppets' way, anim.lua).
 -- New components are heard of through the DLL (native.watchNew), only while
 -- a ranged creature attacks. Which effect draws the beam the header does not
 -- say: with debug on every one found is logged with its asset.
@@ -44,6 +54,9 @@ local ENGAGED_EVERY = 0.5
 local WATCH_AFTER = 3
 -- A copy's spawned effect the leader never ended (a lost "x") goes after this.
 local MAX_LIFE = 30
+-- Anim variables: all of them again this often while sent (a lost line), and a
+-- copy that heard none this long goes back to its own blueprint.
+M.ANIM = { FULL_EVERY = 2, STALE = 3 }
 
 local net, now, isLeader
 local lastPoll = -100
@@ -110,6 +123,142 @@ end
 
 local function compOf(e) return e.h and native.get(e.h) or e.c end
 
+-- Anim variables -------------------------------------------------------------
+-- The plain variables of an anim blueprint class, from the class itself: its
+-- chain up to AnimInstance, without the graph's nodes and the blueprint's own
+-- machinery. Kind by the property's own type, never by reading its value:
+-- b bool, n number, v vector, r rotator; anything else is not touched. The
+-- first version read every variable's value to see its kind, and the game
+-- crashed in the mod's tick right after three rolling robots came near
+-- (user 2026-12-18, 00:23:48, access violation inside UE4SS): a value of a
+-- type UE4SS does not handle can take the game down where no pcall helps.
+local animFields = {}   -- class address -> { { name, kind } }
+local SKIP = { "^AnimGraphNode", "^__", "^UberGraphFrame$", "^AnimBlueprintExtension" }
+local function skipped(n)
+    for _, p in ipairs(SKIP) do if n:find(p) then return true end end
+    return false
+end
+-- Structs (a target's place, a look-at rotation) are left out for now: which
+-- struct a StructProperty holds needs GetStruct on the property, a call that
+-- was part of a probe that crashed the game (2026-12-09). They are named in
+-- the log once per class, until a solo test shows the call is safe.
+local KIND = { BoolProperty = "b", FloatProperty = "n", DoubleProperty = "n", IntProperty = "n", ByteProperty = "n" }
+local function typeOf(prop)
+    local okT, t = pcall(function() return prop:GetClass():GetFName():ToString() end)
+    return okT and t or nil
+end
+function M.fieldsOf(ai)
+    local cls = ai:GetClass()
+    local addr = cls:GetAddress()
+    local f = animFields[addr]
+    if f then return f end
+    f = {}
+    local structs = {}
+    local c = cls
+    while c and c:IsValid() do
+        if c:GetFName():ToString() == "AnimInstance" then break end
+        c:ForEachProperty(function(prop)
+            local n = prop:GetFName():ToString()
+            if skipped(n) then return end
+            local t = typeOf(prop)
+            if t and KIND[t] then f[#f + 1] = { n, KIND[t] }
+            elseif t == "StructProperty" then structs[#structs + 1] = n end
+        end)
+        c = c:GetSuperStruct()
+    end
+    animFields[addr] = f
+    local names = {}
+    for _, e in ipairs(f) do names[#names + 1] = e[1] end
+    log.debug("npcfx: anim variables of %s: %s; structs not mirrored: %s", cls:GetFName():ToString(),
+        table.concat(names, ", "), #structs > 0 and table.concat(structs, ", ") or "-")
+    return f
+end
+local function g(v) return string.format("%.4g", v) end
+-- "name=value" per variable: numbers to 4 digits, vectors and rotators as three.
+function M.animRead(ai)
+    local out = {}
+    for _, e in ipairs(M.fieldsOf(ai)) do
+        local n, k = e[1], e[2]
+        local ok, v = pcall(function() return ai[n] end)
+        if ok and v ~= nil then
+            local s
+            if k == "b" then s = v and "1" or "0"
+            elseif k == "n" then s = g(v)
+            elseif k == "v" then s = g(v.X) .. "," .. g(v.Y) .. "," .. g(v.Z)
+            else s = g(v.Pitch) .. "," .. g(v.Yaw) .. "," .. g(v.Roll) end
+            out[n] = k .. s
+        end
+    end
+    return out
+end
+function M.animValue(s)
+    local k, rest = s:sub(1, 1), s:sub(2)
+    if k == "b" then return rest == "1" end
+    if k == "n" then return tonumber(rest) end
+    local a, b, c = rest:match("^([^,]+),([^,]+),([^,]+)$")
+    a, b, c = tonumber(a), tonumber(b), tonumber(c)
+    if not (a and b and c) then return nil end
+    if k == "v" then return { X = a, Y = b, Z = c } end
+    if k == "r" then return { Pitch = a, Yaw = b, Roll = c } end
+end
+
+local animSent = {}     -- leader: key -> { vals = { name -> text }, full = time }
+local animUntil = {}    -- leader: key -> sent until (fighting, and WATCH_AFTER more)
+
+local function sendAnim(key, a, t)
+    -- The creature list is read every 2 s; one the game ended since is not touched.
+    if not a:IsValid() then return end
+    local okA, ai = pcall(function()
+        local m = a.Mesh
+        return m and m:IsValid() and m:GetAnimInstance() or nil
+    end)
+    if not (okA and ai and ai:IsValid()) then return end
+    local vals = M.animRead(ai)
+    local s = animSent[key]
+    local full = not s or t - s.full >= M.ANIM.FULL_EVERY
+    local parts = {}
+    for n, v in pairs(vals) do
+        if full or s.vals[n] ~= v then parts[#parts + 1] = n .. "=" .. v end
+    end
+    if full then s = { vals = {}, full = t } animSent[key] = s end
+    if #parts == 0 then return end
+    table.sort(parts)
+    for n, v in pairs(vals) do s.vals[n] = v end
+    net.send("npcfx", key, "a", table.concat(parts, ";"))
+end
+
+-- Copies: anim instance address -> { key, vals = { name -> value }, at }; the
+-- hook writes the values after the blueprint's own update.
+M.animOver = {}
+local animHooked = {}   -- function path -> true once tried
+local function writeAnim(ctx)
+    local x = ctx:get()
+    local o = M.animOver[x:GetAddress()]
+    if not o then return end
+    for k, v in pairs(o.vals) do x[k] = v end
+end
+local function onAnimUpdate(ctx)
+    if not next(M.animOver) then return end
+    pcall(writeAnim, ctx)
+end
+-- The class's own update and each parent's that has one, up to AnimInstance:
+-- a hook on a function the class does not have fails once, quietly.
+local function hookAnim(ai)
+    local c = ai:GetClass()
+    while c and c:IsValid() do
+        if c:GetFName():ToString() == "AnimInstance" then break end
+        local fn = c:GetFullName():match("%S+%s+(%S+)") .. ":BlueprintUpdateAnimation"
+        if not animHooked[fn] then
+            animHooked[fn] = true
+            if not fn:find("^/Script/") then
+                local ok = pcall(RegisterHook, fn, onAnimUpdate, onAnimUpdate)
+                log.debug("npcfx: anim hook on %s: %s", fn:match("[^/]+$") or fn, ok and "on" or "none")
+            end
+        end
+        c = c:GetSuperStruct()
+    end
+end
+
 local function send(...) net.send("npcfx", ...) end
 
 -- Leader -------------------------------------------------------------------
@@ -156,6 +305,19 @@ local function pollLeader(npcs)
                 for _, e in ipairs(own[key].comps) do
                     if e.on then e.on = false send(key, "c", e.name, "0") end
                 end
+            end
+        end
+    end
+    for key in pairs(engaged) do animUntil[key] = now() + WATCH_AFTER end
+    for key, untilT in pairs(animUntil) do
+        local a = npcs[key]
+        if now() > untilT or not a then
+            animUntil[key], animSent[key] = nil, nil
+        else
+            local okA, errA = pcall(sendAnim, key, a, now())
+            if not okA and not logged["anim " .. key] then
+                logged["anim " .. key] = true
+                log.debug("npcfx: %s anim variables: %s", key, tostring(errA))
             end
         end
     end
@@ -269,8 +431,29 @@ local function onCopy(msg)
             endShown(k)
             shown[k] = kept(c, { at = now() })
         end
+        local name = msg[6]:match("[^.]+$") or msg[6]
+        if not logged["copy " .. name] then
+            logged["copy " .. name] = true
+            log.debug("npcfx: %s's copy shows %s on %s: %s", key, name, parent and msg[7] or "the world", c and c:IsValid() and "ok" or "not made")
+        end
     elseif what == "x" then
         endShown(key .. "#" .. msg[5])
+    elseif what == "a" then
+        local ai = a.Mesh:GetAnimInstance()
+        if not (ai and ai:IsValid()) then return end
+        local addr = ai:GetAddress()
+        local o = M.animOver[addr]
+        if not (o and o.key == key) then
+            o = { key = key, vals = {} }
+            M.animOver[addr] = o
+            hookAnim(ai)
+            log.debug("npcfx: %s's copy follows the leader's anim variables", key)
+        end
+        o.at = now()
+        for n, v in (msg[5] or ""):gmatch("([^=;]+)=([^;]+)") do
+            local x = M.animValue(v)
+            if x ~= nil then o.vals[n] = x end
+        end
     end
 end
 
@@ -287,6 +470,12 @@ function M.tick()
     for k, e in pairs(shown) do
         if t - e.at > MAX_LIFE then endShown(k) end
     end
+    for addr, o in pairs(M.animOver) do
+        if t - (o.at or -100) > M.ANIM.STALE then
+            M.animOver[addr] = nil
+            log.debug("npcfx: %s's copy back to its own anim variables", o.key)
+        end
+    end
 end
 
 function M.handle(msg)
@@ -301,6 +490,7 @@ function M.reset()
     for _, e in pairs(sent) do if e.h then native.release(e.h) end end
     for k in pairs(shown) do endShown(k) end
     engaged, own, sent, shown, logged = {}, {}, {}, {}, {}
+    animSent, animUntil, M.animOver, animFields = {}, {}, {}, {}
     mark, watchUntil, nextId, engagedAt = nil, -100, 0, -100
 end
 

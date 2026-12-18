@@ -50,12 +50,15 @@ M.CFG = CFG
 local net, now
 local localPC   -- kept for the same init as the other modules
 local gear                  -- gear.lua: the equipment in the own hand
-local own = { path = nil, obj = nil, count = nil }
+-- own.obj and the sounds are holds (native.hold): a weapon put away or a
+-- sound the collector unloaded is freed, and IsValid on it then is an access
+-- violation past every pcall. A held entry reads nil once it is gone.
+local own = native.heldFields("obj")({ path = nil, count = nil })
 -- weapon path .. "|" .. ammunition -> { path, meta, trigger } or false (none
 -- found). Keyed by the ammunition too: another one can bring its own sound,
 -- and a false is tried again with the next weapon or ammunition.
 local soundOf = {}
-local sounds = {}           -- sound path -> loaded sound
+local sounds = native.heldMap()   -- sound path -> loaded sound, held
 local queue = {}            -- player -> { sound path, shots left, next time, meta, trigger }
 local voices = {}           -- player -> { path, h (native handle), obj path, at }
 local heard = {}            -- player -> true once a shot line of it came
@@ -203,9 +206,10 @@ end
 local function watchOwn()
     local path = gear and gear.handPath
     if not path then own.path, own.obj, own.count = nil, nil, nil return end
-    if path ~= own.path or not (own.obj and own.obj:IsValid()) then
+    if path ~= own.path or not own.obj then
         local w = gear.handActor
-        if w == nil then w = StaticFindObject(path) end
+        -- Gone (gear's hold): not looked up by path, gear's next look has it.
+        if w == nil and not gear.handHeld then w = StaticFindObject(path) end
         if path ~= own.path then
             -- Another weapon: what was found nothing in is searched again.
             for k, v in pairs(soundOf) do if v == false then soundOf[k] = nil end end
@@ -235,7 +239,7 @@ end
 
 local function soundLoaded(path)
     local s = sounds[path]
-    if s and s:IsValid() then return s end
+    if s then return s end
     s = StaticFindObject(path)
     if s and s:IsValid() then sounds[path] = s return s end
     local loaded = assets.want(path)

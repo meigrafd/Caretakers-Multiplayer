@@ -58,6 +58,10 @@ StaticFindObject = function(path)
 end
 welded = false
 props = require("props")
+-- Holds as the DLL keeps them: gone is told without touching the object.
+local nat = package.loaded.native
+nat.hold = function(o) if o == nil then return nil end return { o = o, addr = o.GetAddress and o:GetAddress() } end
+nat.held = function(k) if not k or k.o == nil then return nil end if k.addr == 7 and not alive then return nil end return k.o end
 sent = {}
 local function keep(kind, ...) sent[#sent + 1] = kind .. "|" .. table.concat({ ... }, "|") end
 props.init({ send = keep, sendSure = keep, sendTo = function() end }, function(fmt, ...) logs[#logs + 1] = string.format(fmt, ...) end,

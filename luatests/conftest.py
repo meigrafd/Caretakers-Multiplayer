@@ -39,6 +39,37 @@ class Game:
         self.lua = lupa.LuaRuntime(unpack_returned_tuples=True)
         path = str(SCRIPTS).replace("\\", "/")
         self.lua.execute(f'package.path = "{path}/?.lua;" .. package.path')
+        # A test's own stand-in for native.lua gets native.hold/held/unhold as
+        # they are without the DLL (the object kept, IsValid asked), unless it
+        # brings its own: the modules keep game objects only through them.
+        self.lua.execute('''
+            local function hold(o)
+                if o == nil then return nil end
+                local ok, v = pcall(function() return o:IsValid() end)
+                if not (ok and v) then return nil end
+                return { o = o }
+            end
+            local function held(k)
+                if not k or k.o == nil then return nil end
+                local ok, v = pcall(function() return k.o:IsValid() end)
+                if ok and v then return k.o end
+                k.o = nil
+                return nil
+            end
+            local function unhold(k) if k then k.o = nil end end
+            setmetatable(package.loaded, { __newindex = function(t, k, v)
+                if k == "native" and type(v) == "table" then
+                    if v.hold == nil then v.hold = hold end
+                    if v.held == nil then v.held = held end
+                    if v.unhold == nil then v.unhold = unhold end
+                    if v.heldMap == nil then v.heldMap = function() return {} end end
+                    if v.liveSet == nil then v.liveSet = function() return nil end end
+                    if v.any == nil then v.any = function(m) for _ in pairs(m) do return true end return false end end
+                    if v.heldFields == nil then v.heldFields = function() return function(t) return t end end end
+                end
+                rawset(t, k, v)
+            end })
+        ''')
         self.clock = 100.0
         g = self.lua.globals()
         # The mod reads wall time through os.clock; tests move it by hand.

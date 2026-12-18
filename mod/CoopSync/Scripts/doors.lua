@@ -65,8 +65,20 @@ local function wantOpen(door)
     return nil
 end
 
+-- Doors and elevators are kept as holds (native.hold); `.a` takes the actor
+-- out at each use (native.held), nil once the game freed it. A door streamed
+-- out while sailing, or an elevator of a station left behind, was asked
+-- IsValid up to 5 s later, every tick: on freed memory that is an access
+-- violation past every pcall (the crashes of 2026-12-18 were such a read).
+local native = require("native")
+local HELD = { __index = function(t, key) if key == "a" then return native.held(t.k) end end }
+local function heldEntry(a, t)
+    t.k = native.hold(a)
+    return setmetatable(t, HELD)
+end
+
 local function entry(a, path)
-    return { a = a, path = path, want = wantOpen(a), last = a.DoorPosition, quiet = 0, next = 0 }
+    return heldEntry(a, { path = path, want = wantOpen(a), last = a.DoorPosition, quiet = 0, next = 0 })
 end
 
 local function rescan()
@@ -80,7 +92,7 @@ local function rescan()
             local path = pathOf(a)
             seen[path] = true
             local d = doors[path]
-            if d and d.a:IsValid() and d.a:GetAddress() == a:GetAddress() then return end
+            if d and d.a and d.a:GetAddress() == a:GetAddress() then return end
             doors[path] = entry(a, path)
             missing[path] = nil
         end)
@@ -98,6 +110,23 @@ local function hasPower(door)
     end)
     return ok and on
 end
+
+-- A door with a motor: it has a module and uses power (ElectricityConsumption,
+-- one entry per door state; every door of the game read live 2026-12-17 has
+-- one, the hand-pushed single doors too). Without power such a door stands
+-- where it is in every game; a hand moves it, and its positions are sent
+-- (doorpos). Only a door with no motor at all is put at its end by a state.
+local function hasMotor(door)
+    local ok, yes = pcall(function()
+        local m = door.ModuleComponent
+        if not (m and m:IsValid()) then return false end
+        local n = 0
+        door.ElectricityConsumption:ForEach(function() n = n + 1 end)
+        return n > 0
+    end)
+    return ok and yes
+end
+M.hasMotor = hasMotor
 
 local function glide(d, t)
     local p = d.a.DoorPosition
@@ -120,6 +149,22 @@ local function glide(d, t)
     d.last, d.quiet = d.a.DoorPosition, t + QUIET
 end
 
+-- Moved by a hand, not by its motor: grabbed here (Grabbing), or left
+-- standing where a hand or a push put it (EVoyageDoorState Paused, 4; the
+-- unpowered doors stand so). A powered door opening by its motor (Opening 1,
+-- Closing 3, and its end as Open 2 / Closed 0) has its state sent only, and
+-- each game's motor runs it: its positions went out too, the other games set
+-- them over their own motor's (SetDoorPosition, forced) and the door's sound
+-- started and stopped with every one (user 2026-12-17: the harbour gate a
+-- guest opened sounded switched on and off and on at the host; read live:
+-- BP_HarborGate_C, a BP_DoorBase_C with power, DoorSpeed 20).
+local DOOR_PAUSED = 4
+local function handMoved(door)
+    local ok, yes = pcall(function() return door.Grabbing == true or door.DoorState == DOOR_PAUSED end)
+    return ok and yes
+end
+M.handMoved = handMoved
+
 local function poll(d, t)
     local w = wantOpen(d.a)
     if w ~= nil and w ~= d.want then
@@ -141,6 +186,9 @@ local function poll(d, t)
             -- Somebody else is moving this door: what it does with their
             -- positions is not sent back (seven receivers each started a
             -- stream of their own and the door shook).
+            d.last = p
+        elseif not handMoved(d.a) then
+            -- Its motor moves it, in every game alike (see handMoved).
             d.last = p
         elseif t >= d.next then
             d.last, d.next = p, t + POS_EVERY
@@ -216,11 +264,11 @@ local function liftTick(t)
                 local path = rawPathOf(a)
                 seen[path] = true
                 local l = lifts[path]
-                if not (l and l.a:IsValid() and l.a:GetAddress() == a:GetAddress()) then
+                if not (l and l.a and l.a:GetAddress() == a:GetAddress()) then
                     local w = liftWant[path]
                     liftWant[path] = nil
-                    lifts[path] = { a = a, name = a:GetFName():ToString(), d = a.PlatformDistance, moving = false,
-                        want = (w and w.d) or (l and l.want), wantFrom = (w and w.from) or (l and l.wantFrom) }
+                    lifts[path] = heldEntry(a, { name = a:GetFName():ToString(), d = a.PlatformDistance, moving = false,
+                        want = (w and w.d) or (l and l.want), wantFrom = (w and w.from) or (l and l.wantFrom) })
                 end
             end)
         end
@@ -234,7 +282,7 @@ local function liftTick(t)
     end
     for path, l in pairs(lifts) do
         local ok, err = pcall(function()
-            if not l.a:IsValid() then lifts[path] = nil return end
+            if not l.a then lifts[path] = nil return end
             local d = l.a.PlatformDistance
             local moving = l.d ~= nil and math.abs(d - l.d) > 0.5
             -- A new ride: what was said about the last stop is over.
@@ -265,7 +313,7 @@ function M.liftBusyNear(loc, r, settle)
     local t = now()
     for _, l in pairs(lifts) do
         local ok, near = pcall(function()
-            if not (l.movedAt and t - l.movedAt < settle and l.a:IsValid()) then return false end
+            if not (l.movedAt and t - l.movedAt < settle and l.a) then return false end
             local a = l.a:K2_GetActorLocation()
             return (a.X - loc.X) ^ 2 + (a.Y - loc.Y) ^ 2 < r * r
         end)
@@ -280,7 +328,12 @@ local function setState(d, text, t)
     d.quiet = t + QUIET
     if d.target then return end
     d.a:SetDoorState(open and 2 or 0)
-    if not hasPower(d.a) then d.a:SetDoorPosition(open and 1.0 or 0.0, true) end
+    -- Its state is what the other game wants, not where the door is there: a
+    -- motor gate without power wants open and stays shut until power comes
+    -- (user 2026-12-17: BP_WarehouseDoor_C, DoorStateDesired 1, DoorState 4,
+    -- position 0 at the host; the guests had it put wide open by this line).
+    -- The same state here does the same with this game's power.
+    if not hasPower(d.a) and not hasMotor(d.a) then d.a:SetDoorPosition(open and 1.0 or 0.0, true) end
     d.last = d.a.DoorPosition
 end
 
@@ -296,7 +349,7 @@ end
 -- again every 3 s for every door waited for.
 local function findDoor(path)
     local d = doors[path]
-    if d and d.a:IsValid() then return d end
+    if d and d.a then return d end
     if not missing[path] then
         missing[path] = true
         log.debug("door missing here: %s", path)
@@ -342,7 +395,7 @@ function M.flush()
         cursor = cursor + 1
         if d and not d.target then
             local ok = pcall(function()
-                if d.a:IsValid() then poll(d, t) end
+                if d.a then poll(d, t) end
             end)
             if not ok then doors[d.path] = nil end
         end
@@ -354,14 +407,14 @@ local function handleLift(msg)
     if not (path and d and from) then return end
     if not liftTakes(path, from, now()) then return end
     local l = lifts[path]
-    if not (l and l.a:IsValid()) then
+    if not (l and l.a) then
         local a = StaticFindObject(path)
         if not (a and a:IsValid()) then
             -- Not loaded here: put there when it loads (liftTick's scan).
             lifts[path], liftWant[path] = nil, { d = d, from = from }
             return
         end
-        l = { a = a, name = a:GetFName():ToString(), d = a.PlatformDistance, moving = false }
+        l = heldEntry(a, { name = a:GetFName():ToString(), d = a.PlatformDistance, moving = false })
         lifts[path] = l
     end
     l.want, l.wantFrom = d, from

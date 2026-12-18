@@ -201,3 +201,41 @@ def test_unmarked_real_cable_is_still_swapped_for_a_copy(game):
     game.run('cableFrom(1, "i101", "i11#Socket_1", "-")')
     assert _n(game, 'destroyed') == 1
     assert _n(game, 'reeled') == 0
+
+
+# --- a vehicle's anchor line (user 2026-12-18, report 024525) ---------------------
+
+ANCHOR = '''
+claims = {}
+package.loaded.boat.claim = function(why) claims[#claims + 1] = why end
+c1.bMooringCable = true
+package.loaded.vehicles = { anchorOf = function(a, b)
+    if (a == "-") == (b == "-") then return nil end
+    return "v1"
+end }
+'''
+
+
+def test_an_anchor_line_the_game_lets_go_of_is_not_sent_and_takes_no_boat(game):
+    # At a guest's join both gyro lines came out in its game: sent, they were
+    # removed in every game, and the boat went to that guest.
+    _setup(game)
+    game.run(ANCHOR + 'c1.socks.B = nil poll() n = #sent claims = {}')
+    game.run('c1.socks.A = nil poll()')
+    assert game.eval('#sent') == game.eval('n')
+    assert game.eval('#claims') == 0
+
+
+def test_an_anchor_line_taken_out_by_hand_is_sent_but_takes_no_boat(game):
+    _setup(game)
+    game.run(ANCHOR + 'c1.socks.B = nil poll() n = #sent claims = {}')
+    game.run('''
+        local grab = { IsValid = function() return true end, IsGrabbing = function() return true end,
+            GrabbedComponent = { Get = function() return { IsValid = function() return true end, GetOwner = function() return c1 end } end } }
+        pawn = pawn or {}
+        pawn.GetComponentByClass = function() return grab end
+        objects["/Script/Voyage.PhysicsGrabComponent"] = obj("/Script/Voyage.PhysicsGrabComponent")
+        c1.socks.A = nil poll()
+    ''')
+    assert game.eval('#sent') > game.eval('n')
+    assert game.eval('#claims') == 0

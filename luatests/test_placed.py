@@ -28,6 +28,7 @@ class("/Script/Voyage.VoyageEquipmentActor")
 class("/Script/Voyage.VoyageModuleComponent")
 class("/Script/Voyage.PhysicsGrabComponent")
 class("/Script/Voyage.VoyageBaseInventoryComponent")
+class("/Script/Voyage.VoyageWeatherVolume")
 class("/Script/Voyage.ModuleSocketComponent")
 class("/Script/Engine.SceneComponent")
 local persistC = class("/Script/Voyage.VoyagePersistentActorComponent")
@@ -314,6 +315,7 @@ def test_what_the_world_streams_in_from_the_save_is_not_sent(g):
     ('{}', '{ "/Script/Voyage.VoyageModuleComponent" }', False),
     ('{}', '{ "/Script/Voyage.PhysicsGrabComponent" }', False),
     ('{}', '{ "/Script/Voyage.VoyageBaseInventoryComponent" }', False),
+    ('{}', '{ "/Script/Voyage.VoyageWeatherVolume" }', False),
     ('{}', '{}', True),
 ])
 def test_what_other_modules_send_is_left_to_them(g, isa, comps, loose):
@@ -641,3 +643,31 @@ def test_one_that_never_gets_a_record_is_dropped(g):
     g.run('RECORD[a.pc.addr] = "\\1"')
     _settle(g)
     assert _sent(g) == []
+
+
+def test_a_record_too_large_is_not_read_again_every_second(g):
+    # A world loaded anew after a respawn (user 2026-12-18): a swarm handler's
+    # 2 MB record was read every second, 15 ms each, and never sent.
+    g.run('''
+        reads = 0
+        local nat = require("native")
+        local sb = nat.saveBytes
+        nat.saveBytes = function(...) reads = reads + 1 return sb(...) end
+        placed.CFG.MAX_HEX = 4 a = place("BP_MountedCable_Electric_C", NEW_ID, "\\1\\2\\3")
+    ''')
+    _settle(g)
+    assert _sent(g) == []
+    g.run('readsBefore = reads')
+    for _ in range(4):
+        g.step(1.2)
+    assert g.eval('readsBefore') > 0 and g.eval('reads') == g.eval('readsBefore')
+
+
+def test_a_long_cable_whose_origin_is_far_but_whose_length_reaches_the_player_is_sent(g):
+    # User 2026-12-18: a fuel hose laid 33 m up a wall had its origin (first end)
+    # at the top, 34.7 m from the player at the bottom; it was never sent.
+    g.run('''c = place("BP_MountedCable_Fuel_Thick_C", NEW_ID, "\\1", 3470)
+        function c:GetActorBounds(only, o, e) o.X, o.Y, o.Z = 1820, 0, 0 e.X, e.Y, e.Z = 1650, 30, 30 end''')
+    _settle(g)
+    assert len(_sent(g)) == 1
+

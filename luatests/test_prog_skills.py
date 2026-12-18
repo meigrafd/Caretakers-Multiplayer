@@ -181,15 +181,28 @@ def test_separate_vault_is_own(game):
     assert game.eval('VAULT.n["/Game/I/GunC.GunC"]') == 1 and game.eval('VAULT.n["/Game/I/GunA.GunA"]') == 0
 
 
-def test_separate_host_takes_out_what_others_unlocked_and_sends_nothing(game):
+def test_separate_host_takes_out_what_others_unlocked_and_sends_only_scans(game):
+    # User 2026-12-18: a scan costs no points; a mission asking to scan parts
+    # waited for every player to scan them again. Skill items stay one's own.
     _prog(game)
     game.run('LOBBY.role = function() return "host" end')
     game.run('MODE.skills = false PS = newPS({ "/Game/S/A.A" }, {}, 5, 0) VAULT.n = { ["/Game/I/GunA.GunA"] = 1, ["/Game/I/GunC.GunC"] = 1 }')
     _poll(game)
     assert game.eval('VAULT.n["/Game/I/GunC.GunC"]') == 0 and game.eval('VAULT.n["/Game/I/GunA.GunA"]') == 1
-    game.run('VAULT.n["/Game/I/Scanned.Scanned"] = 1')
+    game.run('VAULT.n["/Game/I/Scanned.Scanned"] = 1 VAULT.n["/Game/I/GunC.GunC"] = 1')
     _poll(game)
-    assert not any(game.eval('SENT[%d][1]' % i) == "vault" for i in range(1, game.eval('#SENT') + 1))
+    vault = [game.eval('SENT[%d][2]' % i) for i in range(1, game.eval('#SENT') + 1) if game.eval('SENT[%d][1]' % i) == "vault"]
+    assert vault == ["/Game/I/Scanned.Scanned"]
+
+
+def test_separate_a_scan_of_another_comes_in_and_their_skill_items_do_not(game):
+    _prog(game)
+    game.run('LOBBY.role = function() return "host" end')
+    game.run('MODE.skills = false PS = newPS({ "/Game/S/A.A" }, {}, 5, 0) VAULT.n = { ["/Game/I/GunA.GunA"] = 1 }')
+    _poll(game)
+    game.run('prog.handle({ "vault", "2", "/Game/I/GunC.GunC;/Game/I/Scanned.Scanned", from = 2 })')
+    assert game.eval('VAULT.n["/Game/I/Scanned.Scanned"]') == 1
+    assert (game.eval('VAULT.n["/Game/I/GunC.GunC"]') or 0) == 0
 
 
 # Audit #37: a snapshot is bound to the world it was taken in. lobby counts the

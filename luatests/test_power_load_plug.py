@@ -96,3 +96,27 @@ def test_a_new_world_starts_anew(game):
     assert game.eval('power.NP.looseSince["i101"] ~= nil') is True
     game.run('power.reset()')
     assert game.eval('next(power.NP.looseSince) == nil') is True
+
+
+def _half(game, fresh):
+    _start(game)
+    game.run('c1.socks = { A = full.A }')
+    if fresh:
+        game.run('power.reset() power.tick()')       # the world just loaded
+
+
+def test_one_with_one_end_in_just_after_the_load_is_left_to_the_game(game):
+    # user 2026-12-18 (report 024525): at a guest's rejoin 20 cables with one end in
+    # were plugged by the mod at once and all ended with both ends out.
+    _half(game, True)
+    game.run('cableFrom(1, "i101", a, b)')
+    assert _calls(game) == 0
+    game.run('c1.socks = full')
+    _wait(game, 30)
+    assert _calls(game) == 0
+
+
+def test_one_with_one_end_in_later_in_the_world_is_plugged_at_once(game):
+    _half(game, False)
+    game.run('cableFrom(1, "i101", a, b)')
+    assert _calls(game) == 1

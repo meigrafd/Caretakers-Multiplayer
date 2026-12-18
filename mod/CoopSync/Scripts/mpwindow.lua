@@ -1229,10 +1229,16 @@ function M.titlePages()
     }
 end
 
+-- The window, the pause menu under it and the row last hovered are holds
+-- (native.heldFields): read every HOVER_MS while open, and a world change or
+-- the game's collector frees them without a word; IsValid on that memory is
+-- a crash, a hold answers nil.
+local windowEntry = require("native").heldFields("uw", "menu", "lastOver")
+
 local function build(pc, mode)
     local wbl = StaticFindObject(WBL)
     local uw = wbl:Create(pc, StaticFindObject(USER_WIDGET), pc)
-    local S = {
+    local S = windowEntry {
         uw = uw, gen = gen, tab = 1, shown = nil, title = mode == "title",
         help = {},       -- widget address -> { heading, text } or a function
         hover = { static = {} }, -- set -> widgets whose hover shows their help
@@ -1632,9 +1638,10 @@ end
 
 -- Whether the window and the pause menu under it are still there.
 local function alive(S)
-    if not (S.uw and S.uw:IsValid() and S.uw:IsInViewport()) then return false, "window gone" end
+    local uw = S.uw
+    if not (uw and uw:IsInViewport()) then return false, "window gone" end
     local m = S.menu
-    if not (m and m:IsValid()) then return false, "menu gone" end
+    if not m then return false, "menu gone" end
     local p = m:GetParent()
     if not ((p and p:IsValid()) or m:IsInViewport()) then return false, "menu closed" end
     return true
@@ -1719,11 +1726,13 @@ function M.close(why)
     if not S then return end
     W = nil
     M.lastClose = why
-    pcall(function() S.uw:RemoveFromParent() end)
+    local uw = S.uw
+    if uw then pcall(function() uw:RemoveFromParent() end) end
     local okK, err = pcall(blockKeys, false)
     if not okK then log.error("Multiplayer window: key block: %s", tostring(err)) end
-    if S.menu and S.menu:IsValid() and why ~= "host" then
-        pcall(function() S.menu:SetVisibility(S.menuVis or VISIBLE) end)
+    local menu = S.menu
+    if menu and why ~= "host" then
+        pcall(function() menu:SetVisibility(S.menuVis or VISIBLE) end)
     end
     -- The title menu takes its page from why (menu.lua), at once.
     if S.title and M.onTitleClose then pcall(M.onTitleClose, why) end
@@ -1751,7 +1760,7 @@ function M.mouse(msg)
     local ok, err = pcall(function()
         local kind, w = hovered(S)
         -- Gone from under the pointer a moment ago: the click was meant for it.
-        if not kind and S.lastOver and S.lastOver:IsValid() and os.clock() - (S.lastOverAt or 0) <= CLICK_GRACE then
+        if not kind and S.lastOver and os.clock() - (S.lastOverAt or 0) <= CLICK_GRACE then
             kind, w = "row", S.lastOver
         end
         if kind == "tab" then

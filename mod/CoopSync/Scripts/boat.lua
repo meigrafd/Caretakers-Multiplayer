@@ -24,7 +24,9 @@ CFG.BOAT_CLASS = "/Script/Voyage.VoyageBoatPawn"
 CFG.PERSIST_CLASS = "/Script/Voyage.VoyagePersistentActorComponent"
 
 local net, localPC, now, isHost
-local boats, lastScan = {}, -100      -- key -> actor
+-- key -> actor, held (native.heldMap): kept 5 s between scans, and a boat's
+-- cell streamed out frees it without the game destroying it first.
+local boats, lastScan = native.heldMap(), -100
 local remote = {}                     -- key -> received state
 local rest = {}     -- key -> average height and tilt while not held (mooring hold)
 local hold = {}     -- key -> held z/pitch/roll, and x/y/yaw once settled
@@ -101,7 +103,7 @@ end
 
 -- The root is a plain scene component; the hull that floats is one of the
 -- primitive components simulating physics.
-local bodies, bodySearch = {}, {}
+local bodies, bodySearch = native.heldMap(), {}   -- actor address -> hull, held
 -- The bone name "None" of the physics calls, built once: FName("None") is a
 -- call into UE4SS, and the follower made one per call, several a frame.
 function own.none()
@@ -116,7 +118,7 @@ function own.simulates(b) return b:IsSimulatingPhysics(own.none()) end
 local function body(actor)
     local key = actor:GetAddress()
     local b = bodies[key]
-    if b and b:IsValid() then
+    if b then
         local ok, sim = pcall(own.simulates, b)
         if ok and sim then return b end
     end
@@ -508,7 +510,7 @@ local function scan()
     if now() - lastScan < 5 then return end
     lastScan = now()
     local ok, found = pcall(native.all, "VoyageBoatPawn", 0x10)
-    local fresh = {}
+    local fresh = native.heldMap()
     for _, a in ipairs((ok and found) or {}) do
         local okK, key = pcall(function() if a:IsValid() then return keyOf(a) end end)
         if okK and key then
@@ -1053,7 +1055,9 @@ function M.moveActor(a, loc, rot)
     if noLeak then
         -- Through the DLL where it is (native.lua): the same call without the
         -- Lua layer's 20-75 us, for every puppet, copy and vehicle a frame.
-        if not native.set(a, "actor", loc.X, loc.Y, loc.Z, rot.Pitch, rot.Yaw, rot.Roll, true) then
+        -- false: the DLL does not take it, Lua sets it. nil: the object is
+        -- gone, and a Lua call on it would read freed memory.
+        if native.set(a, "actor", loc.X, loc.Y, loc.Z, rot.Pitch, rot.Yaw, rot.Roll, true) == false then
             a:K2_SetActorLocationAndRotation(loc, rot, false, {}, true)
         end
         moveStats.n = moveStats.n + 1
@@ -1285,7 +1289,7 @@ local function follow(key, actor, s)
         if M.measure then pcall(measureDrift, key, hull or actor.RootComponent, p) end
         local loc, rot = { X = p.x, Y = p.y, Z = p.z }, Rot(p.pitch, p.yaw, p.roll)
         if hull then
-            if not native.set(hull, "world", loc.X, loc.Y, loc.Z, rot.Pitch, rot.Yaw, rot.Roll, M.teleport) then
+            if native.set(hull, "world", loc.X, loc.Y, loc.Z, rot.Pitch, rot.Yaw, rot.Roll, M.teleport) == false then
                 hull:K2_SetWorldLocationAndRotation(loc, rot, false, {}, M.teleport)
             end
             -- The follower's hull has no motion of its own: something pulling
@@ -1317,7 +1321,11 @@ local function follow(key, actor, s)
     if not okA and not s.anchorErr then s.anchorErr = true log("boat %s: anchor hold: %s", key, tostring(errA)) end
     if os.time() - lastFollowLog >= 10 then
         lastFollowLog = os.time()
-        log.debug("boat %s: following player %s, %d poses, clock difference and delay %.3f, throttle %s rudder %s, placed %d skipped %d, largest step %.2f cm %.3f degrees", key, tostring(s.from), #buf, lag,
+        -- Whether the owner sits at the helm (its states' flag): the one-at-the-
+        -- wheel rule goes by it, and a report showed no way to tell (user
+        -- 2026-12-17: took the wheel while the guest was said to steer).
+        log.debug("boat %s: following player %s (%s), %d poses, clock difference and delay %.3f, throttle %s rudder %s, placed %d skipped %d, largest step %.2f cm %.3f degrees", key, tostring(s.from),
+            s.driving and "at the helm" or "not at the helm", #buf, lag,
             tostring(s.throttle), tostring(s.steer), placedCount.placed, placedCount.skipped, placedCount.dPos or 0, placedCount.dAng or 0)
         log.debug("boat %s: same time %d, same height %d (of which after last pose %d), longest before last pose %.3f s, skipped as seen from afar %d", key,
             placedCount.sameT or 0, placedCount.flat or 0, placedCount.late or 0, placedCount.ahead or 0, placedCount.far or 0)
@@ -1457,6 +1465,20 @@ function ML.lineBoat(path)
         end
     end
     return best
+end
+
+-- The boat a socket key (power.lua's keys, as in mooringLines) is on: one in
+-- the boat's level instance (its modules) or on the boat's own actor.
+-- vehicles.lua: which boat tows a vehicle.
+function M.boatOfSocket(sock)
+    if type(sock) ~= "string" then return nil end
+    for key, b in pairs(boats) do
+        if key:sub(1, 2) == "id" and b:IsValid() then
+            local own = sock:match("^([^#]+)#")
+            if own == key or own == "i" .. key:sub(3) or sock:find(b:GetFName():ToString() .. "LevelInstance", 1, true) then return key end
+        end
+    end
+    return nil
 end
 
 function M.linesOf(key)
@@ -2320,7 +2342,9 @@ local function boatUnder(pawn)
     local c = fr.under
     if c.addr == addr and now() - c.at < 1 then
         if not c.boat then return nil end
-        if c.boat:IsValid() then return c.boat, c.key end
+        -- Held (native.hold): kept a second, a boat streamed out meanwhile is freed.
+        local b = native.held(c.boat)
+        if b then return b, c.key end
     end
     local found
     local owner = base:GetOwner()
@@ -2329,7 +2353,7 @@ local function boatUnder(pawn)
         if M.isBoat(owner) then found = owner break end
         owner = owner:GetAttachParentActor()
     end
-    c.addr, c.boat, c.at = addr, found or false, now()
+    c.addr, c.boat, c.at = addr, found and native.hold(found) or false, now()
     -- The key beside the boat: asked of the boat every frame it was a class
     -- lookup, a component search and two reads.
     c.key = found and keyOf(found) or nil
@@ -2685,6 +2709,8 @@ local leverLogged = false
 -- changes once it has its saved id, and an address may be used again: the
 -- list is also made anew every LEVERS_KEEP s (5 s, as the scan for boats).
 CFG.LEVERS_KEEP = 5
+-- The lever is held (native.heldFields): kept up to LEVERS_KEEP s.
+local leverEntry = native.heldFields("lever")
 own.levers = { list = nil, n = -1, at = -100 }
 local function controlLevers()
     local list, seen = {}, {}
@@ -2693,7 +2719,7 @@ local function controlLevers()
     if L.list and L.n == #((ok and found) or {}) and t - L.at < CFG.LEVERS_KEEP and t >= L.at then
         local alive = true
         for _, c in ipairs(L.list) do
-            if not c.lever:IsValid() then alive = false break end
+            if not c.lever then alive = false break end
         end
         if alive then return L.list end
     end
@@ -2705,7 +2731,7 @@ local function controlLevers()
             local pcls = parent:GetClass():GetFName():ToString()
             if pcls:find("Throttle") or pcls:find("Steering") then seen[#seen + 1] = pcls end
             for _, cls in ipairs(CFG.CONTROL_CLASSES) do
-                if pcls == cls then list[#list + 1] = { key = keyOf(parent), lever = sw } end
+                if pcls == cls then list[#list + 1] = leverEntry({ key = keyOf(parent), lever = sw }) end
             end
         end)
         -- Folded (faults.lua): a lever that fails here is one nobody follows (audit #70).
@@ -3057,6 +3083,8 @@ end
 -- turn rate seen, to judge the value.
 CFG.CALM = { ANGULAR = 20, CHECK = 1, SHOW = 10 }
 local calm = {}          -- key -> { b = the hull component, ang = its damping before, t, told, rock, shown }
+-- The hull is held (native.heldFields): kept while the boat lies calmed.
+local calmEntry = native.heldFields("b")
 
 -- Pure: should this game calm the boat now?
 function M.calmWanted(setting, lines, anchored, peerControls)
@@ -3088,7 +3116,7 @@ end
 
 local function calmHull(key, actor, want)
     local c = calm[key]
-    if c and not (c.b and c.b:IsValid()) then c, calm[key] = nil, nil end
+    if c and not c.b then c, calm[key] = nil, nil end
     if want and not c then
         local b = body(actor)
         if not b then return end
@@ -3097,13 +3125,14 @@ local function calmHull(key, actor, want)
         if ang < CFG.CALM.ANGULAR then
             pcall(function() b:SetAngularDamping(CFG.CALM.ANGULAR) end)
         end
-        calm[key] = { b = b, ang = ang, t = now(), shown = now() }
+        calm[key] = calmEntry({ b = b, ang = ang, t = now(), shown = now() })
         log.info("boat %s: calmed at rest (angular damping %.2f -> %.2f)", key, ang, math.max(ang, CFG.CALM.ANGULAR))
     elseif want and now() - c.t >= CFG.CALM.CHECK then
         calmCheck(key, c)
     elseif c and not want then
         calm[key] = nil
-        if c.ang < CFG.CALM.ANGULAR then pcall(function() c.b:SetAngularDamping(c.ang) end) end
+        local b = c.b
+        if b and c.ang < CFG.CALM.ANGULAR then pcall(function() b:SetAngularDamping(c.ang) end) end
         log.info("boat %s: calm ended (angular damping %.2f)", key, c.ang)
     end
 end
@@ -3264,9 +3293,57 @@ function M.peerLeft(slot)
     end
 end
 
+-- The boat engines' sound inputs, every ENGINE_EVERY s with the debug log on
+-- (user 2026-12-17: the host's 20 % throttle sounded louder at a guest than
+-- 100 %). Read live at the host while the guest steered: lever, engine and
+-- the sound's Throttle input all 0.198, so the host's game hears it right;
+-- the guest's game could not be read from here. The sound (MTS_Sys_Engine_Boat_*)
+-- has two inputs, Throttle and EnginePartAmount; per engine: its throttle,
+-- both inputs, playing, the sounds playing on that module (a second one would
+-- add up) and its cylinders.
+CFG.ENGINE_EVERY = 10
+own.engineAt = -100
+function own.engineDiag()
+    if not log.debugOn or now() - own.engineAt < CFG.ENGINE_EVERY then return end
+    own.engineAt = now()
+    local ok, comps = pcall(native.all, "VoyageModuleEngineComponent", 0x10)
+    local rows = {}
+    local audioCls = StaticFindObject("/Script/Engine.AudioComponent")
+    for _, c in ipairs((ok and comps) or {}) do
+        pcall(function()
+            if not c:IsValid() or c:GetFullName():find("Default__", 1, true) then return end
+            local o = c:GetOwner()
+            if not (o and o:IsValid()) then return end
+            local thr, parts = "-", "-"
+            local snd = c.EngineAudio
+            local playing = snd and snd:IsValid() and snd:IsPlaying()
+            if snd and snd:IsValid() then
+                snd.InstanceParameters:ForEach(function(_, e)
+                    local x = e:get()
+                    local n = x.ParamName:ToString()
+                    if n == "Throttle" then thr = string.format("%.3f", x.FloatParam)
+                    elseif n == "EnginePartAmount" then parts = tostring(x.IntParam) .. "/" .. string.format("%.1f", x.FloatParam) end
+                end)
+            end
+            local sounds = 0
+            for _, e in ipairs(o:K2_GetComponentsByClass(audioCls) or {}) do
+                local ac = e
+                pcall(function() ac = e:get() end)
+                if ac:IsValid() and ac:IsPlaying() then sounds = sounds + 1 end
+            end
+            local cyl = "-"
+            pcall(function() cyl = tostring(o.ValidCylinders:GetArrayNum()) end)
+            rows[#rows + 1] = string.format("%s: throttle %.3f, sound throttle %s parts %s, playing %s, sounds playing %d, cylinders %s",
+                o:GetFName():ToString():gsub("^.*LevelInstance", ""), c.Throttle, thr, parts, tostring(playing), sounds, cyl)
+        end)
+    end
+    if #rows > 0 then log.debug("boat engines: %s", table.concat(rows, "; ")) end
+end
+
 function M.tick()
     scan()
     pcall(orderTicks)
+    pcall(own.engineDiag)
     local okG, errG = pcall(guardHull)
     if not okG then log.error("boat damage protection: %s", tostring(errG)) end
     -- A boat this game moves, not held at the quay: gravity on (M.ensureGravity).
@@ -3308,6 +3385,9 @@ function M.tick()
         if r and r.driving and now() - r.t < 1.0 then
             local ok = pcall(function() myBoat:OnExitVehicle() end)
             log("boat %s: player %s is already driving, getting out (%s)", myKey, tostring(r.from), ok and "ok" or "error")
+            -- Said on screen too: got out without a word, the player took it
+            -- for steering not being blocked (user 2026-12-17).
+            pcall(function() require("notice").steers(require("lobby").nameOf(r.from) or ("Player " .. tostring(r.from))) end)
             myKey, myBoat = nil, nil
         end
     end
@@ -3562,7 +3642,7 @@ function M.reset()
     own.levers = { list = nil, n = -1, at = -100 }
     own.anchorsAt, own.anchorsHot, own.gravityFull = {}, {}, {}
     movementOff, catchup, orderedBoats, hold, rest, hulls = {}, {}, {}, {}, {}, {}
-    boats, lastScan, remote, owner, described, lastPawnClass, bodies, bodySearch, lastSent = {}, -100, {}, {}, {}, nil, {}, {}, {}
+    boats, lastScan, remote, owner, described, lastPawnClass, bodies, bodySearch, lastSent = native.heldMap(), -100, {}, {}, {}, nil, native.heldMap(), {}, {}
     own.forced, own.quiet, own.corrected, own.tickAt = {}, {}, {}, nil
     own.gates, own.modCache = {}, {}
     anchorParts, soft, throttleLow, anchorLiftAt, lastSet, trapLast, restartAnchors = {}, {}, {}, {}, {}, {}, {}

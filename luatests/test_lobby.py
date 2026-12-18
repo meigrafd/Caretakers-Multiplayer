@@ -764,7 +764,7 @@ def test_save_into_another_slot_broadcasts_the_name_once_before_hsaved(game):
     out = game.out_lines()
     names = [i for i, l in enumerate(out) if l.startswith("worldname|")]
     saved = [i for i, l in enumerate(out) if l.startswith("hsaved|")]
-    assert len(names) == 1 and out[names[0]].split("|")[-1] == "Neu"
+    assert len(names) == 1 and out[names[0]].split("|")[2] == "Neu"
     assert saved and names[0] < saved[-1]
     assert lobby.saveNow("Neu")                                # same slot again: no new name
     assert len(_plain(game, "worldname")) == 1
@@ -911,7 +911,7 @@ def test_rename_broadcast_carries_no_world_number(game):
     lobby, net = _host_with_guest(game)
     assert lobby.saveNow("Neu")
     plain = _plain(game, "worldname")
-    assert len(plain) == 1 and plain[0].split("|")[2:] == ["Neu"]
+    assert len(plain) == 1 and plain[0].split("|")[2:] == ["Neu", "", "Huset"]
 
 
 def test_guest_takes_the_world_number_with_the_file(game):
@@ -1076,3 +1076,67 @@ def test_a_guest_asks_for_its_colour_until_it_has_it(game):
     game.write_in("1>roster|3|1|0|Vard|1|3|6|Me|4\n")
     game.run("later(31) pump()")
     assert len(_sent(game, "colour")) == n + 1       # has it: no more asking
+
+
+# 2026-12-17: the guests kept their things per slot name. The host saved its
+# test world (Slot6) into the real slot (Slot1); the guests took the new name
+# and wrote the test world's things over their real ones in Slot1. The guests'
+# key is now the world's id: the slot name for every world from before, kept
+# by a world saved into another slot, and a fresh one for a new world.
+
+def _worldname_ids(game, dest):
+    return [l.split("|")[5] for l in game.out_lines() if l.startswith(dest + "|worldname|")]
+
+
+def test_a_world_from_before_the_ids_is_its_slot_name(game):
+    lobby, net = _host_with_guest(game)
+    assert lobby.worldId() == "Huset"
+    assert _worldname_ids(game, "@2") == ["Huset"]
+
+
+def test_saving_into_another_slot_keeps_the_world_id(game):
+    lobby, net = _host_with_guest(game)
+    assert lobby.saveNow("Slot1")
+    assert lobby.home() == "Slot1" and lobby.worldId() == "Huset"
+    plain = _plain(game, "worldname")
+    assert plain[-1].split("|")[2:] == ["Slot1", "", "Huset"]
+    # Loaded again later from that slot (and its autosaves): still the same world.
+    assert lobby.loadWorld("Auto-Slot1-20261217-201500")
+    game.run('LEVEL = "Empty"')
+    game.write_in("save|0|guard|on\n")
+    game.run("pump()")
+    assert lobby.worldId() == "Huset"
+
+
+def test_a_new_world_gets_an_id_of_its_own(game):
+    lobby, net = _lobby(game)
+    assert lobby.newWorld("Slot3", "online")
+    wid = lobby.worldId()
+    assert wid != "Slot3" and wid.startswith("w")
+    lobby.deleteWorld("Slot3")
+    game.run('require("lobby").host("Slot3", "online")')
+    assert lobby.worldId() == "Slot3"                          # emptied: no id left behind
+
+
+def test_guest_keeps_its_key_when_the_host_saves_into_another_slot(game):
+    lobby, net = _lobby(game)
+    lobby.join("76561190000000001")
+    game.write_in("steam|0|slot|2|8\n1>welcome|1|%s||Vard|2|8|@WIRE@\n1>worldname|2|Slot6|3|Slot6\n" % lobby.VERSION)
+    game.run("pump()")
+    lobby.peerName = "Vard"
+    assert lobby.guestKey() == "76561190000000001_Slot6"
+    game.write_in("1>worldname|3|Slot1||Slot6\n")             # the host saved Slot6 into Slot1
+    game.run("pump()")
+    assert lobby.guestKey() == "76561190000000001_Slot6"
+    assert lobby.guestNameKey() == "name_Vard_Slot6"
+
+
+def test_guest_of_a_host_without_ids_keys_by_the_name(game):
+    lobby, net = _lobby(game)
+    lobby.join("76561190000000001")
+    game.write_in("steam|0|slot|2|8\n1>welcome|1|%s||Vard|2|8|@WIRE@\n1>worldname|2|Huset|3\n" % lobby.VERSION)
+    game.run("pump()")
+    assert lobby.guestKey() == "76561190000000001_Huset"
+    game.write_in("1>worldname|3|w20261217203000123|3|w20261217203000123\n")
+    game.run("pump()")
+    assert lobby.guestKey() == "76561190000000001_w20261217203000123"

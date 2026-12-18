@@ -12,7 +12,10 @@ local SCAN_EVERY, POLL_EVERY = 5, 1
 
 local log = require("log")
 local net, now, boxes, props
-local terms, known = {}, {}       -- { path, id }, id -> style
+local terms, known = {}, {}       -- { path, id, a }, id -> style
+-- The terminal is a hold (native.heldFields): kept 5 s between scans and read
+-- every second, while the game frees one dismantled or streamed out.
+local termEntry = require("native").heldFields("a")
 local lastScan, lastPoll = -100, -100
 
 local function scan()
@@ -21,7 +24,7 @@ local function scan()
         pcall(function()
             local full = a:GetFullName():match("%S+%s+(%S+)")
             local id = boxes.idOfActor(a)
-            if id then terms[#terms + 1] = { path = full, id = id, a = a } end
+            if id then terms[#terms + 1] = termEntry({ path = full, id = id, a = a }) end
         end)
     end
 end
@@ -42,7 +45,7 @@ function M.tick()
     -- and their style was never sent.
     for _, t in ipairs(terms) do
         local a = t.a
-        if a and a:IsValid() then
+        if a then
             local okS, style = pcall(function() return a.StyleIndex end)
             if okS and type(style) == "number" then
                 if known[t.id] ~= nil and known[t.id] ~= style then

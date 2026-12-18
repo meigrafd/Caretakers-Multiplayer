@@ -275,3 +275,37 @@ def test_no_body_seen_or_a_body_that_is_gone_writes_nothing_from_a_seat(game):
     game.run('PC.Pawn = SEAT PAWN.valid = false ok = inv.flush("pausemenu")')
     assert game.eval('ok') is False
     assert game.eval('readf("guest_inventory_k1.txt")') == IRON40
+
+
+# 2026-12-17: a write from the wrong world took a guest's whole inventory with
+# nothing to give back. The file as it was when the world was entered is kept
+# once per world, before the first write, in .bak1 to .bak5.
+
+def test_the_file_is_kept_once_before_the_first_write(game):
+    joined(game)
+    game.run('PACK.slots = {} inv.flush("test")')
+    assert game.eval('readf("guest_inventory_k1.txt")') == "\n"
+    assert game.eval('readf("guest_inventory_k1.txt.bak1")') == IRON40
+    game.run('put(PACK, 0, CLOTH, 2) inv.flush("test")')     # the second write keeps no new copy
+    assert game.eval('readf("guest_inventory_k1.txt.bak1")') == IRON40
+    assert game.eval('readf("guest_inventory_k1.txt.bak2")') is None
+
+
+def test_a_write_under_another_key_keeps_that_file_too(game):
+    joined(game)
+    game.run('inv.flush("test")')
+    game.run('writef("guest_inventory_k2.txt", "WeightInventory|0|/Game/Items/Lamp.Lamp|1|0|1|\\n")')
+    game.run('KEY = "k2" PACK.slots = {} inv.flush("followhost")')
+    assert game.eval('readf("guest_inventory_k2.txt.bak1")') == "WeightInventory|0|/Game/Items/Lamp.Lamp|1|0|1|\n"
+
+
+def test_each_world_entered_shifts_the_copies_and_keeps_five(game):
+    joined(game)
+    for n in range(1, 8):
+        line = "WeightInventory|0|/Game/Items/Iron.Iron|%d|0|1|\n" % n
+        game.run('PACK.slots = {} writef("guest_inventory_k1.txt", %r) inv.reset() tick()' % line)
+        assert game.eval('PACK.slots[0].count') == n
+        game.run('inv.flush("test")')
+    for k in range(1, 6):
+        assert game.eval('readf("guest_inventory_k1.txt.bak%d")' % k) == "WeightInventory|0|/Game/Items/Iron.Iron|%d|0|1|\n" % (8 - k)
+    assert game.eval('readf("guest_inventory_k1.txt.bak6")') is None

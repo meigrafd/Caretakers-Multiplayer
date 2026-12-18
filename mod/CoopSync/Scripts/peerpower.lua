@@ -532,16 +532,15 @@ end
 
 -- The cables' objects are kept (extObj, cableObj; P20), set with their paths
 -- in the 0.5 s pass and looked up by path only when no longer valid: a
--- StaticFindObject per cable per frame before.
+-- StaticFindObject per cable per frame before. Held (native.hold): a cable
+-- unplugged or dismantled is freed between two frames.
 local function cableObj(body, objKey, pathKey)
-    local c = body[objKey]
-    if c and c:IsValid() then return c end
+    local c = native.held(body[objKey])
+    if c then return c end
+    body[objKey] = nil
     c = body[pathKey] and StaticFindObject(body[pathKey])
-    if not (c and c:IsValid()) then
-        body[objKey] = nil
-        return nil
-    end
-    body[objKey] = c
+    if not (c and c:IsValid()) then return nil end
+    body[objKey] = native.hold(c)
     return c
 end
 
@@ -585,8 +584,9 @@ end
 
 local function balance(id, body, bat)
     local c, bodyIsA = myCable(id, body, bat)
+    native.unhold(body.cableObj)
     if not c then body.modeSeen, body.cablePath, body.cableObj = nil, nil, nil return end
-    body.cablePath, body.bodyIsA, body.cableObj = c:GetFullName():match("%S+%s+(%S+)"), bodyIsA, c
+    body.cablePath, body.bodyIsA, body.cableObj = c:GetFullName():match("%S+%s+(%S+)"), bodyIsA, native.hold(c)
     hookFrame()
     local okM, errM = pcall(syncMode, id, body, c, bodyIsA)
     if not okM then log.error("body socket mode: %s", tostring(errM)) end
@@ -674,7 +674,8 @@ local function bodyStep(id, body, puppet)
         local c, bodyIsA = extCable(id, body, bat)
         local path = c and c:GetFullName():match("%S+%s+(%S+)")
         if path and path ~= body.extPath then log.debug("body socket: charging from a module, cable shows flow") end
-        body.extPath, body.extBodyIsA, body.extObj = path, bodyIsA, c
+        native.unhold(body.extObj)
+        body.extPath, body.extBodyIsA, body.extObj = path, bodyIsA, native.hold(c)
         if path then hookFrame() end
     end
 end

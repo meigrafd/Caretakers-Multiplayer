@@ -329,7 +329,9 @@ function M.isOpen() return os.clock() - seenAt < OPEN_WINDOW end
 -- every OPTIONS_GAP s while the menu is open.
 local OPTIONS_CLASS = "BP_Options_Dialog_C"
 local OPTIONS_GAP = 0.25
-local opt = { menu = nil, vis = nil, at = -100 }
+-- The hidden menu is a hold (native.heldFields): reset() runs after a world
+-- change has freed it, and IsValid on freed memory is a crash.
+local opt = require("native").heldFields("menu")({ vis = nil, at = -100 })
 
 local function optionsOpen()
     local ok, found = pcall(FindObjects, 0, OPTIONS_CLASS, "", 0, RF_CLASS_DEFAULT, true)
@@ -344,13 +346,12 @@ end
 function M.optionsGone()
     local m = opt.menu
     opt.menu = nil
-    if m and m:IsValid() then pcall(function() m:SetVisibility(opt.vis or VISIBLE) end) end
+    if m then pcall(function() m:SetVisibility(opt.vis or VISIBLE) end) end
 end
 
 -- True while the menu is hidden behind the dialog.
 local function hideBehindOptions(menu)
     if opt.menu then
-        if not opt.menu:IsValid() then opt.menu = nil return false end
         if os.clock() - opt.at < OPTIONS_GAP then return true end
         opt.at = os.clock()
         if optionsOpen() then return true end

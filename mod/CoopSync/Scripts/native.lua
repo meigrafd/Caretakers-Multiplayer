@@ -48,8 +48,8 @@ end
 
 -- Calls the setter (actor / relative / world / relativeRotation) in the DLL.
 -- True when done there; false when the caller must call it from Lua (no DLL,
--- a setter the DLL does not take for this object, or the object is gone; a
--- gone one then fails in Lua just as before).
+-- or a setter the DLL does not take for this object); nil when the DLL says
+-- the object is gone: then nothing may touch it from Lua either, freed memory.
 function M.set(obj, setter, x, y, z, pitch, yaw, roll, teleport)
     if not M.on then return false end
     local h, addr = handleOf(obj)
@@ -58,7 +58,7 @@ function M.set(obj, setter, x, y, z, pitch, yaw, roll, teleport)
     if r == nil then
         handles[addr] = nil
         CoopNativeDrop(h)
-        return false
+        return nil
     end
     -- Once per setter and outcome, so the log says whether the DLL does it.
     local note = setter .. (r and "+" or "-")
@@ -91,6 +91,122 @@ end
 
 function M.release(h)
     if h and M.on then CoopNativeDrop(h) end
+end
+
+-- A game object kept from one tick or frame to the next: M.hold(obj) when it
+-- was just got (found, handed to a hook, spawned), M.held(k) at each later use
+-- -> the object while it lives, else nil (and the hold is let go). A pointer
+-- kept in Lua and asked IsValid later is not safe: the game frees objects in
+-- between (a cell streamed out while sailing, a save, a creature killed,
+-- something dismantled), and IsValid or a field read on freed memory ends in
+-- an access violation past every pcall (crashes 2026-12-18 00:23:49 and
+-- 00:33:11, a field lookup on a freed object kept for a minute). Through the
+-- DLL the hold is a weak pointer (object index and serial number): "gone"
+-- without touching the object, and an address in use again by another object
+-- answers gone too. While it lives the wrapper got at the hold is handed out
+-- again (the same object at the same address), so a use costs one call that
+-- makes nothing. Without the DLL the object itself is kept and asked IsValid,
+-- as before. A hold no longer reachable is let go by Lua's collector as well.
+local holdMeta = { __gc = function(k) if k.h then pcall(CoopNativeDrop, k.h) k.h = nil end end }
+M.holdOn = type(CoopNativeHold) == "function" and type(CoopNativeAlive) == "function" and type(CoopNativeDrop) == "function"
+function M.hold(obj)
+    if obj == nil then return nil end
+    local ok, valid = pcall(function() return obj:IsValid() end)
+    if not (ok and valid) then return nil end
+    local h = M.holdOn and CoopNativeHold(obj:GetAddress()) or nil
+    if M.holdOn and not h then return nil end
+    return setmetatable({ h = h, o = obj }, holdMeta)
+end
+function M.held(k)
+    if not k or k.o == nil then return nil end
+    if k.h then
+        if CoopNativeAlive(k.h) then return k.o end
+        M.unhold(k)
+        return nil
+    end
+    local o = k.o
+    local ok, valid = pcall(function() return o:IsValid() end)
+    if ok and valid then return o end
+    k.o = nil
+    return nil
+end
+function M.unhold(k)
+    if not k then return end
+    if k.h then CoopNativeDrop(k.h) end
+    k.h, k.o = nil, nil
+end
+
+-- A key -> object table whose objects are holds: t[key] = obj holds it,
+-- t[key] gives it while it lives (nil once gone, and the key is let go),
+-- pairs(t) walks the live ones only. For the lists a module keeps between
+-- ticks (the creatures, the doors): written and read as a plain table.
+function M.heldMap()
+    local holds = {}
+    return setmetatable({}, {
+        __index = function(_, key)
+            local k = holds[key]
+            if not k then return nil end
+            local o = M.held(k)
+            if not o then holds[key] = nil end
+            return o
+        end,
+        __newindex = function(_, key, obj)
+            local k = holds[key]
+            if k then M.unhold(k) end
+            holds[key] = obj ~= nil and M.hold(obj) or nil
+        end,
+        __pairs = function()
+            local key
+            return function()
+                while true do
+                    local k
+                    key, k = next(holds, key)
+                    if key == nil then return nil end
+                    local o = M.held(k)
+                    if o then return key, o end
+                    holds[key] = nil
+                end
+            end
+        end,
+    })
+end
+
+-- Whether a map (plain or M.heldMap) has a live entry: next() sees nothing
+-- in a held map (its entries are behind the metatable).
+function M.any(map)
+    for _ in pairs(map) do return true end
+    return false
+end
+
+-- Entries whose listed fields hold game objects:
+--   local make = M.heldFields("comp", "owner")
+--   local e = make({ comp = root, path = p })
+-- e.comp gives the object while it lives, else nil; e.comp = x holds anew.
+-- Other fields are plain.
+function M.heldFields(...)
+    local names = {}
+    for _, n in ipairs({ ... }) do names[n] = "\0" .. n end
+    local mt = {
+        __index = function(t, k)
+            local hk = names[k]
+            if hk then return M.held(rawget(t, hk)) end
+            return nil
+        end,
+        __newindex = function(t, k, v)
+            local hk = names[k]
+            if not hk then rawset(t, k, v) return end
+            local old = rawget(t, hk)
+            if old then M.unhold(old) end
+            rawset(t, hk, v ~= nil and M.hold(v) or nil)
+        end,
+    }
+    return function(t)
+        local vals = {}
+        for n in pairs(names) do vals[n] = rawget(t, n) rawset(t, n, nil) end
+        setmetatable(t, mt)
+        for n, v in pairs(vals) do t[n] = v end
+        return t
+    end
 end
 
 -- FindFirstOf kept in the DLL as a weak pointer; Lua's own FindFirstOf where
@@ -137,8 +253,9 @@ end
 --       with all the DLL's slots taken: FindObjects itself (FindAllOf when
 --       banned is nil, for the callers that used it).
 -- The array is the caller's (a copy): a pass that walks it over several
--- ticks is not changed under it. Objects in it may be destroyed later, as
--- with FindObjects: callers check IsValid as before.
+-- ticks is not changed under it. Objects in it may be freed later: one kept
+-- past this tick is asked M.liveSet (or held, M.hold) before it is touched,
+-- never IsValid alone (freed memory, an access violation past every pcall).
 -- The second value is the list's version: a number that is another one
 -- whenever an object of the class was made or destroyed since (nil without a
 -- list). A caller that keeps what it worked out from the list can keep it
@@ -239,6 +356,23 @@ function M.all(className, banned)
     return out, s.version
 end
 
+-- For a walk over a list from M.all that goes on over several ticks: the
+-- class's live objects now, address -> position, or nil without a DLL list.
+-- The DLL takes an object out when the engine frees it, so an address not in
+-- it is freed and must not be touched (its IsValid is an access violation
+-- past every pcall); GetAddress on the kept wrapper touches nothing. Asked
+-- once per tick's slice, not kept.
+function M.liveSet(className)
+    local s = M.liveOn and sets[className]
+    if not s then return nil end
+    if not update(s) then
+        M.all(className, M.LIVE_BANNED)
+        s = sets[className]
+        if not s then return nil end
+    end
+    return s.pos
+end
+
 -- Only the new objects of a class, as the game makes them, for a module that
 -- waits for one (the same DLL lists; no list of the class is kept in Lua).
 --   M.follow(className) -> a follower that starts now, or nil (no DLL, or the
@@ -292,7 +426,19 @@ local slow, asked, fromHandle = {}, 0, 0
 -- each kind (found, not there) and every CHECK_EVERY-th after that. The
 -- checks cost what every lookup cost before; one answer that differs and the
 -- DLL is not asked again in this session (the log names the path).
-M.FAST = { CHECK_FIRST = 100, CHECK_EVERY = 100 }
+-- An object the game has and the DLL not yet is one being loaded right now:
+-- the game's own lookup walks every object, the DLL the engine's hash tables,
+-- which the loader fills a little later. It came once or twice in every
+-- session, always an asset loaded as it was first used (M_Dismantle_Disk,
+-- M_laser_dot, M_receiver_Glow, M_Waterjet_Small; 25 reports of 2026-12-17),
+-- and turned the DLL off for the rest of the session: every lookup of a path
+-- not there cost the game's 12-20 ms again, 600 ms in 5 s at the host's
+-- machines (user 2026-12-17, 22:47: "it lags"). Such a path is answered by the
+-- game's object (and its handle after that); the DLL stays on, up to
+-- LATE_MAX such paths in a session (more is no loading any more).
+M.FAST = { CHECK_FIRST = 100, CHECK_EVERY = 100, LATE_MAX = 20 }
+M.fastLate = {}       -- path -> true: the game had it before the DLL (loading)
+local fastLateN = 0
 M.fast = type(CoopNativeFind) == "function"
 local fastHits, fastMisses, fastChecked, fastNoted = 0, 0, 0, false
 
@@ -312,7 +458,15 @@ local function fastFind(path)
             fastChecked = fastChecked + 1
             local o = rawFind(path)
             if o and o:IsValid() then
-                fastWrong(path, "the game has it, the DLL does not")
+                if not M.fastLate[path] then
+                    M.fastLate[path] = true
+                    fastLateN = fastLateN + 1
+                end
+                if fastLateN > F.LATE_MAX then
+                    fastWrong(path, string.format("the game has it, the DLL does not, %d paths so", fastLateN))
+                else
+                    log.warn("native: %s is in the game, not yet in the DLL's tables (being loaded), the game's answer taken (%d such paths this session)", path, fastLateN)
+                end
                 return o, true
             end
         end
@@ -599,16 +753,18 @@ end
 -- placed.lua). Each answers nil and why when the DLL or the game refuses.
 -- Bytes go into the DLL as hex: UE4SS hands a Lua string over only up to its
 -- first zero byte.
---   M.saveBytes(subsystem, component)        -> the record's bytes
+--   M.saveBytes(subsystem, component, fresh) -> the record's bytes (fresh: written anew now)
 --   M.applyProps(subsystem, actor, bytes)    -> true when the actor took the
 --                                               record's saved properties
 --   M.restore(subsystem, actor, id)          -> true when the game restored it
 --                                               (an empty record with this id)
 M.persistOn = type(CoopNativeSaveBytes) == "function" and type(CoopNativeApplyProps) == "function"
     and type(CoopNativeRestore) == "function"
-function M.saveBytes(sub, comp)
+-- fresh: the record written anew from the thing as it is now (the stored
+-- one is the last save's).
+function M.saveBytes(sub, comp, fresh)
     if not M.persistOn then return nil, "no DLL" end
-    return CoopNativeSaveBytes(sub:GetAddress(), comp:GetAddress())
+    return CoopNativeSaveBytes(sub:GetAddress(), comp:GetAddress(), fresh and 1 or 0)
 end
 local TO_HEX = {}
 for i = 0, 255 do TO_HEX[string.char(i)] = string.format("%02x", i) end

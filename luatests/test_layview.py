@@ -339,3 +339,14 @@ def test_off(g):
 
 def test_other_kinds_are_not_taken(g):
     assert g.eval('layview.handle({ "plc", from = 2 })') is False
+
+
+def test_a_route_that_draws_nothing_takes_the_one_before_away(g):
+    # User 2026-12-18: the last route the host sent as a hose was built drew
+    # nothing, and the route before stood green on the wall at the guest.
+    g.run("P = puppet(2)")
+    _msg(g, "cpv", "2", "i555", "0.02,1.00,0.00", "10", "6.0", "-890,0,0;10,5,0")
+    assert not g.eval("P.meshes[1].cleared")
+    g.run("DRAW_OK = false")
+    _msg(g, "cpv", "2", "i555", "0.02,1.00,0.00", "10", "6.0", "-890,0,0")
+    assert g.eval("P.meshes[1].cleared") is True

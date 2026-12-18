@@ -26,6 +26,7 @@ local M = {}
 
 local log = require("log")
 local native = require("native")
+local rocketEntry = native.heldFields("a")
 local slots = require("slots")
 
 -- AVoyageRocketActor's subclasses; only BP_Rocket_Functional_C has the
@@ -112,8 +113,11 @@ local function remember(path, i, v)
 end
 
 local function entry(a, path)
-    return { a = a, path = path, wire = {}, pend = {}, pendUntil = {}, sentAt = {},
-        holdUntil = -100, mirrorUntil = -100 }
+    -- The rocket is a hold (native.heldFields): kept between 5 s scans and read
+    -- every 0.5 s, while sailing away streams its station out and the game
+    -- frees it; r.a is nil then, not freed memory.
+    return rocketEntry({ a = a, path = path, wire = {}, pend = {}, pendUntil = {}, sentAt = {},
+        holdUntil = -100, mirrorUntil = -100 })
 end
 
 -- Set without the toggle: flag, timeline, interactions. For a toggle that did
@@ -249,7 +253,7 @@ local function rescan(t)
             local path = pathOf(a)
             seen[path] = true
             local r = rockets[path]
-            if r and r.a:IsValid() and r.a:GetAddress() == a:GetAddress() then return end
+            if r and r.a and r.a:GetAddress() == a:GetAddress() then return end
             r = entry(a, path)
             rockets[path] = r
             local w = wanted[path]
@@ -272,7 +276,7 @@ function M.tick()
     if t - scanAt >= SCAN_EVERY then rescan(t) end
     for path, r in pairs(rockets) do
         local ok, err = pcall(function()
-            if not r.a:IsValid() then rockets[path] = nil return end
+            if not r.a then rockets[path] = nil return end
             pollParts(r, t)
             if isHost then pollHostConsole(r) else pollGuestConsole(r, t) end
         end)
@@ -284,7 +288,7 @@ end
 -- scanned yet). nil when it is not loaded here.
 local function find(path)
     local r = rockets[path]
-    if r and r.a:IsValid() then return r end
+    if r and r.a then return r end
     local a = StaticFindObject(path)
     if not (a and a:IsValid() and stateComp(a)) then return nil end
     r = entry(a, path)
@@ -372,7 +376,7 @@ local function snapshot(slot)
     for path in pairs(known) do paths[path] = true end
     for path in pairs(paths) do
         local r = rockets[path]
-        local a = r and r.a:IsValid() and r.a or nil
+        local a = r and r.a and r.a or nil
         local ls, cnt
         if a then ls, cnt = readConsole(a) end
         local last = hostLast[path]

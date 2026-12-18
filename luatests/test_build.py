@@ -148,3 +148,27 @@ def test_a_player_asking_for_its_own_gives_to_a_lower_slot_only(game):
     game.run('need(2, PLATE .. "=1")')
     assert game.eval('lastSent()').startswith("2|givemat|K1|")
     assert game.eval('count[PLATE]') == 4
+
+
+def test_a_blueprint_item_already_here_as_their_drop_is_not_made_again(game):
+    # User 2026-12-18: a decoration table came as a drop and as built with the
+    # same id; the two pieces shoved each other off the rock.
+    _start(game)
+    game.run('bp("3:9", 3, 300)')
+    game.run('props.findByIdNow = function(id) if id == "3:777" then return {} end end')
+    game.run('''build.handle({ "built", "x", "3:9", "/Game/Blueprints/BP_DynamicMeshActor.BP_DynamicMeshActor_C",
+        "300", "0", "0", "0", "0", "0", "3:777", "/Game/Items/Table.Table",
+        "-", "0", "0", "0", "0", "0", "0", from = 3 })''')
+    assert game.eval('actors[L .. "Spawned_1"]') is None
+    assert game.eval('build.madeFor["3:777"]') is None
+
+
+def test_a_blueprint_item_made_here_is_marked_for_the_drop_sync(game):
+    _start(game)
+    game.run('bp("3:9", 3, 300)')
+    game.run('props.findByIdNow = function() return nil end')
+    game.run('''build.handle({ "built", "x", "3:9", "/Game/Modules/BP_Module_Solar.BP_Module_Solar_C",
+        "300", "0", "0", "0", "0", "0", "3:777", "/Game/Items/Item_Solar.Item_Solar",
+        "-", "0", "0", "0", "0", "0", "0", from = 3 })''')
+    assert game.eval('actors[L .. "Spawned_1"]') is not None
+    assert game.eval('build.madeFor["3:777"]') is True

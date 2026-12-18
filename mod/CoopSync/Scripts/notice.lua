@@ -208,6 +208,10 @@ function M.saved()
 end
 function M.left(name) add("ntc_left", name) end
 
+-- boat.lua: this player sat down at a boat's helm another player drives,
+-- and was got out again at once; says who has it.
+function M.steers(name) add("ntc_steers", name) end
+
 -- Every tick. inWorld: settled in the world (main.lua); notes only then.
 function M.tick(now, inWorld)
     ready = inWorld and true or false

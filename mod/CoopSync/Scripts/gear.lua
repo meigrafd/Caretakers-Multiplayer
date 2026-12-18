@@ -12,6 +12,12 @@ local assets = require("assets")
 local anim = require("anim")
 -- Dead objects answer false without a line in the report log (see alive.lua).
 local alive = require("alive")
+-- The kept actors and the layer are holds (native.hold): shots.lua, zap.lua
+-- and anim.lua read them every tick or frame, and a weapon put away, dropped
+-- or gone with the world is freed in between; IsValid on it then is an access
+-- violation past every pcall. A held field reads nil once it is gone.
+local native = require("native")
+native.heldFields("handActor", "handLayerClass", "handLayerInst")(M)
 local net, localPC, now, puppetFn
 
 -- The list is said again to a player whose puppet has just been made here (it
@@ -121,7 +127,10 @@ M.handPath = nil
 -- shots.lua and zap.lua looked the paths up again, and these paths are not
 -- found by the game (13 ms a miss, several a second, 2026-12-14).
 M.handActor = nil
-M.weaponActors = {}
+-- handHeld: an actor was kept for handPath; handActor nil then means it is
+-- gone, and the path is not looked up (a miss costs 13 ms).
+M.handHeld = false
+M.weaponActors = native.heldMap()
 
 -- The arms' pose for the weapon in the hand (user 2026-12-14: another player's
 -- rifle hung low at the hip, never raised to aim). The character's anim
@@ -155,7 +164,7 @@ local function handLayer(body, a)
 end
 local function weaponEntries(pawn, out)
     local inHand, handPath, handActor = false, nil, nil
-    local actors = {}
+    local actors = native.heldMap()
     local body = pawn.Mesh
     local kml = StaticFindObject(KML)
     local equipCls = StaticFindObject(EQUIP_CLASS)
@@ -204,7 +213,7 @@ local function weaponEntries(pawn, out)
         end)
     end
     M.weaponPaths, M.weaponActors = weaponPaths, actors
-    M.weaponInHand, M.handPath, M.handActor = inHand, handPath, handActor
+    M.weaponInHand, M.handPath, M.handActor, M.handHeld = inHand, handPath, handActor, handActor ~= nil
     local okL, errL = pcall(handLayer, body, handActor)
     if not okL then
         M.handLayer, M.handLayerClass, M.handLayerInst, M.handPose = nil, nil, nil, nil
@@ -477,7 +486,7 @@ function M.reset()
     lastPoll, lastSent, sent, told = -100, -100, nil, {}
     sentLayer, sentPose = nil, nil
     -- The own equipment went with the world: no stale actors for shots/zap.
-    M.handActor, M.weaponActors = nil, {}
+    M.handActor, M.handHeld, M.weaponActors = nil, false, native.heldMap()
     M.handLayer, M.handLayerClass, M.handLayerInst, M.handPose = nil, nil, nil, nil
     -- The puppets went with the world. The lists stand, as before: the others
     -- send theirs again only if their world was loaded anew too.

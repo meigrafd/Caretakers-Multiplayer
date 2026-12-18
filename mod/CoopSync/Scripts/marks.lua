@@ -36,6 +36,7 @@
 local store = require("store")
 local colors = require("colors")
 local alive = require("alive")
+local native = require("native")
 local log = require("log")
 local M = {}
 
@@ -84,7 +85,10 @@ local EDGE_COLOUR = { R = 0, G = 0, B = 0, A = 0.7 }
 local cur = {}
 for k, v in pairs(M.DEFAULTS) do cur[k] = v end
 local hidden = {}
-local hud                   -- { uw, tree, canvas, arrows = { slot -> shape }, labels = { slot -> name } }
+-- hud.k holds the user widget (native.hold): the game clears the screen now
+-- and then, and the collector may free the widget and its parts before the
+-- next check; every frame asks the hold before any part is touched.
+local hud                   -- { k, tree, canvas, arrows = { slot -> shape }, labels = { slot -> name } }
 local n = 0                 -- names of the widgets made
 local failed = false        -- the markers could not be drawn in this world: names only
 
@@ -346,7 +350,7 @@ end
 local function makeHud(pc)
     local uw = StaticFindObject(WBL):Create(pc, StaticFindObject("/Script/UMG.UserWidget"), pc)
     if not alive.of(uw) then error("no widget") end
-    hud = { uw = uw, tree = uw.WidgetTree, arrows = {}, labels = {}, edges = {} }
+    hud = { k = native.hold(uw), tree = uw.WidgetTree, arrows = {}, labels = {}, edges = {} }
     hud.canvas = new(CANVAS)
     hud.tree.RootWidget = hud.canvas
     uw:SetVisibility(HIT_TEST_INVISIBLE)
@@ -504,9 +508,11 @@ function M.frame(list, pc, t, centre, infoOf)
     if failed then return end
     local ok, err = pcall(function()
         -- The game clears the screen now and then: made anew, once a second at most.
+        local uw = hud and native.held(hud.k)
+        if hud and not uw then hud = nil end
         if hud and t - (hud.checkedAt or t - 1) >= 1 then
             hud.checkedAt = t
-            if not (alive.of(hud.uw) and hud.uw:IsInViewport()) then hud = nil end
+            if not uw:IsInViewport() then hud = nil end
         end
         if not hud then
             if not any then return end
@@ -547,7 +553,9 @@ end
 function M.drop()
     local h = hud
     hud = nil
-    if h then pcall(function() if h.uw:IsValid() then h.uw:RemoveFromParent() end end) end
+    local uw = h and native.held(h.k)
+    if uw then pcall(function() uw:RemoveFromParent() end) end
+    if h then native.unhold(h.k) end
 end
 function M.worldLeft() hud, failed = nil, false end
 

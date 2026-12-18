@@ -85,24 +85,34 @@ def test_missing_paths_are_asked_of_the_game_only_for_the_first_checks(game):
     assert game.eval('native.find("/P.M9")') is None
 
 
-def test_a_dll_miss_on_a_path_the_game_has_falls_back_to_the_game(game):
-    # One answer that differs gives up on the DLL: fast goes false, the log
-    # names the path, the game's object is returned, and later lookups ask
-    # the game without consulting the DLL again.
+def test_a_dll_miss_on_a_path_the_game_has_is_taken_as_loading(game):
+    # The game has it, the DLL not yet (an asset being loaded): the game's
+    # object is returned and the DLL stays on (user 2026-12-17: off for the
+    # session after one such material, every missing path cost 20 ms).
+    game.run(SETUP)
+    game.run('make("/P.B", 200) r = native.find("/P.B")')
+    assert game.eval('r == world["/P.B"]') is True
+    assert game.eval('native.fast') is True
+    game.run('native.find("/P.C")')
+    assert game.eval('dllCalls') == 2
+
+
+def test_many_paths_the_dll_misses_give_up_on_it(game):
+    # More than LATE_MAX such paths is no loading any more: fast goes false,
+    # the log names the path, later lookups ask the game only.
     game.run(SETUP)
     game.run('''
-        make("/P.B", 200)
+        native.FAST.LATE_MAX = 2
         errors = {}
         log = require("log")
         log.sink = function(level, fmt, ...) errors[#errors + 1] = tostring(level) .. ": " .. string.format(fmt, ...) end
-        r = native.find("/P.B")
+        for i = 1, 3 do make("/P.B" .. i, 200 + i) native.find("/P.B" .. i) end
     ''')
-    assert game.eval('r == world["/P.B"]') is True
     assert game.eval('native.fast') is False
-    errs = game.eval('errors[1]')
-    assert errs is not None and "error" in errs and "/P.B" in errs
+    errs = [e for e in game.eval('errors').values() if e.startswith("error")]
+    assert len(errs) == 1 and "/P.B3" in errs[0]
     game.run('native.find("/P.C")')
-    assert game.eval('dllCalls') == 1
+    assert game.eval('dllCalls') == 3
     assert game.eval('looks["/P.C"]') == 1
 
 

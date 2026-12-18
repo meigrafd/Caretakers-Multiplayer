@@ -63,3 +63,35 @@ def test_a_veh_line_keeps_the_parts(game):
     _start(game)
     game.run('vehicles.handle({ "veh", "1", "v9", "1", "0", "0", "0", "0", "0", "1", "100.000", "0:0:-10,-,-,-", from = 2 })')
     assert game.eval('upval(vehicles.handle, "remote")["v9"].buf[1].c[1][3]') == -10
+
+
+FREE = '''
+gyro.PropellerRotatorComp.K2_GetComponentLocation = function() return { X = 10, Y = 20, Z = 300 } end
+gyro.PropellerRotatorComp.GetAttachParent = function() return { IsValid = function() return true end } end
+blades = part(0, 0, 0)
+blades.GetAttachParent = function() return nil end
+function blades:K2_SetWorldLocationAndRotation(l, r) self.at, self.rot = l, r end
+function blades:SetSimulatePhysics(on) self.sim = on end
+function blades:WakeAllRigidBodies() self.woken = true end
+gyro.PropellerMesh = blades
+'''
+
+
+def test_the_free_rotor_blades_go_with_the_rotor_head(game):
+    """User 2026-12-18: the blades (a body of their own, held by a physics
+    constraint only) stayed on deck while the copy flew off with the driver."""
+    _start(game)
+    game.run(FREE)
+    game.run('c1 = vehicles.parseParts("0:0:0,0:0:0,-,0:0:0,5:90:0") placeParts(gyro, c1, c1, 1)')
+    assert game.eval('blades.at.Z') == 300 and game.eval('blades.at.X') == 10
+    assert game.eval('blades.rot.Yaw') == 90
+    assert game.eval('blades.set') is None          # not as a relative rotation
+
+
+def test_the_free_blades_have_no_physics_while_followed(game):
+    _start(game)
+    game.run(FREE)
+    game.run('vehicles.freePartsPhysics(gyro, false)')
+    assert game.eval('blades.sim') is False
+    game.run('vehicles.freePartsPhysics(gyro, true)')
+    assert game.eval('blades.sim') is True and game.eval('blades.woken') is True

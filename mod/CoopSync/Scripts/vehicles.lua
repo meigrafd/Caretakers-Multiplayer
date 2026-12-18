@@ -154,21 +154,26 @@ local function scan()
 end
 
 -- The actor found by a vehicle's path, kept (P19): a StaticFindObject per
--- followed vehicle per frame. Checked with IsValid on each use and looked up
--- by path again every HANDLE_RECHECK s, when not valid, and when the path
--- changed (the list is rebuilt).
+-- followed vehicle per frame. Held (native.heldFields): a vehicle streamed out
+-- is freed between two frames, and IsValid on it read freed memory. Looked up
+-- by path again every HANDLE_RECHECK s, when gone, and when the path changed
+-- (the list is rebuilt).
 local HANDLE_RECHECK = 1
 local handles = {}          -- key -> { path, a, at }
+local handleEntry = native.heldFields("a")
 
 local function actorOf(key)
     local p = vehicles[key]
     if not p then return nil end
     local h = handles[key]
-    if h and h.path == p and now() - h.at < HANDLE_RECHECK and h.a:IsValid() then return h.a end
+    if h and h.path == p and now() - h.at < HANDLE_RECHECK then
+        local a = h.a
+        if a then return a end
+    end
     local a = StaticFindObject(p)
     if a and a:IsValid() then
         if not h then
-            h = {}
+            h = handleEntry({})
             handles[key] = h
         end
         h.path, h.a, h.at = p, a, now()
@@ -182,6 +187,7 @@ local function setPhysics(key, a, on)
     if not (root and root:IsValid()) then return end
     if on then
         if physicsOff[key] then
+            pcall(M.freePartsPhysics, a, true)
             pcall(function() root:SetSimulatePhysics(true) end)
             pcall(function() root:WakeAllRigidBodies() end)
             physicsOff[key] = nil
@@ -193,6 +199,7 @@ local function setPhysics(key, a, on)
     if physicsOff[key] ~= addr then
         local okS, sim = pcall(function() return root:IsSimulatingPhysics(FName("None")) end)
         if okS and sim then pcall(function() root:SetSimulatePhysics(false) end) end
+        pcall(M.freePartsPhysics, a, false)
         physicsOff[key], physicsChecked[key] = addr, t
     elseif t - (physicsChecked[key] or 0) >= PHYSICS_RECHECK then
         -- Simulating again although this game follows the owner: the copy
@@ -200,6 +207,7 @@ local function setPhysics(key, a, on)
         physicsChecked[key] = t
         local okS, sim = pcall(function() return root:IsSimulatingPhysics(FName("None")) end)
         if okS and sim then pcall(function() root:SetSimulatePhysics(false) end) end
+        pcall(M.freePartsPhysics, a, false)
     end
 end
 
@@ -244,20 +252,62 @@ local gyroOf = {}            -- key -> true/false once looked at (cleared in M.r
 
 -- A part's component per actor address, read once (a property read costs
 -- 20-75 us from Lua; the copy's parts are set every frame). false: it has none.
-local compsOf = {}           -- actor address -> { [i] = component | false }
+-- Each is held (native.hold): the copy streamed out frees its parts, and an
+-- address in use again by another actor finds its own parts, not freed ones.
+local compsOf = {}           -- actor address -> { [i] = hold | false }
 local function partComp(a, addr, i)
     local list = compsOf[addr]
     if not list then
         list = {}
         compsOf[addr] = list
     end
-    local c = list[i]
-    if c == nil or (c and not c:IsValid()) then
-        local ok, got = pcall(function() return a[M.PARTS[i]] end)
-        c = ok and got and got:IsValid() and got or false
-        list[i] = c
+    local k = list[i]
+    if k == false then return nil end
+    local c = k and native.held(k)
+    if c then return c end
+    local ok, got = pcall(function() return a[M.PARTS[i]] end)
+    c = ok and got and got:IsValid() and got or nil
+    list[i] = c and native.hold(c) or false
+    return c
+end
+
+-- The gyro's rotor blades (Propeller) are no attached part: a body of their
+-- own with physics, held to the rotor head by a physics constraint only
+-- (read live, 2026-12-18). The copy's hull follows the driver without physics,
+-- set anew each frame, and the constraint does not drag the blades along: they
+-- stayed on deck where the gyro took off while it flew away with the driver
+-- (user 2026-12-18, "fixed once already"). While the copy follows the driver
+-- the blades are placed with the hull too: their physics off, at the rotor
+-- head (PropellerRotatorComp, the part they hang on), with the driver's turn.
+M.ROTOR_HEAD = 2             -- index into M.PARTS the free part is placed at
+local function isFree(a, addr, i)
+    local list = compsOf[addr]
+    local key = "free" .. i
+    if list and list[key] ~= nil then return list[key] end
+    local c = partComp(a, addr, i)
+    local free = false
+    if c and i ~= M.ROTOR_HEAD then
+        local ok, pa = pcall(function() return c:GetAttachParent() end)
+        free = ok and not (pa and pa:IsValid())
     end
-    return c or nil
+    compsOf[addr][key] = free
+    return free
+end
+M.isFree = isFree
+
+-- Physics of the free parts: off while the copy follows its driver, on again
+-- (and woken) once the copy is left to itself.
+function M.freePartsPhysics(a, on)
+    local addr = a:GetAddress()
+    for i in ipairs(M.PARTS) do
+        if isFree(a, addr, i) then
+            local c = partComp(a, addr, i)
+            if c then
+                pcall(function() c:SetSimulatePhysics(on) end)
+                if on then pcall(function() c:WakeAllRigidBodies() end) end
+            end
+        end
+    end
 end
 
 -- Spin. A rotor turning faster than 180 degrees per 40 ms (4500 deg/s) is
@@ -516,7 +566,18 @@ for j, i in ipairs(M.SPIN) do spinIndex[i] = j end
 local function setPart(a, addr, i, p, y, r)
     local c = partComp(a, addr, i)
     if not c then return end
-    if native.set(c, "relativeRotation", 0, 0, 0, p, y, r, true) then return end
+    if isFree(a, addr, i) then
+        -- Not attached: its relative rotation is the world one, the driver's
+        -- too; its place is the rotor head's.
+        local head = partComp(a, addr, M.ROTOR_HEAD)
+        local okL, l = pcall(function() return head:K2_GetComponentLocation() end)
+        if not (okL and l) then return end
+        if native.set(c, "world", l.X, l.Y, l.Z, p, y, r, true) ~= false then return end
+        pcall(function() c:K2_SetWorldLocationAndRotation(l, Rot(p, y, r), false, {}, true) end)
+        return
+    end
+    -- Set from Lua only when the DLL does not take it (false); nil: gone.
+    if native.set(c, "relativeRotation", 0, 0, 0, p, y, r, true) ~= false then return end
     local last = partsSet[addr]
     if not last then last = {} partsSet[addr] = last end
     local l = last[i]
@@ -754,9 +815,38 @@ local function near(l0, r0, l1, r1)
     return true
 end
 
--- The fields of a vrest after its kind.
-local function restFields(key, l, r, fork)
-    return key, f1(l.X), f1(l.Y), f1(l.Z), f1(r[1]), f1(r[2]), f1(r[3]), fork
+-- The fields of a vrest after its kind. bkey: the boat whose frame l and r are
+-- in, "" for the world.
+local function restFields(key, l, r, fork, bkey)
+    return key, f1(l.X), f1(l.Y), f1(l.Z), f1(r[1]), f1(r[2]), f1(r[3]), fork, bkey or ""
+end
+
+local function propsMod()
+    if props == nil then
+        local ok, p = pcall(require, "props")
+        props = ok and p or false
+    end
+    return props
+end
+
+-- A vehicle's resting place for the others: in the frame of the boat it stands
+-- on, else in the world. A joiner got the gyro's world place while the host was
+-- sailing; its own boat was still elsewhere, and the gyro landed 175 m off,
+-- beside the boat (user 2026-12-18, report 031210).
+local function restPose(a)
+    local l, r = poseOf(a)
+    local props = propsMod()
+    if not (props and props.boatFrameAt) then return l, r, "" end
+    local ok, bl, br, bkey = pcall(function()
+        local key, tf = props.boatFrameAt(l, a)
+        if not (key and tf) then return nil end
+        local kml = props.kml()
+        local rl = kml:InverseTransformLocation(tf, l)
+        local rr = kml:InverseTransformRotation(tf, Rot(r[1], r[2], r[3]))
+        return { X = rl.X, Y = rl.Y, Z = rl.Z }, { RotP(rr), rr.Yaw, rr.Roll }, key
+    end)
+    if ok and bkey then return bl, br, bkey end
+    return l, r, ""
 end
 
 local function someoneDrives(key, t)
@@ -773,8 +863,8 @@ local function answerJoiners(t)
             local a = actorOf(key)
             if a then
                 if not someoneDrives(key, t) then
-                    local l, r = poseOf(a)
-                    net.sendTo(slot, "vrest", restFields(key, l, r, forkText(key, a)))
+                    local l, r, bkey = restPose(a)
+                    net.sendTo(slot, "vrest", restFields(key, l, r, forkText(key, a), bkey))
                     n = n + 1
                 end
                 local m = moduleOf(a)
@@ -803,7 +893,8 @@ local function watchRest(t)
                 w.l, w.at = l, t
                 if w.still >= REST_SECONDS and not near(l, r, w.told.l, w.told.r) then
                     w.told = { l = l, r = r }
-                    net.send("vrest", restFields(key, l, r, forkText(key, a)))
+                    local sl, sr, bkey = restPose(a)
+                    net.send("vrest", restFields(key, sl, sr, forkText(key, a), bkey))
                     log.debug("vehicle %s: came to rest without an owner, place sent", key)
                 end
             end
@@ -823,6 +914,18 @@ local function applyRest(key, d)
     local a = actorOf(key)
     if not a then return false end
     if d.f and isFork(key, a) then pcall(setFork, a, d.f[1], d.f[2], t) end
+    -- In the boat's frame: put on this game's copy of that boat, wherever it is.
+    if d.b then
+        local b = boat.find(d.b)
+        if not (b and b:IsValid()) then return false end
+        local pm = propsMod()
+        local kml = pm and pm.kml and pm.kml()
+        if not kml then return false end
+        local tf = b:GetTransform()
+        local wl = kml:TransformLocation(tf, d.l)
+        local wr = kml:TransformRotation(tf, Rot(d.r[1], d.r[2], d.r[3]))
+        d = { l = { X = wl.X, Y = wl.Y, Z = wl.Z }, r = { RotP(wr), wr.Yaw, wr.Roll }, f = d.f }
+    end
     local l, r = poseOf(a)
     if near(l, r, d.l, d.r) then return true end
     -- An old buffer of a former owner would put it back (M.frame rechecks).
@@ -1048,6 +1151,40 @@ function M.sendOwned()
     end
 end
 
+-- Towed (tow.lua): a vehicle nobody sits in that hangs on a boat by mooring
+-- lines runs its physics in the game that moves that boat. It stayed with
+-- whoever rode it last, and in the boat's game it was a copy with its physics
+-- off: the barge pulled on a thing that could not move and stood (21:55:51,
+-- "stuck with throttle -1.00, 7 cm/s", lines 0, no anchor) or swung round it
+-- (user 2026-12-17). Every game works out the same towing boat and takes the
+-- same lines (accepts).
+local function towed(t)
+    local out = {}
+    for own, bkey in pairs(require("tow").of(boat, t)) do
+        local key = M.vehicleOfSocket(own .. "#")
+        if key then out[key] = bkey end
+    end
+    return out
+end
+function M.towedBy(key)
+    local ok, by = pcall(towed, now())
+    return ok and by[key] or nil
+end
+
+-- This game moves the boat: it takes the vehicles the boat tows.
+local function takeTowed(t)
+    if not (boat and boat.controller) then return end
+    for key, bkey in pairs(towed(t)) do
+        if owner[key] ~= "me" and boat.controller(bkey) == net.me and not someoneDrives(key, t) then
+            owner[key] = "me"
+            remote[key], peerDrives[key] = nil, nil
+            local a = actorOf(key)
+            if a then setPhysics(key, a, true) end
+            log("vehicle %s: towed by boat %s, which this game moves: its physics run here", key, bkey)
+        end
+    end
+end
+
 function M.tick()
     if now() - lastScan >= SCAN_EVERY then scan() end
     local pawn = localPC().Pawn
@@ -1082,6 +1219,8 @@ function M.tick()
         if a then setPhysics(mine, a, true) end
         log.debug("vehicle %s: I am driving, I own it", mine)
     end
+    local okT, errT = pcall(takeTowed, t)
+    if not okT then require("faults").fold("vehicle-tow", "vehicle tow error", errT) end
     local okD, errD = pcall(sendDurability)
     if not okD then log.error("vehicle condition: %s", tostring(errD)) end
     if net.isHost() then
@@ -1119,6 +1258,11 @@ end
 local function accepts(key, from, drives, t)
     local cur = owner[key]
     if cur == from or cur == nil then return true end
+    -- Towed (takeTowed): the game that moves the towing boat, while nobody sits in it.
+    if not drives and not someoneDrives(key, t) then
+        local b = M.towedBy(key)
+        if b and boat.controller and boat.controller(b) == from then return true end
+    end
     if cur == "me" then return drives end
     if drives then
         local d = peerDrives[key]
@@ -1150,7 +1294,7 @@ function M.handle(msg)
         local x, y, z = tonumber(msg[4]), tonumber(msg[5]), tonumber(msg[6])
         if not (key and x and y and z) then return true end
         local d = { l = { X = x, Y = y, Z = z }, r = { tonumber(msg[7]) or 0, tonumber(msg[8]) or 0, tonumber(msg[9]) or 0 },
-            f = M.parseFork(msg[10]) }
+            f = M.parseFork(msg[10]), b = (msg[11] and msg[11] ~= "") and msg[11] or nil }
         local ok, done = pcall(applyRest, key, d)
         if not ok then log.error("vehicle rest: %s", tostring(done)) end
         if ok and not done then pendRest[key] = d else pendRest[key] = nil end
@@ -1180,7 +1324,7 @@ function M.handle(msg)
         owner[key] = from
         -- Another sender, another clock: its samples start a new buffer.
         sent[key], remote[key], peerDrives[key] = nil, nil, nil
-        log.debug("vehicle %s: player %d %s and owns it", key, from, drives and "driving" or "flyttar")
+        log.debug("vehicle %s: player %d %s and owns it", key, from, drives and "driving" or "moving")
     end
     local a = actorOf(key)
     if a then

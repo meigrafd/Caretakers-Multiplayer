@@ -137,3 +137,61 @@ def test_what_comes_before_the_vehicle_is_known_is_kept(game):
     game.run('objects["/Game/L.L:PersistentLevel.Gyro_1"] = gyro FindObjects = function() return { gyro } end')
     game.run('clock = clock + 6 vehicles.tick()')
     assert game.eval('moved') == 1 and game.eval('gyro.loc.X') == 250
+
+
+# --- on a boat: the place goes in the boat's frame (user 2026-12-18, report 031210) ---
+
+BOATFRAME = '''
+local function add(a, b, k) return { X = a.X + k * b.X, Y = a.Y + k * b.Y, Z = a.Z + k * b.Z } end
+local function rot(a, b, k) return Rot(RotP(a) + k * RotP(b), a.Yaw + k * b.Yaw, a.Roll + k * b.Roll) end
+KML = {
+    InverseTransformLocation = function(_, t, p) return add(p, t.l, -1) end,
+    TransformLocation = function(_, t, p) return add(p, t.l, 1) end,
+    InverseTransformRotation = function(_, t, r) return rot(r, t.r, -1) end,
+    TransformRotation = function(_, t, r) return rot(r, t.r, 1) end,
+}
+hostBoat = { l = { X = 1000, Y = 0, Z = 0 }, r = Rot(0, 0, 0) }
+package.loaded.props = {
+    boatFrameAt = function(l) if l.X > 900 then return "id5", hostBoat end end,
+    kml = function() return KML end,
+}
+local i = 1
+while true do
+    local n = debug.getupvalue(vehicles.keyFor, i)
+    if not n then break end
+    if n == "props" then debug.setupvalue(vehicles.keyFor, i, nil) end
+    i = i + 1
+end
+guestBoat = nil
+fakeBoat.find = function(k) return k == "id5" and guestBoat or nil end
+function boatRest(from, x)
+    vehicles.handle({ "vrest", "1", "v9", tostring(x), "0", "0", "0", "0", "0", "", "id5", from = from })
+end
+'''
+
+
+def test_the_place_on_a_boat_goes_in_the_boats_frame(game):
+    _start(game)
+    game.run(BOATFRAME + 'gyro.loc = { X = 1120, Y = -40, Z = 7 }')
+    game.run('vehicles.handle({ "ready", "1", from = 3 }) vehicles.tick()')
+    assert game.eval('toSlot[1][2]') == "vrest" and game.eval('toSlot[1][4]') == "120.0"
+    assert game.eval('toSlot[1][11]') == "id5"
+    game.run('gyro.loc = { X = 300, Y = 0, Z = 0 } package.loaded.props.boatFrameAt = function() end')
+    game.run('vehicles.handle({ "ready", "1", from = 3 }) vehicles.tick()')
+    assert game.eval('toSlot[3][4]') == "300.0" and game.eval('toSlot[3][11]') == ""   # off the boat: the world
+
+
+def test_a_guest_puts_it_on_its_own_copy_of_the_boat_wherever_that_is(game):
+    _start(game, 5, False)
+    game.run(BOATFRAME + 'guestBoat = { IsValid = function() return true end, GetTransform = function() return { l = { X = 5000, Y = 0, Z = 0 }, r = Rot(0, 0, 0) } end }')
+    game.run('boatRest(1, 120)')
+    assert game.eval('moved') == 1 and game.eval('gyro.loc.X') == 5120
+
+
+def test_without_the_boat_here_yet_it_waits(game):
+    _start(game, 5, False)
+    game.run(BOATFRAME + 'boatRest(1, 120)')
+    assert game.eval('moved') == 0
+    game.run('guestBoat = { IsValid = function() return true end, GetTransform = function() return { l = { X = 5000, Y = 0, Z = 0 }, r = Rot(0, 0, 0) } end }')
+    game.run('clock = clock + 1 vehicles.tick()')
+    assert game.eval('moved') == 1 and game.eval('gyro.loc.X') == 5120
