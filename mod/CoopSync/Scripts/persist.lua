@@ -8,6 +8,7 @@
 -- those changes through the subsystem, as the game does:
 --   destroy(a)   the actor goes, and the save knows (DestroyActor)
 --   keepOut(a)   the actor is never saved (SetActorNonPersistent)
+--   keepWhole(a) the actor is never taken apart (the game's tag NoRecycle)
 --   attach / detach   through the subsystem (AttachActor / DetachActor)
 -- The subsystem is looked up per call, never kept: a UObject kept to a later
 -- tick has crashed UE4SS (npc.lua). The calls are rare (a removal, a spawn).
@@ -51,6 +52,36 @@ end
 function M.keepOut(a)
     local ps = sub()
     return ps ~= nil and pcall(function() ps:SetActorNonPersistent(a) end)
+end
+
+-- A helper the mod hangs on another player's puppet is not the players' to
+-- take apart. The hidden crate that holds a copy of the other player's
+-- backpack (peerinv.lua) is a player box like any other to the game: a guest
+-- working with the dismantle tool while the host walked past took the crate on
+-- the host's puppet apart (BP_Container_Base_C:DoDismantle in the guest's
+-- log), and the copy of the host's whole backpack, 50 stacks, lay on the
+-- ground as real items in both games, the host's own backpack untouched
+-- (user 2026-12-20, report 20261220-211952).
+-- The game's own mark, read in its blueprints: BP_VoyageEffectSubsystem's
+-- CanRecycle answers false in its first line for an actor with the tag
+-- NoRecycle (so does BP_Physical_Recycler_Factory's), and every way of
+-- taking something apart asks it first: the dismantle tool
+-- (BP_ToolAbility_Maintenance_Dismantle, CanInteractWith, IsValidTarget and
+-- before Recycle), the Rhino grinder (BP_Weapon_Petrol_Grinder) and the
+-- recycler module (BP_Module_MasterRecycler through the factory's Recycle).
+-- The tag is on the one actor, nothing shared is written. True when the actor
+-- wears it.
+M.NO_RECYCLE = "NoRecycle"
+function M.keepWhole(a)
+    local ok, err = pcall(function()
+        local has = false
+        a.Tags:ForEach(function(_, e)
+            if e:get():ToString() == M.NO_RECYCLE then has = true end
+        end)
+        if not has then a.Tags[#a.Tags + 1] = FName(M.NO_RECYCLE) end
+    end)
+    if not ok then log.error("persist: an actor could not be marked %s, it can be taken apart: %s", M.NO_RECYCLE, tostring(err)) end
+    return ok
 end
 
 -- Attaches child to the parent component through the subsystem, which records

@@ -28,6 +28,10 @@ local function newBox()
     local path = "/Game/Map.Map:PersistentLevel.BP_Inventory_PlayerBox_Small_C_" .. nBoxes
     local inv = inventory(path .. ".Inventory", 100000)
     local a = { inv = inv, path = path, addr = 5000 + nBoxes }
+    -- The actor's Tags (TArray<FName>; FName is the string here).
+    a.Tags = setmetatable({}, { __index = { ForEach = function(self, f)
+        for i, v in ipairs(self) do f(i, { get = function() return { ToString = function() return v end } end }) end
+    end } })
     function inv:GetOwner() return a end
     function inv:SetInventoryName() end
     function inv:SetMaxWeightLimit() end
@@ -138,6 +142,21 @@ def world(n, backpacks, caps=None):
 def total(players, p):
     return sum(pl.count(p) + int(pl.eval('backpackInv.wornCount or 0') if p == SUIT else 0)
                for pl in players.values())
+
+
+def test_the_crate_on_a_puppet_is_never_taken_apart():
+    """User 2026-12-20 (report 20261220-211952): the host walked past a guest
+    who was working with the dismantle tool. The tool took the hidden crate on
+    the host's puppet apart (BP_Container_Base_C:DoDismantle in the guest's
+    log), and the copy of the host's backpack, 50 stacks, lay on the ground in
+    both games. Every crate the mod hangs on a puppet wears the game's own
+    mark for what is never taken apart (persist.keepWhole)."""
+    players = world(3, {1: {IRON: 5}, 2: {STEEL: 2}})
+    for me in players:
+        for other in players:
+            if other != me:
+                tags = players[me].lua.eval(f'table.concat(boxOf({other}):GetOwner().Tags, ",")')
+                assert tags == "NoRecycle", (me, other, tags)
 
 
 @pytest.mark.parametrize("n", [3, 8])

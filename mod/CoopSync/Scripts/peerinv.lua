@@ -176,6 +176,9 @@ local function makeBox(id, puppet)
     -- Never saved into the world, never pushed around. The game is told first
     -- (stock-take 2026-12-14), then its save component goes.
     require("persist").keepOut(made)
+    -- And never taken apart: the dismantle tool of the one who stands here
+    -- emptied the other player's backpack onto the ground (persist.keepWhole).
+    local whole = require("persist").keepWhole(made)
     local pc = made:GetComponentByClass(StaticFindObject(PERSIST_CLASS))
     if pc and pc:IsValid() then pcall(function() pc:K2_DestroyComponent(made) end) end
     pcall(function() made.RootComponent:SetSimulatePhysics(false) end)
@@ -225,7 +228,7 @@ local function makeBox(id, puppet)
     end
     m.lastAttach = now()
     pcall(applyName, id)
-    log.debug("buddy's backpack: crate %s on player %d's puppet", m.boxPath, id)
+    log.debug("buddy's backpack: crate %s on player %d's puppet, never taken apart: %s", m.boxPath, id, tostring(whole))
     return true
 end
 

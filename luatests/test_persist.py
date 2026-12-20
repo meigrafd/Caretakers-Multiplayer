@@ -140,3 +140,51 @@ def test_rewrite_says_no_without_a_save_component_or_a_subsystem(game):
     assert game.eval('persist.rewrite(actor)') is False and game.eval('#wrote') == 0
     game.run('FindFirstOf = function() return nil end')
     assert game.eval('persist.rewrite(saved_actor())') is False and game.eval('#wrote') == 0
+
+
+# --- keepWhole: a helper of the mod is never taken apart -------------------------
+# User 2026-12-20 (report 20261220-211952): a guest's dismantle tool took the
+# hidden crate on the host's puppet apart, and the copy of the host's backpack
+# lay on the ground. The game's own mark: an actor with the tag NoRecycle is
+# refused by BP_VoyageEffectSubsystem's CanRecycle, which every way of taking
+# something apart asks first.
+
+WHOLE = '''
+    FName = function(s) return { name = s, ToString = function() return s end } end
+    function tags(...)
+        local t = {}
+        for _, n in ipairs({ ... }) do t[#t + 1] = FName(n) end
+        return setmetatable(t, { __index = { ForEach = function(self, f)
+            for i, v in ipairs(self) do f(i, { get = function() return v end }) end
+        end } })
+    end
+    function names(a)
+        local out = {}
+        for i, v in ipairs(a.Tags) do out[i] = v:ToString() end
+        return table.concat(out, ",")
+    end
+    errors = {}
+    require("log").error = function(fmt, ...) errors[#errors + 1] = string.format(fmt, ...) end
+'''
+
+
+def test_keep_whole_puts_the_games_mark_on_the_actor(game):
+    game.run(SETUP + WHOLE)
+    game.run('actor = new_actor() actor.Tags = tags() result = persist.keepWhole(actor)')
+    assert game.eval('result') is True
+    assert game.eval('names(actor)') == "NoRecycle"
+    assert game.eval('#errors') == 0
+
+
+def test_keep_whole_keeps_the_tags_the_actor_has_and_marks_once(game):
+    game.run(SETUP + WHOLE)
+    game.run('actor = new_actor() actor.Tags = tags("Fabricated", "Detachable")')
+    game.run('persist.keepWhole(actor) persist.keepWhole(actor)')
+    assert game.eval('names(actor)') == "Fabricated,Detachable,NoRecycle"
+
+
+def test_keep_whole_says_so_when_the_actor_cannot_be_marked(game):
+    game.run(SETUP + WHOLE)
+    game.run('actor = new_actor() result = persist.keepWhole(actor)')      # no Tags to write
+    assert game.eval('result') is False
+    assert game.eval('#errors') == 1 and "can be taken apart" in game.eval('errors[1]')

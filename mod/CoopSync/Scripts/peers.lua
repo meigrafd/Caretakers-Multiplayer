@@ -758,6 +758,8 @@ function PP.spawn(p)
     -- component"), so until 0.3.32 every puppet kept its save component, its
     -- streaming source and the rest of PP.strip.
     require("persist").keepOut(a)
+    -- Nor is another player's body anybody's to take apart (persist.keepWhole).
+    require("persist").keepWhole(a)
     for _, path in ipairs(PP.strip) do
         pcall(function()
             local c = a:GetComponentByClass(StaticFindObject(path))

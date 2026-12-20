@@ -1243,6 +1243,8 @@ function NP.oldNews(key, cable, a, b, ver, replay)
         end
         if NP.wanted[key] or told ~= a .. "|" .. b then return false end
         local okP, ha, hb = pcall(plugsOf, cable)
+        -- Nor a copy that reads otherwise because the game cannot plug it.
+        if okP and NP.keptOutNow(key, told, ha .. "|" .. hb) then return false end
         return okP and ha .. "|" .. hb ~= told
     end
     local since = now() - v.at
@@ -1266,6 +1268,31 @@ NP.back, NP.savedSaid = {}, {}
 -- Cables the game did not let go of when the other had pulled an end: key ->
 -- the plugs kept here. Other than what the others have, and no player's doing.
 NP.keptIn = {}
+-- Copies the game could not plug with the one end the other has in (no
+-- TryEstablishConnection since Update 8: the end is hung on its socket,
+-- NP.pinEnd): key -> { told = the plugs the other has, here = as the copy
+-- reads }. Other than what the others have, and no player's doing, for as
+-- long as both stand. NP.wanted said so until now, and was lost on the way:
+-- the host laid the gyro's anchor line, the guest's copy of it read "-|-",
+-- went out 3 s later as taken out by the guest, and the host's game removed
+-- its own line, each time it was laid (user 2026-12-20, report
+-- 20261220-210140: "mooring line removed by the other" 3-4 s after each of
+-- four lines). The word that the end was let go on its anchor piece, a second
+-- after the first, was dropped at the guest as older than the plugs there.
+NP.keptOut = {}
+function NP.keptOutNow(key, told, here)
+    local ko = NP.keptOut[key]
+    if not ko then return false end
+    if ko.told == told and ko.here == here then return true end
+    NP.keptOut[key] = nil
+    return false
+end
+-- Copies this game has just made, by path, until the DLL has told of them as
+-- made (CS.hear): such a one is no cable the world loaded again (NP.cameBack).
+-- It was taken for one, having points like a cable of a save (NP.ofSave):
+-- what this game was still to follow of it (NP.wanted) was forgotten and its
+-- plugs were applied a second and third time.
+NP.madeCopy = {}
 -- Cables that stayed while the thing at an end was unloaded: key -> { a, b =
 -- its plugs before, dir, dirMsg, at = since when those things are here again }.
 NP.unloadedOut = {}
@@ -2000,8 +2027,10 @@ function CS.readCable(c, path, p, last)
     if (first or not cableStates[key]) and not NP.plugsSent[key] then NP.plugsSent[key] = a .. "|" .. b end
     local told = NP.plugsSent[key]
     if NP.keptIn[key] and NP.keptIn[key] ~= a .. "|" .. b then NP.keptIn[key] = nil end
+    local keptOut = NP.keptOutNow(key, told, a .. "|" .. b)
     -- Nor while a message about it waits its turn (limited): that one is done first.
-    if not first and prev and not plugsChanged and told and told ~= a .. "|" .. b and not NP.keptIn[key] and not limited[key] then
+    if not first and prev and not plugsChanged and told and told ~= a .. "|" .. b and not NP.keptIn[key] and not keptOut
+        and not limited[key] then
         plugsChanged, prev = true, told .. "|0"
     end
     -- Plugs the other player has that this game could not take, or that came
@@ -2182,6 +2211,8 @@ function CS.hear()
             -- A cable the world loads again has the path it had before: what
             -- was known of the one before is not this one's.
             CS.last[path], CS.fp[path], NP.gameDone[path], CS.born[path] = nil, nil, nil, true
+            -- Not a copy this game has just made (NP.madeCopy).
+            if NP.madeCopy[path] then NP.madeCopy[path], CS.born[path] = nil, nil end
         end
     end
     native.changed(CS.watch.plugs, function(c, made) heard(c, CS.soon, made) end)
@@ -3908,6 +3939,7 @@ end
 -- doing: a copy plugged in again after its shape was built).
 function NP.applyPlugs(cable, key, sockA, sockB, class, maxLen, len, from)
     applyingCable[key] = now() + 3
+    NP.keptOut[key] = nil
     local joined = NP.joined[key]
     if joined and (joined.a ~= sockA or joined.b ~= sockB) then NP.unjoin(key, "plugged otherwise at the other") end
     -- What the others have now; a change of it here is ours to tell.
@@ -4207,6 +4239,7 @@ function NP.applyPlugs(cable, key, sockA, sockB, class, maxLen, len, from)
     elseif oneEnd and not NP.hasTry() and copies[tostring(localId)] then
         retries[key] = nil
         pcall(NP.pinEnd, sockA == "-" and cable.SphereB or cable.SphereA, sockA == "-" and sockB or sockA)
+        NP.keptOut[key] = { told = sockA .. "|" .. sockB, here = nowA .. "|" .. nowB }
         if log.debugOn then log.debug("cable %s: one end wanted, the game cannot plug a single end, kept at the socket", key) end
     elseif direct and not NP.plugFits(cable, NP.span(sockA, sockB) or 0) then
         -- A cable too long in points for its way (NP.plugFits: a fresh cable
@@ -4456,7 +4489,7 @@ spawnCopy = function(key, class, sockA, sockB, maxLen, len, from, mayWait)
             -- The copy is the actor the spawn returned (audit #35): kept by
             -- path, adopted from it in adoptPending.
             local okP, path = pcall(pathOf, made)
-            if okP and path then entry.path, entry.before = path, nil end
+            if okP and path then entry.path, entry.before, NP.madeCopy[path] = path, nil, true end
             log.debug("cable %s: creating %s as runtime actor", key, class)
             return
         end
@@ -4466,7 +4499,7 @@ spawnCopy = function(key, class, sockA, sockB, maxLen, len, from, mayWait)
     -- summon makes the actor within the call: the new cable of this class
     -- is the copy, taken now, before any other cable can come.
     local okN, path = pcall(NP.newCablePath, before, class)
-    if okN and path then entry.path, entry.before = path, nil end
+    if okN and path then entry.path, entry.before, NP.madeCopy[path] = path, nil, true end
     log.debug("cable %s: creating %s", key, class)
 end
 
@@ -6885,6 +6918,7 @@ function M.reset()
     CS.list, CS.at, CS.ownerKey, CS.fp, CS.last, CS.scratch = {}, -100, {}, {}, {}, {}
     CS.watch, CS.soon, CS.born = nil, {}, {}
     NP.back, NP.unloadedOut, NP.savedSaid, NP.falling, NP.keptIn = {}, {}, {}, {}, {}
+    NP.keptOut, NP.madeCopy = {}, {}
     NP.loose, NP.lies = {}, {}
     CS.pawnAddr, CS.sockSig, CS.sockTab, CS.version, CS.forceNext = nil, nil, nil, nil, false
     CS.stats = { full = 0, gated = 0, missed = 0, at = -100 }

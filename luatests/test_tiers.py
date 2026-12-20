@@ -261,7 +261,8 @@ def test_far_coasting_vehicle_is_thinned_and_still_sends_rest_and_exit(game):
     # Comes to rest: the reliable rest line still comes, and then silence.
     for i in range(100):
         game.run('clock = clock + 0.05 vehicles.sendOwned()')
-    assert game.eval('#sure') == 2
+    # (And the word that it rests, test_vehicle_rests.py.)
+    assert game.eval('#sure') == 3 and game.eval('sure[3]').split("|")[0] == "vrest"
     n = game.eval('#sent') + 0
     game.run('for i = 1, 20 do clock = clock + 0.05 vehicles.sendOwned() end')
     assert game.eval('#sent') == n

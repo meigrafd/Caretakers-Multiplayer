@@ -82,3 +82,70 @@ def test_getting_out_of_a_parked_vehicle_sends_the_exit_reliably(game):
     n = game.eval('#sent')
     game.run('for i = 1, 10 do clock = clock + 0.05 vehicles.sendOwned() end')
     assert game.eval('#sent') == n and game.eval('#sure') == 2
+
+
+PARKED = '''
+    sure, reads = {}, 0
+    function fakeNet.sendSure(kind, ...) sure[#sure + 1] = table.concat({ kind, ... }, "|") end
+    local loc = gyro.K2_GetActorLocation
+    function gyro:K2_GetActorLocation() reads = reads + 1 return loc(self) end
+    pawnNow = gyro
+    vehicles.init(fakeNet, function() end, function() return { Pawn = pawnNow } end, function() return clock end, {})
+    vehicles.tick()
+    function lane(n, step) for i = 1, n do clock = clock + 0.05 if step then step() end vehicles.sendOwned() end end
+    lane(80)                                    -- 4 s parked: the rest line
+    pawnNow = nil
+    clock = clock + 0.05
+    vehicles.tick()                             -- got out
+    lane(10)                                    -- the exit line
+    sent, sure, reads = {}, {}, 0
+'''
+
+
+def test_a_parked_vehicle_pushed_later_sends_again(game):
+    """User 2026-12-20 (report 20261220-203458): flew the gyro onto a
+    platform, got out, pushed it off later. No line went while it fell or lay
+    in the water: once at rest, an owned vehicle was never looked at again."""
+    game.run(SETUP)
+    game.run(PARKED)
+    g = game.lua.globals()
+    game.run('lane(200)')                       # 10 s standing
+    assert _veh(g) == 0 and game.eval('#sure') == 0
+    game.run('lane(40, function() gyro.pos.Z = gyro.pos.Z - 40 end)')      # it falls for 2 s
+    # Heard of within a look (0.25 s = 5 lane runs), then on every run.
+    assert 35 <= _veh(g) <= 40
+    assert game.eval('#sure') == 0              # still moving: no end line yet
+    game.run('lane(60)')                        # it lies there
+    # The rest line, reliably, and the word that it rests (test_vehicle_rests.py).
+    assert game.eval('#sure') == 2
+    line = game.eval('sure[1]').split("|")
+    assert line[0] == "veh" and float(line[4]) == -1600.0 and line[8] == "0"
+    assert game.eval('sure[2]').split("|")[0] == "vrest"
+    n = _veh(g)
+    game.run('lane(100)')
+    assert _veh(g) == n and game.eval('#sure') == 2
+
+
+def test_a_parked_vehicle_that_stands_is_looked_at_at_most_four_times_a_second(game):
+    game.run(SETUP)
+    game.run(PARKED)
+    g = game.lua.globals()
+    game.run('lane(200)')                       # 10 s
+    assert _veh(g) == 0
+    # Lane runs 0.05 s apart: on the first run 0.25 s after the last look.
+    assert 30 <= game.eval('reads') <= 41
+    # A resting body's own jitter (under REST_NEAR_CM) wakes nothing.
+    game.run('gyro.pos.Z = gyro.pos.Z + 6 lane(20)')
+    assert _veh(g) == 0 and game.eval('#sure') == 0
+
+
+def test_the_driven_vehicle_is_not_looked_at_for_waking(game):
+    game.run(SETUP)
+    game.run('''
+        reads = 0
+        local loc = gyro.K2_GetActorLocation
+        function gyro:K2_GetActorLocation() reads = reads + 1 return loc(self) end
+        vehicles.tick()
+        for i = 1, 100 do clock = clock + 0.05 gyro.pos.X = gyro.pos.X + 30 vehicles.sendOwned() end
+    ''')
+    assert game.eval('reads') == 100            # one read per line, none besides

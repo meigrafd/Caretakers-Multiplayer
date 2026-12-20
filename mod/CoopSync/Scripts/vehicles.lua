@@ -689,18 +689,51 @@ local function stateText(key, a, t)
     return ""
 end
 
+-- A vehicle nobody sits in rests when it stands still on what it stands on: a
+-- boat under way carries it through the world all the time. Its place is
+-- measured in the frame of the boat it stands on (restPose: one trace, so
+-- asked once in FRAME_CHECK s and when it comes to rest; in between the boat
+-- found last is used, one transform a line), in the world when it is on none.
+local FRAME_CHECK = 1
+local restPose, restFields, inBoat      -- defined with the resting place, below
+
+-- fl, fr, fb, fat: the pose in the frame, the boat's key ("" the world) and
+-- when the boat was last looked for.
+local function framePose(a, l, r, s, t)
+    local wl, wr = { X = l.X, Y = l.Y, Z = l.Z }, { RotP(r), r.Yaw, r.Roll }
+    if s and s.fb ~= nil and t - s.fat < FRAME_CHECK then
+        if s.fb == "" then return wl, wr, "", s.fat end
+        local ok, fl, fr = pcall(inBoat, s.fb, wl, wr)
+        if ok and fl then return fl, fr, s.fb, s.fat end
+    end
+    local fl, fr, fb = restPose(a)
+    return fl, fr, fb, t
+end
+
 local function send(key, a)
     local l, r = a:K2_GetActorLocation(), a:K2_GetActorRotation()
     local t = now()
     local s = sent[key]
     if s and t - s.t < SEND_EVERY then return end
+    local drv = driving == key and "1" or "0"
+    local fl, fr, fb, fat
+    if drv == "0" then fl, fr, fb, fat = framePose(a, l, r, s, t) end
     local still = 0
     if s then
-        local d = math.sqrt((l.X - s.l.X) ^ 2 + (l.Y - s.l.Y) ^ 2 + (l.Z - s.l.Z) ^ 2)
+        local d
+        if fl and s.fl and s.fb == fb then
+            d = math.sqrt((fl.X - s.fl.X) ^ 2 + (fl.Y - s.fl.Y) ^ 2 + (fl.Z - s.fl.Z) ^ 2)
+        elseif fl and s.fl then
+            d = math.huge                   -- onto a boat or off it: that is moving
+        else
+            d = math.sqrt((l.X - s.l.X) ^ 2 + (l.Y - s.l.Y) ^ 2 + (l.Z - s.l.Z) ^ 2)
+        end
         if d / math.max(t - s.t, 0.001) < REST_SPEED then still = s.still + (t - s.t) end
     end
-    local drv = driving == key and "1" or "0"
-    sent[key] = { t = t, l = { X = l.X, Y = l.Y, Z = l.Z }, still = still, drv = drv }
+    local rests = drv == "0" and still >= REST_SECONDS and (not s or s.still < REST_SECONDS)
+    -- Where it rests, asked anew: the boat may be another than a second ago.
+    if rests then fl, fr, fb, fat = framePose(a, l, r, nil, t) end
+    sent[key] = { t = t, l = { X = l.X, Y = l.Y, Z = l.Z }, still = still, drv = drv, fl = fl, fr = fr, fb = fb, fat = fat }
     M.lines = M.lines + 1
     -- veh goes unreliable, and the copies have no physics of their own: the
     -- line after which nothing more is sent (the vehicle has come to rest,
@@ -719,6 +752,14 @@ local function send(key, a)
     end
     fn("veh", key, f1(l.X), f1(l.Y), f1(l.Z), f1(RotP(r)), f1(r.Yaw), f1(r.Roll), drv,
         string.format("%.3f", t), parts, spin, state, forkText(key, a), stateText(key, a, t))
+    -- At rest with nobody in it: said to everyone with where it stands on its
+    -- boat (vrest, from the owner). The copies, without physics while they
+    -- follow these lines, get theirs back there (applyRest) and stand on
+    -- their own game's boat from then on, as a vehicle nobody has driven does.
+    if rests then
+        net.sendSure("vrest", restFields(key, fl, fr, forkText(key, a), fb))
+        log.debug("vehicle %s: at rest%s, said to everyone", key, fb ~= "" and (" on boat " .. fb) or "")
+    end
 end
 
 -- Condition: the gyro was "all broken" in one game only (user 2026-12-01). A vehicle's
@@ -817,7 +858,7 @@ end
 
 -- The fields of a vrest after its kind. bkey: the boat whose frame l and r are
 -- in, "" for the world.
-local function restFields(key, l, r, fork, bkey)
+restFields = function(key, l, r, fork, bkey)
     return key, f1(l.X), f1(l.Y), f1(l.Z), f1(r[1]), f1(r[2]), f1(r[3]), fork, bkey or ""
 end
 
@@ -833,7 +874,7 @@ end
 -- on, else in the world. A joiner got the gyro's world place while the host was
 -- sailing; its own boat was still elsewhere, and the gyro landed 175 m off,
 -- beside the boat (user 2026-12-18, report 031210).
-local function restPose(a)
+restPose = function(a)
     local l, r = poseOf(a)
     local props = propsMod()
     if not (props and props.boatFrameAt) then return l, r, "" end
@@ -847,6 +888,19 @@ local function restPose(a)
     end)
     if ok and bkey then return bl, br, bkey end
     return l, r, ""
+end
+
+-- A world pose in the frame of the boat with this key, as restPose gives it
+-- for the boat it finds; nil when that boat is not here.
+inBoat = function(bkey, l, r)
+    local b = boat.find(bkey)
+    local pm = propsMod()
+    local kml = pm and pm.kml and pm.kml()
+    if not (b and b:IsValid() and kml) then return nil end
+    local tf = b:GetTransform()
+    local rl = kml:InverseTransformLocation(tf, l)
+    local rr = kml:InverseTransformRotation(tf, Rot(r[1], r[2], r[3]))
+    return { X = rl.X, Y = rl.Y, Z = rl.Z }, { RotP(rr), rr.Yaw, rr.Roll }
 end
 
 local function someoneDrives(key, t)
@@ -905,12 +959,22 @@ local function watchRest(t)
 end
 
 -- Guest: true when done with (placed, or not to be placed), false to keep it.
+-- d.rests: the slot of the owner who says its vehicle rests there (send). Its
+-- copy here gets its physics back: with them off it stood where the last line
+-- had put it, in the world, while the boat under it moved. The host parked
+-- the gyro on the barge; at the guest it sank into the deck as the barge
+-- rocked and knocked the crates off the ceiling below, and when the barge
+-- sailed it went through the hull and stayed where the voyage had begun (user
+-- 2026-12-20, reports 20261220-210942 and -211117). The owner stays the
+-- owner: when it moves there again, its lines come and are followed.
 local function applyRest(key, d)
     local t = now()
     if someoneDrives(key, t) then return true end
     if owner[key] == "me" and sent[key] and sent[key].still < REST_SECONDS then return true end
+    -- Another has taken it since: its word counts now.
+    if d.rests and owner[key] ~= d.rests then return true end
     local rem = remote[key]
-    if rem and rem.heard and t - rem.heard < REST_SECONDS then return true end
+    if not d.rests and rem and rem.heard and t - rem.heard < REST_SECONDS then return true end
     local a = actorOf(key)
     if not a then return false end
     if d.f and isFork(key, a) then pcall(setFork, a, d.f[1], d.f[2], t) end
@@ -924,15 +988,22 @@ local function applyRest(key, d)
         local tf = b:GetTransform()
         local wl = kml:TransformLocation(tf, d.l)
         local wr = kml:TransformRotation(tf, Rot(d.r[1], d.r[2], d.r[3]))
-        d = { l = { X = wl.X, Y = wl.Y, Z = wl.Z }, r = { RotP(wr), wr.Yaw, wr.Roll }, f = d.f }
+        d = { l = { X = wl.X, Y = wl.Y, Z = wl.Z }, r = { RotP(wr), wr.Yaw, wr.Roll }, f = d.f, rests = d.rests }
     end
     local l, r = poseOf(a)
-    if near(l, r, d.l, d.r) then return true end
-    -- An old buffer of a former owner would put it back (M.frame rechecks).
-    remote[key] = nil
-    local okM, errM = pcall(boat.moveActor, a, d.l, Rot(d.r[1], d.r[2], d.r[3]))
-    log.debug("vehicle %s: placed where the host has it at rest (%.0f cm off): %s", key,
-        math.sqrt((l.X - d.l.X) ^ 2 + (l.Y - d.l.Y) ^ 2 + (l.Z - d.l.Z) ^ 2), okM and "ok" or tostring(errM))
+    local there = near(l, r, d.l, d.r)
+    if not there then
+        local okM, errM = pcall(boat.moveActor, a, d.l, Rot(d.r[1], d.r[2], d.r[3]))
+        log.debug("vehicle %s: placed where %s has it at rest (%.0f cm off): %s", key, d.rests and ("player " .. d.rests) or "the host",
+            math.sqrt((l.X - d.l.X) ^ 2 + (l.Y - d.l.Y) ^ 2 + (l.Z - d.l.Z) ^ 2), okM and "ok" or tostring(errM))
+    end
+    -- The samples it followed would put it back (M.frame rechecks): an old
+    -- buffer of a former owner, or the owner's own up to its rest.
+    if d.rests or not there then remote[key] = nil end
+    if d.rests then
+        setPhysics(key, a, true)
+        log.debug("vehicle %s: rests at player %d, its physics run here again", key, d.rests)
+    end
     return true
 end
 
@@ -1086,6 +1157,7 @@ function M.reset()
     laneRun, watchers = 0, {}
     compsOf, spinOf, spinBy, probe = {}, {}, {}, nil
     restWatch, restAt, joiners, pendRest, pendDur = {}, -100, {}, {}, {}
+    wakeAt = -100
 end
 
 -- veh lines sent (main.lua's 5 s diagnosis reads and clears it).
@@ -1108,6 +1180,23 @@ M.lines = 0
 -- SEAT_TIMEOUT; the receivers' interpolation widens with the gap (interp.lua).
 M.DRIVEN_FAR_STEP = 4
 M.thinned = 0               -- veh steps skipped by the tiers (main.lua's diagnosis)
+-- An owned vehicle that has come to rest sends nothing, and was never looked
+-- at again: the host flew the gyro onto a platform, got out and pushed it off
+-- minutes later, and no line went while it fell or lay in the water. The
+-- guest's copy, its physics off, stood on the platform until the host got in
+-- again (user 2026-12-20, report 20261220-203458: 0 vehicle rows after the
+-- rest line). The resting ones are looked at this often, and one that is no
+-- longer where it came to rest (REST_NEAR_CM, REST_NEAR_DEG: the measure
+-- the host's watch of the vehicles nobody owns uses) sends again as from its
+-- first line, until it rests. Where it came to rest is a place on the boat it
+-- stood on (send): carried along by that boat it has not moved, pushed off
+-- it has. A quarter second: a body let go falls 30 cm in
+-- it, which the copies, placed 0.1 s late and eased, take up without a jump;
+-- one read of the pose (some 20 us) and, on a boat, of the boat's, per
+-- resting vehicle of this player and look. The looks are on the lane because
+-- the lines are.
+M.WAKE_EVERY = 0.25
+local wakeAt = -100
 
 local function onThisRun(key, s, ws)
     if not ws or not s then return true end
@@ -1129,6 +1218,9 @@ function M.sendOwned()
         if not okL then require("faults").fold("fork-load", "fork load error", errL) end
     end
     local ws = M.peers and M.peers.watchers and M.peers.watchers(watchers) or nil
+    local t = now()
+    local look = t - wakeAt >= M.WAKE_EVERY
+    if look then wakeAt = t end
     for key, who in pairs(owner) do
         if who == "me" then
             local s = sent[key]
@@ -1137,6 +1229,27 @@ function M.sendOwned()
             -- rest) and got out sent no line at all, and the copies
             -- stayed taken until SEAT_TIMEOUT.
             local wants = key == driving or not s or s.still < REST_SECONDS or s.drv ~= drv
+            if not wants and look and s.fl then
+                local a = actorOf(key)
+                if a then
+                    local okW, moved = pcall(function()
+                        local l, r = poseOf(a)
+                        if s.fb == "" then return not near(l, r, s.fl, s.fr) end
+                        local fl, fr = inBoat(s.fb, l, r)
+                        -- Its boat is not here: where it is in the world tells.
+                        if not fl then return (l.X - s.l.X) ^ 2 + (l.Y - s.l.Y) ^ 2 + (l.Z - s.l.Z) ^ 2 > M.REST_NEAR_CM ^ 2 end
+                        return not near(fl, fr, s.fl, s.fr)
+                    end)
+                    if not okW then
+                        require("faults").fold("vehicle-wake", "vehicle wake error", moved)
+                    elseif moved then
+                        -- As a vehicle whose first line goes: the time since the
+                        -- rest line is no time it stood still.
+                        sent[key], s, wants = nil, nil, true
+                        log.debug("vehicle %s: moved while at rest, its lines go again", key)
+                    end
+                end
+            end
             -- A driver change is an end line: never thinned.
             if wants and (s and s.drv ~= drv or onThisRun(key, s, ws)) then
                 local a = actorOf(key)
@@ -1230,9 +1343,9 @@ function M.tick()
             local okJ, errJ = pcall(answerJoiners, t)
             if not okJ then joiners = {} log.error("vehicle join answer: %s", tostring(errJ)) end
         end
-    elseif next(pendRest) or next(pendDur) then
-        applyPending()
     end
+    -- (The host too: a guest's vehicle at rest whose boat was not here yet.)
+    if next(pendRest) or next(pendDur) then applyPending() end
     -- A driver that fell silent without leaving its seat (its game crashed or
     -- hangs): the seat is given free. Its next line, if it comes, takes it again.
     for key, d in pairs(peerDrives) do
@@ -1288,13 +1401,15 @@ function M.handle(msg)
         return true
     end
     if msg[1] == "vrest" then
-        -- Only the host's word, and never in the host's own game.
-        if net.isHost() or msg.from ~= net.HOST then return true end
         local key = msg[3]
+        -- The word of the vehicle's owner (it rests, send), or the host's for
+        -- one nobody owns, and that never in the host's own game.
+        local rests = key and msg.from ~= nil and owner[key] == msg.from and msg.from or nil
+        if not rests and (net.isHost() or msg.from ~= net.HOST) then return true end
         local x, y, z = tonumber(msg[4]), tonumber(msg[5]), tonumber(msg[6])
         if not (key and x and y and z) then return true end
         local d = { l = { X = x, Y = y, Z = z }, r = { tonumber(msg[7]) or 0, tonumber(msg[8]) or 0, tonumber(msg[9]) or 0 },
-            f = M.parseFork(msg[10]), b = (msg[11] and msg[11] ~= "") and msg[11] or nil }
+            f = M.parseFork(msg[10]), b = (msg[11] and msg[11] ~= "") and msg[11] or nil, rests = rests }
         local ok, done = pcall(applyRest, key, d)
         if not ok then log.error("vehicle rest: %s", tostring(done)) end
         if ok and not done then pendRest[key] = d else pendRest[key] = nil end

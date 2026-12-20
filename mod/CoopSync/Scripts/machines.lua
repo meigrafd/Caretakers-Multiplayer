@@ -674,17 +674,51 @@ M.heal = {
 -- the logs said why. Logged when the count changes; two recyclers at most,
 -- every 2 s, a component list each: well under a millisecond.
 -- A fabricator's working sound was not heard by the host playing alone (user
--- 2026-12-15) and the log held nothing about it. Its two audio components
--- play MTS_Sys_Fabricator all the time, idle too (read live), so the count
--- says nothing there: logged is the blueprint's own IsPrinting when it
--- changes, with the job, the pause and how far the player is. Read only for
+-- 2026-12-15), and again on 2026-12-20: only the first job after switching
+-- it on had sound, minutes later it was back by itself. The line written
+-- then said "plays true" for both of its sounds while nothing was heard, so
+-- playing is not what tells. Read live (2026-12-20): AudioEjector is the
+-- module's own sound, on which the game sets ModuleState, PowerState and
+-- WorkIntensity and which it stops 8 s after a shutdown; AudioEmitter only
+-- gets the blueprint's triggers. Both play MTS_Sys_Fabricator. Logged is
+-- everything that steers that sound, when any of it changes: the blueprint's
+-- IsPrinting, the job and the pause, the module's state and workload, and for
+-- each sound its play state and the parameters the game has set on it. The
+-- next time the sound is missing the line of that moment says which of them
+-- is not what it is while the sound is there. Read only for
 -- BP_Module_Fabricator_C, whose header declares the fields.
 local voices = { at = -100, last = {} }
+local VOICE = {
+    PLAY = { [0] = "playing", "stopped", "paused", "fading in", "fading out" },     -- EAudioComponentPlayState
+    STATE = { [0] = "off", "standby", "on" },                                       -- EVoyageModuleState
+    PARAM = { [1] = "BoolParam", [2] = "IntParam", [3] = "FloatParam" },            -- EAudioParameterType
+}
+local function voiceOf(c)
+    if not (c and c:IsValid()) then return "none" end
+    local s = { VOICE.PLAY[tonumber(c:GetPlayState())] or "?" }
+    local list = c.InstanceParameters
+    for i = 1, #list do
+        local p = list[i]
+        local field = VOICE.PARAM[tonumber(p.ParamType)]
+        if field then
+            local v = p[field]
+            s[#s + 1] = p.ParamName:ToString() .. "=" .. (type(v) == "number" and string.format("%.2g", v) or tostring(v))
+        end
+    end
+    return table.concat(s, " ")
+end
 local function fabricatorVoice(m, a)
     if a:GetClass():GetFName():ToString() ~= "BP_Module_Fabricator_C" then return end
     local fab = StaticFindObject(m.fab)
     if not (fab and fab:IsValid()) then return end
-    local text = tostring(a.IsPrinting) .. ":" .. tostring(fab.bPaused)
+    local mc = a.ModuleComponent
+    local module = "-"
+    if mc and mc:IsValid() then
+        module = string.format("%s wanted %s power %s workload %.2f", VOICE.STATE[tonumber(mc.ModuleState)] or "?",
+            VOICE.STATE[tonumber(mc.DesiredModuleState)] or "?", tostring(mc.bHasPower), mc.WorkloadVisualization)
+    end
+    local emitter, ejector = voiceOf(a.AudioEmitter), voiceOf(a.AudioEjector)
+    local text = table.concat({ tostring(a.IsPrinting), tostring(fab.bPaused), module, emitter, ejector }, "|")
     if voices.last[m.actor] == text then return end
     local first = voices.last[m.actor] == nil
     voices.last[m.actor] = text
@@ -694,9 +728,9 @@ local function fabricatorVoice(m, a)
         local p, l = localPC().Pawn:K2_GetActorLocation(), a:K2_GetActorLocation()
         far = math.sqrt((p.X - l.X) ^ 2 + (p.Y - l.Y) ^ 2 + (p.Z - l.Z) ^ 2) / 100
     end)
-    log.debug("machines: fabricator %s printing %s (job %d, paused %s, emitter plays %s, ejector plays %s, %.0f m from me, runs here: %s)",
+    log.debug("machines: fabricator %s printing %s (job %d, paused %s, module %s, emitter %s, ejector %s, %.0f m from me, runs here: %s)",
         m.actor:match("[^.]+$") or m.actor, tostring(a.IsPrinting), fab.CurrentFabricationId, tostring(fab.bPaused),
-        tostring(a.AudioEmitter:IsPlaying()), tostring(a.AudioEjector:IsPlaying()), far, tostring(runsJobAt(m.actor)))
+        module, emitter, ejector, far, tostring(runsJobAt(m.actor)))
 end
 local function watchVoices()
     if not log.debugOn or now() - voices.at < 2 then return end
@@ -705,10 +739,15 @@ local function watchVoices()
     if not (cls and cls:IsValid()) then return end
     for _, m in ipairs(machines) do
         if m.fab then
-            pcall(function()
+            local ok, err = pcall(function()
                 local a = StaticFindObject(m.actor)
                 if a and a:IsValid() then fabricatorVoice(m, a) end
             end)
+            -- Once: a read that fails does so every 2 s.
+            if not ok and not voices.failed then
+                voices.failed = true
+                log.error("machines: a fabricator's sound could not be read: %s", log.errorLine(err))
+            end
         end
         if m.recycler then
             pcall(function()
