@@ -785,7 +785,7 @@ local function handle(msg, inWorld)
         return
     end
     if doors.handle(msg) or ladders.handle(msg) or quests.handle(msg) or swarms.handle(msg) or props.handle(msg) or drops.handle(msg) or paint.handle(msg) or gear.handle(msg) or shots.handle(msg) or zap.handle(msg) or drone.handle(msg) or power.handle(msg) or mods.handle(msg) or prog.handle(msg) or build.handle(msg) or boat.handle(msg) or weather.handle(msg) or npc.handle(msg) or boxes.handle(msg) or machines.handle(msg) or repair.handle(msg) or vehicles.handle(msg) or lamp.handle(msg) or phone.handle(msg) or terminals.handle(msg) or rocket.handle(msg) or npcfx.handle(msg) or peerinv.handle(msg) or peerpower.handle(msg) or anim.handle(msg) or ocean.handle(msg) or require("zone").handle(msg)
-        or require("hoop").handle(msg) or require("cdoors").handle(msg) or require("placed").handle(msg) or require("layview").handle(msg) or require("sigsync").handle(msg) or require("scans").handle(msg) or require("questlogic").handle(msg) or require("uplink").handle(msg) or require("mapicons").handle(msg) or require("mapmarks").handle(msg) or require("codelocks").handle(msg) or require("portals").handle(msg) or require("worldlogic").handle(msg) or require("committee").handle(msg) or require("growth").handle(msg) then return end
+        or require("hoop").handle(msg) or require("cdoors").handle(msg) or require("pingmark").handle(msg) or require("placed").handle(msg) or require("layview").handle(msg) or require("sigsync").handle(msg) or require("scans").handle(msg) or require("questlogic").handle(msg) or require("uplink").handle(msg) or require("mapicons").handle(msg) or require("mapmarks").handle(msg) or require("codelocks").handle(msg) or require("portals").handle(msg) or require("worldlogic").handle(msg) or require("committee").handle(msg) or require("growth").handle(msg) then return end
 end
 
 local sectionCost, sectionAt = {}, os.time()
@@ -1165,6 +1165,7 @@ require("uplink").init(net, require("store"), lobby, log)
 require("gone").init(log)
 require("mapicons").init(net, lobby, log)
 require("mapmarks").init(net, lobby, log)
+require("pingmark").init(net, lobby, log, localPC, realTime, function(id) return lobby.players[id] end)
 require("codelocks").init(net, lobby, log)
 require("portals").init(net, lobby, log)
 require("worldlogic").init(net, lobby, log)

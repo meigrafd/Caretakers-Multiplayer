@@ -1695,6 +1695,33 @@ function M.puppetShot(a, d)
     return true
 end
 
+-- Damage to this player, for the bug reports: whether a creature attacked a
+-- guest at all (players' report 2026-12-10). Only the amount: reading who
+-- dealt it (the instigator's name, without the validity check byMe makes) is
+-- the likely cause of both guests' games crashing inside UE4SS at their first
+-- hit taken (2026-12-10).
+-- Summed, not a line a hit: the cold takes health every frame, 0.25 a second
+-- in 60 parts, and each was a line "took 0.0 damage", 60 a second and 91 % of
+-- a guest's log (two copies on one PC, 2026-12-20). The sum is written once
+-- nothing came for QUIET s: a bite is one hit and stands in the log within
+-- that second, as before. While it goes on (the cold lasts until the player
+-- is warm or dead, minutes) it is written every LONG s, 6 lines a minute,
+-- with the largest single hit, so a bite taken in the cold is still seen.
+M.HURT = { QUIET = 1, LONG = 10 }
+M.hurt = nil                 -- { sum, n, max, first, last } of what is not written yet
+function M.noteHurt(d, t)
+    local h = M.hurt
+    if not h then h = { sum = 0, n = 0, max = 0, first = t } M.hurt = h end
+    h.sum, h.n, h.max, h.last = h.sum + d, h.n + 1, math.max(h.max, d), t
+end
+function M.sayHurt(t)
+    local h = M.hurt
+    if not h or (t - h.last < M.HURT.QUIET and t - h.first < M.HURT.LONG) then return end
+    M.hurt = nil
+    if h.n == 1 then log.debug("player: took %.1f damage", h.sum) return end
+    log.debug("player: took %.1f damage in %d hits over %.1f s, largest %.3f", h.sum, h.n, h.last - h.first, h.max)
+end
+
 local function hookDamage()
     if damageHooked then return end
     damageHooked = true
@@ -1704,17 +1731,12 @@ local function hookDamage()
             local a = damaged:get()
             local d = damage:get()
             if not (a and a:IsValid() and d and d > 0) then return end
-            -- Damage to this player, for the bug reports: whether a creature
-            -- attacked a guest at all (players' report 2026-12-10). Only the
-            -- amount: reading who dealt it (the instigator's name, without the
-            -- validity check byMe makes) is the likely cause of both guests'
-            -- games crashing inside UE4SS at their first hit taken (2026-12-10).
-            if log.debugOn then
-                local pawn = localPC().Pawn
-                if pawn and pawn:IsValid() and a:GetAddress() == pawn:GetAddress() then
-                    log.debug("player: took %.1f damage", d)
-                    return
-                end
+            -- Damage to this player is nothing to send: noted for the log
+            -- (M.noteHurt) and left, before anything is looked up for it.
+            local pawn = localPC().Pawn
+            if pawn and pawn:IsValid() and a:GetAddress() == pawn:GetAddress() then
+                if log.debugOn then M.noteHurt(d, now()) end
+                return
             end
             if M.puppetShot(a, d) then return end
             local key = keyOfCopy(pathOf(a))
@@ -2278,6 +2300,7 @@ function M.reset()
     -- had hit what must not follow along.
     lastBite, huntTarget, provokedAt, fromHost, lastHit, lastHunt = {}, {}, {}, {}, {}, -100
     M.shotQueue = {}
+    if M.hurt then M.sayHurt(math.huge) end
     clearedAt, clearSince = nil, nil
     laneRun, watchers = 0, {}
     M.farDeadAt = -100
@@ -2371,6 +2394,7 @@ end
 
 local lastMirror = -100
 function M.tick()
+    if M.hurt then M.sayHurt(now()) end
     scan()
     pcall(M.where)
     local okH, errH = pcall(M.noteHands)

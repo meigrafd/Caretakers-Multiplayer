@@ -85,7 +85,13 @@ class Social:
         mode = self.mode
         if mode == "host" and self.full_fn(asker):
             mode = "full"
-        return _with(f"state|{mode}|{_clean(self.world)}|{_clean(self.version)}", self.release).encode("utf-8")
+        # A host names its release only, not the protocol version: the
+        # windows up to 0.3.35 switch Join off for a host of another protocol
+        # version, so that host could never offer them its own copy
+        # (hostupdate). Without the field their button is on; the join itself
+        # settles who fits (hello, refused), and says so.
+        version = "" if mode in ("host", "full") else _clean(self.version)
+        return _with(f"state|{mode}|{_clean(self.world)}|{version}", self.release).encode("utf-8")
 
     def incoming(self, sender, data):
         parts = data.decode("utf-8", "replace").split("|")

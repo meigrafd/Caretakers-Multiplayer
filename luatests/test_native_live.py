@@ -95,6 +95,23 @@ def test_fallbacks(game):
     assert game.eval('tracks') == 1 and game.eval('finds') == 3
 
 
+def test_a_refused_class_is_an_error_line_once(game):
+    # The DLL had 32 slots and the mod asked for more: the last classes were
+    # walked with FindObjects for good and nothing told of it (2026-12-20).
+    game.run(SETUP)
+    game.run('lines = {} log = require("log") oldSink = log.sink'
+             ' log.sink = function(level, fmt, ...) lines[#lines + 1] = level .. " " .. string.format(fmt, ...) end')
+    game.run('native.all("Comp", 0x30)')
+    assert game.eval('#lines') == 0
+    game.run('slotsFull = true known.Full = 7 native.all("Full", 0x30) native.all("Full", 0x30) f = native.follow("Full")')
+    assert game.eval('f == nil') and game.eval('#lines') == 1
+    assert game.eval('lines[1]') == ("error native: the DLL does not watch Full (no slot left),"
+                                     " its objects are walked or not heard of")
+    game.run('known.More = 8 f2 = native.follow("More") f3 = native.follow("More")')
+    assert game.eval('f2 == nil and f3 == nil') and game.eval('#lines') == 2
+    game.run('log.sink = oldSink')
+
+
 def test_without_the_dll_it_is_findobjects(game):
     game.run(SETUP)
     game.run('CoopNativeTrack, CoopNativeEvents = nil, nil package.loaded.native = nil native = require("native")')

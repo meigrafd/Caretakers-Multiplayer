@@ -233,6 +233,25 @@ def test_the_dot_is_round_and_small(game):
     assert game.eval('d.pos.Y + d.size.Y') == pytest.approx(0)
 
 
+def test_a_ping_is_a_ring_with_its_lower_corner_at_the_place(game):
+    # pingmark.lua (user 2026-12-20): not to be taken for a player's marker,
+    # and no style of the settings.
+    _setup(game)
+    _shape(game, "ping")
+    game.run('sq = {} for _, w in ipairs(made) do if w.angle == 45 then sq[#sq + 1] = w end end')
+    assert game.eval('#sq') == 3 and game.eval('sh.paint[1] == sq[2]') is True and game.eval('#sh.paint') == 1
+    h, hole = game.eval('marks.PING_H'), game.eval('marks.PING_HOLE')
+    for i, half in ((1, None), (2, h), (3, hole)):
+        game.run(f'q = sq[{i}]')
+        assert game.eval('q.pos.X + q.size.X / 2') == pytest.approx(0)
+        assert game.eval('q.pos.Y + q.size.Y / 2') == pytest.approx(-h)          # the lower corner of the ring at (0, 0)
+        if half:
+            assert game.eval('q.size.X') / 2 ** 0.5 == pytest.approx(half)
+    assert game.eval('sq[1].size.X > sq[2].size.X') and game.eval('sq[1].colour.A') == pytest.approx(0.7)
+    assert game.eval('sq[3].colour.R') == 0 and game.eval('sq[2].colour.R') == 1
+    assert table(game.eval('marks.STYLES')) == ["arrow", "dot"]
+
+
 def test_a_new_style_makes_the_markers_anew(game):
     _setup(game, 'p = player(2, 150) frames() old = 0 for _, w in ipairs(made) do if w.brush then old = old + 1 end end')
     assert game.eval('old') == 0

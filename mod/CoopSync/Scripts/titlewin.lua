@@ -22,6 +22,22 @@ local function sameVersion(v, lobby)
     return v == nil or v == "" or v == lobby.VERSION
 end
 
+-- The host's row names a release (builds from 0.3.35 on) that is not ours.
+local function otherRelease(r, lobby)
+    return r.release ~= nil and r.release ~= "" and r.release ~= lobby.release()
+end
+
+-- Whether a host's row can be joined: room left, and a LAN host that says how
+-- many play (one that does not is the older two-player mod) and names a
+-- version. Another version is no reason to keep the player out: the host
+-- settles who fits when the join arrives, and offers its own copy with the
+-- refusal (hostupdate.lua). Up to 0.3.35 the button was off for another
+-- protocol version, so that offer could never be asked for: a guest on
+-- 0.3.35 could not join a host on 0.3.36 at all (user 2026-12-20).
+function M.canJoin(d)
+    return not d.full and not d.unknown and d.version ~= "?"
+end
+
 ----------------------------------------------------------------------------
 -- Join
 
@@ -37,7 +53,7 @@ local function hostRows(lobby)
         local s = fr.statusOf(e)
         if e.state == "ok" and (s == "host" or s == "full") then
             out[#out + 1] = { kind = "friend", id = e.id, name = e.name, world = e.world or "",
-                full = s == "full", version = e.version }
+                full = s == "full", version = e.version, release = e.release }
         end
     end
     local lan = {}
@@ -100,7 +116,12 @@ local function hostHelp(r, lobby)
     end
     lines[#lines + 1] = T(r.kind == "lan" and "mp_j_via_lan" or "mp_j_via_steam")
     if r.ping then lines[#lines + 1] = T("mp_j_ping", r.ping) end
-    if not sameVersion(r.version, lobby) then
+    -- Another build can be joined all the same: the host then offers its own
+    -- copy (hostupdate.lua). A host from 0.3.36 on names its release to
+    -- friends, an older one its protocol version as well.
+    if otherRelease(r, lobby) then
+        lines[#lines + 1] = T("mp_j_release", r.release, lobby.release())
+    elseif not sameVersion(r.version, lobby) then
         lines[#lines + 1] = T("mp_d_f_version", r.version, lobby.VERSION)
     end
     return K.upper(r.name), table.concat(lines, "\n")
@@ -110,7 +131,8 @@ local function hostValue(r, lobby)
     local v = r.world
     if r.players and r.max then v = T("mp_j_value_n", r.world, r.players, r.max) end
     if r.full then v = T("mp_j_value_full", r.world) end
-    if not sameVersion(r.version, lobby) then v = v .. " · " .. T("other_version", r.version ~= "" and r.version or "?") end
+    if otherRelease(r, lobby) then v = v .. " · " .. T("mp_f_ver", r.release)
+    elseif not sameVersion(r.version, lobby) then v = v .. " · " .. T("other_version", r.version ~= "" and r.version or "?") end
     return v
 end
 
@@ -166,7 +188,7 @@ local function joinAction(S, lobby)
     local d = kit().selected(S, "join")
     if not d then return "join", false end
     if d.kind == "friend" or d.kind == "lan" then
-        return "join", not d.full and not d.unknown and sameVersion(d.version, lobby)
+        return "join", M.canJoin(d)
     elseif d.kind == "invite" then
         return "join", true
     elseif d.kind == "update" then

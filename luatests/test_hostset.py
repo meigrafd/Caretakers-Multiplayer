@@ -62,7 +62,7 @@ def test_host_cycles_saves_and_sends(game):
     hs.cycle("debuglog")
     assert game.eval("package.loaded.log.debugOn") is True
     lines = _hset_lines(game)
-    assert lines[-1].split("|")[2:] == ["1", "0", "0", "0", "2", "1", "10", "1", "300", "5", "300", "1"]
+    assert lines[-1].split("|")[2:] == ["1", "0", "0", "0", "2", "1", "10", "1", "300", "5", "300", "1", "1"]
     assert not hs.cycle("nonsense")
     saved = game.state()["hostSettings"]
     assert saved["driftHints"] is False and saved["maxPlayers"] == 2 and saved["debugOutput"] is True
@@ -105,7 +105,7 @@ def test_guest_cannot_change_and_applies_the_hosts_values_for_the_session(game):
 def test_skills_setting_cycles_and_an_older_host_means_shared(game):
     net, hs = _hostset(game, 1)
     assert hs.cycle("skills") and hs.get("skills") is False
-    assert _hset_lines(game)[-1].split("|")[-7] == "0"
+    assert _hset_lines(game)[-1].split("|")[-8] == "0"
     assert game.state()["hostSettings"]["sharedSkills"] is False
     net2, guest = _hostset(game, 3)
     game.write_in("1>hset|5|0|1|0|0|8|0\n")
@@ -122,7 +122,7 @@ def test_skills_setting_cycles_and_an_older_host_means_shared(game):
 def test_hello_gets_the_values(game):
     _, hs = _hostset(game, 1)
     hs.hello(3)
-    assert _hset_lines(game) == ["@3|hset|1|0|1|0|0|8|1|10|1|300|5|300|1"]
+    assert _hset_lines(game) == ["@3|hset|1|0|1|0|0|8|1|10|1|300|5|300|1|1"]
     hs.hello(1)
     hs.hello(9)
     assert len(_hset_lines(game)) == 1
@@ -438,7 +438,7 @@ def test_autosave_setting_cycles_through_its_steps_and_an_older_host_means_ten(g
         seen.append(hs.get("autosave"))
     assert seen == [30, 0, 2, 5, 10]
     hs.cycle("autosave")
-    assert _hset_lines(game)[-1].split("|")[-6] == "30"
+    assert _hset_lines(game)[-1].split("|")[-7] == "30"
     assert game.state()["hostSettings"]["autosaveMinutes"] == 30
     net2, guest = _hostset(game, 3)
     game.write_in("1>hset|5|0|1|0|0|8|1|0\n")
@@ -456,7 +456,7 @@ def test_savenote_is_on_by_default_and_switches(game):
     _, hs = _hostset(game, 1)
     assert hs.get("savenote") is True
     assert hs.cycle("savenote") and hs.get("savenote") is False
-    assert _hset_lines(game)[-1].split("|")[-5] == "0"
+    assert _hset_lines(game)[-1].split("|")[-6] == "0"
     assert game.state()["hostSettings"]["saveNotice"] is False
 
 
@@ -497,7 +497,7 @@ def test_respawn_range_is_its_own_setting(game):
     # station search has its own distance, last in the hset line.
     hs = game.require("hostset")
     assert hs.DEFAULTS["respawn"] == 300
-    assert list(hs.KEYS.values())[-2] == "respawn"
+    assert list(hs.KEYS.values())[-3] == "respawn"
     assert list(hs.steps("respawn").values()) == [150, 300, 500, 1000, 2000]
     death = (SCRIPTS / "death.lua").read_text(encoding="utf-8")
     assert 'get("respawn")' in death and 'get("zone")' not in death
@@ -525,12 +525,12 @@ def test_protect_boat_at_rest_is_a_host_setting_on_by_default(game):
     # on by default, last in the hset line, kept in state.json.
     net, hs = _hostset(game, 1)
     assert hs.DEFAULTS["boatsafe"] is True and hs.get("boatsafe") is True
-    assert list(hs.KEYS.values())[-1] == "boatsafe"
+    assert list(hs.KEYS.values())[-2] == "boatsafe"
     assert table(hs.steps("boatsafe")) == [True, False]
     assert table(game.eval('package.loaded.hostset.setMany({ boatsafe = false })')) == ["boatsafe"]
     assert hs.get("boatsafe") is False
     assert game.state()["hostSettings"]["protectBoatAtRest"] is False
-    assert _hset_lines(game)[-1].split("|")[-1] == "0"
+    assert _hset_lines(game)[-1].split("|")[-2] == "0"
 
 
 def test_the_first_test_builds_off_value_is_not_read(game):
@@ -552,3 +552,31 @@ def test_a_guest_takes_the_hosts_boat_setting_and_an_older_host_means_on(game):
     for m in net.receive().values():
         hs.apply(m)
     assert hs.get("boatsafe") is True
+
+
+def test_respawn_at_players_is_a_host_setting_on_by_default(game):
+    # User 2026-12-20: the host can turn the respawn at other players off, so
+    # that only the boat and a backup station are left. Last in the hset line.
+    net, hs = _hostset(game, 1)
+    assert hs.DEFAULTS["friendspawn"] is True and hs.get("friendspawn") is True
+    assert list(hs.KEYS.values())[-1] == "friendspawn"
+    assert table(hs.steps("friendspawn")) == [True, False]
+    assert table(game.eval('package.loaded.hostset.setMany({ friendspawn = false })')) == ["friendspawn"]
+    assert hs.get("friendspawn") is False
+    assert game.state()["hostSettings"]["respawnAtPlayers"] is False
+    assert _hset_lines(game)[-1].split("|")[-1] == "0"
+    assert "respawn at players off" in hs.describe()
+
+
+def test_a_guest_takes_the_hosts_respawn_at_players_and_an_older_host_means_on(game):
+    net, hs = _hostset(game, 2)
+    fields = ["0", "1", "0", "0", "8", "1", "10", "1", "300", "5", "300", "1"]
+    game.write_in("1>hset|5|" + "|".join(fields + ["0"]) + "\n")
+    for m in net.receive().values():
+        hs.apply(m)
+    assert hs.get("friendspawn") is False
+    game.write_in("1>hset|6|" + "|".join(fields) + "\n")
+    for m in net.receive().values():
+        hs.apply(m)
+    assert hs.get("friendspawn") is True
+

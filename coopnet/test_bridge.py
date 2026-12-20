@@ -409,7 +409,9 @@ def test_friend_status_over_udp(tmp_path):
     _lua(a, "steam|2|state|host|testvard|0.3")
     _lua(b, "steam|1|approved|udp:47101")
     _lua(b, "steam|2|ask|udp:47101")
-    assert _run(a, b, lambda: "steam|0|friendstate|udp:47101|host|testvard|0.3" in _in(b))
+    # A host names no protocol version (social.py _state).
+    assert _run(a, b, lambda: "steam|0|friendstate|udp:47101|host|testvard|" in _in(b))
+    assert "testvard|0.3" not in _in(b)
     a.link.sock.close()
     b.link.sock.close()
 

@@ -50,8 +50,9 @@ in the game with two players, then the next.
    DLL of every object made; it keeps the newest of one watched class, and
    Lua asks for those made since a mark. Used for the muzzle flash, which was
    a walk over every Niagara component (60-110 ms in one frame). Then
-   `live.hpp`: up to 32 watched classes (and their subclasses, matched by the
-   FName index of the class name as FindObjects matches names), with a delete
+   `live.hpp`: up to 256 watched classes (32 until 0.3.35, fewer than the
+   mod asks for) and their subclasses, matched by the FName index of the
+   class name as FindObjects matches names, with a delete
    listener as well; Lua keeps a list per class (`native.all`) and applies
    only what was made and destroyed since it last asked. The polls that asked
    FindObjects / FindAllOf for a whole class every few seconds (boxes,

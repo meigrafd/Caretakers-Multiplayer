@@ -397,3 +397,34 @@ def test_in_a_seat_the_watch_leaves_the_capsule_to_the_game(game):
     death.watchBody(me)
     ''')
     assert game.eval("me.CapsuleComponent.enabled") == 0
+
+
+OFF = 'SPAWN = false package.loaded.hostset = { get = function(k) if k == "friendspawn" then return SPAWN end end }'
+
+
+def test_the_host_can_turn_the_respawn_at_players_off(game):
+    # User 2026-12-20: a host setting; off, only the boat and a backup station
+    # are offered. Switched while the death screen is open, the buttons follow.
+    game.run(SETUP)
+    game.run(OFF)
+    game.run('friend(2, 0) friend(5, 0, 0, "Eve")')
+    _die(game)
+    got = table(game.eval('labels()'))
+    assert len(got) == 1 and not got[0].endswith(")")
+    game.run('SPAWN = true death.tick()')
+    assert len(table(game.eval('labels()'))) == 3
+    game.run('SPAWN = false death.tick()')
+    assert len(table(game.eval('labels()'))) == 1
+    game.run('package.loaded.hostset = nil')
+
+
+def test_a_respawn_at_a_player_asked_for_while_off_means_the_boat(game):
+    game.run(SETUP)
+    game.run(OFF)
+    game.run('friend(2, 1000)')
+    _die(game)
+    game.run('''boatActor = { IsValid = function() return true end, K2_GetActorLocation = function() return { X = 5000, Y = 6000, Z = 0 } end }
+        death.choose("friend:2") death.tick()''')
+    assert tuple(game.eval(f'me.tp.{k}') for k in "XYZ") == (5000, 6000, 400)
+    assert any("turned the respawn at players off" in l for l in table(game.eval('logs')))
+    game.run('package.loaded.hostset = nil')

@@ -697,6 +697,7 @@ local SETTINGS = {
     { key = "skills", label = "mp_skills", d = "mp_d_skills" },
     { key = "zone", label = "mp_zone", d = "mp_d_zone" },
     { key = "respawn", label = "mp_respawn", d = "mp_d_respawn" },
+    { key = "friendspawn", label = "mp_friendspawn", d = "mp_d_friendspawn", toggle = true, indent = true },
     { key = "boatsafe", label = "mp_boatsafe", d = "mp_d_boatsafe", toggle = true },
     { sec = "mp_sec_save" },
     { key = "autosave", label = "mp_autosave", d = "mp_d_autosave" },
@@ -1121,22 +1122,24 @@ local function fillFriends(S)
     S.sigs.friends = friendsSig()
 end
 
--- Title screen: the selected friend's entry when it hosts a world this game
--- can join (same version, room left).
+-- Title screen: the selected friend's entry when it hosts a world with room
+-- left. Another version is no reason to keep the player out (titlewin.lua
+-- canJoin): the host offers its own copy when the join arrives.
 local function joinableFriend(S)
     local d = selected(S, "friends")
     local fr = friendsMod()
     local e = d and d.kind == "friend" and fr.entries[d.id]
-    if not (e and e.state == "ok" and fr.statusOf(e) == "host" and friendVersionOk(e)) then return nil end
+    if not (e and e.state == "ok" and fr.statusOf(e) == "host") then return nil end
     return e
 end
 
--- The selected friend's entry when it can be invited into this session.
+-- The selected friend's entry when it can be invited into this session: a
+-- friend with another version too, who is offered this copy on joining.
 local function invitable(S)
     local d = selected(S, "friends")
     local fr = friendsMod()
     local e = d and d.kind == "friend" and fr.entries[d.id]
-    if not (isHost() and e and e.state == "ok" and fr.online(e) and friendVersionOk(e)) then return nil end
+    if not (isHost() and e and e.state == "ok" and fr.online(e)) then return nil end
     return e
 end
 

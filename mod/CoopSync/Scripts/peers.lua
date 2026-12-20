@@ -19,6 +19,7 @@ local alive = require("alive")
 local MAX_PLAYERS = require("maxplayers")
 
 local marks = require("marks")
+local pingmark = require("pingmark")
 local doors = require("doors")
 local localPC, realTime, console
 
@@ -1266,6 +1267,8 @@ function M.frame()
         PP.marksErrAt = t
         log.error("markers: %s", tostring(errM))
     end
+    -- The players' pings; with none there it returns at once.
+    pingmark.frame(localPC(), t)
     lastFrameAt = realTime()
 end
 
@@ -1340,6 +1343,7 @@ end
 function M.clear()
     for _, id in ipairs(M.ids()) do M.remove(id) end
     marks.drop()
+    pingmark.reset()
     summon = nil
 end
 
@@ -1349,6 +1353,7 @@ end
 function M.worldLeft()
     findMemo = {}
     marks.worldLeft()
+    pingmark.worldLeft()
     selfPos.x, selfPos.y, selfPos.z = nil, nil, nil
     RT.reset()
     for _, p in pairs(M.list) do

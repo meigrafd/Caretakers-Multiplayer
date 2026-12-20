@@ -35,22 +35,39 @@ def test_full_host():
     s = _social(peer="B")
     s.command(["approved", "B,C"])
     s.command(["state", "host", "testvard"])
-    assert s.incoming("C", b"who")[0] == [("C", b"state|full|testvard|0.3")]
-    assert s.incoming("B", b"who")[0] == [("B", b"state|host|testvard|0.3")]
+    assert s.incoming("C", b"who")[0] == [("C", b"state|full|testvard|")]
+    assert s.incoming("B", b"who")[0] == [("B", b"state|host|testvard|")]
 
 
 def test_host_without_guest():
     s = _social()
     s.command(["approved", "C"])
     s.command(["state", "host", "testvard"])
-    assert s.incoming("C", b"who")[0] == [("C", b"state|host|testvard|0.3")]
+    assert s.incoming("C", b"who")[0] == [("C", b"state|host|testvard|")]
+
+
+def test_a_host_names_its_release_but_not_its_protocol_version():
+    # The windows up to 0.3.35 switch Join off for a host of another protocol
+    # version (a guest on 0.3.35 could not join a host on 0.3.36, 2026-12-20),
+    # so the host's own copy could never be offered. Without the field their
+    # button is on. Outside a hosted session the version is told as before.
+    s = social.Social()
+    s.command(["approved", "A"])
+    s.command(["state", "menu", "", "0.5.9-mp8", "0.3.36"])
+    assert s.incoming("A", b"who")[0] == [("A", b"state|menu||0.5.9-mp8|0.3.36")]
+    s.command(["state", "host", "w", "0.5.9-mp8", "0.3.36"])
+    assert s.incoming("A", b"who")[0] == [("A", b"state|host|w||0.3.36")]
+    s.command(["state", "guest", "", "0.5.9-mp8", "0.3.36"])
+    assert s.incoming("A", b"who")[0] == [("A", b"state|guest||0.5.9-mp8|0.3.36")]
+    # What a guest's game is told of such a host: no version, the release.
+    assert s.incoming("A", b"state|host|w||0.3.36") == ([], ["steam|0|friendstate|A|host|w||0.3.36"])
 
 
 def test_the_release_goes_along_with_the_state():
     s = _social()
     s.command(["approved", "A"])
     s.command(["state", "host", "w", "0.5.8-mp8", "0.3.35"])
-    assert s.incoming("A", b"who")[0] == [("A", b"state|host|w|0.5.8-mp8|0.3.35")]
+    assert s.incoming("A", b"who")[0] == [("A", b"state|host|w||0.3.35")]
     assert s.incoming("A", b"state|menu||0.5.8-mp8|0.3.36") == ([], ["steam|0|friendstate|A|menu||0.5.8-mp8|0.3.36"])
     # Not a release number: left out, the line stays one line.
     assert s.incoming("A", b"state|menu||0.5.8-mp8|x y\nsteam") == ([], ["steam|0|friendstate|A|menu||0.5.8-mp8"])

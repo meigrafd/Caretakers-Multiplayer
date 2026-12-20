@@ -225,6 +225,18 @@ local function friends()
     return list
 end
 
+-- The host can turn the respawn at other players off (hostset friendspawn,
+-- user 2026-12-20): then the death screen offers the boat and a backup
+-- station only. Without the setting (a test without hostset) it is on.
+local function atFriends()
+    local ok, on = pcall(function() return require("hostset").get("friendspawn") end)
+    return not ok or on ~= false
+end
+-- The players the death screen has a button for.
+local function offered()
+    return atFriends() and friends() or {}
+end
+
 -- Slots are handed on to the next player to join, so the name is part of it.
 local function friendsKey(list)
     local parts = {}
@@ -381,6 +393,11 @@ local function respawn(where)
     local p = pawn()
     if not p then return end
     local dest
+    if where:sub(1, 6) == "friend" and not atFriends() then
+        -- Turned off while the death screen was open, or asked for by name.
+        log("death: the host has turned the respawn at players off (%s), boat instead", where)
+        where = "boat"
+    end
     if where:sub(1, 6) == "friend" then
         local d = friendFor(where, p)
         if d then
@@ -453,7 +470,7 @@ local function addButtons(hud)
     local okS, st = pcall(M.station, true)
     if okS and st then list[#list + 1] = { T("respawn_station"), "station" } end
     list[#list + 1] = { boat() and T("respawn_boat") or T("respawn_start"), "boat" }
-    local fr = friends()
+    local fr = offered()
     builtFor = friendsKey(fr)
     -- One button per other player, in slot order. With one other player it is
     -- the plain "at your friend" as before; with several each carries the name.
@@ -517,7 +534,7 @@ end
 
 -- The elevator a pending respawn at a friend waits for, or nil.
 local function liftWait(where, p)
-    if where:sub(1, 6) ~= "friend" or not LIFT.since or os.clock() - LIFT.since >= LIFT.WAIT then return nil end
+    if where:sub(1, 6) ~= "friend" or not atFriends() or not LIFT.since or os.clock() - LIFT.since >= LIFT.WAIT then return nil end
     local doors = package.loaded.doors
     if not (doors and doors.liftBusyNear) then return nil end
     local d = friendFor(where, p)
@@ -643,10 +660,10 @@ function M.tick()
     end
     local hud = deathHud()
     if not hud then return end
-    -- A friend may show up (or leave) while the death screen is open: the
-    -- buttons are made anew whenever the players in the world are not the
-    -- ones they were made for.
-    if next(buttons) ~= nil and friendsKey(friends()) ~= builtFor then
+    -- A friend may show up (or leave) while the death screen is open, or the
+    -- host may turn the respawn at players on or off: the buttons are made
+    -- anew whenever the players offered are not the ones they were made for.
+    if next(buttons) ~= nil and friendsKey(offered()) ~= builtFor then
         local okC, arr = pcall(function() return hud.LoadGame:GetParent():GetAllChildren() end)
         for _, c in ipairs((okC and arr) or {}) do
             local okW, w = pcall(function() return c:get() end)

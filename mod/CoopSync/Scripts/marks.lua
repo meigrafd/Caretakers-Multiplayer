@@ -67,6 +67,10 @@ M.TIP_Z = 113
 -- Sizes in slate units: the triangle's half width (and height: a right angle
 -- at the tip), the dot's diameter, the dark edge around both.
 M.TRI_H, M.DOT_D, M.EDGE = 7, 10, 1.5
+-- A ping (pingmark.lua): a square on its tip, from corner to corner
+-- 2 * PING_H, with a dark middle of 2 * PING_HOLE: a ring, not to be taken
+-- for a player's marker.
+M.PING_H, M.PING_HOLE = 9, 4
 -- The edge arrow's tip this far (slate units) inside the screen's edge, so the
 -- whole triangle shows; and how far inside the edge a player's point still
 -- counts as out of the picture (the name above a head at the very edge).
@@ -310,8 +314,9 @@ local function disc(new, parent, cx, cy, d, colour)
     return b
 end
 
--- A marker whose tip (the arrow's point, the dot's lower edge) is at (x, y) in
--- parent: { w = its canvas, paint = the parts in the player's colour }.
+-- A marker whose tip (the arrow's point, the dot's lower edge, the lower
+-- corner of a ping's square) is at (x, y) in parent: { w = its canvas, paint
+-- = the parts in the player's colour }. "ping" is no style of the settings.
 -- The triangle is the lower half of a turned square, cut off by a clipping
 -- canvas; the dark one behind it is larger by the edge on every side. Two
 -- crossed bars met unevenly and were too large (user 2026-12-16).
@@ -322,6 +327,11 @@ function M.shape(new, parent, x, y, style, colour)
         local d = M.DOT_D
         disc(new, root, 0, -d / 2, d + 2 * e, EDGE_COLOUR)
         paint[1] = disc(new, root, 0, -d / 2, d, colour)
+    elseif style == "ping" then
+        local h = M.PING_H
+        diamond(new, root, 0, -h, h + e * math.sqrt(2), EDGE_COLOUR)
+        paint[1] = diamond(new, root, 0, -h, h, colour)
+        diamond(new, root, 0, -h, M.PING_HOLE, EDGE_COLOUR)
     else
         local h = M.TRI_H
         local r2 = math.sqrt(2)

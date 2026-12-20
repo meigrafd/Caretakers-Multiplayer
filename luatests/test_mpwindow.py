@@ -200,3 +200,31 @@ def test_title_menu_shows_no_fallback_row_around_the_window():
     assert 'why ~= "host"' in win and "M.onTitleClose" in win
     stale = menu.split("if os.clock() - menuSeenAt > MENU_STALE then")[-1].split("menuSeenAt = os.clock()", 1)[0]
     assert 'page = "main"' in stale
+
+
+def test_a_host_of_another_version_can_be_joined(game):
+    """A guest on 0.3.35 could not join a host on 0.3.36: Join was off for a
+    host of another protocol version, so the host's own copy, offered with
+    the refusal (hostupdate.lua), could never be asked for (user 2026-12-20).
+    Room and a known LAN host still count."""
+    game.require("titlewin")
+    can = lambda row: game.eval('require("titlewin").canJoin(%s)' % row)
+    assert can('{ kind = "friend", version = "0.0.1-other" }') is True
+    assert can('{ kind = "friend", version = "" }') is True
+    assert can('{ kind = "lan", version = "0.0.1-other" }') is True
+    assert can('{ kind = "friend", version = "0.0.1-other", full = true }') is False
+    assert can('{ kind = "lan", version = "0.0.1-other", unknown = true }') is False
+    assert can('{ kind = "lan", version = "?" }') is False
+
+
+def test_no_button_of_the_window_asks_for_the_same_version():
+    win = (SCRIPTS / "mpwindow.lua").read_text(encoding="utf-8")
+    tw = (SCRIPTS / "titlewin.lua").read_text(encoding="utf-8")
+    join = win.split("local function joinableFriend(S)", 1)[1].split("\nend", 1)[0]
+    invite = win.split("local function invitable(S)", 1)[1].split("\nend", 1)[0]
+    action = tw.split("local function joinAction(S, lobby)", 1)[1].split("\nend", 1)[0]
+    for body in (join, invite, action):
+        assert "VersionOk" not in body and "sameVersion" not in body
+    assert 'return "join", M.canJoin(d)' in action
+    # The row and its help say which release the host runs and what joining does.
+    assert 'T("mp_j_release", r.release, lobby.release())' in tw

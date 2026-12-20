@@ -56,6 +56,8 @@ local store = require("store")
 -- game's save record and its removal (placed.lua).
 -- 0.5.8-mp8: sigset, a signal module's saved settings, and sensv, the host's sensor readings (sigsync.lua); questtrig, a quest trigger that turned on (quests.lua); scan, an item a player scanned (scans.lua); qlogic, what a quest logic counted (questlogic.lua); uplink, an uplink tower charged or activated (uplink.lua); mapicon, mapask and mapicons, the icons placed on the map (mapicons.lua); mapmark, markask and marks, the marks on the map's places (mapmarks.lua); lock, lockask and locks, the doors' code locks (codelocks.lua); worldname wlogic, a world logic action that ran in one game (worldlogic.lua, only written down); comm, commask, commall and commsel, the committees at the space terminal (committee.lua); grow, growask and growall, a human growing in a Lazarus rack (growth.lua).
 -- field 4, the world's id the guests keep their things by (lobby.worldId).
+-- 0.5.9-mp8: pmark, a player's ping (pingmark.lua); hset ends with friendspawn,
+-- whether the death screen offers the other players (hostset.lua).
 -- Raise it once per release that changes the wire, in the smallest step (user
 -- 2026-12-06: after 0.5.2-mp8 came 0.5.3-mp8, never a jump like 0.6),
 -- not again for further changes before that release: a kind added, removed
@@ -65,10 +67,10 @@ local store = require("store")
 -- switches debug output (hostset.lua debuglog) instead of the echo of every
 -- line: a 0.3.0 game still reads it as its echo, which only shows or hides
 -- lines in its UE4SS console, so the two still play together.
-M.VERSION = "0.5.8-mp8"
+M.VERSION = "0.5.9-mp8"
 -- Hash of the kinds sent and handled (luatests/wire_kinds.txt). Only the test
 -- reads it: a reminder to raise VERSION, not something compared on the wire.
-M.WIRE_SIG = "12d48bc486679fa9"
+M.WIRE_SIG = "53dd905894bd6d38"
 -- Which build of the mod this is (package.py: the version and every script).
 -- Two builds with the same message kinds still act differently, and played
 -- together that showed as bugs nobody could explain (analysis 2026-12-14; on

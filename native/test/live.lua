@@ -68,6 +68,32 @@ check(#newA == 1 and newA[1] == d, "only the second class")
 local _, newC = drain(slot, m4)
 check(#newC == 2, "first class still told")
 
+-- Many classes: the mod asks for some 40 between its modules, and with 32
+-- slots the last ones got none (a guest's game, 2026-12-20). The class asked
+-- for as the 40th is told like the first; a class and its subclass watched
+-- both hear of the subclass's object, each in its own slot.
+local mC = drain(slot, m4)
+for i = 2, 38 do check(select(1, CoopNativeTrack("Other" .. i, 5000 + i * 7919, compClass)) == i, "slot " .. i) end
+local slotS, markS = CoopNativeTrack("SubComp", 103, compClass)
+check(slotS == 39, "the 40th class has a slot")
+local onlyComp = FakeCreate("comp", 1, false)
+local sub = FakeCreate("subcomp", 1, true)
+local mS, newS, goneS = drain(slotS, markS)
+check(#newS == 1 and newS[1] == sub and #goneS == 0, "the 40th class hears of its own objects only")
+local mC2, newC2 = drain(slot, mC)
+check(#newC2 == 2 and newC2[1] == onlyComp and newC2[2] == sub, "its super class hears of both")
+FakeKill(sub)
+local _, _, goneS2 = drain(slotS, mS)
+check(#goneS2 == 1 and goneS2[1] == sub, "gone in the 40th class")
+local _, _, goneC2 = drain(slot, mC2)
+check(#goneC2 == 1 and goneC2[1] == sub, "gone in its super class")
+-- Full at 256: one more is refused, the ones there keep their slots.
+for i = 40, 255 do check(select(1, CoopNativeTrack("Other" .. i, 5000 + i * 7919, compClass)) == i, "slot " .. i) end
+check(CoopNativeTrack("OneTooMany", 77, compClass) == nil, "no 257th class")
+check(select(1, CoopNativeTrack("SubComp", 103, compClass)) == 39 and select(1, CoopNativeTrack("Other255", 5000 + 255 * 7919, compClass)) == 255
+    and select(1, CoopNativeTrack("Comp", 102, compClass)) == 0, "known classes keep their slots when all are taken")
+check(CoopNativeEvents(256, 0) == nil and CoopNativeEvents(-1, 0) == nil, "no slot past the last")
+
 -- More changes than kept: lost, and the mark jumps to the newest.
 local _, _, _, lostNow = drain(slot, m4)
 check(not lostNow, "not lost yet")
