@@ -28,6 +28,7 @@ Network protocol 0.5.10-mp8: all players need this build.
 
 ### Logs and reports
 
+- A guest did not see a creature that stood where the host's was (report 20261220-232549); the cause is not found. A guest's log now says how far each creature near it is and whether its body is drawn.
 - A fabricator's working sound is sometimes missing for the host; the cause is not found. The log line for it now carries everything the sound depends on.
 
 ## 0.3.36 — pings, respawn at players as a host setting, joining a host of another version, the DLL watches every class the mod asks for

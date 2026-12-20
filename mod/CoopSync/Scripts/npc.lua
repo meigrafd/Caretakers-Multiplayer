@@ -2607,6 +2607,33 @@ end
 -- copy here is from that, and whether the copy is shown.
 local WHERE_EVERY, WHERE_CM = 5, 10000
 M.whereAt = -100
+-- What the engine does with a creature's body here (a guest's rows): a guest
+-- did not see an angel that stood where the host's was, not hidden, 12 to
+-- 19 m from him, and that shot him (user 2026-12-20, report 20261220-232549),
+-- and the row could not tell why. Its distance from this player; "mesh N m
+-- off" when the body is not where its actor is; "mesh not visible" for the
+-- component's own switch; and whether the engine drew the body in the last
+-- second ("not drawn" is also what one behind the player or a wall reads).
+-- Each part is left out when its read fails.
+function M.seenText(a, me)
+    local parts = {}
+    pcall(function()
+        local l = a:K2_GetActorLocation()
+        if me then parts[#parts + 1] = string.format("%.0f m from me", dist(me, l) / 100) end
+        local m = a.Mesh
+        if not (m and m:IsValid()) then parts[#parts + 1] = "no mesh" return end
+        pcall(function()
+            local off = dist(m:K2_GetComponentLocation(), l)
+            if off > 300 then parts[#parts + 1] = string.format("mesh %.1f m off", off / 100) end
+        end)
+        pcall(function() if m:IsVisible() == false then parts[#parts + 1] = "mesh not visible" end end)
+        pcall(function()
+            local drawn = m:WasRecentlyRendered(1.0)
+            if type(drawn) == "boolean" then parts[#parts + 1] = drawn and "drawn" or "NOT DRAWN" end
+        end)
+    end)
+    return #parts > 0 and (", " .. table.concat(parts, ", ")) or ""
+end
 function M.where()
     if not log.debugOn or now() - M.whereAt < WHERE_EVERY then return end
     M.whereAt = now()
@@ -2648,7 +2675,8 @@ function M.where()
                 if not (l and close(l)) then return end
                 local a = localFor(key)
                 rows[#rows + 1] = string.format("%s at %.0f %.0f %.0f, %s%s", key, l.X, l.Y, l.Z,
-                    a and string.format("mine %.1f m off%s", dist(a:K2_GetActorLocation(), l) / 100, a.bHidden and ", HIDDEN" or "") or "NOT HERE",
+                    a and string.format("mine %.1f m off%s%s", dist(a:K2_GetActorLocation(), l) / 100, a.bHidden and ", HIDDEN" or "",
+                        M.seenText(a, spots[1])) or "NOT HERE",
                     deadKeys[key] and ", dead" or "")
             end)
         end
