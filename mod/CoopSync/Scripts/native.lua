@@ -650,6 +650,8 @@ end
 --   M.unwatchEnd(tag)
 --   M.onCall(functionPath, fn) -> true when hooked. fn(object) after each
 --       call of that function, at the next pump.
+--   M.onCallSelf(functionPath, fn) -> true when hooked. fn(address, class,
+--       path) of the object each call was made on, also when the call ended it.
 --   M.onName(functionPath, fn) -> true when hooked. fn(object, name) for each
 --       call of a native function whose first parameter is a name, also the
 --       blueprints' calls, which onCall does not hear of (they go straight
@@ -756,6 +758,20 @@ function M.onCallArg(functionPath, fn)
     nextCall = nextCall + 1
     if CoopNativeHookArg(f:GetAddress(), nextCall) ~= true then return false end
     argFns[nextCall] = fn
+    return true
+end
+
+-- A function whose call ends the object it is called on (an item's Collect
+-- destroys the item; onCall leaves an object that is gone out):
+-- fn(address, class, path) of that object, gone or not, at the next pump.
+-- false with a DLL that does not have it yet.
+function M.onCallSelf(functionPath, fn)
+    if type(CoopNativeHookSelf) ~= "function" or not M.hooks() then return false end
+    local f = rawFind(functionPath)
+    if not (f and f:IsValid()) then return false end
+    nextCall = nextCall + 1
+    if CoopNativeHookSelf(f:GetAddress(), nextCall) ~= true then return false end
+    argFns[nextCall] = function(_, addr, cls, path) return fn(addr, cls, path) end
     return true
 end
 

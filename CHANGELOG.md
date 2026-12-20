@@ -24,6 +24,7 @@ Network protocol 0.5.10-mp8: all players need this build.
 
 #### Players
 
+- Scrap a player collected in a heap still lay there for the others: more than 25 pieces gone in one tick were taken for the world unloading and not told. What the game says it collected is now always told (report 20261221-002611).
 - The dismantle tool emptied another player's backpack onto the ground: a puppet and what hangs on it can no longer be taken apart (report 20261220-211952).
 
 ### Logs and reports

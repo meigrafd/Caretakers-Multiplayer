@@ -1049,7 +1049,7 @@ local function onEndPlay(ctx, reason)
         if not touched then return end
         local okL, loose = pcall(IX.loosePlace, actor)
         if okL and loose and not IX.farAway(actor) then
-            goneQueue[#goneQueue + 1] = { id = "0", wireId = "0", name = actor:GetFullName(), place = loose }
+            goneQueue[#goneQueue + 1] = { id = "0", wireId = "0", name = actor:GetFullName(), place = loose, addr = okQ and qa or nil }
         end
         return
     end
@@ -1077,12 +1077,13 @@ local function onEndPlay(ctx, reason)
     end
     -- Two safety nets from Not The Last Caretaker: an actor destroyed more than
     -- 30 m from this player is the world unloading it, not a removal; and a tick
-    -- with more than 25 removals is a mass unload, sent as nothing (flushGone).
+    -- with more than 25 removals is a mass unload, sent as nothing (flushGone),
+    -- but for what this player collected (IX.COLLECT).
     if IX.farAway(actor) then
         if log.debugOn then log.debug("gone far away, counted as unloading: %s (id %s)", actor:GetFullName(), id) end
         return
     end
-    local g = { id = id, wireId = wireId, name = actor:GetFullName() }
+    local g = { id = id, wireId = wireId, name = actor:GetFullName(), addr = okQ and qa or nil }
     local className = actor:GetClass():GetFName():ToString()
     if M.BY_PLACE[className] then
         local l = actor:K2_GetActorLocation()
@@ -1098,21 +1099,76 @@ local function onEndPlay(ctx, reason)
     if not okN then log.error("gone error: %s", tostring(errN)) end
 end
 
+-- What this player collected. More than 25 removals in a tick count as the
+-- game unloading its things and are not sent (flushGone), and a player who
+-- collects a heap at once makes as many: the host picked 208 scraps up in
+-- two seconds, 30 to 49 a tick, none of it was told, and for the two guests
+-- the scrap lay there still; they then picked it up as well (user 2026-12-21,
+-- report 20261221-002611, "N removals at once are not sent" eight times in
+-- the host's log and seven in the guests'). The game calls an item's Collect
+-- for each piece it takes (VoyageItemInterface, heard in the DLL's journal);
+-- the piece is gone when that call returns, so the DLL tells it by its
+-- address (native.onCallSelf). A removal with that mark is a pick-up and is
+-- sent, however many there are; the rest are counted as before.
+-- The mark comes at the tick's pump, before the flush of the same tick, and
+-- is taken with its removal. KEEP: one left over (a Collect that took a part
+-- of a stack and left the piece) is dropped after 2 s, so that it cannot
+-- speak for another piece that gets the address later.
+IX.COLLECT = { FN = "/Script/Voyage.VoyageItemInterface:Collect", KEEP = 2, ASK = 5, MASS = 25,
+    at = {}, on = false, asked = -100, said = false }
+function IX.listenCollect()
+    local C = IX.COLLECT
+    if C.on or now() - C.asked < C.ASK then return end
+    C.asked = now()
+    C.on = native.onCallSelf(C.FN, function(addr) C.at[addr] = now() end) == true
+    if C.on then
+        log("props: the game's pick-ups are heard through the DLL: pieces collected at once are told, however many")
+    elseif not C.said then
+        C.said = true
+        log("props: the game's pick-ups are not heard (no DLL hooks, or an older DLL): more than %d pieces collected in one tick are not told to the others", C.MASS)
+    end
+end
+
 local function flushGone()
+    local C = IX.COLLECT
+    IX.listenCollect()
     local q = goneQueue
+    local picked, rest = 0, 0
+    for _, g in ipairs(q) do
+        if g.addr and C.at[g.addr] then
+            C.at[g.addr] = nil
+            g.picked = true
+            picked = picked + 1
+        else
+            rest = rest + 1
+        end
+    end
+    if next(C.at) ~= nil then
+        for addr, t in pairs(C.at) do if now() - t > C.KEEP then C.at[addr] = nil end end
+    end
     if #q == 0 then return end
     goneQueue = {}
-    if #q > 25 then
-        if log.debugOn then log.debug("%d removals at once are not sent (unloading), e.g. %s", #q, q[1].name) end
-        return
+    local mass = rest > C.MASS
+    if log.debugOn and (mass or #q > C.MASS) then
+        local eg
+        for _, g in ipairs(q) do if not g.picked then eg = g.name break end end
+        if not mass then
+            log.debug("%d removals at once, %d of them collected by this player: all sent", #q, picked)
+        elseif picked > 0 then
+            log.debug("%d removals at once: %d collected by this player are sent, %d are not (unloading), e.g. %s", #q, picked, rest, eg)
+        else
+            log.debug("%d removals at once are not sent (unloading), e.g. %s", #q, eg)
+        end
     end
     for _, g in ipairs(q) do
-        if g.place then
-            net.send("gone", g.wireId or wire(g.id), g.place)
-        else
-            net.send("gone", g.wireId or wire(g.id))
+        if g.picked or not mass then
+            if g.place then
+                net.send("gone", g.wireId or wire(g.id), g.place)
+            else
+                net.send("gone", g.wireId or wire(g.id))
+            end
+            if log.debugOn then log.debug("gone: %s (id %s)", g.name, g.id) end
         end
-        if log.debugOn then log.debug("gone: %s (id %s)", g.name, g.id) end
     end
 end
 
@@ -4709,6 +4765,7 @@ function M.reset()
     goneFrom, IX.gonePlace, IX.hung = {}, {}, {}
     HO.list = {}
     muteUntil, goneQueue = 0, {}
+    IX.COLLECT.at = {}
     boxes, boxListAt, boxPollAt, boxQuiet = {}, -100, -100, {}
     boxByAddr, queryOnly, queryOnlyBox, IX.libs = {}, native.heldMap(), {}, {}
     IX.bt.open, IX.bt.list, IX.bt.keys = false, nil, nil

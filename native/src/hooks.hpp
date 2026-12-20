@@ -34,6 +34,12 @@
 //                        (at most 6 per call, oldest first; address 0 and
 //                         empty texts: the function was given no object)
 //
+// A function whose call ends the object it is called on (an item's Collect
+// destroys the item): the plain event leaves an object that is gone out, so
+// the object itself is told as address, class and path, and comes with the
+// events above with nil for the object:
+//   CoopNativeHookSelf(function address, id) -> true (false: no room)
+//
 // Native functions whose first parameter is a name (a sound's trigger). A
 // blueprint calls those past ProcessEvent and the script functions above, so
 // they are hooked one by one:
@@ -119,7 +125,7 @@ namespace coopsync::hooks
     {
         std::atomic<uintptr_t> fn{0};
         std::atomic<int32_t> id{0};
-        std::atomic<int32_t> arg{0}; // 1: told with its first parameter (ArgEvent)
+        std::atomic<int32_t> arg{0}; // 1: told with its first parameter, 2: with its own object as text (ArgEvent)
     };
 
     struct ArgEvent
@@ -128,6 +134,7 @@ namespace coopsync::hooks
         coopsync::objects::Weak obj;
         int64_t addr = 0;
         std::string cls, path;
+        bool self = false; // addr, cls and path are the called object's own; obj is not kept
     };
 
     struct FnEvent
@@ -313,6 +320,27 @@ namespace coopsync::hooks
         bump(s.events);
     }
 
+    // A function told with the object it was called on, as text: the object,
+    // destroyed in the call or not, is in memory until the next collection,
+    // which does not run inside a call.
+    inline void told_self(State& s, int32_t id, UObject* o)
+    {
+        ArgEvent e;
+        e.id = id;
+        e.self = true;
+        e.addr = static_cast<int64_t>(reinterpret_cast<uintptr_t>(o));
+        e.cls = name_of(reinterpret_cast<UObject*>(static_cast<UObjectBase*>(o)->GetClassPrivate()));
+        e.path = path_of(o);
+        std::lock_guard lock{s.mu};
+        if (s.args.size() >= ARGS_MAX)
+        {
+            s.args.pop_front();
+            ++s.argsLost;
+        }
+        s.args.push_back(std::move(e));
+        bump(s.events);
+    }
+
     // After the function returned: its event, and its count while recording.
     // parms: the parameters it was given (ProcessEvent's block, or a script
     // function's own variables, which start with them).
@@ -322,7 +350,9 @@ namespace coopsync::hooks
         {
             FnSlot* slot = slot_for(s, fn);
             const int32_t id = slot ? slot->id.load(std::memory_order_relaxed) : 0;
-            if (id != 0 && o && slot->arg.load(std::memory_order_relaxed) != 0) told(s, id, o, parms);
+            const int32_t arg = id != 0 ? slot->arg.load(std::memory_order_relaxed) : 0;
+            if (id != 0 && o && arg == 1) told(s, id, o, parms);
+            else if (id != 0 && o && arg == 2) told_self(s, id, o);
             else if (id != 0 && o)
             {
                 // Before the lock: for an object that has no serial number
@@ -750,7 +780,7 @@ namespace coopsync::hooks
         const int64_t address = lua.is_integer() ? lua.get_integer() : 0;
         const int64_t id = lua.is_integer() ? lua.get_integer() : 0;
         bool ok = false;
-        if (s.on && address >= 0x10000 && id > 0 && id <= 0x7FFFFFFF && (arg == 0 || object_first(reinterpret_cast<UFunction*>(address))))
+        if (s.on && address >= 0x10000 && id > 0 && id <= 0x7FFFFFFF && (arg != 1 || object_first(reinterpret_cast<UFunction*>(address))))
         {
             std::lock_guard lock{s.mu};
             const auto key = static_cast<uintptr_t>(address);
@@ -783,6 +813,7 @@ namespace coopsync::hooks
 
     inline int hook_fn(const RC::Lua& lua) { return hook_with(lua, 0); }
     inline int hook_arg(const RC::Lua& lua) { return hook_with(lua, 1); }
+    inline int hook_self(const RC::Lua& lua) { return hook_with(lua, 2); }
 
     inline int arg_events(const RC::Lua& lua)
     {
@@ -793,7 +824,9 @@ namespace coopsync::hooks
             std::lock_guard lock{s.mu};
             while (!s.args.empty() && got.size() < 6)
             {
-                if (UObject* o = s.args.front().obj.get()) got.emplace_back(std::move(s.args.front()), o);
+                ArgEvent& f = s.args.front();
+                UObject* o = f.self ? nullptr : f.obj.get();
+                if (f.self || o) got.emplace_back(std::move(f), o);
                 s.args.pop_front();
             }
             lost = s.argsLost;
@@ -803,7 +836,8 @@ namespace coopsync::hooks
         for (const auto& [e, o] : got)
         {
             lua.set_integer(e.id);
-            RC::LuaType::auto_construct_object(lua, o);
+            if (o) RC::LuaType::auto_construct_object(lua, o);
+            else lua.set_nil();
             lua.set_integer(e.addr);
             lua.set_string(e.cls.data(), e.cls.size());
             lua.set_string(e.path.data(), e.path.size());
@@ -1010,6 +1044,7 @@ namespace coopsync::hooks
         lua.register_function("CoopNativeHookFn", &hook_fn);
         lua.register_function("CoopNativeFnEvents", &fn_events);
         lua.register_function("CoopNativeHookArg", &hook_arg);
+        lua.register_function("CoopNativeHookSelf", &hook_self);
         lua.register_function("CoopNativeArgEvents", &arg_events);
         lua.register_function("CoopNativeHookName", &hook_name);
         lua.register_function("CoopNativeNameEvents", &name_events);

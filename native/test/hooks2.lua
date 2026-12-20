@@ -128,6 +128,23 @@ a = table.pack(CoopNativeArgEvents())
 check(a[1] == 4 and a.n == 31 and a[2] == 23, "the oldest lost, six at a time: " .. tostring(a[1]))
 while select("#", CoopNativeArgEvents()) > 1 do end
 
+-- A function told with its own object as text: a call that ends the object
+-- it is called on (an item collected) is still told, the object as nil.
+local scrap = FakeMake("pawn")
+FakeName(scrap, "Scrap_3", level)
+check(CoopNativeHookSelf(0, 24) == false and CoopNativeHookSelf(destroyed, 0) == false, "self: no address, no id")
+check(CoopNativeHookSelf(number, 25) == true, "self: whatever its parameters are")
+check(CoopNativeHookSelf(destroyed, 24) == true, "hooked with its own object")
+FakeCallArg(scrap, "OnThingDestroyed", false, part)
+FakeCallArg(pawn, "OnThingDestroyed", true, 0)
+FakeKill(scrap)   -- gone before Lua asks: still told
+a = table.pack(CoopNativeArgEvents())
+check(a.n == 11 and a[1] == 0, "self: two of them: " .. a.n)
+check(a[2] == 24 and a[3] == nil and a[4] == scrap and a[5] == "Pawn" and a[6] == "/Game/Maps/W.W:Scrap_3", "self: the gone one: " .. tostring(a[6]))
+check(a[7] == 24 and a[8] == nil and a[9] == pawn and a[10] == "Pawn", "self: from script, the living one as text too")
+check(select("#", CoopNativeFnEvents()) == 1, "self: not told a second time as a plain call")
+check(CoopNativeHookFn(destroyed, 22) == true, "self: asked plainly again")
+
 -- A native function given a name: however the name comes, in order.
 local trig = FakeFn(pawn, "ExecuteUbergraph")
 local before = FakeHooks()
