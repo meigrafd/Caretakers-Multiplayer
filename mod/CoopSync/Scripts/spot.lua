@@ -8,7 +8,11 @@
 -- now: started beside the host, a guest whose boat lay far away had no way
 -- back to it (user 2026-12-08). A line "boat" from an older build has no
 -- place: with one boat in the world the guest goes on its deck, else beside
--- the host. A place nearer than NEAR is left alone.
+-- the host. Only a guest that already stands on its place (SAME, less than a
+-- step) is left where it is. Until 0.3.35 every place within 10 m of the
+-- start was left alone, with no reason given: a guest who had stood on a
+-- battery 3.6 m beside the host's place and 1.9 m above it started at the
+-- host's feet (report 20261219-215742, "kept place 365 cm away, staying").
 -- The boat may come in a little after the world has settled: it is looked
 -- for up to BOAT_WAIT s. A boat far from the host is not loaded at all where
 -- the guest starts: the guest then goes to where the boat lay when the place
@@ -16,14 +20,25 @@
 -- is set on its deck once it is there (up to BOAT_AFTER s).
 -- The ground at the place may stream in after the move: a guest that falls
 -- more than FALL cm below it within WATCH s is put back (TRIES times).
+-- On a boat that sails the place sails too: the game holds a character that
+-- has just been moved in the air until the world around it is there (read in
+-- a guest's log: 6 s at one point), and the boat left from under it; let go,
+-- the guest fell into the sea 50 m behind, was put back three times to where
+-- the boat had been, and then to where the host had stood when the save was
+-- made (report 20261218-212916). So while the watch runs the place is where
+-- it is on the boat now, and a guest not standing yet who is more than DRIFT
+-- cm beside it is carried along (its own height kept, so it still comes
+-- down). DRIFT: less than a step, more than what a turn of the boat moves a
+-- standing player in a tick.
 local M = {}
 local log = require("log")
 local store = require("store")
 
 local SAVE_SECONDS = 5
-local NEAR = 1000
+local SAME = 50
 local LIFT = 50
 local WATCH, FALL, TRIES = 15, 600, 3
+local DRIFT = 50
 local MOVE_WALKING, MOVE_NAVWALKING = 1, 2
 local BOAT_WAIT, BOAT_AFTER = 10, 30
 local KML = "/Script/Engine.Default__KismetMathLibrary"
@@ -186,13 +201,13 @@ local function restore(p, now)
         end
         if not place then log.warn("place: last on a boat that is not here, starting at the host") return true end
         moveTo(p, place)
-        S.watch = { at = place, ["until"] = now + WATCH, tries = 0 }
+        S.watch = { at = place, ["until"] = now + WATCH, tries = 0, boat = at }
         log("place: back on the boat at %.0f %.0f %.0f", place.X, place.Y, place.Z)
         return true
     end
     local l = p:K2_GetActorLocation()
     local d = math.sqrt((l.X - at.X) ^ 2 + (l.Y - at.Y) ^ 2 + (l.Z - at.Z) ^ 2)
-    if d < NEAR then log.debug("place: kept place %.0f cm away, staying", d) return true end
+    if d < SAME then log.debug("place: standing on the kept place (%.0f cm away), staying", d) return true end
     moveTo(p, at)
     S.watch = { at = at, ["until"] = now + WATCH, tries = 0 }
     log("place: back to %.0f %.0f %.0f (%.0f m from the host's place)", at.X, at.Y, at.Z, d / 100)
@@ -203,6 +218,11 @@ local function watchTick(p, now)
     local w = S.watch
     if now > w["until"] then S.watch = nil return end
     local l = p:K2_GetActorLocation()
+    if w.boat then
+        -- Where the place is on the boat now (see the top).
+        local okP, place = pcall(onBoatNow, w.boat)
+        if okP and place then w.at = place end
+    end
     if l.Z >= w.at.Z - FALL then
         -- Standing at the place: the ground is there, and a fall after that
         -- is the player's own. A guest who jumped down from its place soon
@@ -210,7 +230,17 @@ local function watchTick(p, now)
         local okM, mode = pcall(function() return p.CharacterMovement.MovementMode end)
         if okM and (mode == MOVE_WALKING or mode == MOVE_NAVWALKING) then
             S.watch = nil
-            log.debug("spot: standing on the ground, the watch ends")
+            if w.carried then
+                log("place: standing on the boat, carried along with the boat %d times, %.0f cm in all", w.carried, w.far)
+            else
+                log.debug("spot: standing on the ground, the watch ends")
+            end
+        elseif w.boat then
+            local d = math.sqrt((l.X - w.at.X) ^ 2 + (l.Y - w.at.Y) ^ 2)
+            if d > DRIFT then
+                p:K2_TeleportTo({ X = w.at.X, Y = w.at.Y, Z = math.max(l.Z, w.at.Z) }, p:K2_GetActorRotation())
+                w.carried, w.far = (w.carried or 0) + 1, (w.far or 0) + d
+            end
         end
         return
     end
@@ -289,7 +319,7 @@ function M.tick(now)
         if okB and place then
             S.after = nil
             moveTo(p, place)
-            S.watch = { at = place, ["until"] = now + WATCH, tries = 0 }
+            S.watch = { at = place, ["until"] = now + WATCH, tries = 0, boat = a.at }
             log("place: back on the boat at %.0f %.0f %.0f", place.X, place.Y, place.Z)
         elseif not okB or now > a["until"] then
             S.after = nil

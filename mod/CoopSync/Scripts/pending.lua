@@ -44,6 +44,7 @@ M.isHost = false
 local function now() return os.clock() end
 
 local function fileOf(w)
+    if not M.isHost then return nil end
     local st = package.loaded.store
     local dir = st and st.dir and st.dir()
     if not dir then return nil end
@@ -51,6 +52,7 @@ local function fileOf(w)
 end
 
 local function currentWorld()
+    if not M.isHost then return "guest" end
     local lobby = package.loaded.lobby
     return lobby and lobby.world and lobby.world() or nil
 end
@@ -78,7 +80,7 @@ end
 local function save()
     if not (list and world) then return end
     local p = fileOf(world)
-    if not p then return end
+    if not p then dirty = false return end
     local ok, text = pcall(json.encode, list)
     if not ok then log.error("pending: %s", tostring(text)) return end
     local f = io.open(p .. ".tmp", "wb")
@@ -93,8 +95,11 @@ end
 function M.register(kind, fn) handlers[kind] = fn end
 
 -- Kept for later (host only). data: a string the kind's function gets back.
-function M.add(kind, key, data)
-    if not M.isHost then return end
+-- anyGame: kept in a guest's game too, for as long as it runs: a thing of its
+-- world that is only not loaded there. Never in a file: a guest's world is made
+-- anew from the host's at every join.
+function M.add(kind, key, data, anyGame)
+    if not M.isHost and not anyGame then return end
     local t = load()
     if not t then return end
     local k = kind .. "|" .. tostring(key)
@@ -117,6 +122,11 @@ function M.add(kind, key, data)
     dirty = true
 end
 
+-- The thing has just come into this world: the next pass starts now.
+function M.hurry(kind, key)
+    if list and list[kind .. "|" .. tostring(key)] then queue, passAt = nil, -100 end
+end
+
 -- Not to be made any more (the change was made another way, or undone).
 function M.clear(kind, key)
     local t = list
@@ -137,7 +147,7 @@ end
 -- Every tick: a few entries of the pass under way; a new pass every EVERY s.
 function M.tick()
     if dirty and now() - dirtyAt >= M.SAVE_EVERY then save() end
-    if not M.isHost then return end
+    if not M.isHost and not list then return end
     local t = load()
     if not t then return end
     if not queue then

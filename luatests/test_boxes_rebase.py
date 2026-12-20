@@ -79,6 +79,7 @@ backpackInv = inventory("Backpack")
 owner = { IsClosed = true, InitialLootSpawned = true }
 function owner:IsValid() return true end
 function owner:GetFullName() return "BP_Inventory_Box_C " .. BOX_ID end
+function owner:GetAddress() return BOX_ID end
 function owner:GetComponentByClass() return box end
 function owner:K2_GetActorLocation() return { X = 0, Y = 0, Z = 0 } end
 function owner:GetClass()
@@ -671,3 +672,48 @@ def test_a_guest_leading_its_own_zone_keeps_its_change():
     w[2].tick()
     assert w[2].box(X) == 1 and w[2].pack(X) == 1
     w[2].run('package.loaded.zone = nil')
+
+
+def test_a_container_that_comes_to_be_at_the_host_is_told_to_who_asked():
+    """A guest built a crate and asked before the host's copy was made: told
+    "not here", it waited 60 s to ask again and lost every item it put in
+    meanwhile (report 20261218-205845). The host now sends the contents as
+    soon as the container is there."""
+    w = _start(2, {X: 2})
+    w[1].run('realFind = props.findById finds = 0 props.version = 1 '
+             'props.findById = function(id) finds = finds + 1 if gone then return nil end return realFind(id) end gone = true')
+    w[2].take(X)
+    w[2].tick()
+    w.deliver(2, 1)
+    w.deliver(1, 2)                                   # boxnone: undone, the guest waits
+    assert w[2].box(X) == 2
+    n = w[1].lua.eval('finds')
+    w[1].tick()
+    w[1].tick()
+    assert w.pending(1, 2) == [] and w[1].lua.eval('finds') == n      # nothing new at props: not looked up
+    w[1].run('props.version = 2')
+    w[1].tick()
+    assert w.pending(1, 2) == [] and w[1].lua.eval('boxes.OW.n') == 1  # looked up, still not here
+    w[1].run('gone = false props.version = 3')
+    w[1].tick()
+    assert w.pending(1, 2) == ["boxs"] and w[1].lua.eval('boxes.OW.n') == 0
+    w.deliver(1, 2)
+    w[2].take(X)                                      # no 60 s wait: the change counts now
+    w[2].tick()
+    w.settle()
+    assert w[1].box(X) == 1 and w[2].box(X) == 1 and w[2].pack(X) == 1
+    assert any("is here now" in l for l in w[1].lua.eval('logs').values())
+
+
+def test_a_player_who_left_is_not_owed_a_containers_contents():
+    w = _start(2, {X: 2})
+    w[1].run('realFind = props.findById props.version = 1 props.findById = function() return nil end')
+    w[2].take(X)
+    w[2].tick()
+    w.deliver(2, 1)
+    assert w[1].lua.eval('boxes.OW.n') == 1
+    w[1].run('boxes.forget(2)')
+    assert w[1].lua.eval('boxes.OW.n') == 0
+    w[1].run('props.findById = realFind props.version = 2')
+    w[1].tick()
+    assert w.pending(1, 2) == ["boxnone"]

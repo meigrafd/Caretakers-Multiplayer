@@ -19,6 +19,7 @@ local alive = require("alive")
 local MAX_PLAYERS = require("maxplayers")
 
 local marks = require("marks")
+local doors = require("doors")
 local localPC, realTime, console
 
 -- slot -> player. Fields other modules may read: id, name, puppet (may be nil
@@ -571,7 +572,7 @@ end
 function PP.turnTags()
     if not boat.noLeak then return end
     local pc = localPC()
-    local cr = pc and pc:GetControlRotation()
+    local cr = pc and pc:IsValid() and pc:GetControlRotation()
     if not cr then return end
     local rot = RotInto(TAG_ROT, 0, cr.Yaw + 180, 0)
     local okC, cam = pcall(function() return pc.PlayerCameraManager:GetCameraLocation() end)
@@ -726,6 +727,23 @@ end
 -- did: the players block each other, the boat, crates and the E trace pass.
 -- Its movement component does not tick (the puppet is placed, the component
 -- only holds the velocity the anim blueprint reads).
+-- The game's character has a second capsule (CollisionCylinderPhysical): a
+-- body with physics of its own, fastened to nothing, that the character's own
+-- movement keeps with it. A puppet is placed by the mod and its movement does
+-- not tick, so that body stayed behind and drifted on its own: invisible, with
+-- the collision of a pawn, 9 and 31 m from its puppet in the host's game, and
+-- the host stood before something unseen that offered a player's actions
+-- ("grab (self)", "connect power cable (self)"; user 2026-12-19, read in the
+-- running game). A puppet blocks with its root capsule; this one is stopped.
+function PP.quietCylinder(a)
+    return pcall(function()
+        local cyl = a.CollisionCylinderPhysical
+        cyl:SetSimulatePhysics(false)
+        cyl:SetCollisionEnabled(0)
+    end)
+end
+M.quietCylinder = PP.quietCylinder
+
 function PP.spawn(p)
     local cls = StaticFindObject(PP.class)
     local me = localPC().Pawn
@@ -765,6 +783,7 @@ function PP.spawn(p)
         cap:SetGenerateOverlapEvents(false)
         a.Mesh:SetCollisionEnabled(0)
     end)
+    PP.quietCylinder(a)
     local skc = a.Mesh
     p.puppet, p.animState, p.on, p.placedValid, p.velPrevValid, p.tag = a, nil, false, false, false, nil
     p.root, p.skc, p.attAddr, p.attRaw, p.hidden = a.RootComponent, skc, nil, nil, false
@@ -967,11 +986,15 @@ local function placePuppet(p, checked)
     loc.X, loc.Y, loc.Z = s.x, s.y, s.z + (PP.on and 0 or PUPPET_Z_OFFSET)
     if s.boat then
         local root = p.root
+        local lift = doors.isLift(s.boat)
         -- Only while the boat behind the key is the one attached to (a Lua
         -- comparison, no game call): a boat actor made anew under the same
         -- key left the puppet unattached until the tick's check, and a
         -- relative place without a parent is a world place near the origin.
-        if boat.noLeak and root and boat.raw(s.boat) == p.attRaw then
+        -- An elevator alike (doors.liftRaw: nil once its actor is gone).
+        local raw
+        if lift then raw = doors.liftRaw(s.boat) else raw = boat.raw(s.boat) end
+        if boat.noLeak and root and raw ~= nil and raw == p.attRaw then
             -- Attached to the deck (updatePuppet), so the sample, already in
             -- the deck's frame, is the relative place: one call instead of
             -- the boat lookup and four KismetMathLibrary calls per frame (P3).
@@ -988,8 +1011,15 @@ local function placePuppet(p, checked)
         -- the boat's pose (an attachment stays), and the tick checks the
         -- attachment again at once.
         if boat.noLeak then p.attAddr = nil end
-        local b, tf, brot = boat.poseNow(s.boat)
-        if not b then return end
+        local b, tf, brot
+        if lift then
+            local _, floor = doors.liftOf(s.boat)
+            if not floor then return end
+            tf, brot = floor:K2_GetComponentToWorld(), floor:K2_GetComponentRotation()
+        else
+            b, tf, brot = boat.poseNow(s.boat)
+            if not b then return end
+        end
         local kml = UEHelpers.GetKismetMathLibrary()
         loc = kml:TransformLocation(tf, loc)
         rot = kml:ComposeRotators(rot, brot)
@@ -1029,6 +1059,14 @@ local function findBoat(key)
     return b
 end
 
+-- What the key of a pos line stands for here: a boat, or an elevator
+-- (doors.lua). The actor, and for an elevator its moving floor, which the
+-- puppet is attached to instead of the actor's root (that stays where it is).
+local function findDeck(key)
+    if doors.isLift(key) then return doors.liftOf(key) end
+    return findBoat(key)
+end
+
 -- When M.frame last ran to its end: the tick places a puppet only while the
 -- frame path has been silent (P9). Each frame placed it already, and the
 -- tick's extra pose (85 µs) was overwritten by the next frame.
@@ -1061,7 +1099,8 @@ local function updatePuppet(p, ownLoc)
     local t = realTime()
     -- On a boat the puppet is attached to it and placed in the boat's frame,
     -- so it moves with the boat every frame and only deck movement animates.
-    local deck = p.target.boat and findBoat(p.target.boat)
+    local deck, floor
+    if p.target.boat then deck, floor = findDeck(p.target.boat) end
     local deckAddr = deck and deck:GetAddress() or false
     -- Checked when the deck changes (another boat, the boat's actor made
     -- anew, onto or off a deck, a new puppet: attAddr nil) and once a
@@ -1074,7 +1113,12 @@ local function updatePuppet(p, ownLoc)
         end
         local parent = root:GetAttachParent()
         local attachedTo = parent and parent:IsValid() and parent:GetOwner()
-        if deck then
+        if floor then
+            if not (attachedTo and parent:GetAddress() == floor:GetAddress()) then
+                p.puppet:K2_AttachToComponent(floor, FName("None"), 1, 1, 1, false)
+                log("puppet %d rides elevator %s", p.id, tostring(deck:GetFName():ToString()))
+            end
+        elseif deck then
             if not (attachedTo and attachedTo:IsValid() and attachedTo:GetAddress() == deckAddr) then
                 p.puppet:K2_AttachToActor(deck, FName("None"), 1, 1, 1, false)
                 log.debug("puppet %d attached to boat %s", p.id, p.target.boat)
@@ -1086,7 +1130,7 @@ local function updatePuppet(p, ownLoc)
         p.attAddr, p.attCheckAt = deckAddr, t + ATTACH_RECHECK + (p.id % MAX_PLAYERS) * 0.05
         -- The boat table's entry for the deck attached to, which placePuppet
         -- compares before it places relative to it.
-        p.attRaw = deck and boat.raw(p.target.boat) or nil
+        if floor then p.attRaw = doors.liftRaw(p.target.boat) else p.attRaw = deck and boat.raw(p.target.boat) or nil end
     end
     local on = deck and p.target.boat or false
     if on ~= p.on then p.on, p.placedValid = on, false end
@@ -1240,7 +1284,7 @@ function M.onPos(msg)
     -- The world place also on a deck: the tick's far test needs no game call.
     if t.x and t.y and t.z then p.wx, p.wy, p.wz = t.x, t.y, t.z end
     local rel = { x = tonumber(msg[9]), y = tonumber(msg[10]), z = tonumber(msg[11]), yaw = tonumber(msg[12]) }
-    if msg[8] and msg[8] ~= "" and rel.x and rel.y and rel.z and rel.yaw and findBoat(msg[8]) then
+    if msg[8] and msg[8] ~= "" and rel.x and rel.y and rel.z and rel.yaw and findDeck(msg[8]) then
         rel.boat = msg[8]
         t = rel
     end

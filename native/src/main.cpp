@@ -7,6 +7,7 @@
 //   CoopNativePeer()     -> 1: coopnet reads the ring, + 2: it writes to it
 //   CoopNativeWrites()   -> says that the mod writes its lines to the ring now
 //   CoopNativeTime()     -> microseconds, for measuring
+//   CoopNativeFnv(text)  -> its 32-bit FNV-1a hash, as net.lua folds it
 //   CoopNativeSaveDump("<save address>|<character id>[|<mode>]") -> text: read only,
 //                          what a UVoyageSaveGame holds for the character
 //                          (savedump.hpp, docs/guest-inventory-in-save.md)
@@ -17,6 +18,14 @@
 //   CoopNativeSpawn      -> spawn.hpp: an actor made in one step
 //   CoopNativeSaveBytes / ApplyProps / Restore -> persist.hpp: a placed
 //                          thing as the game's save record, and given to its copy
+//   CoopNativeFieldsWatch / Changed -> fields.hpp: objects of a class that are
+//       new or changed in the fields named
+//   CoopNativeSettings... -> settings.hpp: what a player set at a module,
+//                          its saved properties compared in memory
+//   CoopNativeText... -> proptext.hpp: a value of the game as text and back,
+//                          and a function called with its parameters as text
+//   CoopNativeGate / Ward -> gate.hpp: one native function held for single
+//                          objects, a float that falls with an actor
 //   CoopNativeTubeRead / TubeDraw -> tube.hpp: the laying preview of a
 //                          mounted cable, read in one game, drawn in another
 // It starts no thread; the dump only reads; objects.hpp calls the game only
@@ -32,12 +41,16 @@
 
 #include "created.hpp"
 #include "hooks.hpp"
+#include "fields.hpp"
+#include "gate.hpp"
 #include "live.hpp"
 #include "objects.hpp"
 #include "persist.hpp"
+#include "proptext.hpp"
 #include "tube.hpp"
 #include "ring.hpp"
 #include "savedump.hpp"
+#include "settings.hpp"
 #include "spawn.hpp"
 #include "ue4ss_abi.hpp"
 
@@ -169,6 +182,17 @@ namespace
         return 1;
     }
 
+    // net.lua hashes each state's line; a signal chip's program is 37 kB of
+    // it, 2 ms in Lua.
+    int fnv(const Lua& lua)
+    {
+        uint32_t h = 0x811c9dc5u;
+        if (lua.is_string())
+            for (const char c : lua.get_string()) h = (h ^ static_cast<unsigned char>(c)) * 0x01000193u;
+        lua.set_integer(static_cast<int64_t>(h));
+        return 1;
+    }
+
     int time(const Lua& lua)
     {
         LARGE_INTEGER now, perSecond;
@@ -258,6 +282,7 @@ namespace
         {
             // The game would call a listener of an unloaded DLL.
             coopsync::hooks::stop();
+            coopsync::gate::stop();
             coopsync::created::stop();
             coopsync::live::stop();
             std::lock_guard lock{g_mutex};
@@ -276,20 +301,29 @@ namespace
             lua.register_function("CoopNativePeer", &peer);
             lua.register_function("CoopNativeWrites", &writes);
             lua.register_function("CoopNativeTime", &time);
+            lua.register_function("CoopNativeFnv", &fnv);
             lua.register_function("CoopNativeSaveDump", &save_dump);
             // A new start of the Lua mod: its handles were for the one before.
             coopsync::objects::reset();
             coopsync::objects::register_all(lua);
             coopsync::created::register_all(lua);
             coopsync::live::register_all(lua);
+            coopsync::fields::reset();
+            coopsync::fields::register_all(lua);
             coopsync::hooks::reset();
             coopsync::hooks::register_all(lua);
             coopsync::spawn::reset();
             coopsync::spawn::register_all(lua);
             coopsync::persist::reset();
             coopsync::persist::register_all(lua);
+            coopsync::settings::reset();
+            coopsync::settings::register_all(lua);
+            coopsync::proptext::reset();
+            coopsync::proptext::register_all(lua);
             coopsync::tube::reset();
             coopsync::tube::register_all(lua);
+            coopsync::gate::reset();
+            coopsync::gate::register_all(lua);
         }
     };
 } // namespace

@@ -403,18 +403,48 @@ function M.made(f)
     return out
 end
 
+-- Which objects of a class are new, and which changed in the fields named
+-- (native/src/fields.hpp): compared in the DLL's own memory, well under a
+-- microsecond an object, for what the game sets in its own C++ where no hook
+-- hears of it.
+--   M.fields(classPath, fields) -> a watch, or nil (no DLL, class not loaded,
+--       a field not there). fields: names with ";" between them, "Part>Field"
+--       for a field of the object a pointer field holds. The objects there
+--       are now are taken as they are.
+--   M.changed(watch, fn) calls fn(object, made) for every object made
+--       (made true) or changed since the last call.
+M.fieldsOn = type(CoopNativeFieldsWatch) == "function" and type(CoopNativeFieldsChanged) == "function"
+function M.fields(classPath, names)
+    if not M.fieldsOn then return nil end
+    local cls = StaticFindObject(classPath)
+    if not (cls and cls:IsValid()) then return nil end
+    local className = classPath:match("[^.]+$")
+    local idx = nameIndex(className)
+    return idx and (CoopNativeFieldsWatch(className, idx, cls:GetAddress(), names))
+end
+
+function M.changed(watch, fn)
+    while true do
+        local t = table.pack(CoopNativeFieldsChanged(watch))
+        if t.n == 0 then return end
+        for i = 1, t.n, 2 do fn(t[i + 1], t[i] == 1) end
+    end
+end
+
 -- Lookups by path (StaticFindObject with one string), 250 places in the
 -- mod. The game parses the path and looks up each part on every call; the
 -- held weapon's effects cost about 5 ms a frame each that way (169 ms with
 -- the dismantle tool, 2026-12-14). An object found once is kept here by a DLL
 -- handle and answered from it while it lives; one that is gone, or never
 -- found, is asked of the game as before, so the answer is the same.
--- A renamed object (its own name changed) is asked anew as well.
+-- One that has another name since, or sits in something that has, is asked anew
+-- as well: what the game unloads it renames and leaves valid for up to a
+-- minute, and only the actor's name changes, not its component's (objects.hpp).
 -- Lookups slower than SLOW_MS are counted by the line that asked, for the
 -- diagnostics (M.lookupReport).
 M.SLOW_MS = 0.5
 local rawFind = StaticFindObject
-local finds, found = {}, 0      -- path -> { handle, name index }; new since the sweep
+local finds, found = {}, 0      -- path -> { handle }; new since the sweep
 local slow, asked, fromHandle = {}, 0, 0
 
 -- A path with no handle is asked of the DLL first (CoopNativeFind,
@@ -436,6 +466,11 @@ local slow, asked, fromHandle = {}, 0, 0
 -- machines (user 2026-12-17, 22:47: "it lags"). Such a path is answered by the
 -- game's object (and its handle after that); the DLL stays on, up to
 -- LATE_MAX such paths in a session (more is no loading any more).
+-- The other way round as well: an actor of a map cell streaming in (user
+-- 2026-12-18) and a blueprint class just loading (test copies, 2026-12-19) were
+-- in the tables and not yet given out by the game, and one such path turned
+-- the DLL off. The DLL leaves out what is still loading; what the game
+-- withholds all the same is not there, as the game says.
 M.FAST = { CHECK_FIRST = 100, CHECK_EVERY = 100, LATE_MAX = 20 }
 M.fastLate = {}       -- path -> true: the game had it before the DLL (loading)
 local fastLateN = 0
@@ -447,26 +482,41 @@ local function fastWrong(path, what)
     log.error("native: the DLL's lookup differs from the game's for %s (%s); lookups go to the game again", path, what)
 end
 
+-- Still being loaded, by the engine's internal flags (objects.hpp, kAsyncLoading).
+-- The game's lookup from Lua gives such an object out; an actor made of a class
+-- half loaded crashed the game (2026-12-19), so here it is not there yet.
+local ASYNC_LOADING = 0x08000000 | 0x00400000 | 0x04000000
+local function stillLoading(o)
+    local ok, l = pcall(function() return o:HasAnyInternalFlags(ASYNC_LOADING) end)
+    return ok and l == true
+end
+
 -- The object, and true when the answer is final (found, or not there).
 local function fastFind(path)
-    local r = CoopNativeFind(path)
+    local r, loading = CoopNativeFind(path)
     if r == false then return nil, false end
+    -- The DLL sees it loading: not there yet, and the game need not be asked.
+    if r == nil and loading then return nil, true end
     local F = M.FAST
+    -- One of the two has it, the other not: loading, up to LATE_MAX paths.
+    local function late(which, said)
+        if not M.fastLate[path] then
+            M.fastLate[path] = true
+            fastLateN = fastLateN + 1
+        end
+        if fastLateN > F.LATE_MAX then
+            fastWrong(path, string.format("%s, %d paths so", which, fastLateN))
+        else
+            log.warn("native: %s is %s (being loaded), the game's answer taken (%d such paths this session)", path, said, fastLateN)
+        end
+    end
     if r == nil then
         fastMisses = fastMisses + 1
         if fastMisses <= F.CHECK_FIRST or fastMisses % F.CHECK_EVERY == 0 then
             fastChecked = fastChecked + 1
             local o = rawFind(path)
-            if o and o:IsValid() then
-                if not M.fastLate[path] then
-                    M.fastLate[path] = true
-                    fastLateN = fastLateN + 1
-                end
-                if fastLateN > F.LATE_MAX then
-                    fastWrong(path, string.format("the game has it, the DLL does not, %d paths so", fastLateN))
-                else
-                    log.warn("native: %s is in the game, not yet in the DLL's tables (being loaded), the game's answer taken (%d such paths this session)", path, fastLateN)
-                end
+            if o and o:IsValid() and not stillLoading(o) then
+                late("the game has it, the DLL does not", "in the game, not yet in the DLL's tables")
                 return o, true
             end
         end
@@ -476,8 +526,12 @@ local function fastFind(path)
     if fastHits <= F.CHECK_FIRST or fastHits % F.CHECK_EVERY == 0 then
         fastChecked = fastChecked + 1
         local o = rawFind(path)
-        if not (o and o:IsValid() and o:GetAddress() == r:GetAddress()) then
-            fastWrong(path, o and o:IsValid() and "another object" or "the DLL has it, the game does not")
+        if not (o and o:IsValid()) then
+            late("the DLL has it, the game does not", "in the DLL's tables, not yet given out by the game")
+            return nil, true
+        end
+        if o:GetAddress() ~= r:GetAddress() then
+            fastWrong(path, "another object")
             return o, true
         end
     end
@@ -488,20 +542,11 @@ local function fastFind(path)
     return r, true
 end
 
--- Asked at every lookup, of objects known to be there: UE4SS's own GetFName,
--- without the guard's look (nullguard.lua).
-local rawCalls = require("nullguard").raw
-local function nameIndexOf(o) return (rawCalls.GetFName or o.GetFName)(o):GetComparisonIndex() end
-local function nameIdx(o)
-    local ok, i = pcall(nameIndexOf, o)
-    return ok and i or nil
-end
-
 function M.find(path, depth)
     local e = finds[path]
     if e then
-        local o = CoopNativeObject(e[1])
-        if o and nameIdx(o) == e[2] then
+        local o = CoopNativeObject(e[1], true)
+        if o then
             fromHandle = fromHandle + 1
             return o
         end
@@ -514,6 +559,7 @@ function M.find(path, depth)
     if not final then
         asked = asked + 1
         o = rawFind(path)
+        if o and o:IsValid() and stillLoading(o) then o = nil end
     end
     local ms = (os.clock() - c0) * 1000
     local ok = o and o:IsValid()
@@ -528,9 +574,8 @@ function M.find(path, depth)
     end
     if ok and M.on then
         local h = CoopNativeHold(o:GetAddress())
-        local idx = h and nameIdx(o)
-        if idx then
-            finds[path] = { h, idx }
+        if h then
+            finds[path] = { h }
             found = found + 1
             if found >= M.SWEEP_EVERY then
                 found = 0
@@ -541,8 +586,6 @@ function M.find(path, depth)
                     end
                 end
             end
-        elseif h then
-            CoopNativeDrop(h)
         end
     end
     -- Not there is nil, whoever was asked. The game's own lookup answers with a
@@ -642,6 +685,30 @@ function M.unwatchEnd(tag)
     CoopNativeUnwatchEnd(e.addr, tag)
 end
 
+-- The journal of the game's calls (hooks.hpp): every call is counted per
+-- function in the DLL, and the calls of a function called at most `rare`
+-- times in this window and the one before are kept with their time.
+-- level 0 off, 1 ProcessEvent calls, 2 calls from script too.
+function M.journalOn(level, windowSeconds, rare)
+    if not M.hooks() or type(CoopNativeJournalOn) ~= "function" then return false end
+    return CoopNativeJournalOn(level, math.floor(windowSeconds * 1000), rare) == true
+end
+
+-- What was kept since the last ask: { { age (s), function, object }, ... },
+-- then how many were lost (more than the DLL keeps) and how many calls were
+-- of functions it had no room to count.
+function M.journal()
+    local out, lost, unjudged = {}, 0, 0
+    if type(CoopNativeJournal) ~= "function" then return out, lost, unjudged end
+    while true do
+        local t = table.pack(CoopNativeJournal())
+        lost, unjudged = lost + (t[1] or 0), unjudged + (t[2] or 0)
+        if t.n <= 2 then break end
+        for i = 3, t.n, 3 do out[#out + 1] = { t[i] / 1000, t[i + 1], t[i + 2] } end
+    end
+    return out, lost, unjudged
+end
+
 function M.onCall(functionPath, fn)
     if not M.hooks() then return false end
     local f = rawFind(functionPath)
@@ -650,6 +717,49 @@ function M.onCall(functionPath, fn)
     if CoopNativeHookFn(f:GetAddress(), nextCall) ~= true then return false end
     callFns[nextCall] = fn
     return true
+end
+
+-- The same, told with the object the function was given as its first
+-- parameter: fn(object, address, class, path). The given object may be gone
+-- by then (a "destroyed" handler's), so it comes as address and text, never as
+-- an object. Only for a function whose first parameter is an object: that is
+-- checked here, the DLL reads 8 bytes as one.
+local argFns = {}                    -- id -> fn
+function M.onCallArg(functionPath, fn)
+    if type(CoopNativeHookArg) ~= "function" or not M.hooks() then return false end
+    local f = rawFind(functionPath)
+    if not (f and f:IsValid()) then return false end
+    local isObject = false
+    local ok = pcall(function()
+        f:ForEachProperty(function(p)
+            isObject = p:IsA(PropertyTypes.ObjectProperty) == true
+            return true
+        end)
+    end)
+    if not (ok and isObject) then
+        log("native: %s is not heard with its parameter (its first one is not an object)", functionPath)
+        return false
+    end
+    nextCall = nextCall + 1
+    if CoopNativeHookArg(f:GetAddress(), nextCall) ~= true then return false end
+    argFns[nextCall] = fn
+    return true
+end
+
+local function pumpArgs()
+    if next(argFns) == nil then return end
+    while true do
+        local t = table.pack(CoopNativeArgEvents())
+        lostCalls = lostCalls + (t[1] or 0)
+        if t.n <= 1 then return end
+        for i = 2, t.n, 5 do
+            local fn = argFns[t[i]]
+            if fn then
+                local ok, err = pcall(fn, t[i + 1], t[i + 2], t[i + 3], t[i + 4])
+                if not ok then log.error("native: a call's handler failed: %s", tostring(err)) end
+            end
+        end
+    end
 end
 
 local nameFns = {}                   -- id -> fn
@@ -697,6 +807,7 @@ function M.pump()
         end
     end
     M.pumpNames()
+    pumpArgs()
     if nextCall == 0 then return end
     while true do
         local t = table.pack(CoopNativeFnEvents())
@@ -760,6 +871,22 @@ end
 --                                               (an empty record with this id)
 M.persistOn = type(CoopNativeSaveBytes) == "function" and type(CoopNativeApplyProps) == "function"
     and type(CoopNativeRestore) == "function"
+--   M.saveHas(subsystem, id) -> does the world's save know this id, loaded or
+--       not? nil without an answer (no DLL, the game's table not as expected).
+function M.saveHas(sub, id)
+    if not M.persistOn or type(CoopNativeSaveHas) ~= "function" then return nil end
+    return (CoopNativeSaveHas(sub:GetAddress(), id))
+end
+--   M.saveNames(subsystem, component) -> how many names of save components the DLL knows
+--       now. It tells a thing that is not loaded by them and learns them from
+--       what is. First asked while the player was away from everything, it
+--       knew none of the cables there: each was made a second time beside the
+--       real one (two copies on one PC, 2026-12-19). So told after each pass,
+--       and of a component going with a name not seen before.
+function M.saveNames(sub, comp)
+    if not M.persistOn or type(CoopNativeSaveNames) ~= "function" then return nil end
+    return (CoopNativeSaveNames(sub:GetAddress(), comp and comp:GetAddress() or 0))
+end
 -- fresh: the record written anew from the thing as it is now (the stored
 -- one is the last save's).
 function M.saveBytes(sub, comp, fresh)
@@ -777,6 +904,65 @@ function M.restore(sub, actor, id)
     if not M.persistOn then return nil, "no DLL" end
     return CoopNativeRestore(sub:GetAddress(), actor:GetAddress(), id)
 end
+
+-- What players set at modules (native/src/settings.hpp, sigsync.lua): the
+-- saved properties of watched actors compared in memory, 0.2 us an actor
+-- (390 modules: 77 us, test game 2026-12-19).
+--   M.settings.ignore(names)     names: a set of properties that are state
+--   M.settings.watch(actor, tag) -> how many are compared (0: none, not watched)
+--   M.settings.look(tag)         -> the names that differ since the last look,
+--                                   ";" between them; nil when it is gone
+--   M.settings.scan(us)          -> tag, names [, ...] of those that differ
+--   M.settings.drop(tag)
+M.settings = type(CoopNativeSettingsScan) == "function" and {
+    ignore = function(names)
+        local list = {}
+        for n in pairs(names) do list[#list + 1] = n end
+        table.sort(list)
+        return CoopNativeSettingsIgnore(table.concat(list, ";"))
+    end,
+    watch = function(actor, tag) return CoopNativeSettingsWatch(actor:GetAddress(), tag) end,
+    look = function(tag) return CoopNativeSettingsLook(tag) end,
+    scan = function(us) return CoopNativeSettingsScan(us) end,
+    drop = function(tag) CoopNativeSettingsDrop(tag) end,
+} or nil
+
+-- A saved value of the game as text and back, by the game's own conversion
+-- (native/src/proptext.hpp, committee.lua): whole structs and maps, which
+-- UE4SS' Lua can neither copy nor hand to a function.
+--   M.text.get(obj, "A.B")         -> text; nil, why
+--   M.text.set(obj, "A.B", text)   -> true; nil, why (nothing is changed then)
+--   M.text.call(obj, "Function", text, ...) -> true [, what it gives out]; nil, why
+--   M.text.watch(obj, "A.B", tag)  -> true; nil, why
+--   M.text.changed(tag)            -> differs from the last look; nil when it is gone
+--   M.text.drop(tag)
+M.text = type(CoopNativeTextGet) == "function" and {
+    get = function(obj, path) return CoopNativeTextGet(obj:GetAddress(), path) end,
+    set = function(obj, path, text) return CoopNativeTextSet(obj:GetAddress(), path, text) end,
+    call = function(obj, fn, ...) return CoopNativeTextCall(obj:GetAddress(), fn, ...) end,
+    watch = function(obj, path, tag) return CoopNativeTextWatch(obj:GetAddress(), path, tag) end,
+    changed = function(tag) return CoopNativeTextChanged(tag) end,
+    drop = function(tag) CoopNativeTextDrop(tag) end,
+} or nil
+
+-- One native function of the game held for single objects, and a float that
+-- falls with an actor (native/src/gate.hpp, growth.lua).
+--   M.gate.hold(functionPath, obj, holder, field) -> true; nil, why
+--       while the function runs for obj, the holder's bool field reads true
+--   M.gate.ward(actor, obj, field) -> true; nil, why
+--       the actor destroyed: obj's float field is set to 0 if it is above
+--   M.gate.clear()                 nothing is held or warded any more
+--   M.gate.told() -> calls held, ends not heard, the objects whose float fell
+M.gate = type(CoopNativeGate) == "function" and {
+    hold = function(functionPath, obj, holder, field)
+        local f = rawFind(functionPath)
+        if not (f and f:IsValid()) then return nil, "no such function" end
+        return CoopNativeGate(f:GetAddress(), obj:GetAddress(), holder:GetAddress(), field)
+    end,
+    ward = function(actor, obj, field) return CoopNativeWard(actor:GetAddress(), obj:GetAddress(), field) end,
+    clear = function() CoopNativeGateClear() end,
+    told = function() return CoopNativeGateTold() end,
+} or nil
 
 -- The laying preview of a mounted cable (native/src/tube.hpp, layview.lua).
 --   M.tubeRead(mesh) -> sides, radius, points (three float32 a point, the

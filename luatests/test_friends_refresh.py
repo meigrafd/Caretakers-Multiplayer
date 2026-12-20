@@ -53,3 +53,19 @@ def test_online_count(game):
     game.write_in("steam|0|friendstate|%s|menu||v\n" % A)
     game.run("pump()")
     assert game.eval("FRIENDS.onlineCount()") == 1
+
+
+def test_a_friends_release_is_kept_and_sent(game):
+    # Builds from 0.3.35 on tell their release next to the protocol version
+    # (user 2026-12-18: the Friends page shows which version each one runs).
+    _ready(game)
+    assert any("|state|" in l and l.rstrip().endswith("|" + game.eval('require("lobby").release()')) for l in _sent(game, "steam"))
+    game.write_in("steam|0|friendstate|%s|menu||0.5.8-mp8|0.3.35\n" % A)
+    game.write_in("steam|0|sfriend|%s|Ben\nsteam|0|modfriend|%s|0.5.8-mp8|0.3.34\n" % (B, B))
+    game.run("pump()")
+    assert game.eval('FRIENDS.entries["%s"].release' % A) == "0.3.35"
+    assert game.eval("FRIENDS.steamWithMod()[1].release") == "0.3.34"
+    game.write_in("steam|0|friendstate|%s|menu||0.5.8-mp8\n" % A)      # an older build: none
+    game.run("pump()")
+    assert game.eval('FRIENDS.entries["%s"].release' % A) is None
+

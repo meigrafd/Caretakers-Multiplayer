@@ -320,3 +320,22 @@ def test_the_gravity_check_asks_the_hull_alone_between_full_walks(game):
     # And a full walk every GRAVITY_FULL s whatever the hull says.
     game.run("clock = clock + 11 boat.ensureGravity(KEY, ACTOR, 'test', true)")
     assert _n(game, "walk") == walks + 2
+
+
+def test_the_followed_hull_keeps_its_physics_unless_the_test_switch_is_on(game):
+    # boat.followKinematic: for a test in the running game (user 2026-12-18,
+    # passengers walk jerkily on a sailing boat). Off, nothing changes.
+    game.run(SETUP)
+    game.run('''
+        sims = {}
+        function HULL:SetSimulatePhysics(on) sims[#sims + 1] = on end
+        function HULL:GetFullName() return "StaticMeshComponent Lvl.Barge.Hull" end
+        PATHS["Lvl.Barge.Hull"] = HULL
+    ''')
+    game.run('frame(10) frame(20)')
+    assert game.eval('#sims') == 0
+    game.run('boat.followKinematic = true frame(30) frame(40)')
+    assert list(game.eval('sims').values()) == [False]          # once, not every frame
+    # Off again: the hull simulates again (as when a moored boat sails off).
+    game.run('boat.followKinematic = false frame(50) frame(60)')
+    assert list(game.eval('sims').values()) == [False, True]

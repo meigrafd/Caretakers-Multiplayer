@@ -12,13 +12,22 @@
 -- so the mirror puts back exactly what was taken (and lends what was missing
 -- for the queue to be accepted). Cancelling is mirrored the same way (fabx).
 --
--- Recyclers: the one who puts something in runs it (recin tells the others,
--- whose copies then hand nothing out). Contents are not sent: both games sent
--- the whole input on every start and added what came, so it doubled each
--- round, to billions of scraps and fabric pouring out (2026-11-16). A
--- recycler working with no player near (its intake took something floating
--- by) belongs to whoever runs it (the host's world when nobody has used it);
--- the other copies empty their intake.
+-- Recyclers: one game works, the game of the zone the recycler stands in
+-- (the host's, unless a guest is far away in a zone of its own). The other
+-- copies are held with the game's own gate: CanStartRecycling asks that the
+-- recycler does not carry the actor tag "Recycling" (read in the game's
+-- program, BP_Module_MasterRecycler, 2026-12-18), so a held copy carries it
+-- and neither eats its intake nor hands anything out. What a player puts in
+-- at the screen (the VoyageBaseInventory) is a container like any crate and
+-- shared by boxes.lua, so every game shows the same fill and the working
+-- game eats it for all. Before, each copy kept its own input and the player
+-- standing next to a working copy took the job over: two players at one
+-- recycler, each with input of their own, took it from each other every half
+-- second, each emptying the other's output (report 20261218-211521; one saw
+-- it full, the other empty). Earlier still both games sent the whole input
+-- on every start and added what came, so it doubled each round (2026-11-16).
+-- What is thrown in (the hidden intake) counts in the working game only; a
+-- held copy's is emptied.
 --
 -- Up to eight players: the owner of a machine is a slot. Two players taking
 -- the same machine within the network delay each saw the other's claim last
@@ -95,6 +104,7 @@ local function setOwner(actor, slot, wireId)
     jobAt[p] = os.clock()
     jobOwner[p] = slot
     if wireId then jobKey[p] = tostring(wireId) end
+    if M.holdRecycler then M.holdRecycler(actor) end
 end
 
 -- A machine nobody has claimed runs in the game of this game's zone leader
@@ -119,6 +129,44 @@ local function runsJobAt(actorPath)
         if ok and slot then return slot == mine() end
     end
     return ((z and z.leader and z.leader()) or net.HOST) == mine()
+end
+
+-- Recyclers: see the top. Holding is writing the tag; done when the list of
+-- machines is made (every SCAN_EVERY), when boxes.lua first sees a
+-- recycler's input, and in the recycler's own work call should a copy still
+-- start. Only a difference is written.
+local HOLD = { TAG = "Recycling", held = 0, freed = 0 }
+M.HOLD = HOLD
+local function isRecycler(actor)
+    return actor:GetClass():GetFName():ToString():find("Module_Recycler", 1, true) ~= nil
+end
+local function holdRecycler(actor)
+    if not (actor and actor:IsValid() and isRecycler(actor)) then return end
+    local want = not runsJobAt(pathOf(actor))
+    local names, has = {}, false
+    actor.Tags:ForEach(function(_, v)
+        local name = v:get():ToString()
+        if name == HOLD.TAG then has = true else names[#names + 1] = name end
+    end)
+    if want then
+        local hidden = actor.HiddenPhysicalRecycleInventory
+        if hidden and hidden:IsValid() and hidden:GetTotalNumItems() > 0 then hidden:ClearItems(true) end
+    end
+    if has == want then return end
+    if want then
+        actor.Tags[#names + 1] = FName(HOLD.TAG)
+        HOLD.held = HOLD.held + 1
+    else
+        actor.Tags:Empty()
+        for i, name in ipairs(names) do actor.Tags[i] = FName(name) end
+        HOLD.freed = HOLD.freed + 1
+    end
+    log.debug("machines: recycler %s %s", actor:GetFName():ToString(),
+        want and "works in another game, held here (the game's own gate)" or "works here now, no longer held")
+end
+function M.holdRecycler(actor)
+    local ok, err = pcall(holdRecycler, actor)
+    if not ok then log.error("machines: holding a recycler: %s", tostring(err)) end
 end
 
 -- Host: tells every guest who has the machine now (see the top). id: the
@@ -167,32 +215,37 @@ local function inventoriesFor(fab)
         local okG, inv = pcall(function() return c:get() end)
         add((okG and inv) or c)
     end
-    local function addEntry(e)
-        if not e then return end
-        local okG, inv = pcall(function() return e:get() end)
-        inv = (okG and inv) or e
-        local okW, inner = pcall(function() return inv:Get() end)
-        add((okW and inner) or inv)
-    end
-    local complete = true
+    -- Both are arrays of weak pointers (TArray<TWeakObjectPtr<...>>), read
+    -- element by element: an element is the weak pointer, its Get the
+    -- inventory, a null one when that is gone (add() leaves it out).
+    -- Never with ForEach: UE4SS hands ForEach's element out as a parameter,
+    -- and does not do that for a weak pointer ("[push_weakobjectproperty]
+    -- Error: Operation::GetParam is not supported", LuaTArray.cpp and
+    -- LuaUObject.cpp of UE4SS 4), so it failed at the first element of such an
+    -- array, every time. On 2026-12-06 that was taken for one stale entry:
+    -- every inventory was missing from the snapshot below, so what a mirrored
+    -- queue took out of them was never put back, and materials vanished in the
+    -- game that only mirrored the job. The element-wise read mended it, but
+    -- ForEach stayed and still failed, so every mirrored job wrote "an entry
+    -- could not be read" although all had been read (host's log 2026-12-20,
+    -- 01:11:16, 31 found); and each element was asked Get a second time as an
+    -- object, a failed call apiece.
+    local unread = {}
     for _, field in ipairs({ "CurrentInventories", "CurrentVaults" }) do
-        -- One stale entry in one of these arrays threw "[push_weakobjectproperty]
-        -- Error:" and ForEach stopped right there (2026-12-06, both games). Every
-        -- inventory behind it was missing from the snapshot below, so what a
-        -- mirrored queue took out of them was never put back: materials vanished in
-        -- the game that only mirrored the job. Read the array element by element as
-        -- well; add() drops duplicates by address, so nothing is counted twice.
-        local okF = pcall(function() fab[field]:ForEach(function(_, e) addEntry(e) end) end)
-        if not okF then complete = false end
         local n = 0
         pcall(function() n = fab[field]:GetArrayNum() end)
         for i = 1, n do
-            local okE, e = pcall(function() return fab[field][i] end)
-            if okE then addEntry(e) end
+            local okE, inv = pcall(function() return fab[field][i]:Get() end)
+            if okE then
+                add(inv)
+            else
+                unread[#unread + 1] = string.format("%s[%d]: %s", field, i, log.errorLine(inv))
+            end
         end
     end
-    if not complete then
-        log.error("machines: an entry in the fabricator's inventory list could not be read, %d inventories found", #list)
+    if #unread > 0 then
+        log.error("machines: %d of the fabricator's inventories could not be read, %d found (%s)", #unread, #list,
+            table.concat(unread, "; ", 1, math.min(#unread, 3)))
     end
     return list
 end
@@ -326,27 +379,13 @@ local function arm()
         local owner = ctx:get()
         local id = boxes.idOfActor(owner)
         if not (id and inv and inv:IsValid()) then return end
-        local near = false
-        pcall(function()
-            local p, l = localPC().Pawn:K2_GetActorLocation(), owner:K2_GetActorLocation()
-            near = (p.X - l.X) ^ 2 + (p.Y - l.Y) ^ 2 + (p.Z - l.Z) ^ 2 < NEAR_RECYCLER ^ 2
-        end)
-        if near then
-            -- The last player to feed it takes it over, as with two players;
-            -- sent once per take-over, not while it keeps running.
-            if jobOwner[pathOf(owner)] ~= mine() then
-                net.send("recin", props.wire(id))
-                log.debug("machines: mill %s started next to me, runs here", id)
-                setOwner(owner, mine(), props.wire(id))
-                confirm(props.wire(id), mine())
-            end
-        elseif not runsJobAt(pathOf(owner)) then
-            -- Not the game that runs it: nothing may come out here. The one
-            -- that does run it keeps its intake also when its player has
-            -- walked away (a guest that fed it and left lost what was still
-            -- queued while only "not the host" was asked here).
-            inv:ClearItems(true)
-        end
+        if runsJobAt(pathOf(owner)) then return end
+        -- A copy that works in another game started all the same (not held
+        -- yet): held from now on, and what was thrown in here is emptied.
+        -- The screen's input is not touched: it is the shared one.
+        M.holdRecycler(owner)
+        local hidden = owner.HiddenPhysicalRecycleInventory
+        if hidden and hidden:IsValid() and hidden:GetAddress() == inv:GetAddress() then inv:ClearItems(true) end
     end }
     hooks[#hooks + 1] = { OUTPUT .. ":DropItem", function(ctx)
         local owner = ctx:get():GetOwner()
@@ -396,6 +435,7 @@ local function scan()
         end)
     end
     for _, a in ipairs(boxes.modulesNamed("Recycler")) do
+        M.holdRecycler(a)
         pcall(function()
             local out = a.OutputInventoryNew
             local m = { actor = pathOf(a), recycler = true }
@@ -585,11 +625,14 @@ end
 function M.init(netModule, logFn, localPCFn, nowFn, propsModule, boxesModule, host)
     net, log, localPC, now, props, boxes, isHost = netModule, log.of(logFn), localPCFn, nowFn, propsModule, boxesModule, host
     recrun.init(netModule, nowFn, propsModule, boxesModule and boxesModule.idOfActor)
+    if boxesModule then boxesModule.onRecycler = M.holdRecycler end
 end
 
 function M.reset()
     machinePaths, machines, lastScan, jobOwner, jobKey, jobAt, said = {}, {}, -100, {}, {}, {}, {}
     Q.seen, Q.expected, Q.at = {}, {}, -100
+    if HOLD.held + HOLD.freed > 0 then log("machines: recyclers held %d times and freed %d times in this world", HOLD.held, HOLD.freed) end
+    HOLD.held, HOLD.freed = 0, 0
     recrun.reset()
 end
 

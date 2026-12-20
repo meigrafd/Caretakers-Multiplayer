@@ -130,7 +130,22 @@ local function unionDone(name)
     net.send("questdone", name)
 end
 
-local function handleTask(name, idx)
+-- The game's own texts for a mission and one of its steps, for questopen's
+-- list; nil for what cannot be read.
+local function textsOf(name, idx)
+    local quest = questAsset(name)
+    if not quest then return nil, nil end
+    local okN, title = pcall(function() return quest.Name:ToString() end)
+    local task
+    pcall(function()
+        quest.TasksArray:ForEach(function(i, t)
+            if i - 1 == idx then task = t:get().Description:ToString() end
+        end)
+    end)
+    return okN and title ~= "" and title or nil, task ~= "" and task or nil
+end
+
+local function handleTask(name, idx, from)
     otherTasks[name] = otherTasks[name] or {}
     otherTasks[name][idx] = true
     local key = name .. "#" .. idx
@@ -141,7 +156,15 @@ local function handleTask(name, idx)
         local sub = FindFirstOf("VoyageQuestSubsystem")
         if not (quest and sub and sub:IsValid()) then return "not found here" end
         appliedTask[key] = true
-        return tostring(mirrored(function() return sub:CompleteTask(localPC(), quest, idx) end))
+        local r = tostring(mirrored(function() return sub:CompleteTask(localPC(), quest, idx) end))
+        -- The game did not take it (a step run by the mission's own logic):
+        -- it stays open in this player's list, and the player is told.
+        if taskDone(name, idx) == false then
+            local okQ, errQ = pcall(function() require("questopen").note(name, idx, from, textsOf(name, idx)) end)
+            if not okQ then log.error("quest %s: open step not noted: %s", name, tostring(errQ)) end
+            r = r .. ", still open here"
+        end
+        return r
     end)
     -- The call threw: not marked, or the poll would not send this task when
     -- the player completes it here himself.
@@ -291,7 +314,7 @@ function M.handle(msg)
         return true
     end
     if msg[1] == "questtask" then
-        handleTask(msg[3], tonumber(msg[4]))
+        handleTask(msg[3], tonumber(msg[4]), msg.from)
         return true
     end
     if msg[1] == "queststart" then
@@ -352,17 +375,22 @@ function M.tick(t)
             -- Became active here, and not on another player's word.
             if active and not was and not started[name] then net.send("queststart", name) end
             if not active then started[name] = nil end
+            if s:sub(1, 9) == "Completed" then pcall(function() require("questopen").finished(name) end) end
             if s:sub(1, 9) == "Completed" and not applied[name] then
                 net.send("questdone", name)
             elseif known[name] then
                 local before = tasksOf(known[name])
                 for idx, n in pairs(tasksOf(s)) do
                     local key = name .. "#" .. idx
-                    if n > (before[idx] or 0) and not appliedTask[key] then
+                    if n > (before[idx] or 0) then
                         local okT, done = pcall(taskDone, name, idx)
                         if okT and done then
-                            appliedTask[key] = true
-                            net.send("questtask", name, idx)
+                            -- Done here too: no longer an open step of another player's.
+                            pcall(function() require("questopen").closed(name, idx) end)
+                            if not appliedTask[key] then
+                                appliedTask[key] = true
+                                net.send("questtask", name, idx)
+                            end
                         end
                     end
                 end

@@ -518,7 +518,8 @@ end
 -- A scan costs no points, and a mission that asks to scan parts waited for
 -- each player to scan them again (user 2026-12-18: a guest scanned the
 -- electro triode, the others had it neither in the build menu nor done).
--- Only items of skills stay each player's own.
+-- Only items of skills stay each player's own. This is the build menu only:
+-- that the item counts as scanned for the others' missions is scans.lua.
 local vaultKnown, vaultPrint = nil, nil
 local skillItems    -- defined below, by pruneVault
 -- Item path -> true for every item some skill gives; read once per world

@@ -115,7 +115,9 @@ local function scan()
             if not a:IsValid() or a:GetFullName():find("Default__", 1, true) then return end
             local addr = a:GetAddress()
             local active = tamed[addr] or (a:IsActorTickEnabled() and a.Controller and a.Controller:IsValid())
-            if active and not hidden[addr] then fresh[keyOf(a)] = a end
+            local ck = copyOf[addr]
+            if ck and M.owned[ck] and isHost then return end      -- a leader's copy of another player's companion: not its own
+            if active and not hidden[addr] then fresh[M.ownKey[addr] or keyOf(a)] = a end
         end)
     end
     for key in pairs(fresh) do
@@ -131,6 +133,7 @@ local function scan()
     for key in pairs(npcGates) do
         if not fresh[key] and not (owner[key] and owner[key] ~= M.boss()) then
             npcGates[key], classOf[key], classSentAt[key], M.isBall[key], M.dataOf[key] = nil, nil, nil, nil, nil
+            M.isCompanion[key] = nil
         end
     end
     npcs = fresh
@@ -271,7 +274,71 @@ end
 -- Fields: 3 key, 4 class path or "" (see classOf), 5-7 x y z (cm), 8 yaw,
 -- 9 pitch, 10 the sender's clock, 11 health or "", 12 roll, 13 a ball
 -- robot's form or "" (M.lockOf), 14 the creature's data asset, with the class
--- only (M.dataPath), 15 a loose body's pose or "" (M.bodyOf).
+-- only (M.dataPath), 15 a loose body's pose or "" (M.bodyOf), 16 a
+-- companion's gait or "" (M.gaitOf).
+
+-- A companion's animation does not read a movement component (it has none
+-- that moves it): its anim instance reads the character's own
+-- LocomotionVelocity, bOnGround, bSwimming, bWantsPickUp and bPoweredDown
+-- (VoyageCompanionAnimInstance.Companion; the game's header). The character
+-- writes them in its tick, which a copy does not run (M.stillCompanion), so
+-- a copy slid along in its rest pose (user 2026-12-19: "the creature's
+-- animation is missing"; read live at the host: its own teddy velocity
+-- -0.1 0.1 0, on ground true, Speed 0.3; the copy of a guest's 0 0 0, on
+-- ground false, Speed 0). The owner sends them, "vx,vy,vz,flags" (cm/s;
+-- flags: 1 on ground, 2 swimming, 4 wants to be picked up, 8 powered
+-- down), and the copy gets them. Not bRagdoll: a copy's body has no physics.
+-- Whether a creature is a companion is asked once per key.
+M.isCompanion = {}           -- key -> bool
+M.GAIT_STEP = 10             -- cm/s: a change of speed below that is no news
+function M.gaitOf(key, a)
+    local is = M.isCompanion[key]
+    if is == nil then
+        local ok, v = pcall(function()
+            local cls = StaticFindObject(M.COMPANION)
+            return cls ~= nil and cls:IsValid() and a:IsA(cls)
+        end)
+        is = ok and v == true
+        M.isCompanion[key] = is
+    end
+    if not is then return nil end
+    local ok, g = pcall(function()
+        local v = a.LocomotionVelocity
+        -- Standing, it reads a few mm/s (-0.1 0.1 0 at the host): that is still.
+        local function still(x) return math.abs(x) < M.GAIT_STEP and 0 or x end
+        return { vx = still(v.X), vy = still(v.Y), vz = still(v.Z),
+            flags = (a.bOnGround and 1 or 0) + (a.bSwimming and 2 or 0) + (a.bWantsPickUp and 4 or 0) + (a.bPoweredDown and 8 or 0) }
+    end)
+    return ok and g or nil
+end
+function M.gaitText(g)
+    if not g then return "" end
+    return string.format("%s,%s,%s,%d", int(g.vx), int(g.vy), int(g.vz), g.flags)
+end
+function M.gaitRead(s)
+    if not s or s == "" then return nil end
+    local vx, vy, vz, f = s:match("^(-?%d+),(-?%d+),(-?%d+),(%d+)$")
+    if not f then return nil end
+    return { vx = tonumber(vx), vy = tonumber(vy), vz = tonumber(vz), flags = tonumber(f) }
+end
+function M.gaitMoved(g, was)
+    if not g ~= not was then return true end
+    if not g then return false end
+    return g.flags ~= was.flags or math.abs(g.vx - was.vx) >= M.GAIT_STEP or math.abs(g.vy - was.vy) >= M.GAIT_STEP
+        or math.abs(g.vz - was.vz) >= M.GAIT_STEP
+end
+-- On the copy: when the owner's word changed, and every LIST_SECONDS (a copy
+-- made anew has none of it).
+function M.applyGait(key, r, a)
+    local g = r.gait
+    if r.gaitPut == r.gaitText and now() - (r.gaitAt or -100) < LIST_SECONDS then return end
+    r.gaitPut, r.gaitAt = r.gaitText, now()
+    pcall(function()
+        a.LocomotionVelocity = { X = g.vx, Y = g.vy, Z = g.vz }
+        a.bOnGround, a.bSwimming = g.flags & 1 ~= 0, g.flags & 2 ~= 0
+        a.bWantsPickUp, a.bPoweredDown = g.flags & 4 ~= 0, g.flags & 8 ~= 0
+    end)
+end
 
 -- A living creature whose body swims by physics, loose from its capsule (the
 -- whale, BP_NPC_Whale_C): the body's pose goes along, "dx,dy,dz,pitch,yaw,roll"
@@ -364,16 +431,17 @@ local function sendOne(key, a)
     local h = hs.h and hp(hs.h) or ""
     local lk = M.lockOf(key, a)
     local body = not src and M.bodyOf(key, a, l) or nil
+    local gait = not src and M.gaitOf(key, a) or nil
     local s = g.last
     local changed = not s or math.abs(l.X - s.x) >= NPC_MOVE or math.abs(l.Y - s.y) >= NPC_MOVE
         or math.abs(l.Z - s.z) >= NPC_MOVE or math.abs(wrapDeg(yaw - s.yaw)) >= NPC_TURN
         or math.abs(wrapDeg(pitch - s.pitch)) >= NPC_TURN or math.abs(wrapDeg(roll - s.roll)) >= NPC_TURN or h ~= s.h
-        or lk ~= s.lk or M.bodyMoved(body, s.body)
+        or lk ~= s.lk or M.bodyMoved(body, s.body) or M.gaitMoved(gait, s.gait)
     -- Pitch and roll to a tenth of a degree like the yaw: in whole degrees the
     -- platform 12 m above the whale's capsule, rocking 3 degrees, moved in
     -- steps of 20 cm and twitched at the guests (user 2026-12-17).
     gate.put(g, key, "", int(l.X), int(l.Y), int(l.Z), string.format("%.1f", yaw), string.format("%.1f", pitch),
-        string.format("%.3f", M.frameNow()), h, string.format("%.1f", roll), lk, "", M.bodyText(body))
+        string.format("%.3f", M.frameNow()), h, string.format("%.1f", roll), lk, "", M.bodyText(body), M.gaitText(gait))
     -- NPC_TRAIL more ticks after the last change: npc lines go unreliable, and
     -- with the last moving one lost the copy stood a tick of motion short (25
     -- cm for a shark) until the keepalive.
@@ -389,6 +457,7 @@ local function sendOne(key, a)
     s = s or {}
     s.x, s.y, s.z, s.yaw, s.pitch, s.roll, s.h, s.lk = l.X, l.Y, l.Z, yaw, pitch, roll, h, lk
     s.body = body
+    s.gait = gait
     g.last = s
     M.lines = M.lines + 1
     gate.emit(g, net.send, "npc", send, preroll)
@@ -759,6 +828,37 @@ function M.settle(a, key)
     if parts then log("npc: %s came alive after %.1f s (%s)", key, t - e.since, table.concat(parts, ", ")) end
 end
 
+-- A companion (the game's VoyageCompanionCharacter: the teddy a player builds)
+-- moves itself in its own tick, not through a movement component: it drives
+-- its capsule by physics, falls into a ragdoll when it loses its footing or
+-- its power, and its controller teleports it to its leader. A copy has no
+-- leader and no battery here (0 where the host's read 0.76), and that tick
+-- worked against the mod's placing: the host built two teddies, and each
+-- guest's copy powered down after the game's PowerGraceTime (2.5 s, read
+-- live; "came alive after 3.1 s", its mesh simulating). From then on one lay
+-- at the world's origin, 6844 m from the host's, and the other stayed where
+-- its body fell while the boat moved on (user 2026-12-19, 02:03, both
+-- guests' logs). So a companion's copy does not tick (the game's template,
+-- battery 0 and not ticking, is not powered down either); its mesh animates
+-- by its own component.
+-- Every companion another game runs, not only a copy made here: a guest plays
+-- in the host's save, and the host's teddy in it is that guest's own actor,
+-- no copy. Its tick stayed on (the tame line had no "its own tick off"), and
+-- at one guest it lay in the water, 13 m from the host's on the boat and
+-- drifting on to 36 m in seven minutes, while the other guest had it on the
+-- boat (report 20261219-223715).
+-- Told by the game's base class, whatever companions the game has.
+M.COMPANION = "/Script/Voyage.VoyageCompanionCharacter"
+function M.stillCompanion(a, on)
+    local ok, done = pcall(function()
+        local cls = StaticFindObject(M.COMPANION)
+        if not (cls and cls:IsValid() and a:IsA(cls)) then return false end
+        a:SetActorTickEnabled(on == true)
+        return true
+    end)
+    return ok and done
+end
+
 local function tame(a, key)
     local addr = a:GetAddress()
     if tamed[addr] then return end
@@ -783,6 +883,7 @@ local function tame(a, key)
         end
     end)
     pcall(function() a.CharacterMovement:SetComponentTickEnabled(false) parts[#parts + 1] = "movement off" end)
+    if M.stillCompanion(a, false) then parts[#parts + 1] = "a companion: its own tick off" end
     -- The rolling enemy (BP_NPC_RollerBoi_ProcWalk_C) moves by physics, not a movement
     -- component: its copy kept simulating against the mod's placing and flickered at
     -- the guest (user 2026-11-24).
@@ -832,6 +933,7 @@ untame = function(a, key)
         if c and c:IsValid() then c:SetActorTickEnabled(true) M.brain(c, true) end
     end)
     pcall(function() a.CharacterMovement:SetComponentTickEnabled(true) end)
+    M.stillCompanion(a, true)
     for _, c in ipairs({ a.CapsuleComponent, a.Mesh }) do
         pcall(function()
             c:SetCollisionResponseToChannel(0, 2)
@@ -1168,6 +1270,18 @@ function M.spring(class, data, l, yaw, from)
             return
         end
     end
+    local a, key = M.makeReal(class, data, l, yaw, string.format("player %s's trap", tostring(from)))
+    if not a then return end
+    M.sprung[#M.sprung + 1] = { x = l.X, y = l.Y, class = class, h = native.keep(a), key = key }
+    -- It goes for the one who set it off.
+    if from then provokedAt[key] = { [from] = now() } end
+    log.debug("npc: player %s's trap let %s out", tostring(from), key)
+end
+
+-- Leader: a creature of this game's own for what a guest's game made (a
+-- trap's robot, a built companion), set up with its data like the game's
+-- own. what: for the log. Returns the actor and its key, or nil.
+function M.makeReal(class, data, l, yaw, what)
     local cls = StaticFindObject(class)
     if not (cls and cls:IsValid()) then
         pcall(LoadAsset, (class:gsub("_C$", "")))
@@ -1175,21 +1289,116 @@ function M.spring(class, data, l, yaw, from)
     end
     local ok, a, why = pcall(function() return native.spawn(localPC().Pawn, cls, l, { Pitch = 0, Yaw = yaw, Roll = 0 }, "") end)
     if not (ok and a and a:IsValid()) then
-        log.warn("npc: player %s's trap: no robot made: %s", tostring(from), tostring(ok and why or a))
-        return
+        log.warn("npc: %s: nothing made: %s", what, tostring(ok and why or a))
+        return nil
     end
     local bad = M.initialize(a, data)
     if bad then
         -- Without its data it has no health and nobody could ever kill it.
-        log.warn("npc: player %s's trap: the robot could not be set up (%s), removed", tostring(from), bad)
+        log.warn("npc: %s: it could not be set up (%s), removed", what, bad)
         M.removeActor(a)
-        return
+        return nil
     end
-    local key = keyOf(a)
-    M.sprung[#M.sprung + 1] = { x = l.X, y = l.Y, class = class, h = native.keep(a), key = key }
-    -- It goes for the one who set it off.
-    if from then provokedAt[key] = { [from] = now() } end
-    log.debug("npc: player %s's trap let %s out", tostring(from), key)
+    return a, keyOf(a)
+end
+
+-- A creature a player built from a blueprint (a teddy) is that player's
+-- own: the game makes it follow its builder, so it has to live in the
+-- builder's game. The creatures here are the leader's: the builder's teddy
+-- was one the leader does not have and was hidden within a second ("own
+-- id-... does not exist on host, hidden"), the other games made none
+-- ("is not a module, not created"), and when its builder led an area alone
+-- it was there again until the host came (user 2026-12-19, twice).
+-- So a companion of this game's own that the leader does not have is
+-- claimed (npcmine): it stays as it is here, this game runs it and sends
+-- where it is like a creature handed over to it, and every other game,
+-- the leader's too, shows a copy that follows those lines.
+-- Told by the game's class for a companion, no list of names. Its key
+-- carries the owner's slot: two games give new things the same ids.
+-- The host, whose world the save is, says no when it has a companion of
+-- that id itself (npcnot): then it is the host's, seen late here.
+M.owned, M.ownKey, M.claimed, M.ownSaid = {}, {}, {}, -100   -- key -> slot; actor address -> key; raw key -> false
+function M.claimOwn(key, a)
+    if M.owned[key] == mySlot() then return true end
+    if M.claimed[key] == false then return false end
+    -- Claimed, and still under its plain key until the next scan.
+    local had = M.ownKey[a:GetAddress()]
+    if had and M.owned[had] == mySlot() then return true end
+    local ok, data = pcall(function()
+        local cls = StaticFindObject(M.COMPANION)
+        if not (cls and cls:IsValid() and a:IsA(cls)) then return nil end
+        return M.dataPath(key, a)
+    end)
+    if not (ok and data and data ~= "") then M.claimed[key] = false return false end
+    local mine = string.format("o%d_%s", mySlot(), key)
+    M.ownKey[a:GetAddress()] = mine
+    M.owned[mine], owner[mine], classOf[mine], M.dataOf[mine] = mySlot(), mySlot(), pathOf(a:GetClass()), data
+    net.send("npcmine", mine)
+    log("npc: %s is a companion made in this game: mine, it stays here and the others get a copy (%s)", key, mine)
+    return true
+end
+-- Said again every LIST_SECONDS, like the leader's list: for who joins later.
+function M.sayOwn()
+    if now() - M.ownSaid < LIST_SECONDS then return end
+    M.ownSaid = now()
+    for key, slot in pairs(M.owned) do
+        if slot == mySlot() then net.send("npcmine", key) end
+    end
+end
+function M.dropOwned(key, why)
+    local slot = M.owned[key]
+    M.owned[key], owner[key], remote[key] = nil, nil, nil
+    if slot == mySlot() then
+        for addr, k in pairs(M.ownKey) do if k == key then M.ownKey[addr] = nil end end
+        M.claimed[(key:gsub("^o%d+_", ""))] = false
+    else
+        local a = localFor(key)
+        if a then pcall(M.removeActor, a) end
+        M.dropHandle(key)
+        M.forgetCopy(key)
+    end
+    log("npc: companion %s of player %s: %s", key, tostring(slot), why)
+end
+function M.heardOwn(key, from)
+    if from == mySlot() then return end
+    if net.me == net.HOST then
+        local okH, has = pcall(function()
+            local pr, id = package.loaded.props, key:match("^o%d+_id(.+)$")
+            local pc = id and pr and pr.findByIdNow and pr.findByIdNow(id)
+            local a = pc and pc:IsValid() and pc:GetOwner()
+            local cls = StaticFindObject(M.COMPANION)
+            return a and a:IsValid() and cls and cls:IsValid() and a:IsA(cls) and not copyOf[a:GetAddress()]
+        end)
+        if okH and has then
+            net.send("npcnot", key)
+            log("npc: player %s claims companion %s, which this world has itself: told so", tostring(from), key)
+            return
+        end
+    end
+    if M.owned[key] ~= from then
+        M.owned[key], owner[key] = from, from
+        log("npc: companion %s is player %s's own: shown here as a copy", key, tostring(from))
+    end
+end
+-- Copies of the other players' companions, in every game that is not the
+-- owner's. wanted: for a follower's sweep below.
+function M.mirrorOwned(wanted)
+    for key, slot in pairs(M.owned) do
+        if slot ~= mySlot() then
+            local r = remote[key]
+            local a = localFor(key)
+            if a then
+                tame(a, key)
+                if tamed[a:GetAddress()] then
+                    tamed[a:GetAddress()] = now()
+                    pcall(M.settle, a, key)
+                end
+                wanted[a:GetAddress()] = true
+            elseif r and r.class and not pending and M.copyDue(key) then
+                M.makeCopy(key, r)
+            end
+        end
+    end
 end
 
 local function mirror()
@@ -1198,8 +1407,12 @@ local function mirror()
     -- Loaded here, in the tick: followHealth runs in the frame hook, where a
     -- LoadAsset kills the game (inbox.lua, FRAME_KINDS).
     damageType(true)
-    if not hostList then return end
     local wanted = {}
+    if next(M.owned) then
+        local okO, errO = pcall(M.mirrorOwned, wanted)
+        if not okO then log.error("npc: companions of others: %s", tostring(errO)) end
+    end
+    if not hostList then return end
     for key in pairs(hostList) do
         local r = remote[key]
         local a = localFor(key)
@@ -1217,7 +1430,10 @@ local function mirror()
     end
     for key, a in pairs(npcs) do
         if not wanted[a:GetAddress()] then
-            if tamed[a:GetAddress()] then pcall(release, a, key)
+            local okC, mine = pcall(M.claimOwn, key, a)
+            if okC and mine then
+                wanted[a:GetAddress()] = true
+            elseif tamed[a:GetAddress()] then pcall(release, a, key)
             else
                 if not hidden[a:GetAddress()] then
                     local ok, err = pcall(M.sprang, key, a)
@@ -1287,9 +1503,45 @@ end
 -- a wreck's; the others hold theirs and place it (M.frame, deadKeys). When
 -- the line is gone or the boat's mover changes, it goes on to the next or
 -- back. AI is never turned on for a wreck (M.ownWreck, not untame).
+--
+-- Carried wrecks: the same for a dead creature a player carries. Its body is
+-- moved by that player's hand and sent like a carried crate (props.lua), and
+-- the game that ran the creature moved its own to there and sent that place
+-- back as the creature's: the carrier's copy was pulled out of the hand a
+-- second later, the two streams drove each other on, and the shark flew off
+-- at 8 m/s, 90 m in 14 s, until it lay somewhere else in every game (report
+-- 20261219-212202). The leader hands the wreck to the carrier's game while
+-- that game's pose stream moves it here (props.streamed), and back when it
+-- has come to rest; and no game places a body its own player's hand moves
+-- (M.inHand), which holds from the grab on, before the leader's word is here.
 M.TOW_EVERY = 0.5
 M.towLast = -100
-M.towing = {}     -- key -> true: a wreck run here or handed on because a boat tows it
+M.towing = {}     -- key -> true: a wreck run here or handed on because a boat tows it or a player carries it
+M.HAND_EVERY = 0.1
+M.handLast = -100
+M.inHand = {}     -- key -> true: its body here is in this player's hand, or watched here to its rest
+function M.noteHands()
+    if now() - M.handLast < M.HAND_EVERY then return end
+    M.handLast = now()
+    local pr = package.loaded.props
+    local list = pr and pr.movedHere and pr.movedHere()
+    if not list then
+        if next(M.inHand) ~= nil then M.inHand = {} end
+        return
+    end
+    local set = {}
+    for _, addr in ipairs(list) do
+        -- A copy is known by the key it was made for; this game's own by its own.
+        local key = copyOf[addr]
+        if not key then
+            for k, a in pairs(npcs) do
+                if a:IsValid() and a:GetAddress() == addr then key = k break end
+            end
+        end
+        if key then set[key] = true end
+    end
+    M.inHand = set
+end
 function M.deadHere(key)
     if deadKeys[key] then return true end
     local hs = healthSeen[key]
@@ -1323,11 +1575,16 @@ function M.decideTowed()
     for own, bkey in pairs(require("tow").of(boat, now())) do
         if own:sub(1, 1) == "i" then want["id" .. own:sub(2)] = bkey end
     end
+    local pr = package.loaded.props
+    local carried = pr and pr.streamed and pr.streamed()    -- actor address -> the carrier's slot
     for key, a in pairs(npcs) do
         local bkey = want[key]
-        if (bkey or M.towing[key]) and a:IsValid() then
+        local by = carried and a:IsValid() and carried[a:GetAddress()] or nil
+        if (bkey or by or M.towing[key]) and a:IsValid() then
             local cur, target = ownerSlot(key), M.boss()
-            if bkey and M.deadHere(key) then target = boat.controller(bkey) or M.boss() end
+            -- In a hand before on a line: the hand is what moves it.
+            if by and M.deadHere(key) then target = by
+            elseif bkey and M.deadHere(key) then target = boat.controller(bkey) or M.boss() end
             if target ~= cur then
                 owner[key] = target ~= M.boss() and target or nil
                 M.towing[key] = target ~= M.boss() or nil
@@ -1336,7 +1593,8 @@ function M.decideTowed()
                 local l, r = a.Mesh:K2_GetComponentLocation(), a:K2_GetActorRotation()
                 net.send("npcown", key, target, f1(l.X), f1(l.Y), f1(l.Z), f1(r.Yaw))
                 if target == mySlot() then M.ownWreck(a, key) else tame(a, key) end
-                log("npc: %s, dead, %s: runs in %s's game", key, bkey and ("towed by boat " .. bkey) or "no longer towed",
+                log("npc: %s, dead, %s: runs in %s's game", key,
+                    by and ("carried by player " .. tostring(by)) or bkey and ("towed by boat " .. bkey) or "no longer towed or carried",
                     target == mySlot() and "this" or ("player " .. tostring(target)))
             end
         end
@@ -1627,9 +1885,10 @@ function M.keepBody(key, a, s)
     pcall(function()
         local b, l, r = s.body, a:K2_GetActorLocation(), a:K2_GetActorRotation()
         local ml, mr = a.Mesh:K2_GetComponentLocation(), a.Mesh:K2_GetComponentRotation()
-        log.debug("npc: %s body here %.0f %.0f %.0f (owner's %.0f %.0f %.0f) turned %.1f %.1f %.1f (owner's %.1f %.1f %.1f), root turned %.1f %.1f %.1f (owner's %.1f %.1f %.1f), moved by the game in %d frames, physics turned off in %d",
+        log.debug("npc: %s body here %.0f %.0f %.0f (owner's %.0f %.0f %.0f) turned %.1f %.1f %.1f (owner's %.1f %.1f %.1f), root turned %.1f %.1f %.1f (owner's %.1f %.1f %.1f), moved by the game in %d frames, physics turned off in %d, body in the world %.0f %.0f %.0f, the game's stored pose %s",
             key, ml.X - l.X, ml.Y - l.Y, ml.Z - l.Z, b.dx, b.dy, b.dz, mr.Pitch, mr.Yaw, mr.Roll, b.pitch, b.yaw, b.roll,
-            r.Pitch, r.Yaw, r.Roll, s.pitch or 0, s.yaw or 0, s.roll or 0, M.bodyDrift[key] or 0, M.bodyPhysicsOff[key] or 0)
+            r.Pitch, r.Yaw, r.Roll, s.pitch or 0, s.yaw or 0, s.roll or 0, M.bodyDrift[key] or 0, M.bodyPhysicsOff[key] or 0,
+            ml.X, ml.Y, ml.Z, M.pinnedBody(a))
         M.bodyDrift[key], M.bodyPhysicsOff[key] = 0, 0
     end)
 end
@@ -1657,7 +1916,47 @@ function M.placeBody(key, a, s)
         local x, y, z = s.x + b.dx, s.y + b.dy, s.z + b.dz
         m:K2_SetWorldLocationAndRotation({ X = x, Y = y, Z = z }, Rot(b.pitch, b.yaw, b.roll), false, {}, true)
         M.bodyPut[key] = { x = x, y = y, z = z, yaw = b.yaw }
+        M.pinBody(key, a, x, y, z, b)
     end)
+end
+
+-- Where the game itself keeps such a body. A creature of this kind stores a
+-- pose for its body (MeshRelativeTransform, set in the game's own code, no
+-- blueprint touches it) and puts a body that does not simulate back there
+-- every frame. The owner's body simulates, so nothing shows there: its
+-- stored pose was the place the whale had lain at an hour before, 250 m from
+-- where it swam (read in the host's game 2026-12-19). A copy's body does not
+-- simulate (M.keepBody), so at the guests it stayed where it was first put:
+-- one fixed pose from ten seconds after the join on, in every frame the mod
+-- placed it ("moved by the game in" as many frames as were placed), 27 m
+-- from the owner's when the boat came alongside. The guest stepped on it
+-- there, the mod put it 240 m down where the diving owner's was, the game
+-- put it back, each frame, and the player went along: dead at -200 m, and
+-- after that "the whale in the middle of our boat" (report
+-- 20261219-230025). So the pose goes into that field as well and the game
+-- holds the body where the owner's is. Rotation as the engine makes it from
+-- a rotator (vehicles.quat); the scale is the game's, left alone.
+M.bodyPinSaid = {}           -- key -> true / the error said
+function M.pinBody(key, a, x, y, z, b)
+    local ok, err = pcall(function()
+        local t = a.MeshRelativeTransform
+        local q = require("vehicles").quat(b.pitch, b.yaw, b.roll)
+        t.Translation = { X = x, Y = y, Z = z }
+        t.Rotation = { X = q[1], Y = q[2], Z = q[3], W = q[4] }
+    end)
+    local said = ok or tostring(err)
+    if M.bodyPinSaid[key] == said then return end
+    M.bodyPinSaid[key] = said
+    if ok then log("npc: %s body: its pose is written into the game's own stored pose as well", key)
+    else log.warn("npc: %s body: the game's stored pose could not be written (%s)", key, said) end
+end
+-- That stored pose, for the debug line: "x y z" or "?".
+function M.pinnedBody(a)
+    local ok, s = pcall(function()
+        local l = a.MeshRelativeTransform.Translation
+        return string.format("%.0f %.0f %.0f", l.X, l.Y, l.Z)
+    end)
+    return ok and s or "?"
 end
 
 local function placeCopy(key, r, a, s, t)
@@ -1703,7 +2002,8 @@ function M.frame()
             end)
         end
         local skip = r.far and frameNo % FAR_EVERY ~= 0
-        local a = not skip and not iOwn(key) and (isHost or (hostList and hostList[key])) and actorFor(key)
+        local a = not skip and not iOwn(key) and not M.inHand[key]
+            and ((M.owned[key] and localFor(key)) or ((isHost or (hostList and hostList[key])) and actorFor(key)))
         local buf = r.buf
         -- One the game is destroying right now is left alone: the game removes
         -- a summoned angel a minute after it appeared, and moved in that frame
@@ -1714,6 +2014,7 @@ function M.frame()
         end
         -- A ball robot's form (M.applyLock), not on a wreck.
         if a and r.lock and not deadKeys[key] then M.applyLock(key, r, a) end
+        if a and r.gait then M.applyGait(key, r, a) end
         local lag = a and #buf >= 1 and r.from and rt.lag(r.from, M.frameNow())
         if lag then
             pcall(function()
@@ -1790,6 +2091,9 @@ end
 -- gets the lowest free slot), and what its puppet was to the NPCs is undone
 -- while the puppet still stands.
 local function playerLeft(slot)
+    for key, who in pairs(M.owned) do
+        if who == slot then M.dropOwned(key, "that player left, its copy removed") end
+    end
     for _, hits in pairs(provokedAt) do hits[slot] = nil end
     for _, was in pairs(lastHit) do if was.from == slot then was.from = nil end end
     if not isHost then return end
@@ -1968,6 +2272,8 @@ function M.reset()
     M.dataOf, M.fired = {}, {}
     for _, e in ipairs(M.sprung) do native.release(e.h) end
     M.sprung, M.followSince = {}, now and now() or nil
+    M.owned, M.ownKey, M.claimed, M.ownSaid = {}, {}, {}, -100
+    M.isCompanion = {}
     -- The keys are save ids, the same in the next world: who was hunted and who
     -- had hit what must not follow along.
     lastBite, huntTarget, provokedAt, fromHost, lastHit, lastHunt = {}, {}, {}, {}, {}, -100
@@ -1977,6 +2283,7 @@ function M.reset()
     M.farDeadAt = -100
     M.sessionDead = {}
     M.towing, M.towLast = {}, -100
+    M.inHand, M.handLast = {}, -100
 end
 
 -- npc lines sent (main.lua's 5 s diagnosis reads and clears it).
@@ -1992,6 +2299,7 @@ function M.sendStreams()
         sendAll()
         return
     end
+    if next(M.owned) then M.sayOwn() end
     -- Owned here: position and health go to the host and the other guests.
     local ws = laneWatchers()
     for key, who in pairs(owner) do
@@ -2065,6 +2373,8 @@ local lastMirror = -100
 function M.tick()
     scan()
     pcall(M.where)
+    local okH, errH = pcall(M.noteHands)
+    if not okH then require("faults").fold("npc-hand", "npc hand error", errH) end
     if isHost then
         clearNearBoat()
         local ok, err = pcall(hunt)
@@ -2078,6 +2388,13 @@ function M.tick()
         if next(M.shotQueue) then M.sendShots() end
         for key, a in pairs(npcs) do
             if ownerSlot(key) ~= M.boss() and a:IsValid() then pcall(function() tame(a, key) end) end
+        end
+        -- A leader mirrors nothing but the other players' own companions (M.mirrorOwned).
+        if next(M.owned) and now() - lastMirror >= 1 then
+            lastMirror = now()
+            adoptSummon()
+            local okM, errM = pcall(M.mirrorOwned, {})
+            if not okM then log.error("npc: companions of others: %s", tostring(errM)) end
         end
     else
         if now() - lastMirror >= 1 then
@@ -2152,6 +2469,11 @@ function M.handle(msg)
         local e = { st = st, x = tonumber(msg[5]), y = tonumber(msg[6]), z = tonumber(msg[7]),
             yaw = tonumber(msg[8]) or 0, pitch = tonumber(msg[9]) or 0, roll = tonumber(msg[12]) or 0,
             body = M.bodyRead(msg[15]) }
+        -- A companion's gait (M.gaitOf): the newest line's, applied in the frame.
+        if msg[16] and msg[16] ~= "" and msg[16] ~= r.gaitText then
+            local gt = M.gaitRead(msg[16])
+            if gt then r.gait, r.gaitText = gt, msg[16] end
+        end
         rt.keep(r.buf, e, 20)
         -- The gap to the sample before counts for the delay only inside a run
         -- of motion (interp.lua): a still NPC's keepalive (NPC_KEEPALIVE) and
@@ -2186,6 +2508,12 @@ function M.handle(msg)
         -- msg[5]: "1" the sender's own hit, "0" something else hit its copy.
         -- Without the field it counts as the sender's own (never dropped).
         if isHost then takeHit(msg[3], tonumber(msg[4]) or 0, msg.from, msg[5] ~= "0") end
+        return true
+    elseif kind == "npcmine" then
+        if msg[3] and msg[3]:match("^o(%d+)_") == tostring(msg.from) then M.heardOwn(msg[3], msg.from) end
+        return true
+    elseif kind == "npcnot" then
+        if msg.from == net.HOST and msg[3] and M.owned[msg[3]] then M.dropOwned(msg[3], "the host's world has it itself") end
         return true
     elseif kind == "npcspring" then
         local l = { X = tonumber(msg[5]), Y = tonumber(msg[6]), Z = tonumber(msg[7]) }

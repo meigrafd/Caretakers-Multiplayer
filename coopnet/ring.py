@@ -173,6 +173,13 @@ def read_name(io_dir):
     return name if name.startswith("CoopSync.") and len(name) < 80 else None
 
 
+def game_pid(name):
+    """The process that made the memory: the DLL puts the game's number into
+    the name (CoopSync.<pid>.<tag>). None for a name of another form."""
+    parts = (name or "").split(".")
+    return int(parts[1]) if len(parts) > 2 and parts[1].isdigit() else None
+
+
 def split_lines(data, most):
     """Whole lines in pieces of at most `most` bytes (a longer line alone)."""
     pieces, start = [], 0

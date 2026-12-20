@@ -83,3 +83,21 @@ def test_a_piece_already_removed_is_left(game):
     game.run('bag = frozen("Bag", 300, { "PersistentRuntimeSpawned", "Restored" }) bag.dying = true run(60)')
     assert table(game.eval('replaced')) == []
     assert game.eval('bag.RootComponent.phys') is False
+
+
+def test_a_plug_in_one_of_the_games_snap_sockets_is_not_replaced(game):
+    """2026-12-19, 01:19:18: a continuity token locked on its pedestal stands
+    without physics, fastened to nothing, on purpose; the host replaced it by a
+    new one as a frozen piece from the save."""
+    game.run(FROZEN)
+    game.run('''CLASSES = CLASSES or {}
+tok = frozen("Token", 300, { "PersistentRuntimeSpawned", "Restored" })
+plugged = true
+local sock = { IsValid = function() return true end, IsPlugged = function() return plugged end, IsPlugSocket = function() return true end }
+local snap = { IsValid = function() return true end, Sockets = { ForEach = function(_, fn) fn(1, { get = function() return sock end }) end } }
+function tok.RootComponent:GetOwner() return tok end
+function tok:GetComponentByClass(c) return snap end
+run(60)''')
+    assert table(game.eval('replaced')) == []
+    game.run('plugged = false run(60)')
+    assert table(game.eval('replaced')) == ["BP Token"]

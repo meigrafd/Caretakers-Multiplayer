@@ -154,6 +154,14 @@ def check_live():
     print(f"ok  live: subclasses, defaults left out, other threads, gone by address, lost; {cost}")
 
 
+def check_fields():
+    """fields.hpp: new objects and changed fields of a class, told once."""
+    text = host(HERE / "fields.lua").communicate()[0]
+    assert text.rstrip().endswith("done"), text
+    cost = next((l for l in text.splitlines() if l.startswith("fields:")), "")
+    print(f"ok  fields: made, changed, a part's field, gone, lost; {cost}")
+
+
 def check_hooks():
     """hooks.hpp: an actor's end with the calls around it, functions as called."""
     text = host(HERE / "hooks.lua").communicate()[0]
@@ -162,6 +170,13 @@ def check_hooks():
     assert text.rstrip().endswith("done"), text
     cost = next((l for l in text.splitlines() if l.startswith("hooks:")), "")
     print(f"ok  hooks: none without ProcessEvent, ends with their calls, events, recorder, all out at the end; {cost}")
+
+
+def check_gate():
+    """gate.hpp: a native function held for single objects, a float that falls with an actor."""
+    text = host(HERE / "gate.lua").communicate()[0]
+    assert text.rstrip().endswith("done"), text
+    print("ok  gate: held for the object only, put back, taken out; the end not heard stops it; the float falls with its actor")
 
 
 def check_spawn():
@@ -176,6 +191,30 @@ def check_persist():
     text = host(HERE / "persist.lua").communicate()[0]
     assert text.rstrip().endswith("done"), text
     print("ok  persist: refused without the game's save record, gone objects, bad ids")
+
+
+def check_save_ids():
+    """save_ids.hpp: which record is a thing's, by the game's own id rule (save_ids_test.cpp)."""
+    OUT.mkdir(parents=True, exist_ok=True)
+    build.run("cl", *build.FLAGS, HERE / "save_ids_test.cpp", "/Fe:save_ids_test.exe", cwd=OUT)
+    text = subprocess.run([str(OUT / "save_ids_test.exe")], capture_output=True, text=True).stdout
+    assert text.strip() == "ok", text
+    print("ok  save ids: pairs read from the game, parts of a thing, others refused")
+
+
+def check_settings():
+    """settings.hpp: saved properties compared in memory, told once, gone actors."""
+    text = host(HERE / "settings.lua").communicate()[0]
+    assert text.rstrip().endswith("done"), text
+    cost = next((l for l in text.splitlines() if l.startswith("settings:")), "")
+    print(f"ok  settings: saved ones only, state left out, arrays, round the list, gone, copies freed; {cost}")
+
+
+def check_proptext():
+    """proptext.hpp: values as text and back, a function called with texts, changes told once."""
+    text = host(HERE / "proptext.lua").communicate()[0]
+    assert text.rstrip().endswith("done"), text
+    print("ok  text: read, written, refused whole, UTF-8, called, watched, every value freed")
 
 
 def check_tube():
@@ -224,10 +263,15 @@ if __name__ == "__main__":
     check_objects()
     check_created()
     check_live()
+    check_fields()
     check_hooks()
+    check_gate()
     check_spawn()
     check_persist()
     check_persist_rec()
+    check_save_ids()
+    check_settings()
+    check_proptext()
     check_tube()
     check_find()
     check_link()

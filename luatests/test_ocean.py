@@ -90,6 +90,12 @@ def test_a_guest_removes_only_its_own_new_loot_after_the_grace(game):
     assert game.eval('#sent') == 0                    # a guest sends no loot
 
 
+def test_a_guest_keeps_what_it_built_far_from_itself(game):
+    _start(game, False)
+    game.run('run(61) loot(5) loot(6) props.sentDrops[tostring(5)] = true run(8)')     # 5: told by build.lua
+    assert table(game.eval('gone')) == [6]
+
+
 def test_a_guest_stops_its_own_trash_areas(game):
     _start(game, False)
     game.run('''area = { MaxToSpawnActive = 5 } function area:IsValid() return true end

@@ -65,4 +65,27 @@ function M.detach(child)
     return ps ~= nil and pcall(function() ps:DetachActor(child, false) end)
 end
 
+-- The record the game keeps of an actor for the save, written anew from the
+-- actor as it is now (the save's own call, through the DLL). The kept record
+-- names what the actor hangs on, and neither AttachActor nor DetachActor
+-- writes it: read in the host's game 2026-12-19, a human pod a guest had
+-- carried from a pallet on the boat to the rocket, lying loose there for ten
+-- minutes and through a save, still had the pallet as its parent in the kept
+-- record, and stood on the boat again after the save was loaded ("after save
+-- and restart a filled human pod was put onto the boat"). Written anew in
+-- that game, the record named no parent. So what is taken off its parent
+-- has its record written right away. False when there is no subsystem, no
+-- save component on the actor, or no DLL.
+M.COMPONENT = "/Script/Voyage.VoyagePersistentActorComponent"
+function M.rewrite(a)
+    local ps = sub()
+    if not ps then return false end
+    local ok, done = pcall(function()
+        local pc = a:GetComponentByClass(StaticFindObject(M.COMPONENT))
+        if not (pc and pc:IsValid()) then return false end
+        return require("native").saveBytes(ps, pc, true) ~= nil
+    end)
+    return ok and done or false
+end
+
 return M

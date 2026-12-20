@@ -1,7 +1,8 @@
 """rocket.lua: the Exodus rocket's hatches, door and console between players.
 
 The rocket is a table with the fields and functions rocket.lua reads and
-calls (the hatch flags, the toggles, LaunchState and a state component);
+calls (the hatch flags, the toggles and a state component; LaunchState is the 11
+it is in the game in every state);
 net is a stub that keeps what was sent. Time is game.clock (os.clock).
 """
 
@@ -13,7 +14,7 @@ ROCKETS = {}
 CALLS = {}
 function rocketAt(path)
     local r = { bIsFuelHatch_01_Open = false, bIsFuelHatch_02_Open = false, bIsFuelHatch_03_Open = false,
-        bIsDoorOpen = false, LaunchState = 0, path = path, refuse = {} }
+        bIsDoorOpen = false, bHasTop = false, LaunchState = 11, path = path, refuse = {} }
     local function call(what) CALLS[#CALLS + 1] = what end
     function r:IsValid() return true end
     function r:GetAddress() return path end
@@ -33,22 +34,44 @@ function rocketAt(path)
     function r:SetFuelHatchTime_03(t) call("time3=" .. t) end
     function r:SetDoorTimeline(t) call("door=" .. t) end
     function r:SetupInteractiveState() call("setup") end
-    local c = { counting = false }
+    -- The game's own: the flag, the top's parts, collision and interactions.
+    function r:SetRocketTopVisible(v)
+        call("top=" .. tostring(v))
+        if not self.refuse.bHasTop then self.bHasTop = v end
+    end
+    local c = { counting = false, launched = false, rem = 40, takesLaunch = true }
     function c:IsValid() return true end
     function c:IsCounting() return self.counting end
+    function c:HasLaunched() return self.launched end
+    function c:HasLanding() return false end
+    function c:HasLanded() return false end
+    function c:HasCatching() return false end
+    function c:IsReadyToLaunch() return true end
+    function c:GetCountdownRemaining() return self.rem end
     function c:RequestLaunchSequence() call("RequestLaunchSequence") self.counting = true end
     function c:AbortLaunchSequence() call("AbortLaunchSequence") self.counting = false end
-    function c:MarkStarted() call("MarkStarted") r.LaunchState = 1 end
-    function c:ResetState() call("ResetState") r.LaunchState = 0 end
+    function c:RequestLaunched() call("RequestLaunched") if self.takesLaunch then r:DoLaunchPlayback() end end
     r.VoyageRocketState = c
+    -- The game's launch: the state component is marked and a reward queued.
+    function r:DoLaunchPlayback()
+        call("DoLaunchPlayback")
+        c.counting, c.launched = false, true
+        ACTIONS[string.format("RocketReward-%d-%d", 1256, 507)] = true
+    end
+    function r:K2_GetActorLocation() return { X = 1256.7, Y = 507.2, Z = 55 } end
     ROCKETS[path] = r
     return r
 end
+ACTIONS = {}
+LOCATOR = {}
+function LOCATOR:IsValid() return true end
+function LOCATOR:HasScheduledAction(id) return ACTIONS[id] == true end
+function LOCATOR:RemoveScheduledAction(id) CALLS[#CALLS + 1] = "remove " .. id ACTIONS[id] = nil end
 package.loaded.native = { all = function(cls)
     local out = {}
     if cls == "VoyageRocketActor" then for _, r in pairs(ROCKETS) do out[#out + 1] = r end end
     return out
-end }
+end, first = function(cls) if cls == "VoyageLocatorSubsystem" then return LOCATOR end end }
 StaticFindObject = function(path) return ROCKETS[path] end
 NET = { HOST = 1, me = 1 }
 function NET.send(...) SENT[#SENT + 1] = "*|" .. table.concat({ ... }, "|") end
@@ -155,10 +178,10 @@ def test_guest_takes_the_hosts_settled_word(game):
 
 def test_host_sends_its_rockets_to_a_guest_that_is_ready(game):
     _setup(game, me=1)
-    game.run(f'r = rocketAt("{PATH}") r.bIsDoorOpen = true r.bIsFuelHatch_02_Open = true r.LaunchState = 3')
+    game.run(f'r = rocketAt("{PATH}") r.bIsDoorOpen = true r.bIsFuelHatch_02_Open = true')
     _tick(game)
     assert game.eval('rocket.handle({ "ready", 0, from = 2 })') is False
-    assert game.eval(f'sent("2|rkst|{PATH}|3|0|0101|s")') == 1
+    assert game.eval(f'sent("2|rkst|{PATH}|64|0|01010|s")') == 1
 
 
 def test_guest_applies_the_snapshot_hatches(game):
@@ -177,9 +200,9 @@ def test_host_announces_a_countdown(game):
     _setup(game, me=1)
     game.run(f'r = rocketAt("{PATH}")')
     _tick(game)
-    game.run('r.VoyageRocketState.counting = true r.LaunchState = 8')
+    game.run('r.VoyageRocketState.counting = true')
     _tick(game)
-    assert game.eval(f'sent("*|rkst|{PATH}|8|1")') == 1
+    assert game.eval(f'sent("*|rkst|{PATH}|64|1")') == 1
     _tick(game)
     assert game.eval('sent("*|rkst")') == 1
 
@@ -198,19 +221,19 @@ def test_guest_press_goes_to_the_host_which_makes_it(game):
         rocket.handle({{ "rkact", 0, "{PATH}", "launch", from = 2 }})
     ''')
     assert game.eval('h.VoyageRocketState.counting') is True
-    assert game.eval(f'sent("2|rkst|{PATH}|0|1")') == 1
+    assert game.eval(f'sent("2|rkst|{PATH}|64|1")') == 1
 
 
 def test_guest_is_brought_back_when_the_host_refuses(game):
     _setup(game, me=2)
     game.run(f'r = rocketAt("{PATH}")')
     _tick(game)
-    game.run(f'rocket.handle({{ "rkst", 0, "{PATH}", "0", "0", from = 1 }})')
+    game.run(f'rocket.handle({{ "rkst", 0, "{PATH}", "64", "0", from = 1 }})')
     game.run('r.VoyageRocketState.counting = true')
     _tick(game)                                     # pressed here, asked the host
     _tick(game, 1.0)                                # still waiting for the answer
     assert game.eval('called("AbortLaunchSequence")') == 0
-    game.run(f'rocket.handle({{ "rkst", 0, "{PATH}", "0", "0", from = 1 }})')   # host: no
+    game.run(f'rocket.handle({{ "rkst", 0, "{PATH}", "64", "0", from = 1 }})')   # host: no
     for _ in range(8):
         _tick(game)
     assert game.eval('called("AbortLaunchSequence")') == 1
@@ -222,7 +245,7 @@ def test_guest_follows_a_countdown_started_at_the_host_once(game):
     _setup(game, me=2)
     game.run(f'r = rocketAt("{PATH}") r.VoyageRocketState.RequestLaunchSequence = function(self) CALLS[#CALLS + 1] = "RLS" end')
     _tick(game)
-    game.run(f'rocket.handle({{ "rkst", 0, "{PATH}", "8", "1", from = 1 }})')
+    game.run(f'rocket.handle({{ "rkst", 0, "{PATH}", "64", "1", from = 1 }})')
     for _ in range(10):
         _tick(game)
     # The game did not take it here: asked once, not again and again.
@@ -238,3 +261,235 @@ def test_rkst_from_a_guest_is_ignored(game):
     for _ in range(6):
         _tick(game)
     assert game.eval('#CALLS') == 0
+
+
+# --- report 20261218-222208: the rocket's LaunchState is 11 in every state ---
+
+def test_host_takes_a_guests_launch_whatever_launchstate_says(game):
+    _setup(game, me=1)
+    game.run(f'h = rocketAt("{PATH}")')
+    assert game.eval('h.LaunchState') == 11
+    game.run(f'rocket.handle({{ "rkact", 0, "{PATH}", "launch", from = 2 }})')
+    assert game.eval('called("RequestLaunchSequence")') == 1
+    assert game.eval(f'sent("2|rkst|{PATH}|64|1")') == 1
+
+
+def test_guest_follows_the_hosts_countdown_whatever_launchstate_says(game):
+    _setup(game, me=2)
+    game.run(f'r = rocketAt("{PATH}")')
+    _tick(game)
+    game.run(f'rocket.handle({{ "rkst", 0, "{PATH}", "64", "1", "-", "c", from = 1 }})')
+    for _ in range(6):
+        _tick(game)
+    assert game.eval('called("RequestLaunchSequence")') == 1
+    assert game.eval('r.VoyageRocketState.counting') is True
+    assert game.eval('sent("host|rkact")') == 0     # made on the host's word: not asked for
+
+
+def test_host_tells_that_its_rocket_launched(game):
+    _setup(game, me=1)
+    game.run(f'r = rocketAt("{PATH}")')
+    _tick(game)
+    game.run('r.VoyageRocketState.counting = true')
+    _tick(game)
+    game.run('r:DoLaunchPlayback()')
+    _tick(game)
+    assert game.eval(f'sent("*|rkst|{PATH}|65|0")') == 1
+
+
+def _guest_at_a_counting_host(game):
+    _setup(game, me=2)
+    game.run(f'r = rocketAt("{PATH}")')
+    _tick(game)
+    game.run(f'rocket.handle({{ "rkst", 0, "{PATH}", "64", "0", "0000", "s", from = 1 }})')
+    game.run(f'rocket.handle({{ "rkst", 0, "{PATH}", "64", "1", "-", "c", from = 1 }})')
+    for _ in range(6):
+        _tick(game)
+    assert game.eval('r.VoyageRocketState.counting') is True
+
+
+def test_guest_whose_countdown_ran_out_does_not_ask_the_host_to_stop(game):
+    _guest_at_a_counting_host(game)
+    # Its game did not launch at the end of the countdown (not ready here).
+    game.run('r.VoyageRocketState.rem = 0.4')
+    _tick(game, 3.1)                                # past the quiet time of the call made here
+    game.run('r.VoyageRocketState.counting = false')
+    _tick(game)
+    _tick(game)
+    assert game.eval('sent("host|rkact")') == 0
+
+
+def test_guest_stopping_its_countdown_by_hand_asks_the_host(game):
+    _guest_at_a_counting_host(game)
+    game.run('r.VoyageRocketState.rem = 22')
+    _tick(game, 3.1)
+    game.run('r.VoyageRocketState.counting = false')
+    _tick(game)
+    assert game.eval(f'sent("host|rkact|{PATH}|abort")') == 1
+
+
+def test_guest_launches_its_rocket_when_the_hosts_has_launched(game):
+    _guest_at_a_counting_host(game)
+    game.run('r.VoyageRocketState.counting = false r.VoyageRocketState.rem = 0')
+    game.run(f'rocket.handle({{ "rkst", 0, "{PATH}", "65", "0", "-", "c", from = 1 }})')
+    for _ in range(12):
+        _tick(game)
+    assert game.eval('called("RequestLaunched")') == 1
+    assert game.eval('called("DoLaunchPlayback")') == 1
+    assert game.eval('r.VoyageRocketState.launched') is True
+    assert game.eval('sent("host|rkact")') == 0
+
+
+def test_guest_plays_the_launch_itself_when_the_state_component_does_not(game):
+    _guest_at_a_counting_host(game)
+    game.run('r.VoyageRocketState.counting = false r.VoyageRocketState.takesLaunch = false')
+    game.run(f'rocket.handle({{ "rkst", 0, "{PATH}", "65", "0", "-", "c", from = 1 }})')
+    for _ in range(20):
+        _tick(game)
+    assert game.eval('called("RequestLaunched")') == 1
+    assert game.eval('called("DoLaunchPlayback")') == 1     # the rocket's own playback, once
+    assert game.eval('r.VoyageRocketState.launched') is True
+
+
+def test_guest_lets_its_own_countdown_launch_and_is_not_stopped(game):
+    _guest_at_a_counting_host(game)
+    # The host's rocket is up a moment before this game's countdown ends.
+    game.run(f'rocket.handle({{ "rkst", 0, "{PATH}", "65", "0", "-", "c", from = 1 }})')
+    for _ in range(12):
+        _tick(game)
+    assert game.eval('called("AbortLaunchSequence")') == 0
+    assert game.eval('called("RequestLaunched")') == 0
+    game.run('r:DoLaunchPlayback()')                # the countdown here ends in the game's launch
+    for _ in range(12):
+        _tick(game)
+    assert game.eval('called("DoLaunchPlayback")') == 1
+    assert game.eval('called("RequestLaunched")') == 0
+
+
+def test_guest_does_not_launch_for_a_rocket_that_flew_before_it_came(game):
+    _setup(game, me=2)
+    game.run(f'r = rocketAt("{PATH}")')
+    _tick(game)
+    game.run(f'rocket.handle({{ "rkst", 0, "{PATH}", "65", "0", "0000", "s", from = 1 }})')
+    for _ in range(12):
+        _tick(game)
+    assert game.eval('#CALLS') == 0
+
+
+def test_an_older_hosts_launchstate_is_no_word_about_the_flight(game):
+    _setup(game, me=2)
+    game.run(f'r = rocketAt("{PATH}")')
+    _tick(game)
+    game.run(f'rocket.handle({{ "rkst", 0, "{PATH}", "8", "0", from = 1 }})')
+    game.run(f'rocket.handle({{ "rkst", 0, "{PATH}", "11", "0", from = 1 }})')
+    for _ in range(12):
+        _tick(game)
+    assert game.eval('#CALLS') == 0
+
+
+def test_guest_takes_its_own_reward_out_when_the_host_launched_too(game):
+    _guest_at_a_counting_host(game)
+    game.run('r.VoyageRocketState.counting = false')
+    game.run(f'rocket.handle({{ "rkst", 0, "{PATH}", "65", "0", "-", "c", from = 1 }})')
+    for _ in range(12):
+        _tick(game)
+    assert game.eval('called("remove RocketReward-1256-507")') == 1
+    assert game.eval('next(ACTIONS)') is None
+
+
+def test_guest_alone_at_the_rocket_keeps_its_reward(game):
+    _setup(game, me=2)
+    game.run(f'r = rocketAt("{PATH}")')
+    _tick(game)
+    game.run('r.VoyageRocketState.counting = true')
+    _tick(game)
+    game.run('r:DoLaunchPlayback()')
+    for _ in range(12):
+        _tick(game)
+    assert game.eval('ACTIONS["RocketReward-1256-507"]') is True
+    assert game.eval('called("remove RocketReward-1256-507")') == 0
+
+
+def test_a_capsule_built_on_the_rocket_here_is_told_to_everyone(game):
+    """Report 20261219-222626: the fabricated capsule is the rocket's own flag
+    (bHasTop), set in the builder's game alone."""
+    _setup(game, me=1)
+    game.run(f'r = rocketAt("{PATH}")')
+    _tick(game)
+    game.run('r.bHasTop = true')                    # the game's OnCapsuleActorSpawned_Event
+    _tick(game)
+    _tick(game)
+    assert game.eval(f'sent("*|rkhatch|{PATH}|5|1")') == 1
+    assert game.eval('#SENT') == 1
+
+
+def test_a_capsule_built_elsewhere_is_put_on_here_with_the_games_own_call(game):
+    _setup(game, me=3)
+    game.run(f'r = rocketAt("{PATH}")')
+    _tick(game)
+    game.run(f'rocket.handle({{ "rkhatch", 0, "{PATH}", "5", "1", from = 1 }})')
+    assert game.eval('called("top=true")') == 1
+    assert game.eval('r.bHasTop') is True
+    _tick(game)
+    _tick(game)
+    assert game.eval('sent("*|rkhatch")') == 0      # not sent back
+    # Taken off again at the other (its booster came back).
+    game.run(f'rocket.handle({{ "rkhatch", 0, "{PATH}", "5", "0", from = 1 }})')
+    assert game.eval('called("top=false")') == 1 and game.eval('r.bHasTop') is False
+
+
+def test_a_capsule_for_a_rocket_not_loaded_is_put_on_when_it_comes(game):
+    _setup(game, me=2)
+    _tick(game)
+    game.run(f'rocket.handle({{ "rkhatch", 0, "{PATH}", "5", "1", from = 1 }})')
+    game.run(f'r = rocketAt("{PATH}")')
+    _tick(game, 5.1)
+    assert game.eval('r.bHasTop') is True and game.eval('called("top=true")') == 1
+
+
+def test_a_capsule_the_games_call_does_not_take_is_set_by_its_flag(game):
+    _setup(game, me=2)
+    game.run(f'r = rocketAt("{PATH}") r.refuse.bHasTop = true')
+    _tick(game)
+    game.run(f'rocket.handle({{ "rkhatch", 0, "{PATH}", "5", "1", from = 1 }})')
+    _tick(game)
+    assert game.eval('r.bHasTop') is False
+    _tick(game, 3.1)
+    assert game.eval('r.bHasTop') is True
+    assert game.eval('called("top=true")') == 2 and game.eval('called("setup")') == 1
+    _tick(game)
+    assert game.eval('sent("*|rkhatch")') == 0
+
+
+def test_the_hosts_snapshot_carries_the_capsule(game):
+    _setup(game, me=1)
+    game.run(f'r = rocketAt("{PATH}") r.bHasTop = true')
+    _tick(game)
+    game.run('rocket.handle({ "ready", 0, from = 2 })')
+    assert game.eval(f'sent("2|rkst|{PATH}|64|0|00001|s")') == 1
+
+
+def test_a_guest_takes_the_capsule_from_the_snapshot_and_an_older_hosts_does_not_touch_it(game):
+    _setup(game, me=2)
+    game.run(f'r = rocketAt("{PATH}")')
+    _tick(game)
+    game.run(f'rocket.handle({{ "rkst", 0, "{PATH}", "64", "0", "00001", "s", from = 1 }})')
+    assert game.eval('r.bHasTop') is True
+    # Four flags from a host of an earlier build: the capsule stays as it is.
+    game.run(f'rocket.handle({{ "rkst", 0, "{PATH}", "64", "0", "0000", "s", from = 1 }})')
+    assert game.eval('r.bHasTop') is True and game.eval('called("top=false")') == 0
+
+
+def test_guest_takes_its_own_reward_out_when_the_hosts_word_comes_after_its_own_launch(game):
+    """Guest's log 2026-12-19, 23:41:47: "launched here and not at the host,
+    this game's own reward is kept" and "launched at the host" in the same
+    second. The guest got a platform of its own, 260 m from the host's."""
+    _guest_at_a_counting_host(game)
+    game.run('r:DoLaunchPlayback()')                # the countdown here ends first
+    _tick(game)
+    assert game.eval('ACTIONS["RocketReward-1256-507"]') is True
+    game.run(f'rocket.handle({{ "rkst", 0, "{PATH}", "65", "0", "-", "c", from = 1 }})')
+    for _ in range(4):
+        _tick(game)
+    assert game.eval('called("remove RocketReward-1256-507")') == 1
+    assert game.eval('next(ACTIONS)') is None

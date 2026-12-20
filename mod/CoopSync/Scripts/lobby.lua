@@ -7,6 +7,7 @@ local T = require("text")
 local notice = require("notice")
 local MAX_PLAYERS = require("maxplayers")
 local modsync = require("modsync")
+local hostupdate = require("hostupdate")
 local store = require("store")
 
 -- 0.5-mp8 (upstream 0.4; one step per release, not per change): up to eight
@@ -53,7 +54,7 @@ local store = require("store")
 -- 0.5.7-mp8: colour, the colour a guest chose for itself (marks.lua, colors.choose);
 -- wsnd, the sounds of a held tool (zap.lua); plc and plcx, a placed thing as the
 -- game's save record and its removal (placed.lua).
--- 0.5.8-mp8: sigset, a signal module's saved settings, and sensv, the host's sensor readings (sigsync.lua); questtrig, a quest trigger that turned on (quests.lua); worldname
+-- 0.5.8-mp8: sigset, a signal module's saved settings, and sensv, the host's sensor readings (sigsync.lua); questtrig, a quest trigger that turned on (quests.lua); scan, an item a player scanned (scans.lua); qlogic, what a quest logic counted (questlogic.lua); uplink, an uplink tower charged or activated (uplink.lua); mapicon, mapask and mapicons, the icons placed on the map (mapicons.lua); mapmark, markask and marks, the marks on the map's places (mapmarks.lua); lock, lockask and locks, the doors' code locks (codelocks.lua); worldname wlogic, a world logic action that ran in one game (worldlogic.lua, only written down); comm, commask, commall and commsel, the committees at the space terminal (committee.lua); grow, growask and growall, a human growing in a Lazarus rack (growth.lua).
 -- field 4, the world's id the guests keep their things by (lobby.worldId).
 -- Raise it once per release that changes the wire, in the smallest step (user
 -- 2026-12-06: after 0.5.2-mp8 came 0.5.3-mp8, never a jump like 0.6),
@@ -67,7 +68,7 @@ local store = require("store")
 M.VERSION = "0.5.8-mp8"
 -- Hash of the kinds sent and handled (luatests/wire_kinds.txt). Only the test
 -- reads it: a reminder to raise VERSION, not something compared on the wire.
-M.WIRE_SIG = "c94fde9b43fd67a9"
+M.WIRE_SIG = "12d48bc486679fa9"
 -- Which build of the mod this is (package.py: the version and every script).
 -- Two builds with the same message kinds still act differently, and played
 -- together that showed as bugs nobody could explain (analysis 2026-12-14; on
@@ -671,9 +672,18 @@ local function coopnetAlive()
 end
 
 -- A normal start (no test bench) runs coopnet.exe next to the mod; it quits
--- by itself when the game closes.
+-- by itself when the game closes. A sign of life may be the last one of the
+-- coopnet before (it ended with the last game, seconds ago): looked at again
+-- once that one would be too old, and started then if nobody renewed it.
+local ALIVE_AGAIN = 12
+local aliveCheckAt
 function M.startCoopnet()
-    if coopnetAlive() then log("coopnet already running") return end
+    aliveCheckAt = nil
+    if coopnetAlive() then
+        log("coopnet already running")
+        aliveCheckAt = os.clock() + ALIVE_AGAIN
+        return
+    end
     local f = io.open(COOPNET, "rb")
     if not f then log.warn("coopnet.exe missing") status("no_coopnet") return end
     f:close()
@@ -810,6 +820,18 @@ function M.newWorld(name, mode)
     return true
 end
 
+-- Set by main.lua: false while the game still puts a loaded world together
+-- (cableload.lua); a save then takes the cables out of it.
+M.maySave = nil
+local function mustWait() return M.maySave ~= nil and not M.maySave() end
+local queuedSave            -- the Esc menu's save asked for meanwhile
+-- While the game still writes a save it refuses the next one: the host's Save
+-- in the second of an autosave said "failed" (two copies on one PC, 2026-12-19).
+local function stillSaving(sub)
+    local ok, pending = pcall(function() return sub:HasPendingSaveGame() end)
+    return ok and pending == true
+end
+
 local function requestSave(sub, name, why)
     local slot = "Coop/" .. name
     local okT, since = pcall(function() return sub:GetTimeSinceLastSave() end)
@@ -828,6 +850,13 @@ function M.saveNow(name)
     if role ~= "host" or not world or pendingLoad then return false end
     local sub = subsystem()
     if not sub then return false end
+    local loading = mustWait()
+    if loading or stillSaving(sub) then
+        log("saving %s waits until %s", name, loading and "the loaded world is put together" or "the save before it is written")
+        queuedSave, M.saveResult = name, "saving"
+        return true
+    end
+    queuedSave = nil
     lastSave = os.time()
     if not requestSave(sub, name, " (menu)") then
         M.saveResult = "failed"
@@ -1071,6 +1100,12 @@ function M.wireDiffers(hostVersion, hostSig)
     status("wire_differs", tostring(hostVersion))
 end
 
+-- The host's copy was declined (why is nil) or did not come.
+function M.updateEnded(why, hostVersion)
+    leave()
+    if why then status("upd_failed", why) else status("wire_differs", tostring(hostVersion)) end
+end
+
 leave = function()
     log("multiplayer ended: guard off, role %s reset", tostring(role))
     holdAutosave(false)
@@ -1087,6 +1122,7 @@ leave = function()
     role, world, home, hostWorld, joinPeer, M.peerName, M.hostMode, hostCopy = nil, nil, nil, nil, nil, nil, nil, nil
     hostWorldId = nil
     firstSave, saveWatch, M.saveResult, nextGen = false, nil, nil, nil
+    queuedSave = nil
     wasInMp, onTitleSince, sentName = false, nil, nil
     followHost, staleWorld, joinClock, creatingUntil = false, false, nil, 0
     if M.onLeave then M.onLeave() end
@@ -1127,6 +1163,7 @@ end
 -- saying hello, as after a host that went away; a host that starts again lets
 -- us in, and Cancel still ends it. Returns true when that was the case.
 local function hostGoneOnTitle(why)
+    if role == "guest" and hostupdate.hostGone() then return true end
     if role ~= "guest" or joining or not expectWorld or levelName() == MAP then return false end
     -- Kicked: the host's !who and hostbye that follow are no reason to come back.
     if M.kicked then return false end
@@ -1194,6 +1231,13 @@ function M.guestReadyNow(id)
 end
 
 function M.tick()
+    if aliveCheckAt and os.clock() >= aliveCheckAt then
+        aliveCheckAt = nil
+        if not coopnetAlive() then
+            log("the coopnet that ran has ended")
+            M.startCoopnet()
+        end
+    end
     local level = cachedLevel()
     -- Not while joining: the hello carries the name, and a line ahead of the
     -- hello makes the host's coopnet turn the whole frame away.
@@ -1346,6 +1390,7 @@ function M.tick()
     if not sub then return end
     holdAutosave(true)
     checkSave(sub)
+    if queuedSave and not mustWait() and not stillSaving(sub) then M.saveNow(queuedSave) end
 
     -- The save for the waiting guests is asked for in M.afterNet.
     if saveJob and os.time() - saveJob.at >= 1 and not sub:HasPendingSaveGame() then
@@ -1393,6 +1438,7 @@ end
 function M.afterNet(drained)
     if role ~= "host" or not next(waiting) or saveJob or pendingLoad then cutHeld = nil return end
     if not (inWorldSince and os.time() - inWorldSince > 10) then return end
+    if mustWait() then return end
     if not drained then
         cutHeld = cutHeld or os.time()
         if os.time() - cutHeld < CUT_HOLD then return end
@@ -1447,14 +1493,14 @@ function M.handle(msg)
             -- guest without the field is older than this check.
             if msg[6] ~= M.WIRE_SIG then
                 log.warn("player %s refused: protocol %s, ours %s (version %s)", tostring(from), tostring(msg[6]), M.WIRE_SIG, tostring(msg[3]))
-                net.sendTo(from, "refused", "wire", M.VERSION, M.WIRE_SIG)
+                net.sendTo(from, "refused", "wire", M.VERSION, M.WIRE_SIG, hostupdate.fields(from))
                 return true
             end
             -- The same kinds but another build (M.BUILD): not let in either.
             -- A guest without the field is older than this check.
             if msg[7] ~= M.BUILD then
                 log.warn("player %s refused: build %s, ours %s (version %s)", tostring(from), tostring(msg[7]), M.BUILD, tostring(msg[3]))
-                net.sendTo(from, "refused", "build", M.release() .. " " .. M.BUILD, M.WIRE_SIG)
+                net.sendTo(from, "refused", "build", M.release() .. " " .. M.BUILD, M.WIRE_SIG, hostupdate.fields(from))
                 return true
             end
             pcall(function() require("drift").hello(from) end)
@@ -1480,7 +1526,16 @@ function M.handle(msg)
         end
         return true
     elseif kind == "refused" then
-        if joining and fromHost then M.wireDiffers(msg[4], msg[5]) end
+        if joining and fromHost then
+            -- The host may offer its own copy with it (hostupdate.lua): the
+            -- session stays open for the package until the player has answered.
+            if hostupdate.offered(msg, joinPeer) then
+                joining, rejoinPeer, joinClock = false, nil, nil
+                status("wire_differs", tostring(msg[4]))
+            else
+                M.wireDiffers(msg[4], msg[5])
+            end
+        end
         return true
     elseif kind == "welcome" then
         -- A host older than the check in "hello" lets anyone in.

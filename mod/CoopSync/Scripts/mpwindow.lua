@@ -942,6 +942,20 @@ local function buildHelp(S, ui, list)
             S.crashRow = w
         end
     else
+        -- Mission steps another player did that the game keeps open in this
+        -- player's list (questopen.lua), newest first, to read again.
+        ui.section(list, T("mp_sec_qopen"))
+        local steps = require("questopen").entries()
+        if #steps == 0 then
+            ui.help(ui.entry(list, T("mp_q_none_label"), T("mp_q_none")), T("mp_sec_qopen"), T("mp_d_qopen"))
+        end
+        for _, e in ipairs(steps) do
+            local state = e.state == "done" and "mp_q_done" or "mp_q_open"
+            -- The step's own text in the row: three steps of one mission were
+            -- three rows with the mission's name (user 2026-12-18).
+            local w = ui.entry(list, e.task or e.title or e.quest, T(state, e.by))
+            ui.help(w, e.title or e.quest, T("mp_q_step", e.task or T("mp_q_unnamed", e.idx + 1)) .. "\n\n" .. T("mp_d_qopen"))
+        end
         ui.section(list, T("mp_sec_boat"))
         local unstuck = ui.button(list, T("unstuck"), "unstuck")
         ui.help(unstuck, T("unstuck"), T("mp_d_unstuck"))
@@ -1036,7 +1050,13 @@ local function friendValue(e)
     elseif s == "guest" or s == "menu" or s == "offline" or s == "waiting" or s == "declined" or s == "removed" then
         v = T("mp_f_" .. s)
     else v = s end
-    if fr.online(e) and not friendVersionOk(e) then v = v .. " · " .. T("other_version", e.version) end
+    -- The release an online friend runs (told by builds from 0.3.35 on);
+    -- the protocol version only where it is all that is known, or differs.
+    if fr.online(e) then
+        local rel = e.release ~= nil and e.release ~= ""
+        if rel then v = v .. " · " .. T("mp_f_ver", e.release) end
+        if e.version and e.version ~= "" and (not rel or not friendVersionOk(e)) then v = v .. " · " .. T("other_version", e.version) end
+    end
     return v
 end
 
@@ -1045,6 +1065,7 @@ local function friendHelp(e, request)
     local fr = friendsMod()
     local s = fr.statusOf(e)
     local d = T("mp_d_f_" .. s, e.name, e.world or "")
+    if fr.online(e) and e.release and e.release ~= "" then d = d .. "\n" .. T("mp_d_f_ver", e.release, lobby.release()) end
     if fr.online(e) and not friendVersionOk(e) then d = d .. "\n" .. T("mp_d_f_version", e.version, lobby.VERSION) end
     return upper(e.name), d
 end
@@ -1053,7 +1074,7 @@ local function friendsSig()
     local fr, parts = friendsMod(), {}
     for _, e in ipairs(fr.requests()) do parts[#parts + 1] = "r" .. e.id .. "=" .. e.name end
     for _, e in ipairs(fr.list()) do parts[#parts + 1] = e.id .. "=" .. e.name end
-    for _, e in ipairs(fr.steamWithMod()) do parts[#parts + 1] = "s" .. e.id .. "=" .. e.name .. "=" .. (e.version or "") end
+    for _, e in ipairs(fr.steamWithMod()) do parts[#parts + 1] = "s" .. e.id .. "=" .. e.name .. "=" .. (e.version or "") .. "=" .. (e.release or "") end
     return table.concat(parts, ",")
 end
 
@@ -1087,7 +1108,8 @@ local function fillFriends(S)
         S.ui.section(list, T("mp_sec_steam"))
         for _, e in ipairs(steam) do
             local id, name, ver = e.id, e.name, e.version or ""
-            local w = S.ui.row(list, "friends", name, T("mp_f_steam", ver), { kind = "steam", id = id, name = name },
+            local shown = e.release and e.release ~= "" and T("mp_f_steam_ver", e.release) or T("mp_f_steam", ver)
+            local w = S.ui.row(list, "friends", name, shown, { kind = "steam", id = id, name = name },
                 function()
                     local d = T("mp_d_f_steam", name)
                     if ver ~= "" and ver ~= lobby.VERSION then d = d .. "\n" .. T("mp_d_f_version", ver, lobby.VERSION) end

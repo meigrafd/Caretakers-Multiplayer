@@ -207,6 +207,8 @@ function M.saved()
     pendingSmall = T("ntc_saved")
 end
 function M.left(name) add("ntc_left", name) end
+-- questopen.lua: another player did a mission step the game keeps open here.
+function M.questStep(name) add("ntc_queststep", name) end
 
 -- boat.lua: this player sat down at a boat's helm another player drives,
 -- and was got out again at once; says who has it.

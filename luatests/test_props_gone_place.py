@@ -47,6 +47,17 @@ def test_other_pieces_send_a_plain_gone(game):
     assert "gone|-701" in _sent(game)
 
 
+def test_a_part_that_goes_with_its_thing_sends_nothing(game):
+    """A lamp's button has a save id of its own, another one in every game:
+    sent, the others took away whatever has that number there (2026-12-19)."""
+    game.run(SETUP)
+    game.run("""
+        a = piece(-702, 1)
+        a.ParentComponent = { Get = function() return { IsValid = function() return true end } end }
+        pickUp(a, 0) tick()""")
+    assert not any(s.startswith("gone|") for s in _sent(game))
+
+
 def test_the_piece_at_the_place_goes_whoever_sent_it(game):
     game.run(SETUP + JUNK)
     # Here the pieces have other save ids than in the sender's game.

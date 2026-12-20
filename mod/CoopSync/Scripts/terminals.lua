@@ -33,6 +33,9 @@ function M.init(netModule, logFn, nowFn, boxesModule, propsModule)
     net, log, now, boxes, props = netModule, log.of(logFn), nowFn, boxesModule, propsModule
 end
 
+-- gameev.lua: the game's own call for what this module looks at was heard.
+function M.soon() lastPoll = -100 end
+
 function M.reset() terms, known, lastScan, lastPoll = {}, {}, -100, -100 end
 
 function M.tick()

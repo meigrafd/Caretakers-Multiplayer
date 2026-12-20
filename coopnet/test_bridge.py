@@ -649,7 +649,11 @@ def test_game_closed_says_goodbye_before_the_snapshot(tmp_path, monkeypatch):
         def install(self):
             calls.append("install")
     b.updater = Updater()
+    alive = os.path.join(b.io_dir, "coopnet.alive")
+    with open(alive, "w") as f:
+        f.write("1")
     coopnet.game_closed(b, 0)
+    assert not os.path.exists(alive)        # the next game starts its own coopnet
     assert calls == ["goodbye", "snapshot", "recover", "wait", "install"]
     b.link.sock.close()
 

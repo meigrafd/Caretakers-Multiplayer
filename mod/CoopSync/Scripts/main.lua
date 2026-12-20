@@ -15,6 +15,19 @@ function RotInto(t, p, y, r)
     return t
 end
 
+-- The mod's own loader for its modules (modload.lua), before the first
+-- require: with UE4SS's, every line number of a module is one too high.
+-- Without the file everything loads as before.
+do
+    local f = loadfile("ue4ss/Mods/CoopSync/Scripts/modload.lua")
+    local ok, m = false, nil
+    if f then ok, m = pcall(f) end
+    if ok and type(m) == "table" then
+        package.loaded.modload = m
+        m.install()
+    end
+end
+
 -- The garbage collector, in small portions (heap.lua).
 local heap = require("heap")
 heap.start()
@@ -59,7 +72,9 @@ local quests = require("quests")
 local props = require("props")
 local drops = require("drops")
 local power = require("power")
+local cableload = require("cableload")
 local lobby = require("lobby")
+local hostupdate = require("hostupdate")
 local friends = require("friends")
 local hostlost = require("hostlost")
 local menu = require("menu")
@@ -203,12 +218,17 @@ local function pcallDone(ok, ...)
         if not pcallSeen[site] then
             pcallSeen[site] = true
             pcallLogged = pcallLogged + 1
-            rawPcall(log.error, "pcall error %s: %s", site, (tostring((...)):match("[^\n]*")))
+            rawPcall(log.error, "pcall error %s: %s", site, log.errorLine((...)))
         end
     end
     return ok, ...
 end
 function pcall(f, ...) return pcallDone(rawPcall(f, ...)) end
+-- Said once when the mod's own loader (modload.lua) loaded nothing: whoever
+-- reads a line number in this log has to know it.
+if not (package.loaded.modload and package.loaded.modload.own > 0) then
+    log.warn("modules: loaded by UE4SS's loader, not the mod's own; line numbers of every file but main.lua are one too high in this log")
+end
 
 
 -- UEHelpers.GetPlayerController can return another player's controller, so
@@ -314,6 +334,7 @@ end
 local function deckPosition(pawn)
     pcall(measureBoat)
     if boat.isBoat(pawn) then
+        boat.standing = "driving"   -- for the boat's diagnosis line
         -- At the wheel: where the game put the driver on this boat (it rides
         -- mounted, bMountCharacterWithVehicle). The place kept from walking
         -- was sent instead, and the others saw the driver standing where they
@@ -331,10 +352,20 @@ local function deckPosition(pawn)
     end
     -- pawn:GetMovementBase() is not callable here (UE4SS), so the base was
     -- never seen and the bounds below decided alone (2026-11-16).
-    local okB, base = pcall(function() return pawn.CharacterMovement:GetMovementBase() end)
+    -- Only a character stands on something. The camera drone is a vehicle
+    -- pawn without a CharacterMovement; asked all the same, it wrote a pcall
+    -- error line (host's log 2026-12-20, 00:40:28). With no base the bounds
+    -- below decide, as they did after that error.
+    local okB, base = pcall(function()
+        if not pawn:IsA(StaticFindObject("/Script/Engine.Character")) then return nil end
+        return pawn.CharacterMovement:GetMovementBase()
+    end)
     local owner = okB and base and base:IsValid() and base:GetOwner()
     local ownerClass = owner and require("alive").class(owner)
     local baseName = ownerClass and (ownerClass .. "/" .. base:GetFName():ToString()) or "-"
+    boat.standing = ownerClass and baseName or "none"   -- for the boat's diagnosis line
+    -- An elevator's floor is ridden like a deck (doors.lua, liftKey).
+    local lift = owner and owner:IsValid() and doors.liftKey(owner) or nil
     -- The deck may be a module actor attached to the boat.
     for _ = 1, 5 do
         if not (owner and owner:IsValid()) or boat.isBoat(owner) then break end
@@ -364,7 +395,7 @@ local function deckPosition(pawn)
         end
     end
     -- Logged when the boat (or none) changes, not every step between stairs and floors.
-    local standing = owner and (boat.keyOf(owner) .. " (" .. how .. ")") or "no boat"
+    local standing = owner and (boat.keyOf(owner) .. " (" .. how .. ")") or lift and "an elevator" or "no boat"
     if baseName ~= lastBaseName then
         lastBaseName = baseName
         -- Each kind of ground once per game run (debug): what a player can ride
@@ -377,7 +408,11 @@ local function deckPosition(pawn)
         if standing ~= lastStanding then log.debug("standing on %s -> %s", baseName, standing) end
         lastStanding = standing
     end
-    if not owner then onDeck = nil return nil end
+    if not owner then
+        -- The key only: the place on the elevator is worked out at each send.
+        onDeck = lift and { key = lift, x = 0, y = 0, z = 0, yaw = 0 } or nil
+        return onDeck
+    end
     local rel = UEHelpers.GetKismetMathLibrary():InverseTransformLocation(owner:GetTransform(), l)
     local yaw = pawn:K2_GetActorRotation().Yaw - owner:K2_GetActorRotation().Yaw
     onDeck = { key = boat.keyOf(owner), x = rel.X, y = rel.Y, z = rel.Z, yaw = yaw }
@@ -473,14 +508,23 @@ local function onDeckNow(pawn, l, r)
     if not deckKey then return nil end
     if deckDriving then return onDeck end
     -- The tick decided this boat (refreshDeck): only whether it is still there.
-    local b = boat.get(deckKey)
+    -- An elevator: its actor, and its moving floor as the frame.
+    local b, floor
+    if doors.isLift(deckKey) then b, floor = doors.liftOf(deckKey) else b = boat.get(deckKey) end
     if not b then return nil end
     -- The character's location can be a frame behind the boat's (whichever moved last
     -- this frame), so at speed the puppet slid back and forth (user 2026-11-18). The
     -- location relative to the deck it stands on is saved together with the character.
-    local bt = xform.read(b:GetTransform(), boatTf)
+    local bt = xform.read(floor and floor:K2_GetComponentToWorld() or b:GetTransform(), boatTf)
     local rel, based, boatYaw
-    if bt then rel, based, boatYaw = onDeckLua(pawn, b, bt, l) else rel, based, boatYaw = onDeckKml(pawn, b, l) end
+    if bt then
+        rel, based, boatYaw = onDeckLua(pawn, b, bt, l)
+    elseif floor then
+        rel = UEHelpers.GetKismetMathLibrary():InverseTransformLocation(floor:K2_GetComponentToWorld(), l)
+        boatYaw = floor:K2_GetComponentRotation().Yaw
+    else
+        rel, based, boatYaw = onDeckKml(pawn, b, l)
+    end
     if based and math.abs(based.X - rel.X) + math.abs(based.Y - rel.Y) + math.abs(based.Z - rel.Z) > 100 then based = nil end
     if Coop and Coop.deckMeasure then measureDeck(rel, based) end
     if based then rel = based end
@@ -694,6 +738,9 @@ local function handle(msg, inWorld)
     -- coopnet never hands a game its own lines; one that claims to be from
     -- this game's slot is dropped before any module sees it.
     if msg.from and msg.from == net.me then return end
+    -- The host is another build and offers its copy (hostupdate.lua): nothing
+    -- else it says is for this one.
+    if hostupdate.handle(msg) or (msg.from and hostupdate.active()) then return end
     if bugreport.handle(msg) or menu.handle(msg) or friends.handle(msg) or lobby.handle(msg) or require("modsync").handle(msg) then return end
     -- The host's round trip table only stores numbers: taken before the role
     -- and the settled world, so a guest still joining or loading sees the
@@ -737,8 +784,8 @@ local function handle(msg, inWorld)
         end
         return
     end
-    if doors.handle(msg) or ladders.handle(msg) or quests.handle(msg) or swarms.handle(msg) or props.handle(msg) or drops.handle(msg) or paint.handle(msg) or gear.handle(msg) or shots.handle(msg) or zap.handle(msg) or drone.handle(msg) or power.handle(msg) or mods.handle(msg) or prog.handle(msg) or build.handle(msg) or boat.handle(msg) or weather.handle(msg) or npc.handle(msg) or boxes.handle(msg) or machines.handle(msg) or repair.handle(msg) or vehicles.handle(msg) or lamp.handle(msg) or phone.handle(msg) or mapicons.handle(msg) or terminals.handle(msg) or rocket.handle(msg) or npcfx.handle(msg) or peerinv.handle(msg) or peerpower.handle(msg) or anim.handle(msg) or ocean.handle(msg) or require("zone").handle(msg)
-        or require("hoop").handle(msg) or require("cdoors").handle(msg) or require("placed").handle(msg) or require("layview").handle(msg) or require("sigsync").handle(msg) then return end
+    if doors.handle(msg) or ladders.handle(msg) or quests.handle(msg) or swarms.handle(msg) or props.handle(msg) or drops.handle(msg) or paint.handle(msg) or gear.handle(msg) or shots.handle(msg) or zap.handle(msg) or drone.handle(msg) or power.handle(msg) or mods.handle(msg) or prog.handle(msg) or build.handle(msg) or boat.handle(msg) or weather.handle(msg) or npc.handle(msg) or boxes.handle(msg) or machines.handle(msg) or repair.handle(msg) or vehicles.handle(msg) or lamp.handle(msg) or phone.handle(msg) or terminals.handle(msg) or rocket.handle(msg) or npcfx.handle(msg) or peerinv.handle(msg) or peerpower.handle(msg) or anim.handle(msg) or ocean.handle(msg) or require("zone").handle(msg)
+        or require("hoop").handle(msg) or require("cdoors").handle(msg) or require("placed").handle(msg) or require("layview").handle(msg) or require("sigsync").handle(msg) or require("scans").handle(msg) or require("questlogic").handle(msg) or require("uplink").handle(msg) or require("mapicons").handle(msg) or require("mapmarks").handle(msg) or require("codelocks").handle(msg) or require("portals").handle(msg) or require("worldlogic").handle(msg) or require("committee").handle(msg) or require("growth").handle(msg) then return end
 end
 
 local sectionCost, sectionAt = {}, os.time()
@@ -870,7 +917,6 @@ local worldModules = {
     { "paint", function() return paint.tick() end, "paint error" },
     { "gear", function() return gear.tick() end, "equipment error" },
     { "shots", function() return shots.tick() end, "shot error" },
-    { "mapicons", function() return mapicons.tick() end, "map error" },
     { "terminals", function() return terminals.tick() end, "terminal error" },
     { "rocket", function() return rocket.tick() end, "rocket error" },
     { "hoop", function() return require("hoop").tick() end, "hoop error" },
@@ -917,6 +963,7 @@ local function tick()
     -- Also on the title screen: a guest is asked about the host's mods while
     -- it joins, and the host's per-guest answer timers run in the world.
     timed("modds", require("modsync").tick)
+    timed("hostupdate", hostupdate.tick)
     timed("grafik", grafik.tick)
     timed("friends", friends.tick)
     -- No level to be had: the tick stops here, as when each check asked it.
@@ -952,14 +999,14 @@ local function tick()
             -- nothing of the old world carries over into the next one.
             inbox.worldLeft()
             net.worldLeft()
-            props.reset() power.reset() drops.reset() doors.reset() ladders.reset() prog.reset() quests.reset()
+            props.reset() power.reset() cableload.reset() drops.reset() doors.reset() ladders.reset() prog.reset() quests.reset() require("scans").reset() require("questlogic").reset() require("questopen").reset() require("gameev").reset() require("uplink").reset() require("gone").reset() require("mapicons").reset() require("mapmarks").reset() require("codelocks").reset() require("portals").reset() require("worldlogic").reset() require("committee").reset() require("growth").reset()
             faults.reset() drift.worldLeft() hostset.worldLeft() slots.reset()
         end
         settledAt, calmSince, lastTickAt, lastHitchAt = nil, nil, nil, nil
         -- GetRealTimeSeconds starts over with each world: with the old stamps kept, no own
         -- position was sent and the other's new ones were dropped as older (user 2026-11-27).
         lastPosSent = -100 posStep = 1 posGate = gate.newPos() peers.worldLeft() lane.last = -100
-        worldSince = nil posReady = false death.reset() inv.reset() build.reset() boat.reset() weather.reset() ocean.reset() swarms.reset() npc.reset() loading.reset() boxes.reset() machines.reset() repair.reset() vehicles.reset() lamp.reset() phone.reset() paint.reset() gear.reset() shots.reset() zap.reset() assets.reset() drone.reset() mapicons.reset() terminals.reset() rocket.reset() npcfx.reset() peerinv.reset() peerpower.reset() hostlost.reset() notice.reset() pausemenu.reset() require("spot").reset() require("zone").reset() require("resync").reset() require("native").reset() require("pending").reset() require("hoop").reset() require("cdoors").reset() require("placed").reset() require("layview").reset() require("sigsync").reset() require("tow").reset()
+        worldSince = nil posReady = false death.reset() inv.reset() build.reset() boat.reset() weather.reset() ocean.reset() swarms.reset() npc.reset() loading.reset() boxes.reset() machines.reset() repair.reset() vehicles.reset() lamp.reset() phone.reset() paint.reset() gear.reset() shots.reset() zap.reset() assets.reset() drone.reset() terminals.reset() rocket.reset() npcfx.reset() peerinv.reset() peerpower.reset() hostlost.reset() notice.reset() pausemenu.reset() require("spot").reset() require("zone").reset() require("resync").reset() require("native").reset() require("pending").reset() require("hoop").reset() require("cdoors").reset() require("placed").reset() require("layview").reset() require("sigsync").reset() require("tow").reset()
         if leftWorld then heap.clean("world change") end
         return
     end
@@ -1002,6 +1049,19 @@ local function tick()
     timed("stegar", ladders.tick, realTime())
     timed("container doors", require("cdoors").tick)
     timed("quests", quests.tick, realTime())
+    timed("scans", require("scans").tick, realTime())
+    timed("questlogic", require("questlogic").tick, realTime())
+    timed("gameev", require("gameev").tick, realTime())
+    timed("uplink", require("uplink").tick, realTime())
+    timed("gone", require("gone").tick, realTime())
+    timed("mapicons", require("mapicons").tick, realTime())
+    timed("mapmarks", require("mapmarks").tick, realTime())
+    timed("codelocks", require("codelocks").tick, realTime())
+    timed("portals", require("portals").tick, realTime())
+    timed("questopen", require("questopen").tick, realTime())
+    timed("worldlogic", require("worldlogic").tick, realTime())
+    timed("committee", require("committee").tick, realTime())
+    timed("growth", require("growth").tick, realTime())
     timed("mods", mods.tick)
     timed("deck", refreshDeck)
     -- A guest sends its place only once spot.lua has put it back where it
@@ -1029,7 +1089,10 @@ local function tick()
     if curLevel == "VoyageWorld2" then okDrops, errDrops = timed("drops", drops.tick) end
     if not okDrops then faults.fold("drops", "drops error", errDrops) end
     local okPower, errPower = true, nil
-    if curLevel == "VoyageWorld2" then okPower, errPower = timed("power", power.tick) end
+    if curLevel == "VoyageWorld2" then
+        okPower, errPower = timed("power", power.tick)
+        timed("cableload", cableload.tick, realTime())
+    end
     if not okPower then faults.fold("power", "power error", errPower) end
     timed("puppet", peers.tick)
     if curLevel == "VoyageWorld2" then
@@ -1094,6 +1157,19 @@ require("cdoors").init(net, log, localPC)
 require("placed").init(net, log, localPC)
 require("layview").init(net, log, localPC)
 require("sigsync").init(net, log, localPC)
+require("scans").init(net, log, localPC)
+require("questlogic").init(net, log, localPC)
+require("questopen").init(require("store"), lobby, require("notice"), log)
+require("gameev").init(log)
+require("uplink").init(net, require("store"), lobby, log)
+require("gone").init(log)
+require("mapicons").init(net, lobby, log)
+require("mapmarks").init(net, lobby, log)
+require("codelocks").init(net, lobby, log)
+require("portals").init(net, lobby, log)
+require("worldlogic").init(net, lobby, log)
+require("committee").init(net, lobby, log, localPC)
+require("growth").init(net, lobby, log, peers)
 quests.init(net, log, localPC)
 props.init(net, log, localPC, realTime)
 drops.init(net, log, localPC, realTime, props)
@@ -1135,10 +1211,14 @@ end
 grafik.init(log, cmdline)
 require("modsync").init(net, log)
 lobby.init(net, log, levelName, setRole, ioName, function() return curLevel end)
+lobby.maySave = function() return cableload.ready() and not power.copying() end
 -- modsync: a guest's world goes out once that guest has answered (per slot);
 -- after installing the host's mods the guest's join ends (it restarts).
 require("modsync").onReady = function(slot) lobby.guestReadyNow(slot) end
 require("modsync").onDone = function() pcall(lobby.cancelJoin) end
+hostupdate.init(net, lobby, log)
+hostupdate.onAsk = menu.showMods
+hostupdate.onRestart = menu.restartGame
 -- A boat jump (docking, a quest change) drags every cable on it: they are
 -- held still for a moment (upstream 0.2.45), in each player's own game.
 boat.onJump = function() pcall(power.boatJump) end
@@ -1146,7 +1226,7 @@ boat.onJump = function() pcall(power.boatJump) end
 -- on would, among other things, stop the swarm spawners in a singleplayer world).
 -- Parked modules (faults.lua) run again in the next session's world: with the
 -- role gone the tick no longer reaches the world-left reset.
-lobby.onLeave = function() role = nil mods.setRole(nil) require("modsync").forget() notice.reset() peers.clear() grafik.leave() faults.reset() latency.reset() overview.reset() drift.reset() hostset.reset() boxes.forget() slots.reset() heap.clean("end of session") end
+lobby.onLeave = function() role = nil mods.setRole(nil) require("modsync").forget() hostupdate.forget() notice.reset() peers.clear() grafik.leave() faults.reset() latency.reset() overview.reset() drift.reset() hostset.reset() boxes.forget() slots.reset() heap.clean("end of session") end
 -- The session's players as lobby learns of them (the host from coopnet, a
 -- guest from the host's roster). The overview takes the time it first saw
 -- each one (by epoch: a new player in a freed slot starts at zero).
@@ -1164,6 +1244,7 @@ lobby.onPlayerLeft = function(id)
         hostset.forget(id)
         boxes.forget(id)
         require("modsync").forgetSlot(id)
+        hostupdate.forgetSlot(id)
     end
     peers.remove(id)
 end
@@ -1226,7 +1307,6 @@ build.init(net, log, realTime, props, console, localPC)
 npc.peer = anyPuppet
 npc.boats = boat.list
 loading.init(log, localPC, console)
-mapicons.init(net, log, realTime)
 peerinv.init(net, log, localPC, realTime, boxes, console, anyPuppet)
 boxes.skip = peerinv.isPuppetBox
 peerpower.init(net, log, localPC, realTime, anyPuppet, peerinv, text, console)
@@ -1428,3 +1508,11 @@ end)
 
 if not cmdRole then lobby.startCoopnet() end
 lobby.fromCommandLine(cmdRole, slot, join, hostWorld)
+-- The game was closed for the host's CoopSync: back to that host, unless the
+-- command line names something else to do. Read either way: a note left
+-- behind would be followed at a later start.
+do
+    local ok, peer = pcall(hostupdate.afterStart, "ue4ss/Mods/CoopSync/io/" .. ioName .. "/after_update.txt")
+    if not ok then log.error("update: %s", tostring(peer))
+    elseif peer and not (cmdRole or join or hostWorld) then lobby.fromCommandLine(nil, nil, peer, nil) end
+end

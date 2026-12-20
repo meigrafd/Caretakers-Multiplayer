@@ -101,12 +101,22 @@ def test_the_place_is_kept_while_walking_and_the_guest_is_put_back_there(game):
     assert game.eval('AT.X') == 5000 and game.eval('AT.Y') == -2000 and game.eval('AT.Z') == 350
 
 
-def test_nothing_kept_or_close_by_means_no_move(game):
+def test_nothing_kept_or_standing_on_the_place_means_no_move(game):
     _setup(game)
     game.run('tick()')
     assert game.eval('#teleports') == 0
-    game.run('spot.reset() writef("plats_k1.txt", "300 0 100 0\\n") tick()')
+    game.run('spot.reset() writef("plats_k1.txt", "30 0 100 0\\n") tick()')
     assert game.eval('#teleports') == 0
+
+
+def test_a_place_a_few_steps_from_the_hosts_is_gone_back_to(game):
+    # Report 20261219-215742: on a battery 3.6 m from where the save puts the
+    # guest and 1.9 m above it; left "staying" beside the host (within 10 m).
+    _setup(game)
+    game.run('AT = { X = 696824, Y = -16403, Z = 2590 }')
+    game.run('writef("plats_k1.txt", "696918 -16697 2784 0\\n") tick()')
+    assert game.eval('#teleports') == 1
+    assert game.eval('AT.X') == 696918 and game.eval('AT.Y') == -16697 and game.eval('AT.Z') == 2834
 
 
 def test_on_a_boat_the_guest_is_put_back_on_that_boat_wherever_it_lies(game):
@@ -259,3 +269,50 @@ def test_an_old_place_file_under_the_old_name_key_is_read(game):
     game.run('writef("plats_namn_Al_W.txt", "300 0 100 0\\n") spot.reset() tick()')
     assert not (game.root / "ue4ss/Mods/CoopSync/io/main/plats_namn_Al_W.txt").exists()
     assert game.state()["guestPositions"]["name_Al_W"] == {"x": 300, "y": 0, "z": 100, "yaw": 0}
+
+
+def test_a_guest_put_on_a_sailing_boat_is_carried_along_until_it_stands(game):
+    # Report 20261218-212916: the game held the guest in the air for 6 s while
+    # the boat sailed on; let go, it fell into the sea behind the boat.
+    _setup(game)
+    game.run('BOATS.id7 = makeBoat(9000, 0, 0, 0) BOAT = BOATS.id7')
+    game.run('tick() AT = { X = 9200, Y = 50, Z = 300 } YAW = 0 tick(5)')
+    game.run('BOAT = false spot.reset() AT = { X = 0, Y = 0, Z = 100 } teleports = {} tick()')
+    assert (game.eval('AT.X'), game.eval('AT.Z')) == (9200, 350)
+    game.run('PAWN.CharacterMovement.MovementMode = 3')              # held in the air by the game
+    game.run('BOATS.id7.X = 9030 tick(0.1)')                         # 30 cm: left alone
+    assert game.eval('#teleports') == 1
+    game.run('BOATS.id7.X = 9400 tick(0.1)')                         # the boat is 4 m on
+    assert (game.eval('AT.X'), game.eval('AT.Y'), game.eval('AT.Z')) == (9600, 50, 350)
+    game.run('AT.Z = 320 BOATS.id7.X = 9800 BOATS.id7.Y = 100 tick(0.1)')   # coming down: its height is kept
+    assert (game.eval('AT.X'), game.eval('AT.Y'), game.eval('AT.Z')) == (10000, 150, 320)
+    game.run('AT.Z = 280 BOATS.id7.X = 10200 tick(0.1)')             # never under the deck
+    assert game.eval('AT.Z') == 300
+    game.run('n = #teleports PAWN.CharacterMovement.MovementMode = 1 BOATS.id7.X = 12000 tick(0.1) tick(0.1)')
+    assert game.eval('#teleports - n') == 0                          # standing: the game carries it now
+    assert any("carried along with the boat 3 times" in l for l in game.eval('logs').values())
+
+
+def test_a_fall_below_a_sailing_boat_goes_back_to_where_the_boat_is_now(game):
+    _setup(game)
+    game.run('BOATS.id7 = makeBoat(9000, 0, 0, 0) BOAT = BOATS.id7')
+    game.run('tick() AT = { X = 9200, Y = 50, Z = 1300 } YAW = 0 tick(5)')
+    game.run('BOAT = false spot.reset() AT = { X = 0, Y = 0, Z = 100 } teleports = {} tick()')
+    game.run('PAWN.CharacterMovement.MovementMode = 3 BOATS.id7.X = 20000 AT.Z = 100 tick(0.1)')
+    assert (game.eval('AT.X'), game.eval('AT.Z')) == (20200, 1350)
+
+
+def test_a_place_on_land_is_not_carried_anywhere(game):
+    _setup(game)
+    game.run('tick() AT = { X = 5000, Y = -2000, Z = 300 } tick(5)')
+    game.run('spot.reset() AT = { X = 0, Y = 0, Z = 100 } teleports = {} tick()')
+    game.run('PAWN.CharacterMovement.MovementMode = 3 AT.X = 5400 tick(0.1) tick(0.1)')
+    assert game.eval('#teleports') == 1 and game.eval('AT.X') == 5400
+
+
+def test_a_boat_boarded_after_it_loaded_carries_the_guest_too(game):
+    _setup(game)
+    game.run('writef("plats_k1.txt", "boat id5 100 0 300 0 334700 67100 490\\n") tick() tick(5) tick(6)')
+    game.run('PAWN.CharacterMovement.MovementMode = 3 BOATS.id5 = makeBoat(334600, 67100, 100, 0) tick()')
+    game.run('BOATS.id5.X = 335600 tick(0.1)')
+    assert (game.eval('AT.X'), game.eval('AT.Z')) == (335700, 450)

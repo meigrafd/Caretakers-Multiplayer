@@ -551,3 +551,60 @@ def test_a_module_not_found_is_not_looked_for_again_for_a_while(game):
     game.run('clock = clock + power.NP.MISS_SECONDS + 0.1')
     assert game.eval('power.NP.objOf(missing)') is None   # missed a while ago
     assert game.eval('finds') == 2
+
+
+def test_the_host_writes_when_a_modules_electricity_runs_out_and_comes_back(game):
+    """Power out for the host, 30 s later for the guests, no log said when
+    (report 20261218-222501)."""
+    g = _setup(game)
+    game.run('''
+        dbg = {} local L = require("log") L.debugOn = true L.sink = function(_, fmt, ...) dbg[#dbg + 1] = string.format(fmt, ...) end
+        guests[2] = { X = 0, Y = 0 }
+        a = addModule("A", 0, 0, 500)
+        census()
+        chargeRound() chargeRound()
+        a.level = 0 chargeRound() chargeRound() chargeRound()
+        a.level = 40 chargeRound() chargeRound()
+    ''')
+    lines = [l for l in game.eval('dbg').values() if "electricity" in l]
+    game.run('require("log").debugOn = false')
+    assert len(lines) == 2, lines
+    assert "electricity out here (500.0 -> 0.0), told to 1 near" in lines[0]
+    assert "electricity back here (0.0 -> 40.0)" in lines[1]
+
+
+def test_what_the_game_put_aside_of_an_unloaded_module_is_not_listed(game):
+    """The host flew off and back: for up to a minute the unloaded battery was
+    still there under a GUID, with the save id of the one that had come back and
+    nothing in it, and the guests were told the battery was empty (two copies on
+    one PC, 2026-12-19)."""
+    g = _setup(game)
+    game.run('guests[2] = { X = 0, Y = 0 } real = addModule("A", 0, 0, 50) shell, aside = addModule("B", 0, 0, 0)')
+    game.run('aside.path = "/Game/L.L:PersistentLevel.0658339644964EB9958458A15995C726" shell.path = aside.path .. ".ModuleComponent"')
+    game.run('census() chargeRound()')
+    assert game.eval('#power.NP.REG.list') == 1
+    assert len(_sent(g, "charge")) == 1
+
+
+SINGLE = '''
+single, owner = addModule("Cell", 0, 0, 0)
+function owner:GetClass() return { IsValid = function() return true end, GetFullName = function() return "Class /Game/Blueprints/Modules/" .. folder .. "/BP_X.BP_X_C" end } end
+function single:ForceAddResource(t, d) self.level = self.level + d end
+function single:RemoveResource(t, d) self.level = self.level - d end
+single.AddResource = single.ForceAddResource
+power.NP.moduleOf = function(key) return owner, single, key end
+'''
+
+
+def test_a_single_use_part_is_never_emptied_by_another_players_level(game):
+    """Empty, its blueprint destroys it and drops its scrap: that is for the
+    game it was used up in, which then says it is gone."""
+    _setup(game)
+    game.run('folder = "SingleUse"' + SINGLE)
+    level = 'single.level = %s power.NP.levels({ "charge", 1, "i5", levels = { [0] = %s } }) '
+    game.run(level % (370.5, 0))
+    assert game.eval('single.level') == 1
+    game.run(level % (370.5, 200))
+    assert game.eval('single.level') == 200
+    game.run('folder = "Storage" ' + level % (370.5, 0))
+    assert game.eval('single.level') == 0

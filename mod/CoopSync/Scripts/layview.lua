@@ -41,6 +41,7 @@ local CFG = {
     MESH = "/Script/ProceduralMeshComponent.ProceduralMeshComponent",
     MATERIAL = "/Game/Materials/Crafting/FX_DissolveWireframe_Mat.FX_DissolveWireframe_Mat",
     COLOR = "Color",
+    GREEN = "0.02,1.00,0.00",   -- the game's colour of a route that can be built
     MAX_SIDES = 64,
     MAX_RADIUS = 100,
     IDENTITY = { Translation = { X = 0, Y = 0, Z = 0 }, Rotation = { X = 0, Y = 0, Z = 0, W = 1 }, Scale3D = { X = 1, Y = 1, Z = 1 } },
@@ -70,7 +71,7 @@ local function ownMesh()
     if not valid(pawn) then return nil end
     -- By address: each read of Pawn is a new Lua object of the same actor.
     local pa = pawn:GetAddress()
-    if own.pawn ~= pa then own.pawn, own.mesh, own.found = pa, nil, -100 end
+    if own.pawn ~= pa then own.pawn, own.mesh, own.found, own.color = pa, nil, -100, nil end
     if own.follower == nil then own.follower = native.follow(CFG.MESH) or false end
     if own.follower then
         for _, c in ipairs(native.made(own.follower)) do
@@ -120,16 +121,23 @@ local function lineOf(mesh, packed, n)
     return frame, table.concat(parts, ";")
 end
 
+-- The route's colour as "r,g,b", or nil while the mesh has no material in its
+-- slot: the game showed none for a moment, one look after a route was first
+-- sent (host's log 2026-12-20, 00:13:16). The null material was asked for its
+-- colour all the same, which wrote a pcall error line, and the route went out
+-- as green whatever it was.
 local function colorOf(mesh)
+    local m = mesh:GetMaterial(0)
+    if not valid(m) then return nil end
     local okC, c = pcall(function()
-        local m = mesh:GetMaterial(0)
         local v = m:K2_GetVectorParameterValue(FName(CFG.COLOR))
         return string.format("%.2f,%.2f,%.2f", v.R, v.G, v.B)
     end)
-    return okC and c or "0.02,1.00,0.00"
+    return okC and c or nil
 end
 
 local function gone()
+    own.color = nil
     if own.sent then
         net.sendSure("cpvx")
         own.sent = nil
@@ -154,11 +162,15 @@ local function look()
     if n < 2 then return gone() end
     local frame, line = lineOf(mesh, packed, n)
     if not frame then return end
-    local text = table.concat({ frame, colorOf(mesh), tostring(sides), string.format("%.1f", radius), line }, "|")
+    -- Read once a look (it was read for the comparison and again for the
+    -- send). A route whose colour cannot be read keeps the one it had.
+    local color = colorOf(mesh) or own.color or CFG.GREEN
+    own.color = color
+    local text = table.concat({ frame, color, tostring(sides), string.format("%.1f", radius), line }, "|")
     if text == own.sent then return end
     if not own.sent then log.debug("layview: own route sent (%d points, %s)", n, frame == "-" and "in the world" or "on " .. frame) end
     own.sent = text
-    net.send("cpv", frame, colorOf(mesh), tostring(sides), string.format("%.1f", radius), line)
+    net.send("cpv", frame, color, tostring(sides), string.format("%.1f", radius), line)
 end
 
 -- Receiver ---------------------------------------------------------------

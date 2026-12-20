@@ -53,6 +53,10 @@ namespace RC::Unreal
         std::wstring name;
         int32_t offset;
         int32_t size;
+        int32_t dim = 1;
+        uint64_t flags = 0; // EPropertyFlags
+        struct FakeClass* st = nullptr; // a struct's own fields (proptext.hpp)
+        bool word = false;              // characters in place, at most size / 2
     };
     struct FakeObject
     {
@@ -61,6 +65,7 @@ namespace RC::Unreal
         uint32_t name = 0;   // FName comparison index of the object's name
         uint32_t flags = 0;  // EObjectFlags
         FakeObject* outer = nullptr;
+        int32_t internal = 0; // EInternalObjectFlags
     };
     // An actor with room for its properties (offsets as in Voyage's dump).
     struct FakeActor
@@ -76,9 +81,11 @@ namespace RC::Unreal
         uint16_t parms;
         std::wstring name;
     };
+    // base and first as in FakeFunction: both are read as a UStruct.
     struct FakeClass
     {
         FakeObject base;
+        FField* first = nullptr;
         std::vector<FakeFunction*> fns;
         FakeClass* super = nullptr;
         std::wstring cname;
@@ -91,7 +98,7 @@ namespace RC::Unreal
         uint8_t* locals = nullptr;
         UObject* object = nullptr;
     };
-    static std::map<int32_t, std::pair<UFunction*, UnrealScriptFunctionCallable>> g_fnHooks;
+    static std::map<int32_t, std::pair<UFunction*, UnrealScriptFunctionCallable>> g_fnHooks, g_fnPost;
     static int32_t g_nextFnHook = 1;
 
     static std::vector<FakeObject*> g_objs;
@@ -200,9 +207,30 @@ namespace RC::Unreal
         static FakeClass* staticsOld = statics(L"GameplayStaticsOld", 111, false, 0x60);
         static FakeClass* staticsBad = statics(L"GameplayStaticsBad", 112, true, 0x30);
         static FakeClass* pawn = [] {
-            auto* c = make_class({function(L"ReceiveTick", 8, {}), function(L"ExecuteUbergraph", 8, {})}, L"Pawn", 120, actor);
+            auto* c = make_class({function(L"ReceiveTick", 8, {}), function(L"ExecuteUbergraph", 8, {}),
+                                  function(L"OnThingDestroyed", 16, {{nullptr, L"Actor", 0, 8}, {nullptr, L"Why", 8, 4}}),
+                                  function(L"OnNumber", 8, {{nullptr, L"Count", 0, 4}}),
+                                  // (const int& A, word W, int& Out) -> word, and a local of the script
+                                  function(L"Mix", 0x30, {{nullptr, L"A", 0, 4, 1, 0x80 | 0x100 | 0x2}, {nullptr, L"W", 8, 16, 1, 0x80, nullptr, true},
+                                                          {nullptr, L"Out", 0x18, 4, 1, 0x80 | 0x100}, {nullptr, L"ReturnValue", 0x20, 16, 1, 0x580, nullptr, true},
+                                                          {nullptr, L"Local", 0x100, 4}})},
+                                 L"Pawn", 120, actor);
             c->props = {new FakeField{nullptr, L"AutoPossessAI", AUTO_POSSESS, 1}, new FakeField{nullptr, L"InitialLifeSpan", LIFE_SPAN, 4},
                         new FakeField{nullptr, L"Wide", 0x80, 8}};
+            constexpr uint64_t saved = 0x1000000;
+            static FakeClass* box = make_class({}, L"Box", 130);
+            box->first = reinterpret_cast<FField*>(new FakeField{reinterpret_cast<FField*>(new FakeField{nullptr, L"Word", 8, 16, 1, 0, nullptr, true}), L"Inner", 4, 4});
+            c->props.push_back(new FakeField{nullptr, L"Box", 0xB0, 0x18, 1, 0, box});
+            c->props.push_back(new FakeField{nullptr, L"Number", 0x90, 4, 1, saved});
+            c->props.push_back(new FakeField{nullptr, L"Pair", 0x98, 4, 2, saved});
+            c->props.push_back(new FakeField{nullptr, L"Timer", 0xA0, 4, 1, saved});
+            actor->props.push_back(new FakeField{nullptr, L"SavedByActor", 0xA8, 4, 1, saved});
+            for (auto* k : {c, actor})
+                for (size_t i = k->props.size(); i-- > 0;)
+                {
+                    k->props[i]->next = k->first;
+                    k->first = reinterpret_cast<FField*>(k->props[i]);
+                }
             return c;
         }();
         static FakeClass* ghost = make_class({}, L"Ghost", 121, actor); // the game makes none of it
@@ -234,6 +262,7 @@ namespace RC::Unreal
     auto UObjectBase::GetClassPrivate() -> UClass*& { return reinterpret_cast<FakeObject*>(this)->cls; }
     auto UObjectBase::GetNamePrivate() -> FName& { return reinterpret_cast<FName&>(reinterpret_cast<FakeObject*>(this)->name); }
     auto UObjectBase::GetObjectFlags() -> EObjectFlags& { return reinterpret_cast<EObjectFlags&>(reinterpret_cast<FakeObject*>(this)->flags); }
+    auto UObject::HasAnyInternalFlags(EInternalObjectFlags flags) -> bool { return (reinterpret_cast<FakeObject*>(this)->internal & flags) != 0; }
     auto UStruct::GetSuperStruct() -> UStruct*& { return reinterpret_cast<UStruct*&>(reinterpret_cast<FakeClass*>(this)->super); }
     auto UObject::GetFunctionByNameInChain(const wchar_t* name) -> UFunction*
     {
@@ -265,7 +294,12 @@ namespace RC::Unreal
         g_fnHooks[g_nextFnHook] = {this, f};
         return g_nextFnHook++;
     }
-    auto UFunction::UnregisterHook(int32_t id) -> bool { return g_fnHooks.erase(id) > 0; }
+    auto UFunction::RegisterPostHook(const UnrealScriptFunctionCallable& f, void*) -> int32_t
+    {
+        g_fnPost[g_nextFnHook] = {this, f};
+        return g_nextFnHook++;
+    }
+    auto UFunction::UnregisterHook(int32_t id) -> bool { return g_fnHooks.erase(id) + g_fnPost.erase(id) > 0; }
     auto FUObjectHashTables::StaticFindObjectByPath(UClass*, const wchar_t* path, bool, bool hashed) -> UObject*
     {
         ++g_pathFinds;
@@ -308,6 +342,16 @@ namespace RC::Unreal
         }
         ++g_calls;
         g_lastName = f->name;
+        if (f->name == L"Mix")
+        {
+            auto* m = static_cast<unsigned char*>(params);
+            int32_t a = 0;
+            std::memcpy(&a, m, 4);
+            ++a;
+            std::memcpy(m + 0x18, &a, 4);
+            std::memcpy(m + 0x20, m + 8, 16);
+            return;
+        }
         const auto* p = static_cast<const unsigned char*>(params);
         for (auto* x = reinterpret_cast<FakeField*>(f->first); x; x = reinterpret_cast<FakeField*>(x->next))
         {
@@ -320,6 +364,66 @@ namespace RC::Unreal
     auto FField::GetNext() -> FField*& { return reinterpret_cast<FakeField*>(this)->next; }
     auto FProperty::GetOffset_Internal() -> int32_t& { return reinterpret_cast<FakeField*>(this)->offset; }
     auto FProperty::GetElementSize() -> int32_t& { return reinterpret_cast<FakeField*>(this)->size; }
+    static int g_values = 0; // values made and not yet destroyed
+    // The kind of a field: the field itself stands for its class here.
+    auto FField::GetClassPrivate() -> FFieldClass*&
+    {
+        static FFieldClass* c;
+        c = reinterpret_cast<FFieldClass*>(this);
+        return c;
+    }
+    auto FFieldClass::GetCastFlags() const -> uint64_t { return reinterpret_cast<const FakeField*>(this)->st ? 0x100000 : 0x8000; }
+    auto FStructProperty::GetStruct() -> TObjectPtr<UScriptStruct>&
+    {
+        return reinterpret_cast<TObjectPtr<UScriptStruct>&>(reinterpret_cast<FakeField*>(this)->st);
+    }
+    // Numbers as digits, words as they are; anything else is not taken, with a
+    // word to the device the caller gave (its second function, as the engine).
+    auto FProperty::ExportTextItem_Direct(FString& out, const void* value, const void*, UObject*, int32_t, UObject*) const -> void
+    {
+        const auto* f = reinterpret_cast<const FakeField*>(this);
+        int32_t n = 0;
+        std::memcpy(&n, value, 4);
+        const std::wstring s = f->word ? std::wstring(static_cast<const wchar_t*>(value)) : std::to_wstring(n);
+        out.num = out.max = static_cast<int32_t>(s.size()) + 1;
+        out.data = static_cast<wchar_t*>(std::malloc(static_cast<size_t>(out.num) * 2));
+        std::memcpy(out.data, s.c_str(), static_cast<size_t>(out.num) * 2);
+    }
+    auto FProperty::ImportText_Direct(const wchar_t* text, void* value, UObject*, int32_t, FOutputDevice* errors) const -> const wchar_t*
+    {
+        const auto* f = reinterpret_cast<const FakeField*>(this);
+        if (f->word)
+        {
+            const size_t n = std::wcslen(text);
+            std::memcpy(value, text, (n + 1) * 2);
+            return text + n;
+        }
+        wchar_t* end = nullptr;
+        const long n = std::wcstol(text, &end, 10);
+        if (end == text)
+        {
+            using Say = void (*)(void*, const wchar_t*, int, const void*);
+            (*reinterpret_cast<Say**>(errors))[1](errors, L"no number", 2, nullptr);
+            return nullptr;
+        }
+        const auto v = static_cast<int32_t>(n);
+        std::memcpy(value, &v, 4);
+        return end;
+    }
+    auto FProperty::GetArrayDim() -> int32_t& { return reinterpret_cast<FakeField*>(this)->dim; }
+    auto FProperty::HasAnyPropertyFlags(uint64_t flags) const -> bool { return (reinterpret_cast<const FakeField*>(this)->flags & flags) != 0; }
+    // One element, as the engine's Identical; the array is the caller's to walk.
+    auto FProperty::Identical(const void* a, const void* b, uint32_t) -> bool
+    {
+        return std::memcmp(a, b, static_cast<size_t>(reinterpret_cast<FakeField*>(this)->size)) == 0;
+    }
+    auto FProperty::InitializeValue(void*) const -> void { ++g_values; }
+    auto FProperty::DestroyValue(void*) const -> void { --g_values; }
+    auto FProperty::CopyCompleteValue(void* dest, const void* src) const -> void
+    {
+        const auto* f = reinterpret_cast<const FakeField*>(this);
+        std::memcpy(dest, src, static_cast<size_t>(f->size * f->dim));
+    }
     auto UStruct::GetChildProperties() -> FField*& { return reinterpret_cast<FakeFunction*>(this)->first; }
     auto UFunction::GetParmsSize() -> uint16_t& { return reinterpret_cast<FakeFunction*>(this)->parms; }
     // persist.hpp: no save structs here (StaticFindObjectByPath finds none),
@@ -437,7 +541,7 @@ namespace RC::Unreal
         {
             return g_pePre.erase(id) + g_pePost.erase(id) + g_scriptPre.erase(id) + g_scriptPost.erase(id) + g_endPre.erase(id) > 0;
         }
-        static size_t count() { return g_pePre.size() + g_pePost.size() + g_scriptPre.size() + g_scriptPost.size() + g_endPre.size() + g_fnHooks.size(); }
+        static size_t count() { return g_pePre.size() + g_pePost.size() + g_scriptPre.size() + g_scriptPost.size() + g_endPre.size() + g_fnHooks.size() + g_fnPost.size(); }
         static TCallbackIterationData<void>& data()
         {
             static char room[64];
@@ -466,6 +570,26 @@ static int fake_make(const Lua& lua)
 {
     const auto kind = std::string(lua.get_string());
     lua.set_integer(reinterpret_cast<int64_t>(Unreal::make_object(kind)));
+    return 1;
+}
+
+// FakePoke(object, property, value [, element]) writes an int32 into it (a
+// pointer's 8 bytes into a field of 8).
+static int fake_poke(const Lua& lua)
+{
+    auto* o = reinterpret_cast<unsigned char*>(lua.get_integer());
+    const auto name8 = std::string(lua.get_string());
+    const int64_t value = lua.get_integer();
+    const int64_t element = lua.is_integer() ? lua.get_integer() : 0;
+    const std::wstring name(name8.begin(), name8.end());
+    auto* p = reinterpret_cast<Unreal::FakeField*>(reinterpret_cast<Unreal::UObject*>(o)->GetPropertyByNameInChain(name.c_str()));
+    if (!p) throw std::runtime_error("no such property: " + name8);
+    std::memcpy(o + p->offset + element * p->size, &value, p->size == 8 ? 8 : 4);
+    return 0;
+}
+static int fake_values(const Lua& lua)
+{
+    lua.set_integer(Unreal::g_values);
     return 1;
 }
 
@@ -508,6 +632,15 @@ static int fake_listeners(const Lua& lua)
     lua.set_integer(static_cast<int64_t>(Unreal::g_dlisteners.size()));
     lua.set_integer(Unreal::g_findObjects);
     return 3;
+}
+
+// FakeFlags(object, flags, internal or nothing): its EObjectFlags and EInternalObjectFlags.
+static int fake_flags(const Lua& lua)
+{
+    auto* o = reinterpret_cast<Unreal::FakeObject*>(lua.get_integer());
+    o->flags = static_cast<uint32_t>(lua.get_integer());
+    o->internal = lua.is_integer() ? static_cast<int32_t>(lua.get_integer()) : 0;
+    return 0;
 }
 
 // FakeKillOn(object): the object is destroyed on another thread.
@@ -575,6 +708,43 @@ static int fake_call(const Lua& lua)
     return 0;
 }
 
+// FakeCallArg(object, function, script, given): the function called with
+// `given` (an object's address, or 0) as its first parameter.
+static int fake_call_arg(const Lua& lua)
+{
+    using namespace Unreal;
+    auto* o = reinterpret_cast<FakeObject*>(lua.get_integer());
+    UFunction* fn = fn_of(o, std::string(lua.get_string()));
+    const bool script = lua.get_bool();
+    uint8_t parms[16]{};
+    const int64_t given = lua.get_integer();
+    std::memcpy(parms, &given, 8);
+    FakeFrame frame{fn, nullptr, parms};
+    auto* obj = reinterpret_cast<UObject*>(o);
+    if (script)
+    {
+        for (auto& [id, f] : Hook::g_scriptPre) f(Hook::data(), obj, reinterpret_cast<FFrame&>(frame), nullptr);
+        for (auto& [id, f] : Hook::g_scriptPost) f(Hook::data(), obj, reinterpret_cast<FFrame&>(frame), nullptr);
+    }
+    else
+    {
+        for (auto& [id, f] : Hook::g_pePre) f(Hook::data(), obj, fn, parms);
+        for (auto& [id, f] : Hook::g_pePost) f(Hook::data(), obj, fn, parms);
+    }
+    return 0;
+}
+
+// FakeName(object, name, outer): the object's name and what it is in.
+static int fake_name(const Lua& lua)
+{
+    auto* o = reinterpret_cast<Unreal::FakeObject*>(lua.get_integer());
+    const std::string name(lua.get_string());
+    o->name = Unreal::g_nextName++;
+    Unreal::g_names[o->name] = std::wstring(name.begin(), name.end());
+    o->outer = reinterpret_cast<Unreal::FakeObject*>(lua.is_integer() ? lua.get_integer() : 0);
+    return 0;
+}
+
 // FakeNamed(object, function, name, how): a native function given a name, as
 // "event" (ProcessEvent), "const", "local" or "member" in a blueprint's
 // script, or as "call" (the result of another call, which is not read).
@@ -600,6 +770,29 @@ static int fake_named(const Lua& lua)
     for (auto& [id, h] : g_fnHooks)
         if (h.first == fn) h.second(c, nullptr);
     return 0;
+}
+
+// FakeNative(object, function, seen, at, end) -> the byte: the game calls the
+// object's native function, whose body reads the byte `at` of `seen` (as
+// FeedHuman reads its rack's bPaused). end false: the call's end is not told.
+static int fake_native(const Lua& lua)
+{
+    using namespace Unreal;
+    auto* o = reinterpret_cast<FakeObject*>(lua.get_integer());
+    UFunction* fn = fn_of(o, std::string(lua.get_string()));
+    auto* seen = reinterpret_cast<unsigned char*>(lua.get_integer());
+    const int64_t at = lua.get_integer();
+    const bool end = lua.is_bool() ? lua.get_bool() : true;
+    FakeFrame frame{fn};
+    UnrealScriptFunctionCallableContext c{reinterpret_cast<UObject*>(o), reinterpret_cast<FFrame&>(frame), nullptr};
+    for (auto& [id, h] : g_fnHooks)
+        if (h.first == fn) h.second(c, nullptr);
+    const int64_t byte = seen[at];
+    if (end)
+        for (auto& [id, h] : g_fnPost)
+            if (h.first == fn) h.second(c, nullptr);
+    lua.set_integer(byte);
+    return 1;
 }
 
 // FakeEndPlay(actor, reason, onThread): outside any call.
@@ -737,14 +930,20 @@ extern "C" __declspec(dllexport) int run_host(const wchar_t* dll, const char* sc
         lua_setglobal(lua.get_lua_state(), "hookThread"); // or Lua collects it
         main.register_function("Sleep", &sleep_ms);
         main.register_function("FakeMake", &fake_make);
+        main.register_function("FakePoke", &fake_poke);
+        main.register_function("FakeValues", &fake_values);
         main.register_function("FakeKill", &fake_kill);
         main.register_function("FakeLast", &fake_last);
         main.register_function("FakeCreate", &fake_create);
         main.register_function("FakeListeners", &fake_listeners);
         main.register_function("FakeKillOn", &fake_kill_on);
+        main.register_function("FakeFlags", &fake_flags);
         main.register_function("FakeFn", &fake_fn);
         main.register_function("FakeCall", &fake_call);
+        main.register_function("FakeCallArg", &fake_call_arg);
+        main.register_function("FakeName", &fake_name);
         main.register_function("FakeEndPlay", &fake_end_play);
+        main.register_function("FakeNative", &fake_native);
         main.register_function("FakeBench", &fake_bench);
         main.register_function("FakeHooks", &fake_hooks);
         main.register_function("FakeNamed", &fake_named);

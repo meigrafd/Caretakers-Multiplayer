@@ -13,7 +13,6 @@ local assets = require("assets")
 local native = require("native")
 local stateEntry = native.heldFields("ai", "pawnAiObj", "eqInst", "eqCls", "seatLayer")
 local climbEntry = native.heldFields("montage")
-local windEntry = native.heldFields("comp")
 local quietEntry = native.heldFields("seq")
 local net
 -- Taken at load, before main.lua puts its logging pcall in place: a hook on a
@@ -32,7 +31,10 @@ local ASSETS = {
     ladderUp = "/Game/Animations/UTA/AnimSeq_Traversal_Ladder_Climb_Up_Loop.AnimSeq_Traversal_Ladder_Climb_Up_Loop",
     ladderDown = "/Game/Animations/UTA/AnimSeq_Traversal_Ladder_Slide_Down_Loop.AnimSeq_Traversal_Ladder_Slide_Down_Loop",
     aim = "/Game/Animations/Rifle/AS_Rifle_Aim.AS_Rifle_Aim",
-    craft = "/Game/Animations/Crafting/AnimationSequence_Survival_Build_Crafting_GenericMovements_Loop.AnimationSequence_Survival_Build_Crafting_GenericMovements_Loop",
+    -- The loop the game's own animation blueprint uses (ABP_Manny_New). The
+    -- sequence named here until 0.3.34 is not in the game's packages any more
+    -- (checked against the unpacked game 2026-12-18).
+    craft = "/Game/Animations/Crafting/AS_Crafting_New_Loop.AS_Crafting_New_Loop",
     -- The game's seated idle (jet ski); the puppet stood upright in the gyro seat (user 2026-12-01).
     seated = DIR .. "Manny/MM_Jetski_Idle.MM_Jetski_Idle",
 }
@@ -586,7 +588,7 @@ function M.applyPawn(st, puppet, vel, delay, seated, show, skc, veh)
         end
         st.action, st.actionSt = nil, nil
     end
-    pcall(M.seatWind, st, puppet, seated, t)
+    M.quietWind(st, puppet, t)
     -- A seated driver's body does not move by itself (in its own game it has no
     -- speed either): the vehicle's speed on it was heard as a fall.
     if seated then vel = nil end
@@ -681,39 +683,36 @@ function M.climb(st, ai, addr, speed)
     end
 end
 
--- The wind of a fall (user 2026-12-15, heard from a guest on the jet ski): every
--- character carries it as a loop on a sound component of its own, made by the
--- game's blueprint, louder with the character's speed. Silent while the player
--- sits in a vehicle, as loud as before when out of it. Looked for again every
--- WIND_AGAIN s while seated: the blueprint may make it later than the puppet.
+-- The wind of a fall belongs to the ears of the one who falls: every character
+-- carries it as a loop on a sound component of its own, made by the game's
+-- blueprint, louder with the character's speed, so a puppet's was heard by
+-- everyone else (user 2026-12-15 from a guest on the jet ski, 2026-12-19 from
+-- one jumping off a height). Silent on every puppet, for good; the own
+-- character is never touched. Once found nothing more is done until the next
+-- puppet (M.resetPawn). The blueprint may make it later than the puppet: looked
+-- for again after WIND_AGAIN s, then after twice as long each time.
 local WIND_SOUND, WIND_AGAIN = "MTS_Pla_Fol_Falling_WindLoop", 2
-function M.seatWind(st, puppet, seated, t)
+function M.quietWind(st, puppet, t)
     local w = st.wind
-    if not seated then
-        if not w then return end
-        st.wind = nil
-        local comp = w.comp
-        if comp then pcall(function() comp:SetVolumeMultiplier(w.volume) end) end
-        return
-    end
-    local addr = puppet:GetAddress()
-    if w and w.addr == addr and (w.comp or (t - w.at < WIND_AGAIN and t >= w.at)) then return end
-    w = windEntry({ addr = addr, at = t })
-    st.wind = w
+    if not w then
+        w = { wait = WIND_AGAIN }
+        st.wind = w
+    elseif w.quiet or (t - w.at < w.wait and t >= w.at) then return
+    else w.wait = w.wait * 2 end
+    w.at = t
     local ok, err = pcall(function()
         for _, e in ipairs(puppet:K2_GetComponentsByClass(StaticFindObject("/Script/Engine.AudioComponent")) or {}) do
             local c = e.get and e:get() or e
             local s = c and c:IsValid() and c.Sound
             if s and s:IsValid() and s:GetFName():ToString() == WIND_SOUND then
-                w.volume = c.VolumeMultiplier
                 c:SetVolumeMultiplier(0)
-                w.comp = c
-                log.debug("puppet: wind of a fall silent while seated")
+                w.quiet = true
+                log.debug("puppet: wind of a fall silent")
                 return
             end
         end
     end)
-    if not ok then require("faults").fold("seat-wind", "puppet wind error", err) end
+    if not ok then require("faults").fold("puppet-wind", "puppet wind error", err) end
 end
 
 -- The seat pose from the vehicle itself (user 2026-12-14): the game links the

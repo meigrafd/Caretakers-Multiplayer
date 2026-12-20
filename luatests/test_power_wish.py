@@ -393,3 +393,59 @@ def test_a_parked_older_socket_word_does_not_undo_a_newer_one(game):
     game.run('power.NP.pressed["i8#In"] = { path = "x", key = "i8", name = "In", was = 2, times = 1 }')
     game.run('msg("sockst", "2", "i8", "In", "0")')
     assert g.s.Port.Type == 2
+
+
+def test_a_cable_into_a_module_that_is_not_here_is_made_when_it_is(game):
+    """User 2026-12-19: a cable another player built popped up at the own
+    player and was gone seconds later. Its copy is made at the player and its
+    ends are put at their sockets; one socket's module (a chip that had fallen
+    off the boat in this game) was not here."""
+    _setup(game)
+    game.run('power.pollCables() clock = clock + 61')        # past the load grace
+    game.run('a = addModule("Tank_50", 50, 0) b = addModule("Tank_51", 51, 0)')
+    game.run('sa, sb = addSocket(a, "S1"), addSocket(b, "S1") load(a)')      # only one of the two is here
+    cable = 'msg("cable", "2", "i900", "/Game/Cable.BP_ModuleCable_Electric_C", "i50#S1", "i51#S1", "1000", "500")'
+    game.run(cable)
+    game.run('clock = clock + 7 ' + cable)
+    assert game.eval('#consoles') == 0                       # no copy hanging from the one socket to the player
+    assert game.eval('wish("cable", "i900") ~= nil') is True
+    game.run('load(b) clock = clock + 2 pass() step()')      # the module is here
+    assert game.eval('#consoles') == 1 and game.eval("consoles[1]").startswith("summon ")
+
+
+def test_an_end_at_a_players_body_does_not_hold_a_cable_back(game):
+    _setup(game)
+    game.run('power.pollCables() clock = clock + 61')
+    game.run('a = addModule("Tank_50", 50, 0) sa = addSocket(a, "S1") load(a)')
+    assert game.eval('power.NP.absentSocket("i50#S1", "@jag#ElectricSocket")') is None
+    assert game.eval('power.NP.absentSocket("i50#S1", "-")') is None
+    assert game.eval('power.NP.absentSocket("i50#S1", "i51#S1")') == "i51#S1"
+
+
+def test_a_cable_is_made_as_soon_as_its_modules_are_listed_again(game):
+    """One flew 1.5 km off and back: the wait of the boat's lines had grown to a
+    minute while the place was not loaded, and went on once it was (two copies
+    on one PC, 2026-12-19)."""
+    _setup(game)
+    game.run('power.pollCables() clock = clock + 61')
+    game.run('a = addModule("Tank_50", 50, 0) b = addModule("Tank_51", 51, 0) sa, sb = addSocket(a, "S1"), addSocket(b, "S1")')
+    cable = 'msg("cable", "2", "i900", "/Game/Cable.BP_ModuleCable_Electric_C", "i50#S1", "i51#S1", "1000", "500")'
+    game.run(cable + ' clock = clock + 7 ' + cable)
+    game.run('for i = 1, 60 do clock = clock + 1 pass() step() end')
+    assert game.eval('wish("cable", "i900").misses') >= 5
+    # Loaded; a census of the register, which reads nothing else here.
+    game.run('''
+        load(a) load(b)
+        power.NP.slots.take = function() return true end
+        function list(m)
+            local all = { m }
+            FindObjects = function(_, cls) if cls == "VoyageModuleComponent" then return all end return {} end
+            for _ = 1, 5 do power.NP.REG.at = power.NP.REG.census and power.NP.REG.at or -100 power.NP.REG.step() end
+        end
+        list(nil) clock = clock + 1 step()
+    ''')
+    assert game.eval('#consoles') == 0                       # nothing new listed: the wait goes on
+    game.run('list(a.comps[MODULE_CLS]) step()')
+    assert game.eval('#consoles') == 1
+    game.run('clock = clock + 1 step()')
+    assert game.eval('#consoles') == 1

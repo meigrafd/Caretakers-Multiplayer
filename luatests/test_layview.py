@@ -33,7 +33,8 @@ COLOR = { R = 0.02, G = 1, B = 0 }
 OWN = obj({ at = { 100, 0, 0 } })
 function OWN:GetOwner() return PAWN end
 function OWN:K2_GetComponentToWorld() return tf(self.at[1], self.at[2], self.at[3]) end
-function OWN:GetMaterial() return { K2_GetVectorParameterValue = function() return COLOR end } end
+MAT = obj({ K2_GetVectorParameterValue = function() return COLOR end })
+function OWN:GetMaterial() call("material") return MAT end
 PAWN_MESHES = { OWN }
 function PAWN:K2_GetComponentsByClass() call("components") return PAWN_MESHES end
 
@@ -176,6 +177,55 @@ def test_changed_route_and_colour_are_sent(g):
     assert len(s) == 3
     assert s[1].endswith(">-890,0,0;20,5,0")
     assert s[2].split(">")[2] == "1.00,0.00,0.01"
+
+
+def test_a_route_without_a_material_keeps_its_colour(g):
+    # Host's log 2026-12-20, 00:13:16: the mesh's material slot was null one
+    # look after the route was first sent. The null material was asked for its
+    # colour (a pcall error line) and the route went out as green.
+    g.run("COLOR = { R = 1, G = 0, B = 0.01 }")
+    _route(g, [(10, 0, 0), (20, 5, 0)])
+    g.step()
+    g.run("""
+    MAT.valid = false
+    function MAT.K2_GetVectorParameterValue() error("Tried calling a member function but the UObject instance is nullptr") end
+    failed = 0
+    local raw = pcall
+    pcall = function(f, ...)
+        local r = table.pack(raw(f, ...))
+        if not r[1] then failed = failed + 1 end
+        return table.unpack(r, 1, r.n)
+    end""")
+    _route(g, [(10, 0, 0), (30, 5, 0)])
+    g.step()
+    s = _sent(g)
+    assert len(s) == 2 and s[1].split(">")[2] == "1.00,0.00,0.01"
+    assert g.eval("failed") == 0
+
+
+def test_a_route_never_coloured_is_green(g):
+    g.run("MAT.valid = false")
+    _route(g, [(10, 0, 0), (20, 5, 0)])
+    g.step()
+    assert _sent(g)[0].split(">")[2] == "0.02,1.00,0.00"
+
+
+def test_the_colour_is_read_once_a_look(g):
+    _route(g, [(10, 0, 0), (20, 5, 0)])
+    g.step()
+    assert _calls(g).count("material") == 1
+
+
+def test_a_new_route_does_not_take_the_last_ones_colour(g):
+    g.run("COLOR = { R = 1, G = 0, B = 0.01 }")
+    _route(g, [(10, 0, 0), (20, 5, 0)])
+    g.step()
+    g.run("ROUTE = nil")
+    g.step()
+    g.run("MAT.valid = false")
+    _route(g, [(10, 0, 0), (40, 5, 0)])
+    g.step()
+    assert _sent(g)[-1].split(">")[2] == "0.02,1.00,0.00"
 
 
 def test_route_gone_ends_once_and_reliably(g):

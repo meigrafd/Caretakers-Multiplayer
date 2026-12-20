@@ -146,7 +146,7 @@ end
 local me = { IsValid = function() return true end, K2_GetActorLocation = function() return own end,
     GetWorld = function() return cls_world end }
 peers.init(function(fmt, ...) logs[#logs + 1] = string.format(fmt, ...) end,
-    function() return { Pawn = me, GetControlRotation = function() return { Pitch = 0, Yaw = camYaw or 0, Roll = 0 } end,
+    function() return { Pawn = me, IsValid = function() return true end, GetControlRotation = function() return { Pitch = 0, Yaw = camYaw or 0, Roll = 0 } end,
         PlayerCameraManager = { GetCameraLocation = function() return { X = camX or 0, Y = 0, Z = 0 } end } } end,
     function() return clock end, function() end, "main")
 peers.ensure(2)

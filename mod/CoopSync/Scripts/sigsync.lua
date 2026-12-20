@@ -20,25 +20,52 @@
 -- Settings, not state: a module also saves what it is doing (a chip's
 -- Runtime, a processor's timer and held value, a sequencer's step). That
 -- changes by itself while it runs, and each game runs its own from the same
--- inputs. The saved properties were read out whole for every module there
--- was (host 2026-12-17, 21:31: chip, processor, switch, sensor, display) and
--- the ones holding state are named in STATE; the rest go over. A block is
--- split at its properties (M.tagsOf, the game's tagged layout: name, type
--- tree, size, flags, value) and only the settings are compared and sent;
--- the game's reader sets the properties a block holds and leaves the others
--- alone. Each send names the properties that changed in the debug log, so a
--- state property not named here shows itself as one changing on its own.
+-- inputs. The ones holding state are named in STATE; the rest go over. A block
+-- is split at its properties (M.tagsOf, the game's tagged layout: name, type
+-- tree, size, flags, value) and only the settings are sent; the game's
+-- reader sets the properties a block holds and leaves the others alone. One
+-- of every module the game has was built and left alone for two minutes
+-- (2026-12-19, 634 modules): of those with a settings screen only a
+-- processor's bState moved. One not named here that keeps changing is taken
+-- for state after LEARN sends, and the log names it.
 --
--- Seen: each second the modules of these classes within REACH of this
--- player (a screen is used standing at the module) are read, one a tick; a
--- block other than the one last seen or set here is sent. A chip's record
--- is 48 kB and takes about 1 ms to write (host, 2026-12-17), hence only near
--- ones, and one a tick; the time it takes is in the debug log every
--- SHOW_EVERY s.
+-- Which: everything whose interactive part opens a settings dialog
+-- (InteractiveObjectComponent.DialogWidget), no list of classes. That is
+-- every module with a settings screen of Update 8, the ones without the
+-- game's property interface too (chips, stock sensor and controller, item
+-- request), and will be the next update's. There was a list here: it lacked
+-- the horn, the wireless relay, the conveyor junction, the item filter, the
+-- vacuum, the stock controller and the item request, and named a class the
+-- update had taken out.
+--
+-- Seen: the DLL keeps a copy of each one's saved properties and compares
+-- (settings.hpp), all of the world's in well under 0.1 ms, so a change is
+-- seen wherever the module stands and whoever made it. The game has an event
+-- for a change in a dialog (VoyagePropertyInterface:OnPropertyChanged, heard
+-- live): it comes when a dialog is opened too, with nothing changed, up to
+-- 180 times a second in one case, and the chip's editor does not have it.
+-- The record (a chip's: 48 kB, 1 ms) is written only for one that differs.
+--
+-- A module that has just come into the world (SETTLE s) is still being given
+-- its saved state by the game: what changes then is not a player's. After it,
+-- the last word about it (net.lua's object store) is put in if it says
+-- something else: a module that was not loaded here when it was set.
+--
 -- Applied: the block from the other game is put into the module found by its
--- key (power.keyOf / resolveKey), and the block this game then writes is kept
--- as seen, so it does not go back. A chip is then given its program anew
--- (SetProgram), so that it runs the new one.
+-- key (power.keyOf / resolveKey), then the module is told each property that
+-- changed, as the dialog tells it (OnPropertyChanged). Without that a logic
+-- gate kept its old operation in the part that does the work and a relay
+-- stayed unlinked, though both showed the new value (test game 2026-12-19).
+-- A chip runs a new program by itself. It is never given back through
+-- SetProgram from Lua: Lua cannot read the program's fixed arrays, and the
+-- chip came out empty.
+--
+-- Addresses: a processor or chip names the module it reads or drives by a
+-- number (SourceModuleAddress, TargetModuleAddress; that module's
+-- ModuleAddressCached). It is the same in every game for a module from the
+-- save, another one in each for one built in this session. So the line says
+-- which module each number is, by its key, and the other game puts its own
+-- number in.
 --
 -- Readings: what a sensor measures (wind, heading, depth, light, nearness,
 -- warmth) comes from the host. Each game measured for itself, once a second,
@@ -53,17 +80,18 @@
 -- host's value is put back in every tick when it differs; a sensor the
 -- host has not named for SENSOR_STALE s (out of its area) measures for
 -- itself again.
---
--- Not yet: modules a chip names by address (SourceModuleAddress,
--- TargetModuleAddress) are the same in every game for modules from the save;
--- for one built in this session the address may differ (see placed.lua).
 local log = require("log")
 local native = require("native")
 local M = {}
 local CFG = {
     ENABLED = true,
-    REACH = 800,          -- cm from the player: a module's screen is used standing at it
-    EVERY = 1.0,          -- s between two looks for near modules
+    SCAN_US = 200,        -- microseconds a tick for comparing (all of a world's take less)
+    FIND_PER_TICK = 100,  -- interactive parts looked at a tick after the world loaded (about 1 ms)
+    SETTLE = 5,           -- s after a module came in which changes are the game loading it
+    SEND_EVERY = 0.3,     -- s between two sends of one module (a slider being dragged)
+    LEARN = { SENDS = 240, SECONDS = 120 },  -- one property sent so often in that time is state: at most
+                          -- 400 sends fit in it, so a slider would have to be dragged for 72 s of them
+    WAIT = 60,            -- s a block for a module not found here is tried again with each index pass
     MAX_HEX = 200000,     -- a block's hex at most (a chip's program: 43 kB, 86 kB as hex)
     SENSOR_EVERY = 0.25,  -- s between two sends of changed readings (the game samples once a second)
     SENSOR_FULL = 5,      -- s between two sends of every reading (a guest that joined meanwhile)
@@ -73,34 +101,34 @@ local CFG = {
 M.CFG = CFG
 
 -- Saved properties that hold what a module is doing, not what a player set
--- (from the read-out above, and the classes' properties for the sequencer
--- and the actuator, of which there was none to read).
+-- (read out of every module there is, 2026-12-17 and 2026-12-19).
 M.STATE = {
     Runtime = true,                                   -- chip: rows' values, timers, outputs sent
     bState = true, bPrevA = true, bPrevB = true, bPrevC = true, Timer = true, Count = true,
     DelayQueue = true, Delayed = true, GateHeld = true, Accumulator = true, bPrimed = true,
-    PidIntegral = true, ValueA = true, ValueB = true, Result = true,  -- processor
+    PidIntegral = true, ValueA = true, ValueB = true, Result = true, Held = true,  -- processor
     bRunning = true, CurrentStep = true, StepElapsed = true,         -- sequencer
+    EditStep = true,                                                 -- sequencer: the step its screen shows
     InputValue = true, CurrentValue = true, Fraction = true,         -- actuator, sensor, display
-}
-
--- Base classes, so that a kind added in an update comes along: the command
--- base holds the switch, the sequencer and both actuators (the electricity
--- actuator, BP_Module_Actuator_Electricity_C, is no signal actuator and was
--- missed by the first list; read out live 2026-12-17). Modules whose own
--- block holds nothing but bCanBeDamaged (the speed sensor, the number
--- display) cost a read and send nothing.
-M.CLASSES = {
-    "VoyageModuleSignalChipActor", "VoyageModuleSignalProcessorBaseActor", "VoyageModuleCommandActor",
-    "VoyageModuleSignalSensorActor", "VoyageModuleSignalDisplayActor", "VoyageModuleLogicGateActor",
-    "VoyageModuleLevelSensorActor", "VoyageItemStockSensorModuleActor",
+    ControlValue = true, bHasSignal = true,                          -- valve
+    HonkRemaining = true,                                            -- horn
+    SplitCounter = true, HeldItems = true,                           -- conveyor junction: items passing
+    RequestQueue = true,                                             -- item request: what is on its way
 }
 
 local net, localPC
 local function now() return os.clock() end
-local seen = {}       -- key -> the block last seen or set here
-local queue = {}      -- near modules still to read this round: { actor, key }
-local lastLook = -100
+local watched = {}    -- tag -> { actor (held), addr, cls, told, at, sentAt, names }
+local tagOf = {}      -- address -> tag
+local nextTag = 0
+local young = {}      -- tags that came in last, in order: still settling
+local dirty = {}      -- tags with a change to send, in order
+local learned = {}    -- class -> { property = true }: state no one named here
+local waiting = {}    -- key -> until when its block is tried again
+local waitPass
+local finder          -- { follow, list, at }: the interactive parts of this world
+local finderAt = -100
+local refKey = {}     -- a module's address (8 bytes) -> its key and component
 
 local NAME = "\9\0\0\0ByteData\0"
 
@@ -184,34 +212,19 @@ end
 
 -- The settings of a block: its properties but the STATE ones, as a block
 -- again. -> the block, the names in it; the whole block when it is not the
--- tagged layout.
-function M.settingsOf(b)
+-- tagged layout. more: a set of names left out as well.
+function M.settingsOf(b, more)
     local t = M.tagsOf(b)
     if not t then return b, nil end
     local parts, names = { t.head }, {}
     for _, e in ipairs(t.list) do
-        if not M.STATE[e[1]] then
+        if not (M.STATE[e[1]] or more and more[e[1]]) then
             parts[#parts + 1] = b:sub(e[2], e[3])
             names[#names + 1] = e[1]
         end
     end
     parts[#parts + 1] = t.tail
     return table.concat(parts), names
-end
-
--- The names of the properties that differ between two blocks (for the log).
-function M.changedIn(old, new)
-    local a, b = M.tagsOf(old), M.tagsOf(new)
-    if not (a and b) then return "?" end
-    local was, out = {}, {}
-    for _, e in ipairs(a.list) do was[e[1]] = old:sub(e[2], e[3]) end
-    for _, e in ipairs(b.list) do
-        if was[e[1]] ~= new:sub(e[2], e[3]) then out[#out + 1] = e[1] end
-        was[e[1]] = nil
-    end
-    for n in pairs(was) do out[#out + 1] = n .. " (gone)" end
-    table.sort(out)
-    return #out > 0 and table.concat(out, " ") or "none"
 end
 
 -- A record around a block, as the DLL's reader takes it (persist_rec.hpp).
@@ -224,9 +237,9 @@ local function subsystem()
     return ps and ps:IsValid() and ps or nil
 end
 
-local persistCls
+local persistCls, moduleCls
 local readTime, reads, lastTimeShown = 0, 0, -100
-local function readProps(ps, actor)
+local function readProps(ps, actor, cls)
     persistCls = (persistCls and persistCls:IsValid()) and persistCls
         or StaticFindObject("/Script/Voyage.VoyagePersistentActorComponent")
     local comp = actor:GetComponentByClass(persistCls)
@@ -235,100 +248,393 @@ local function readProps(ps, actor)
     local rec = native.saveBytes(ps, comp, true)
     readTime, reads = readTime + (now() - t0), reads + 1
     local props = M.propsOf(rec)
-    return props and M.settingsOf(props) or nil
+    return props and (M.settingsOf(props, learned[cls])) or nil
 end
 
 local function hex(s) return require("placed").hex(s) end
 local function unhex(s) return require("placed").unhex(s) end
 
-local function nearModules()
-    local pawn = localPC().Pawn
-    if not (pawn and pawn:IsValid()) then return {} end
-    local p = pawn:K2_GetActorLocation()
-    local out = {}
-    for _, cls in ipairs(M.CLASSES) do
-        for _, a in ipairs(native.all(cls) or {}) do
-            pcall(function()
-                if not a:IsValid() then return end
-                local l = a:K2_GetActorLocation()
-                if (l.X - p.X) ^ 2 + (l.Y - p.Y) ^ 2 + (l.Z - p.Z) ^ 2 < CFG.REACH ^ 2 then out[#out + 1] = a end
-            end)
+-- Where a block names modules by address: the positions of the 8 bytes. The
+-- property is found by the end of its name, wherever it is nested (a chip's
+-- are in the arrays of its program).
+function M.addressesOf(b)
+    local out, from = {}, 1
+    while true do
+        local _, e = b:find("ModuleAddress\0", from, true)
+        if not e then return out end
+        from = e + 1
+        local ty, q = str(b, e + 1)
+        if ty == "UInt64Property" and q + 16 <= #b then
+            local nodes, size, flags = string.unpack("<i4i4B", b, q)
+            if nodes == 0 and size == 8 and flags == 0 then
+                if b:sub(q + 9, q + 16) ~= "\0\0\0\0\0\0\0\0" then out[#out + 1] = q + 9 end
+                from = q + 17
+            end
         end
     end
-    return out
+end
+
+-- Sender: which module each address in the block is, "<address as hex>=<key>#<component>;...".
+local function refsOf(b)
+    local at = M.addressesOf(b)
+    if #at == 0 then return nil end
+    local want, left = {}, 0
+    for _, p in ipairs(at) do
+        local ad = b:sub(p, p + 7)
+        if want[ad] == nil then
+            want[ad] = refKey[ad] or false
+            if not want[ad] then left = left + 1 end
+        end
+    end
+    if left > 0 then
+        local power = require("power")
+        for _, mc in ipairs(native.all("VoyageModuleComponent") or {}) do
+            pcall(function()
+                local ad = string.pack("<i8", mc.ModuleAddressCached)
+                if want[ad] == false then
+                    want[ad] = power.keyOf(mc:GetOwner()) .. "#" .. mc:GetFName():ToString()
+                    refKey[ad] = want[ad]
+                    left = left - 1
+                end
+            end)
+            if left <= 0 then break end
+        end
+    end
+    local out = {}
+    for ad, key in pairs(want) do if key then out[#out + 1] = hex(ad) .. "=" .. key end end
+    table.sort(out)
+    return #out > 0 and table.concat(out, ";") or nil
+end
+
+-- Receiver: the block with this game's addresses. -> the block, how many
+-- named modules are not here (their number stays: the same in every game for
+-- one from the save).
+local function ownAddresses(b, refs)
+    if not refs or refs == "" then return b, 0 end
+    local mine, missing = {}, 0
+    local power = require("power")
+    moduleCls = (moduleCls and moduleCls:IsValid()) and moduleCls or StaticFindObject("/Script/Voyage.VoyageModuleComponent")
+    for e in refs:gmatch("[^;]+") do
+        local adHex, key, name = e:match("^(%x+)=(.+)#([^#]+)$")
+        local ad = adHex and unhex(adHex)
+        if ad then
+            local got
+            local a = power.resolveKey(key)
+            if a and a:IsValid() then
+                for _, c in pairs(a:K2_GetComponentsByClass(moduleCls)) do
+                    pcall(function()
+                        local mc = type(c) == "userdata" and c.get and c:get() or c
+                        if mc:GetFName():ToString() == name and mc.ModuleAddressCached ~= 0 then
+                            got = string.pack("<i8", mc.ModuleAddressCached)
+                        end
+                    end)
+                    if got then break end
+                end
+            end
+            if got then mine[ad] = got else missing = missing + 1 end
+        end
+    end
+    local parts, from = {}, 1
+    for _, p in ipairs(M.addressesOf(b)) do
+        local got = mine[b:sub(p, p + 7)]
+        if got then
+            parts[#parts + 1] = b:sub(from, p - 1)
+            parts[#parts + 1] = got
+            from = p + 8
+        end
+    end
+    parts[#parts + 1] = b:sub(from)
+    return table.concat(parts), missing
+end
+
+local KSL, propertyIface
+-- Whether a module is told of its properties' changes (the game's interface).
+local function takesWord(a)
+    KSL = (KSL and KSL:IsValid()) and KSL or StaticFindObject("/Script/Engine.Default__KismetSystemLibrary")
+    propertyIface = (propertyIface and propertyIface:IsValid()) and propertyIface
+        or StaticFindObject("/Script/Voyage.VoyagePropertyInterface")
+    return KSL:DoesImplementInterface(a, propertyIface) == true
+end
+
+local function forget(tag)
+    local w = watched[tag]
+    if not w then return end
+    watched[tag] = nil
+    if tagOf[w.addr] == tag then tagOf[w.addr] = nil end
+    native.settings.drop(tag)
+end
+
+-- Compared from now on. -> its tag, or nil when it saves nothing of its own.
+local function watch(a, t)
+    local addr = a:GetAddress()
+    if tagOf[addr] then forget(tagOf[addr]) end
+    nextTag = nextTag + 1
+    local n = native.settings.watch(a, nextTag)
+    if not n or n == 0 then return nil end
+    local okT, told = pcall(takesWord, a)
+    watched[nextTag] = { actor = native.hold(a), addr = addr, cls = a:GetClass():GetFName():ToString(),
+        told = okT and told, at = t, sentAt = -100 }
+    tagOf[addr] = nextTag
+    young[#young + 1] = nextTag
+    return nextTag
+end
+
+-- An interactive part: its owner is watched when it opens a dialog.
+local function consider(c, t)
+    local d = c.DialogWidget
+    if not (d and d:IsValid()) then return end
+    local a = c:GetOwner()
+    if not (a and a:IsValid()) then return end
+    -- One made while the world's list is still walked comes twice. Its tag
+    -- counts while the actor lives: a dead one's address is used again.
+    local w = watched[tagOf[a:GetAddress()]]
+    if w and native.held(w.actor) then return end
+    watch(a, t)
+end
+
+-- The interactive parts of the world: those there are, some a tick, and
+-- each new one as the game makes it.
+local PART = "InteractiveObjectComponent"
+local function find(t)
+    if not finder then
+        if t - finderAt < 2 then return end
+        finderAt = t
+        local f = native.follow(PART)
+        if not f then return end
+        finder = { follow = f, list = native.all(PART, native.LIVE_BANNED), at = 1 }
+    end
+    for _, c in ipairs(native.made(finder.follow)) do pcall(consider, c, t) end
+    if not finder.list then return end
+    local live = native.liveSet(PART)
+    local last = math.min(#finder.list, finder.at + CFG.FIND_PER_TICK - 1)
+    for i = finder.at, last do
+        local c = finder.list[i]
+        -- One the game freed since is not touched.
+        if not live or live[c:GetAddress()] then pcall(consider, c, t) end
+    end
+    finder.at = last + 1
+    if finder.at > #finder.list then
+        finder.list = nil
+        local n = 0
+        for _ in pairs(watched) do n = n + 1 end
+        log.debug("sigsync: %d modules with settings watched", n)
+    end
+end
+
+-- A line's block for this game: its bytes with this game's addresses, and
+-- how many modules it names are not here; nil when it came broken.
+local function blockOf(h, refs)
+    local props = unhex(h)
+    if not props then return nil end
+    return ownAddresses(props, refs)
+end
+
+-- Puts a block into a module. -> true and the changed names; or nil and why.
+local function apply(a, block, t)
+    local ps = subsystem()
+    if not ps then return nil, "no save subsystem" end
+    local tag = tagOf[a:GetAddress()]
+    -- What changed here and was not sent yet is older than the word that came.
+    if not tag or native.settings.look(tag) == nil then tag = watch(a, t) end
+    if tag then watched[tag].names = nil end
+    local ok, why = native.applyProps(ps, a, M.recordOf(block))
+    if not ok then return nil, why end
+    local names = tag and native.settings.look(tag) or ""
+    if tag and watched[tag].told then
+        for n in names:gmatch("[^;]+") do
+            local okN, err = pcall(function() a:OnPropertyChanged(FName(n)) end)
+            if not okN then log.debug("sigsync: %s not told of %s: %s", watched[tag].cls, n, tostring(err)) end
+        end
+        -- What it changed in answer is this word's too, not a player's here.
+        native.settings.look(tag)
+    end
+    return true, names
+end
+
+local function fieldsOf(value)
+    local h, refs = value:match("^([^|]*)|(.*)$")
+    return h or value, refs
+end
+
+-- The word that counts for a module, put in if its settings are other ones.
+local function takeStored(a, key, t)
+    local value = net.stateValue("sigset", key)
+    if not value then return nil end
+    local block, missing = blockOf(fieldsOf(value))
+    if not block then return nil end
+    local okR, mine = pcall(readProps, subsystem(), a, a:GetClass():GetFName():ToString())
+    if okR and mine == block then return missing == 0 end
+    local ok, names = apply(a, block, t)
+    if not ok then
+        log("sigsync: %s: the stored settings not taken: %s", key, tostring(names))
+        return nil
+    end
+    if names ~= "" then log.debug("sigsync: %s given what was set while it was not here (%s)", key, names) end
+    return missing == 0
+end
+
+local function keyOf(a)
+    local ok, key = pcall(require("power").keyOf, a)
+    return ok and type(key) == "string" and key ~= "" and key or nil
+end
+
+local function settle(t)
+    while young[1] do
+        local w = watched[young[1]]
+        if w and t - w.at < CFG.SETTLE then return end
+        table.remove(young, 1)
+        local a = w and native.held(w.actor)
+        if a then
+            w.settled = true
+            local key = keyOf(a)
+            if key and net.stateValue("sigset", key) then
+                takeStored(a, key, t)
+                return  -- one a tick: each writes a record
+            end
+        end
+    end
+end
+
+-- Blocks whose module, or one it names, was not found here: again after each
+-- pass that looked for missing things (props.lua), for WAIT s.
+local function again(t)
+    if not next(waiting) then return end
+    local pass = require("props").passNo()
+    if pass == waitPass then return end
+    waitPass = pass
+    for key, untilT in pairs(waiting) do
+        local a = require("power").resolveKey(key)
+        if a and a:IsValid() and takeStored(a, key, t) then waiting[key] = nil
+        elseif t >= untilT then waiting[key] = nil end
+    end
+end
+
+local function learn(w, names, t)
+    w.counts = w.counts or {}
+    for n in pairs(names) do
+        local c = w.counts[n]
+        if not c or t - c.at > CFG.LEARN.SECONDS then
+            c = { at = t, n = 0 }
+            w.counts[n] = c
+        end
+        c.n = c.n + 1
+        if c.n >= CFG.LEARN.SENDS then
+            learned[w.cls] = learned[w.cls] or {}
+            learned[w.cls][n] = true
+            log("sigsync: %s of %s changes by itself, taken for what the module is doing and no longer sent", n, w.cls)
+        end
+    end
+end
+
+local function send(w, t)
+    local a = native.held(w.actor)
+    local names = w.names
+    w.names, w.sentAt = nil, t
+    local ps = a and subsystem()
+    local key = ps and keyOf(a)
+    if not key then return end
+    local okP, props = pcall(readProps, ps, a, w.cls)
+    if not (okP and props) then return end
+    local h = hex(props)
+    if #h > CFG.MAX_HEX then
+        log("sigsync: %s %s: settings of %d bytes, too many to send", key, w.cls, #props)
+        return
+    end
+    local refs = refsOf(props)
+    if net.stateValue("sigset", key) == (refs and h .. "|" .. refs or h) then return end
+    net.send("sigset", key, h, refs)
+    waiting[key] = nil
+    learn(w, names, t)
+    if log.debugOn then
+        local list = {}
+        for n in pairs(names) do list[#list + 1] = n end
+        table.sort(list)
+        log.debug("sigsync: %s (%s) changed here (%s), %d bytes sent", key, w.cls, table.concat(list, " "), #props)
+    end
+end
+
+local function changed(tag, names)
+    local w = watched[tag]
+    if not w then return end
+    if not names then forget(tag) return end
+    if not w.settled then return end
+    local skip = learned[w.cls]
+    for n in names:gmatch("[^;]+") do
+        if not (skip and skip[n]) then
+            if not w.names then
+                w.names = {}
+                dirty[#dirty + 1] = tag
+            end
+            w.names[n] = true
+        end
+    end
+end
+
+local function settingsTick(t)
+    find(t)
+    settle(t)
+    again(t)
+    local r = table.pack(native.settings.scan(CFG.SCAN_US))
+    for i = 1, r.n, 2 do changed(r[i], r[i + 1]) end
+    -- One a tick: each writes a record.
+    for i, tag in ipairs(dirty) do
+        local w = watched[tag]
+        if not (w and w.names) then
+            table.remove(dirty, i)
+            return
+        elseif t - w.sentAt >= CFG.SEND_EVERY then
+            table.remove(dirty, i)
+            send(w, t)
+            return
+        end
+    end
 end
 
 function M.tick()
     if not CFG.ENABLED or not net or not net.me then return end
     local t = now()
     if net.me == net.HOST then pcall(M.sendReadings, t) else M.followReadings(t) end
-    if not native.persistOn then return end
+    if not (native.persistOn and native.settings) then return end
     if log.debugOn and t - lastTimeShown >= CFG.SHOW_EVERY then
         if reads > 0 then
             log.debug("sigsync: %d module records written in %.0f s, %.2f ms each", reads, t - lastTimeShown, readTime * 1000 / reads)
         end
         readTime, reads, lastTimeShown = 0, 0, t
     end
-    if #queue == 0 then
-        if t - lastLook < CFG.EVERY then return end
-        lastLook = t
-        for _, a in ipairs(nearModules()) do queue[#queue + 1] = require("native").hold(a) end
-        return
-    end
-    local a = require("native").held(table.remove(queue))
-    if not a then return end
-    local ps = subsystem()
-    if not ps then return end
-    local power = require("power")
-    local okK, key = pcall(power.keyOf, a)
-    if not (okK and type(key) == "string" and key ~= "") then return end
-    local okP, props = pcall(readProps, ps, a)
-    if not (okP and props) then return end
-    if seen[key] == nil then
-        seen[key] = props
-        return
-    end
-    if seen[key] == props then return end
-    local what = M.changedIn(seen[key], props)
-    seen[key] = props
-    local h = hex(props)
-    if #h > CFG.MAX_HEX then
-        log("sigsync: %s %s: settings of %d bytes, too many to send", key, a:GetClass():GetFName():ToString(), #props)
-        return
-    end
-    net.send("sigset", key, h)
-    log.debug("sigsync: %s (%s) changed here (%s), %d bytes sent", key, a:GetClass():GetFName():ToString(), what, #props)
+    settingsTick(t)
 end
 
+-- msg[2] is the line's sequence number; what was sent starts at msg[3]. Both
+-- readers here took msg[2] for the first field: the number was read as the
+-- key and the key as the block, nothing of it was hex, and no setting and
+-- no sensor reading was ever taken in another game ("sigsync: 4530 came
+-- broken", 69 times in the host's log of 2026-12-19, while a guest set a
+-- chip's program 25 times). The tests fed the handlers without the number.
 local function onSet(msg)
-    local key, h = msg[2], msg[3]
-    if not (key and h) then return end
-    local props = unhex(h)
-    if not props then
-        log.debug("sigsync: %s came broken", key)
-        return
-    end
+    local key, h, refs = msg[3], msg[4], msg[5]
+    if not (key and h and native.persistOn and native.settings) then return end
+    local t = now()
     local a = require("power").resolveKey(key)
     if not (a and a:IsValid()) then
-        log.debug("sigsync: %s from player %s is not here", key, tostring(msg.from))
+        -- Kept in the store (net.lua): put in when the module comes (settle),
+        -- or when its id is found (again).
+        waiting[key] = t + CFG.WAIT
+        log.debug("sigsync: %s from player %s is not here yet", key, tostring(msg.from))
         return
     end
-    local ps = subsystem()
-    if not ps then return end
-    local ok, why = native.applyProps(ps, a, M.recordOf(props))
+    local block, missing = blockOf(h, refs)
+    if not block then
+        log("sigsync: %s from player %s came broken", key, tostring(msg.from))
+        return
+    end
+    local ok, names = apply(a, block, t)
     if not ok then
-        log("sigsync: %s from player %s not taken: %s", key, tostring(msg.from), tostring(why))
+        log("sigsync: %s from player %s not taken: %s", key, tostring(msg.from), tostring(names))
         return
     end
-    -- A chip runs what its program was when it was set: given it anew.
-    local okS = pcall(function()
-        if a:IsA(StaticFindObject("/Script/Voyage.VoyageModuleSignalChipActor")) then a:SetProgram(a:GetProgram()) end
-    end)
-    -- What this game writes now is what it was told: not sent back.
-    local okR, mine = pcall(readProps, ps, a)
-    seen[key] = okR and mine or props
-    log.debug("sigsync: %s (%s) set from player %s, %d bytes%s", key, a:GetClass():GetFName():ToString(),
-        tostring(msg.from), #props, okS and "" or ", program not given anew")
+    waiting[key] = missing > 0 and t + CFG.WAIT or nil
+    log.debug("sigsync: %s (%s) set from player %s: %s%s", key, a:GetClass():GetFName():ToString(), tostring(msg.from),
+        names ~= "" and names or "nothing new", missing > 0 and ", " .. missing .. " module(s) it names not here" or "")
 end
 
 local function readingText(v)
@@ -361,7 +667,7 @@ local function onReadings(msg)
     -- The host's word only; a guest's game measures for itself.
     if tonumber(msg.from) ~= net.HOST or net.me == net.HOST then return end
     local t = now()
-    for e in (msg[2] or ""):gmatch("[^;]+") do
+    for e in (msg[3] or ""):gmatch("[^;]+") do
         local key, ty, sc, x, y, z = e:match("^([^,]+),(%d+),([-%d.eE]+),([-%d.eE]+),([-%d.eE]+),([-%d.eE]+)$")
         if key then
             local r = hostReading[key] or readingEntry({})
@@ -424,10 +730,15 @@ end
 
 function M.init(netModule, logFn, localPCFn)
     net, log, localPC = netModule, log.of(logFn), localPCFn
+    if native.settings then native.settings.ignore(M.STATE) end
 end
 
 function M.reset()
-    seen, queue, lastLook = {}, {}, -100
+    if native.settings then
+        for tag in pairs(watched) do native.settings.drop(tag) end
+        native.settings.ignore(M.STATE)
+    end
+    watched, tagOf, young, dirty, waiting, waitPass, finder, finderAt, refKey = {}, {}, {}, {}, {}, nil, nil, -100, {}
     readTime, reads, lastTimeShown = 0, 0, -100
     sentReading, hostReading, lastSensor, lastFull, putBack, lastShow = {}, {}, -100, -100, 0, -100
 end

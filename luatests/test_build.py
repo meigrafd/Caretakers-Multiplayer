@@ -69,6 +69,42 @@ def test_a_built_blueprint_becomes_the_module_paired_with_the_builders(game):
     assert game.eval('build.claimedNear({ X = 300, Y = 0, Z = 0 })') is True
 
 
+COLLISION = '''
+collision, PRIM = {}, { IsValid = function() return true end }
+actors["/Script/Engine.PrimitiveComponent"] = PRIM
+local spawn = LIB.SpawnRuntimeActorFromClass
+function LIB:SpawnRuntimeActorFromClass(world, c, t)
+    local a = spawn(self, world, c, t)
+    function a:SetActorEnableCollision(on) collision[#collision + 1] = on end
+    function a:K2_GetComponentsByClass(k)
+        if k ~= PRIM then return {} end
+        return { { get = function() return { IsSimulatingPhysics = function() return false end } end },
+                 { get = function() return { IsSimulatingPhysics = function() return LOOSE end } end } }
+    end
+    return a
+end
+build.handle({ "built", "x", "2:7", "/Game/Modules/BP_Module_Solar.BP_Module_Solar_C",
+    "300", "0", "0", "0", "0", "0", "2:600", "/Game/Items/Item_Solar.Item_Solar",
+    "-", "0", "0", "0", "0", "0", "0", from = 2 })
+'''
+
+
+def test_what_falls_has_its_collision_at_once(game):
+    """A portable battery another player built fell through the deck into the
+    sea: half a second without collision (test copies, 2026-12-19)."""
+    _start(game)
+    game.run("LOOSE = true" + COLLISION)
+    assert table(game.eval("collision")) == [False, True]
+
+
+def test_what_stands_by_itself_gets_it_a_moment_later(game):
+    _start(game)
+    game.run("LOOSE = false" + COLLISION)
+    assert table(game.eval("collision")) == [False]
+    game.run("runDelayed()")
+    assert table(game.eval("collision")) == [False, True]
+
+
 def test_a_leaving_player_takes_only_its_own_ghosts(game):
     _start(game)
     game.run('bp("2:7", 2) bp("3:8", 3, 900)')
@@ -172,3 +208,68 @@ def test_a_blueprint_item_made_here_is_marked_for_the_drop_sync(game):
         "-", "0", "0", "0", "0", "0", "0", from = 3 })''')
     assert game.eval('actors[L .. "Spawned_1"]') is not None
     assert game.eval('build.madeFor["3:777"]') is True
+
+
+PLAIN = '''
+STATUE = "/Game/Blueprints/BP_DynamicMeshActor.BP_DynamicMeshActor_C"
+STATUE_CLASS = { IsValid = function() return true end, GetFullName = function() return "BlueprintGeneratedClass " .. STATUE end }
+actors[STATUE] = STATUE_CLASS
+SHELL = { IsValid = function() return true end }        -- the game's base class of everything that looks like its item
+actors["/Script/Voyage.VoyageDynamicMeshActor"] = SHELL
+made, shells = {}, 0
+package.loaded.drops = { makeBuilt = function(from, id, item, loc, rot)
+    made[#made + 1] = string.format("%s|%s|%s|%.0f|%.0f", tostring(from), id, item, loc.X, rot.Yaw) return "queued" end }
+local spawn = LIB.SpawnRuntimeActorFromClass
+function LIB:SpawnRuntimeActorFromClass(world, c, t)
+    local a = spawn(self, world, c, t)
+    function a:IsA(class) return class == SHELL and c == STATUE_CLASS end
+    if c == TILE_CLASS then a.module = false end
+    if c == STATUE_CLASS then a.module = false shells = shells + 1 end   -- the game's plain item actor: no module component
+    return a
+end
+function built(key, class, id, item, from)
+    build.handle({ "built", "x", key, class, "300", "0", "0", "0", "45", "0", id, item,
+        "-", "0", "0", "0", "0", "0", "0", from = from })
+end
+'''
+
+
+def test_a_blueprint_that_turned_into_a_plain_item_is_made_from_the_item(game):
+    """User 2026-12-19: a statue a guest built was an empty shell at the host
+    (no mesh, no item, read live): the mod made its class like a module."""
+    _start(game)
+    game.run(PLAIN)
+    game.run('props.findByIdNow = function() return nil end gone = {} props.suppressGone = function(id) gone[#gone + 1] = id end')
+    game.run('bp("3:9", 3, 300) built("3:9", STATUE, "3:777", "/Game/Items/Statue.Statue", 3)')
+    assert table(game.eval('made')) == ["3|3:777|/Game/Items/Statue.Statue|300|45"]
+    assert game.eval('shells') == 1 and game.eval('actors[L .. "Spawned_1"].alive') is False   # the shell made to look is gone
+    assert table(game.eval('gone')) == ["771"]           # and no other game is told of it
+    assert game.eval('build.madeFor["3:777"]') is True
+    # The class is known now: no shell for the next one.
+    game.run('bp("3:10", 3, 500) built("3:10", STATUE, "3:778", "/Game/Items/Statue.Statue", 3)')
+    assert game.eval('shells') == 1 and game.eval('#made') == 2
+
+
+def test_a_thing_without_a_module_but_with_its_own_look_is_made_by_its_class(game):
+    """Build test over all items, 2026-12-19: Update 8's corner and stair tiles,
+    the wireless sockets and the mounted cables have no module. Taken for item
+    shells they were never linked to the builder's, who then had two."""
+    _start(game)
+    game.run(PLAIN)
+    game.run('''
+        local path = "/Game/Blueprints/Tile.BP_Eden_Tile_8x8_Corner_C"
+        TILE_CLASS = { IsValid = function() return true end, GetFullName = function() return "BlueprintGeneratedClass " .. path end }
+        actors[path] = TILE_CLASS
+        props.findByIdNow = function() return nil end
+        bp("3:9", 3, 300) built("3:9", path, "3:777", "/Game/Items/Tile.Tile", 3)''')
+    assert game.eval('#made') == 0 and game.eval('actors[L .. "Spawned_1"].alive') is True
+    assert game.eval('next(build.plain) == nil') is True
+
+
+def test_a_module_is_still_made_by_its_class(game):
+    _start(game)
+    game.run(PLAIN)
+    game.run('props.findByIdNow = function() return nil end')
+    game.run('bp("3:9", 3, 300) built("3:9", "/Game/Modules/BP_Module_Solar.BP_Module_Solar_C", "3:777", "/Game/Items/Item_Solar.Item_Solar", 3)')
+    assert game.eval('#made') == 0 and game.eval('actors[L .. "Spawned_1"].alive') is True
+

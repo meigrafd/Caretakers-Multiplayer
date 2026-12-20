@@ -122,19 +122,23 @@ end
 -- A portable module (petrol tank, battery) dropped from the inventory is a module
 -- actor, not a dynamic mesh: it never reached the other game, so carrying it and
 -- its level went nowhere (2026-11-21).
--- Only module actors by class name: flying Angels carry a module component too,
--- were sent as drops and multiplied between the games (0.2.12, 2026-11-21). The
--- name is checked first, as every actor streamed into a new area passes here.
+-- Asked by what the actor has, not by its class's name: "BP_Module_" was the
+-- list, and a human seed, plant seeds and beds, ore, crates, carts and wall sockets
+-- a player laid down were seen by nobody else (drop test over all items,
+-- 2026-12-19). Flying Angels carry a module component too, were sent as drops
+-- and multiplied between the games (0.2.12, 2026-11-21): no pawn is a drop.
 local MODULE_CLASS = "/Script/Voyage.VoyageModuleComponent"
-local PAWN = "/Script/Engine.Pawn"
--- Single-use modules (BP_SUModule_*, the fabricator's small battery) are modules
--- too and never reached the other game (user 2026-11-30).
-local function isModule(actor)
-    local cls = actor:GetClass():GetFName():ToString()
-    if not (cls:find("^BP_Module_") or cls:find("^BP_SUModule_")) then return false end
-    if actor:IsA(const(PAWN)) then return false end
-    local m = actor:GetComponentByClass(const(MODULE_CLASS))
-    return m ~= nil and m:IsValid()
+-- Never a drop: creatures, vehicles and boats, cables (power.lua), what is held
+-- in the hand (gear.lua); a storm volume (weather.lua), a blueprint (build.lua)
+-- and the hand hook of a line (power.lua).
+local NOT_CLASSES = { "/Script/Engine.Pawn", "/Script/Voyage.ModulesConnectCable", "/Script/Voyage.VoyageEquipmentActor" }
+local NOT_COMPONENT = "/Script/Voyage.VoyageWeatherVolume"
+local NOT_NAMES = { BP_Location_Fabricator_C = true, BP_Hook_Attachment_C = true }
+
+local function hasComponent(actor, path)
+    local c = const(path)
+    local comp = c and c:IsValid() and actor:GetComponentByClass(c)
+    return comp and comp:IsValid() and true or false
 end
 
 -- Built modules sit in a socket or stand still; a dropped one falls free (or was
@@ -156,9 +160,10 @@ end
 local loaded, held = false, false
 function M.pause() loaded, held = false, true end
 -- What an actor's class is to this hook, by the class's address (P27):
--- "dyn" a dynamic mesh actor, "mod" a module class name (the actor itself
--- is still checked), "none" neither. Most actors that stream in are none,
--- and asking their class's name each time was three calls more per actor.
+-- "dyn" a dynamic mesh actor, "mod" one with a module component, "item" any
+-- other the game saves (a seed, ore, a cart: an item if the game knows one for
+-- it, examine), "none" neither. Most actors that stream in are none, and asking
+-- each time was three calls more per actor.
 local classVerdict = {}
 local function verdictOf(actor)
     local cls = actor:GetClass()
@@ -168,8 +173,13 @@ local function verdictOf(actor)
     if isDynamic(actor) then
         v = "dyn"
     else
-        local name = cls:GetFName():ToString()
-        v = (name:find("^BP_Module_") or name:find("^BP_SUModule_")) and "mod" or "none"
+        v = NOT_NAMES[cls:GetFName():ToString()] and "none" or nil
+        for _, path in ipairs(NOT_CLASSES) do
+            local c = const(path)
+            if not v and c and c:IsValid() and actor:IsA(c) then v = "none" end
+        end
+        v = v or (hasComponent(actor, MODULE_CLASS) and "mod")
+            or (hasComponent(actor, PERSIST_CLASS) and not hasComponent(actor, NOT_COMPONENT) and "item") or "none"
     end
     classVerdict[addr] = v
     return v
@@ -246,17 +256,11 @@ local function onBeginPlay(ctx)
     if M.spy then M.spy(pathOf(actor)) end
     local okV, verdict = pcall(verdictOf, actor)
     if not okV or verdict == "none" then return end
-    local module = false
-    if verdict ~= "dyn" then
-        local okM, m = pcall(isModule, actor)
-        if not (okM and m) then return end
-        module = true
-    end
     -- Something with a save id came into the world: props' index pass may
     -- find what it missed (P18). No game call. (This hook is registered
     -- once, arm(): twice, every count would double.)
     pcall(props.noteBegin)
-    local entry = queueEntry({ module = module, actor = actor })
+    local entry = queueEntry({ module = verdict == "mod", other = verdict ~= "dyn", actor = actor })
     if spawning then
         -- The copy of another player's drop: never crafted, never an own drop,
         -- and ocean.lua must not take it for new loot before it is linked.
@@ -278,7 +282,8 @@ local function onBeginPlay(ctx)
         queue[#queue + 1] = entry
         return
     end
-    pcall(freezeOnFollowedBoat, actor, entry)
+    -- What stands still is not frozen: a module stays where it was put.
+    if not entry.other or looseModule(actor) then pcall(freezeOnFollowedBoat, actor, entry) end
     queue[#queue + 1] = entry
 end
 
@@ -496,6 +501,47 @@ local function orphanOf(w)
     return StaticFindObject(w.path)
 end
 
+-- True when the game itself fastened this new piece as it made it: built
+-- from a blueprint (the game's own tag on what a blueprint turns into,
+-- BP_Location_Fabricator) and hanging on what the blueprint stood on (the
+-- game welds it there, AttachSpawnedActor). Such a piece stands where it was
+-- built, in the air too. Sent as a drop that comes to rest, every other game
+-- laid it there with physics and it fell: a player built 24 stair plates up to
+-- 53 m high that only that player saw (reports 20261219-211712 and -212019,
+-- "rests with the owner, lies here with physics" for each).
+function M.builtOn(actor)
+    local root = actor.RootComponent
+    if not (alive.of(root) and alive.of(root:GetAttachParent())) then return false end
+    local tags = actor.Tags
+    for i = 1, #tags do
+        if tags[i]:ToString() == "Fabricated" then return true end
+    end
+    return false
+end
+
+-- Is this piece, whose rest message never came, left frozen by the mod: no
+-- physics and fastened to nothing. Not one that one of the game's snap sockets
+-- took in meanwhile (a continuity token on its pedestal stands so on purpose:
+-- the host "put down" the locked token, user 2026-12-19, 01:18:56).
+--
+-- Nor one a player still moves (id: its name on the wire; props.remoteOf: its
+-- poses are coming in). A piece of the level a player lifts is a drop too,
+-- and it is carried for as long as the player likes: a house plant a guest
+-- carried for 27 s got physics at the host after 25 ("never came to rest, put
+-- down here"), while the host went on placing it at the guest's hand every
+-- frame for another 11 s. In the second the guest's came to rest on a
+-- pedestal and the host's copy got its collision back, the game broke the
+-- copy (OnDestructed; report 20261220-003813, "he put two plants on the
+-- pillars, I see only the left one"). Concluded, not watched: placing a body
+-- by teleport keeps its speed, so it fell faster and faster on the spot and
+-- hit the pedestal at that speed. Such a stream ends in a rest or is taken
+-- over here, and either puts the piece down.
+function M.orphanLoose(root, id)
+    if id and props.remoteOf and props.remoteOf(id) then return false end
+    return alive.of(root) and not root:IsSimulatingPhysics(FName("None")) and not alive.of(root:GetAttachParent())
+        and not (props.heldBySocket and props.heldBySocket(root)) or false
+end
+
 local function putDownOrphans()
     for i = #waiting, 1, -1 do
         local w = waiting[i]
@@ -511,7 +557,7 @@ local function putDownOrphans()
                 -- down" a second apart after the guest picked them up (2026-12-10).
                 local okD, dying = pcall(function() return a:IsActorBeingDestroyed() end)
                 local root = not (okD and dying) and a.RootComponent
-                if alive.of(root) and not root:IsSimulatingPhysics(FName("None")) and not alive.of(root:GetAttachParent()) then
+                if M.orphanLoose(root, w.id) then
                     local l = root:K2_GetComponentLocation()
                     if props.onBoat(l) then props.weldOnBoat(root, l)
                     else root:SetSimulatePhysics(true) end
@@ -604,6 +650,11 @@ local function claimForPeer(actor, item, loc, bound)
                 waiting[#waiting + 1] = { path = pathOf(actor), untilT = now() + WAIT_FOR_REST,
                     h = native.keep(actor), id = p.peerId, t = now() }
             end
+            if (p.record or "") ~= "" then
+                local pl = package.loaded.placed
+                local okA, done, why = pcall(function() return pl.applyRecord(actor, p.record) end)
+                if not (okA and done) then log("drop from others: its record was not set: %s", tostring(okA and why or done)) end
+            end
             if p.state ~= "" or p.map ~= "" then
                 local okA, n = pcall(applyState, actor, p.state, p.flags, p.map)
                 if okA then log.debug("drop from others: state %s", n .. " bytes")
@@ -634,7 +685,27 @@ end
 local EXAMINE_BUDGET = 0.004
 local machineSpots, machineSpotsAt = {}, -100
 
-local function farFromEverything(loc)
+-- How far the actor is from the player: to its origin, and for a big one whose
+-- origin is past DROP_RADIUS to the nearest point of its bounds. A shipping
+-- container's origin lies metres from where it was laid down (drop test
+-- 2026-12-19). Only for a thing new in this session: a container of the world
+-- that streams in is no drop.
+local BIG_RADIUS = 2000
+local function fromPlayer(actor, loc, pawnLoc)
+    local d = dist(loc, pawnLoc)
+    if d <= DROP_RADIUS or d > BIG_RADIUS then return d end
+    local pl = package.loaded.placed
+    if not (pl and pl.fromSave(actor) == false) then return d end
+    local o, x = {}, {}
+    actor:GetActorBounds(true, o, x, false)
+    local c, h = (o.X and o) or o.Origin, (x.X and x) or x.BoxExtent
+    if not (c and c.X and h and h.X) then return d end
+    local function off(a, b, e) return math.max(math.abs(a - b) - e, 0) end
+    local dx, dy, dz = off(c.X, pawnLoc.X, h.X), off(c.Y, pawnLoc.Y, h.Y), off(c.Z, pawnLoc.Z, h.Z)
+    return math.min(d, math.sqrt(dx * dx + dy * dy + dz * dz))
+end
+
+local function farFromEverything(loc, actor)
     -- Only a drop due near this place counts (it was: any drop due anywhere,
     -- which with seven other players is most of the time), and only one whose
     -- copy is still looked for by place.
@@ -643,7 +714,7 @@ local function farFromEverything(loc)
     end
     local pawn = localPC().Pawn
     if not (pawn and pawn:IsValid()) then return false end
-    if dist(loc, pawn:K2_GetActorLocation()) <= DROP_RADIUS then return false end
+    if fromPlayer(actor, loc, pawn:K2_GetActorLocation()) <= DROP_RADIUS then return false end
     if M.machines then
         if now() - machineSpotsAt > 1 then
             machineSpotsAt = now()
@@ -655,6 +726,28 @@ local function farFromEverything(loc)
         end
     end
     return true
+end
+
+-- When something last left an inventory of the own player (M.tick: the DLL
+-- hears the game say so). The game's own word that a thing standing there was
+-- put down by this player, not made by the world.
+local handedAt = -100
+local HANDED_BEFORE, HANDED_AFTER = 4, 1      -- s: the thing may take a while to load
+function M.handed() handedAt = now() end
+
+-- Why a thing that is no plain item actor is not this player's drop; "retry"
+-- while its id is not known yet; nil: it may be one.
+local function notMine(entry, actor)
+    local okP, parent = pcall(function() return actor:GetParentActor() end)
+    if okP and parent and parent:IsValid() then return "a part of another thing" end
+    local id = saveId(actor)
+    if id and (props.isCopy(id) or props.isOwnNew(id)) then return "known already" end
+    local pl = package.loaded.placed
+    local saved = pl and pl.fromSave(actor)
+    if saved then return "from the save" end
+    if not id or saved == nil then
+        return now() - entry.t < 2 and "retry" or "without an id of this session"
+    end
 end
 
 local function examine(entry)
@@ -669,8 +762,8 @@ local function examine(entry)
     local actor = entry.actor
     if not alive.of(actor) then return end
     entry.t = entry.t or now()
-    if not (actor and actor:IsValid() and (entry.module or isDynamic(actor))) then return end
-    if not entry.frozen and not entry.pending and farFromEverything(actor:K2_GetActorLocation()) then return end
+    if not (actor and actor:IsValid() and (entry.other or isDynamic(actor))) then return end
+    if not entry.frozen and not entry.pending and farFromEverything(actor:K2_GetActorLocation(), actor) then return end
     local item = itemOf(actor)
     -- An egg sack spawned for the host's never gets CurrentVisualizeItem, so
     -- it was never linked and the guest removed it as its own (2026-11-17).
@@ -712,19 +805,31 @@ local function examine(entry)
     -- The same wait for a copy found by item and place (PENDING_TIMEOUT is longer).
     if not saveId(actor) and now() - entry.t < 2 then return "retry" end
     if claimForPeer(actor, item, loc) then return end
-    if entry.module then
+    if entry.other then
+        local why = notMine(entry, actor)
+        if why == "retry" then return "retry" end
+        if why then return end
         local okL, loose = pcall(looseModule, actor, entry.frozen ~= nil)
         -- A module put down from the inventory (the big petrol reserve) stands
         -- still like a built one and was seen only by the one who placed it (user
-        -- 2026-11-25). Built ones are build.lua's: a blueprint or ghost stood there.
+        -- 2026-11-25; the rule for it was never reached: it asked a field that
+        -- nothing set, found by the drop test 2026-12-19). It goes out with its
+        -- save record (placed.lua). Built ones are build.lua's: a blueprint or
+        -- ghost stood there. What stands still and is no module is placed.lua's
+        -- already.
         if not (okL and loose) then
-            if actor.bHidden or not M.build then return end
-            -- Logged: a module put down from the inventory near a blueprint is taken for a build
-            -- and never sent (player report 7/12, placed things sometimes missing for the other).
-            if M.build.claimedNear(loc) then log("module at a build, taken as a build and not sent from here: %s", actor:GetFullName()) return end
+            local build, pl = package.loaded.build, package.loaded.placed
+            if not entry.module or actor.bHidden or not (build and pl) then return end
+            if build.claimedNear(loc) then log.debug("module at a blueprint, build.lua's: %s", actor:GetFullName()) return end
             local pawn = localPC().Pawn
             if not (pawn and pawn:IsValid()) or dist(loc, pawn:K2_GetActorLocation()) > PLACED_RADIUS then return end
-            entry.placed = true
+            if handedAt < entry.t - HANDED_BEFORE then
+                if now() - entry.t < HANDED_AFTER then return "retry" end
+                log.debug("new module beside the player, nothing left the inventory, not sent: %s", actor:GetFullName())
+                return
+            end
+            if pl.take(actor) then log.debug("put down %s: sent with its record", actor:GetFullName()) end
+            return
         end
     end
     -- (A pending whose copy is tied to it needs no guard: that copy never comes here.)
@@ -736,7 +841,7 @@ local function examine(entry)
     end
     local pawn = localPC().Pawn
     if not (pawn and pawn:IsValid()) then return end
-    local d = dist(loc, pawn:K2_GetActorLocation())
+    local d = entry.module and dist(loc, pawn:K2_GetActorLocation()) or fromPlayer(actor, loc, pawn:K2_GetActorLocation())
     -- Machines: only the game that runs the job hands anything out
     -- (machines.lua), and its output is sent wherever that player is.
     local machine = M.machines and M.machines.nearMachine(loc, MACHINE_RADIUS)
@@ -788,13 +893,18 @@ local function examine(entry)
     props.sentDrops[id] = true
     pcall(props.registerOwn, id, ownPc)
     local rawId = id
+    local okB, built = pcall(M.builtOn, actor)
+    built = okB and built and not mine and not entry.frozen and not entry.adopted
     id = props.wire(id)
     local okS, hex, flags = pcall(stateOf, actor)
     if not okS then log.error("drop: could not read item state: %s", tostring(hex)) hex, flags = "", "" end
     local okM, map = pcall(mapOf, actor)
     map = okM and map or ""
+    -- What is no plain item actor keeps its state in itself, not in an inventory
+    -- slot (how far a plant has grown, a human seed's time left).
+    local record = entry.other and not mine and package.loaded.placed and package.loaded.placed.recordOf(actor) or ""
     net.send("drop", id, pathOf(item), f1(loc.X), f1(loc.Y), f1(loc.Z), f1(RotP(r)), f1(r.Yaw), f1(r.Roll), countOf(actor, item),
-        kind, bkey, rel and f1(rel.X) or "", rel and f1(rel.Y) or "", rel and f1(rel.Z) or "", hex, flags, map)
+        kind, bkey, rel and f1(rel.X) or "", rel and f1(rel.Y) or "", rel and f1(rel.Z) or "", hex, flags, map, record)
     -- A frozen drop is not streamed: the copy in the game that moves the boat
     -- lands and this one (and every other game's) follows.
     -- On a boat this game moves, it is watched like a let-go crate: streamed
@@ -813,13 +923,18 @@ local function examine(entry)
         end
     elseif entry.adopted then
         -- In the player's hand: props.lua streams it from here on.
+    elseif built then
+        -- Not followed to a rest: it does not move, and a rest lays it down
+        -- with physics in the other games. Fastened there as here.
+        props.sendFastened(rawId, actor.RootComponent)
     elseif b and props.ownsPhysicsAt(loc) and not machine then
         props.watch(id, actor.RootComponent, true)
     else
         following[#following + 1] = followEntry({ comp = actor.RootComponent, id = id, untilT = now() + FOLLOW_SECONDS, still = 0 })
     end
     if log.debugOn then
-        log.debug("dropped %s (id %s = %s, %.0f cm from me, count %d%s)", pathOf(item), rawId, id, d, countOf(actor, item), entry.frozen and ", frozen on the boat" or "")
+        log.debug("dropped %s (id %s = %s, %.0f cm from me, count %d%s)", pathOf(item), rawId, id, d, countOf(actor, item),
+            entry.frozen and ", frozen on the boat" or built and ", built and fastened by the game" or "")
     end
 end
 
@@ -964,7 +1079,7 @@ local function linkLoose(rec)
     end
     if not saveId(a) and not (props.giveId and props.giveId(a)) then return false end
     local pending = pendingEntry({ from = rec.from, peerId = rec.peerId, item = rec.path, loc = rec.loc, rot = rec.rot, t = now(),
-        count = rec.count, world = rec.mode == "w", frozen = false, state = rec.state, flags = rec.flags, map = rec.map })
+        count = rec.count, world = rec.mode == "w", frozen = false, state = rec.state, flags = rec.flags, map = rec.map, record = rec.record })
     pendingPeer[#pendingPeer + 1] = pending
     local claimed = claimForPeer(a, itemOf(a), a:K2_GetActorLocation(), pending)
     if not claimed then
@@ -1166,11 +1281,24 @@ local function pickUpInstead(ctx)
     end
 end
 
+-- The game's calls when something leaves an inventory of the own player: the
+-- menu's "drop", and any inventory's word that an item was taken out (dragged
+-- out with the mouse, the game calls nothing else that can be heard).
+local HANDED = { "/Script/Voyage.VoyagePlayerController:OnPlayerDropFromInventory",
+    "/Script/Voyage.VoyageInventoryQuerySourceInterface:OnInventoryRemoved" }
+local function hearHanded()
+    local n = 0
+    for _, path in ipairs(HANDED) do if native.onCall(path, M.handed) then n = n + 1 end end
+    log.debug("drop sync: %d of %d calls for a thing put down are heard", n, #HANDED)
+end
+
 local function arm()
     if hooked then return end
     hooked = true
     local ok, err = pcall(RegisterBeginPlayPostHook, function(ctx) pcall(onBeginPlay, ctx) end)
     armed = ok
+    local okH, errH = pcall(hearHanded)
+    if not okH then log.error("drop sync: %s", tostring(errH)) end
     if ok then log.debug("drop sync: %s", "ok") else log.error("drop sync: %s", tostring(err)) end
     local okW, errW = pcall(RegisterHook, DESTROY_FN, function(ctx)
         local okP, errP = pcall(pickUpInstead, ctx)
@@ -1303,7 +1431,7 @@ local function parseDrop(msg)
     local rec = { from = msg.from, peerId = msg[3], path = msg[4], tq = now(),
         loc = { X = tonumber(msg[5]), Y = tonumber(msg[6]), Z = tonumber(msg[7]) },
         rot = Rot(tonumber(msg[8]), tonumber(msg[9]), tonumber(msg[10])), count = tonumber(msg[11]) or 1,
-        mode = msg[12], boatKey = msg[13], state = msg[17] or "", flags = msg[18] or "", map = msg[19] or "" }
+        mode = msg[12], boatKey = msg[13], state = msg[17] or "", flags = msg[18] or "", map = msg[19] or "", record = msg[20] or "" }
     if tonumber(msg[16]) then rec.rel = { X = tonumber(msg[14]), Y = tonumber(msg[15]), Z = tonumber(msg[16]) } end
     return rec
 end
@@ -1325,7 +1453,7 @@ local function spawnNow(rec)
     -- t is the spawn, not the receipt: PENDING_TIMEOUT counts from here.
     local pending = pendingEntry({ from = rec.from, peerId = rec.peerId, item = rec.path, loc = loc, rel = rel, boat = b, rot = rec.rot, t = now(),
         count = rec.count, world = rec.mode == "w", frozen = rec.mode == "f" or rec.mode == "m", machineOut = rec.mode == "m",
-        state = rec.state, flags = rec.flags, map = rec.map })
+        state = rec.state, flags = rec.flags, map = rec.map, record = rec.record })
     pendingPeer[#pendingPeer + 1] = pending
     local transform = {
         Translation = loc,
@@ -1389,7 +1517,7 @@ spawnQueued = function()
         local bld = package.loaded.build
         for i = #spawnQueue, 1, -1 do
             local r = spawnQueue[i]
-            if bld and bld.madeFor and bld.madeFor[r.peerId] then
+            if not r.built and bld and bld.madeFor and bld.madeFor[r.peerId] then
                 table.remove(spawnQueue, i)
                 log.debug("drop from player %s: %s made here already from their blueprint, no second one", tostring(r.from), r.peerId)
             end
@@ -1432,6 +1560,23 @@ spawnQueued = function()
     end
 end
 
+-- For build.lua: what another player's blueprint turned into is a plain item
+-- (a decoration), made here like any item copy, standing where it was built
+-- (mode "f": not lifted, not falling). One piece per id: a drop line for the
+-- same id that waits here already makes it and is kept, one that comes later
+-- is taken out by build.madeFor.
+function M.makeBuilt(from, peerId, itemPath, loc, rot)
+    for _, r in ipairs(spawnQueue) do
+        if r.peerId == peerId then
+            r.built = true
+            return "by their drop line waiting here"
+        end
+    end
+    spawnQueue[#spawnQueue + 1] = { from = from, peerId = peerId, path = itemPath, tq = now(), loc = { X = loc.X, Y = loc.Y, Z = loc.Z },
+        rot = rot, count = 1, mode = "f", boatKey = "", state = "", flags = "", map = "", built = true }
+    return "queued"
+end
+
 function M.handle(msg)
     if msg[1] ~= "drop" then return false end
     spawnQueue[#spawnQueue + 1] = parseDrop(msg)
@@ -1443,7 +1588,7 @@ M.spawnQueue = function() return spawnQueue end
 -- A new world in the same game run; the hooks stay registered.
 function M.reset()
     loaded, held = false, false
-    worldSince, lastCrafting, lastMachineDrop = nil, -100, -100
+    worldSince, lastCrafting, lastMachineDrop, handedAt = nil, -100, -100, -100
     M.LOOSE.list, M.LOOSE.places, M.LOOSE.lifted, M.LOOSE.lookAt = {}, {}, {}, -100
     -- The handles of the copies still waiting go back to the DLL.
     for _, w in ipairs(waiting) do native.release(w.h) end

@@ -10,7 +10,7 @@ sent = {}
 local function keep(kind, ...) sent[#sent + 1] = kind .. "|" .. table.concat({ ... }, "|") end
 props.init({ send = keep, sendSure = keep }, function(fmt, ...) logs[#logs + 1] = string.format(fmt, ...) end,
     function() return { Pawn = nil } end, function() return clock end)
-worldReads = 0
+worldReads, asked = 0, 0
 HULL = { IsValid = function() return true end, GetAddress = function() return 9000 end,
     GetOwner = function() return { GetFName = function() return { ToString = function() return "Boat" end } end } end }
 HULL2 = { IsValid = function() return true end, GetAddress = function() return 9001 end, GetOwner = HULL.GetOwner }
@@ -21,6 +21,8 @@ function fastened(i, x)
     root.RelativeLocation = { X = x, Y = 0, Z = 0 }
     function root:GetAttachParent() return self.parent end
     function root:K2_GetComponentLocation() worldReads = worldReads + 1 return { X = 0, Y = 0, Z = 0 } end
+    -- Looked at further: asked for its save id, to send it.
+    function a:GetComponentByClass() asked = asked + 1 return nil end
     boxes[#boxes + 1] = a
     return a
 end
@@ -45,23 +47,42 @@ def test_still_fastened_boxes_are_not_asked_for_their_world_place(game):
 def test_a_fastened_box_moved_on_its_parent_is_looked_at_further(game):
     game.run(ATTACHED)
     game.run('boxes[4].RootComponent.RelativeLocation = { X = 400, Y = 300, Z = 0 } poll()')
-    # Looked at further: whether physics moved it (the fake counts that read).
-    assert game.eval('calls') == 1
-    # And only once: its new place is the one kept.
-    game.run('calls = 0 poll()')
+    assert game.eval('asked') == 1
+    # Not asked whether it is physics: fastened, it answers for the body it is
+    # welded into (the simulated hull of a boat this game drives).
     assert game.eval('calls') == 0
+    # And only once: its new place is the one kept.
+    game.run('asked = 0 poll()')
+    assert game.eval('asked') == 0
+
+
+def test_a_fastened_box_is_looked_at_further_in_the_game_that_drives_its_boat(game):
+    # There every box welded into the hull reads as physics: no fastened box
+    # was ever looked at further (report 20261219-213146).
+    game.run(ATTACHED)
+    game.run('boxes[4].RootComponent.sim = true')
+    game.run('boxes[4].RootComponent.RelativeLocation = { X = 400, Y = 300, Z = 0 } poll()')
+    assert game.eval('asked') == 1
 
 
 def test_a_fastened_box_on_another_parent_counts_as_moved(game):
     game.run(ATTACHED)
     game.run('boxes[4].RootComponent.parent = HULL2 poll()')
-    assert game.eval('calls') == 1
+    assert game.eval('asked') == 1
 
 
 def test_a_box_that_came_loose_is_compared_by_its_place_from_then_on(game):
     game.run(ATTACHED)
     game.run('boxes[4].RootComponent.parent = nil poll()')
-    assert game.eval('calls') == 1            # the change of parent
+    assert game.eval('calls') == 1            # the change of parent: loose now, asked whether physics moves it
+    assert game.eval('asked') == 1
     game.run('calls, worldReads = 0, 0 poll()')
     assert game.eval('calls') == 0            # lies still, loose
     assert game.eval('worldReads') == 1
+
+
+def test_a_loose_box_that_physics_moves_is_not_looked_at_further(game):
+    game.run(ATTACHED)
+    game.run('r = boxes[4].RootComponent r.parent = nil poll() asked = 0')
+    game.run('r.sim = true function r:K2_GetComponentLocation() return { X = 500, Y = 0, Z = 0 } end poll()')
+    assert game.eval('asked') == 0

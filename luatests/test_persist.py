@@ -107,3 +107,36 @@ def test_removals_in_one_tick_share_one_lookup(game):
         persist.destroy(new_actor()) persist.destroy(new_actor()) persist.destroy(new_actor())
     ''')
     assert game.eval('lookups') == 1 and game.eval('#calls') == 3
+
+
+REWRITE = '''
+    COMP = { IsValid = function() return true end }
+    wrote = {}
+    package.loaded.native = {
+        first = function(name) return FindFirstOf(name) end,
+        saveBytes = function(ps, pc, fresh) wrote[#wrote + 1] = { ps, pc, fresh } return "bytes" end,
+    }
+    StaticFindObject = function(path) return { path = path } end
+    function saved_actor()
+        local a = new_actor()
+        a.GetComponentByClass = function(self, cls) asked = cls.path return COMP end
+        return a
+    end
+'''
+
+
+def test_rewrite_has_the_game_write_the_actors_record_anew(game):
+    game.run(SETUP + REWRITE)
+    game.run('actor = saved_actor() result = persist.rewrite(actor)')
+    assert game.eval('result') is True
+    assert game.eval('asked') == "/Script/Voyage.VoyagePersistentActorComponent"
+    assert game.eval('#wrote') == 1
+    assert game.eval('wrote[1][1] == PS and wrote[1][2] == COMP and wrote[1][3] == true') is True
+
+
+def test_rewrite_says_no_without_a_save_component_or_a_subsystem(game):
+    game.run(SETUP + REWRITE)
+    game.run('actor = saved_actor() actor.GetComponentByClass = function() return nil end')
+    assert game.eval('persist.rewrite(actor)') is False and game.eval('#wrote') == 0
+    game.run('FindFirstOf = function() return nil end')
+    assert game.eval('persist.rewrite(saved_actor())') is False and game.eval('#wrote') == 0

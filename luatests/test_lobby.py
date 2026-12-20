@@ -595,6 +595,41 @@ def test_cut_waits_for_the_hosts_backlog(game):
     assert _dests(game, "savecut") == ["@2"] and game.eval("#SAVES") == saves + 1
 
 
+def test_no_save_for_a_joiner_while_the_game_still_plugs_the_cables_in(game):
+    lobby, net = _host_in_world(game)
+    saves = game.eval("#SAVES")
+    game.run('MAY = false require("lobby").maySave = function() return MAY end')
+    game.write_in("steam|0|peer|2|a\n2>hello|1|x||Anna|@WIRE@\n")
+    game.run("pump() later(2) pump()")
+    assert _dests(game, "savecut") == [] and game.eval("#SAVES") == saves
+    game.run("MAY = true pump()")
+    assert _dests(game, "savecut") == ["@2"] and game.eval("#SAVES") == saves + 1
+
+
+def test_the_menus_save_waits_for_the_cables_too_and_is_made_once(game):
+    lobby, net = _host_in_world(game)
+    saves = game.eval("#SAVES")
+    game.run('MAY = false require("lobby").maySave = function() return MAY end')
+    assert lobby.saveNow("Neu") and lobby.saveResult == "saving"
+    game.run("pump() later(2) pump()")
+    assert game.eval("#SAVES") == saves
+    game.run("MAY = true pump() later(2) pump()")
+    assert game.eval("#SAVES") == saves + 1 and game.eval("SAVES[#SAVES]") == "Coop/Neu"
+
+
+def test_the_menus_save_waits_for_one_the_game_still_writes(game):
+    lobby, net = _host_in_world(game)
+    saves = game.eval("#SAVES")
+    game.run("PENDING = true")
+    assert lobby.saveNow("Neu") and lobby.saveResult == "saving"
+    # Not tried again before that one is written: each try is a log line.
+    game.run('tries, L = 0, require("lobby") local f = L.saveNow L.saveNow = function(...) tries = tries + 1 return f(...) end')
+    game.run("pump() later(2) pump()")
+    assert game.eval("#SAVES") == saves and game.eval("tries") == 0
+    game.run("PENDING = false pump() later(2) pump()")
+    assert game.eval("#SAVES") == saves + 1 and game.eval("SAVES[#SAVES]") == "Coop/Neu"
+
+
 def test_cut_does_not_wait_for_ever_on_a_backlog(game):
     lobby, net = _host_in_world(game)
     game.run("DRAINED = false")

@@ -55,7 +55,7 @@ function button(cname, n)
     function comp:GetOwner() return engine end
     function comp:IsA(c) return c == CHILD_CLS end
     comp.ChildActor = sw
-    sw.RootComponent = { GetAttachParent = function() return comp end }
+    sw.ParentComponent = { Get = function() return comp end }
     engine.children[#engine.children + 1] = comp
     return sw
 end

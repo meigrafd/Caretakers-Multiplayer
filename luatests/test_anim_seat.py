@@ -93,18 +93,21 @@ end
 '''
 
 
-def test_no_wind_of_a_fall_from_a_player_who_rides(game):
+def test_no_wind_of_a_fall_from_another_player(game):
+    """On foot too (user 2026-12-19: one jumps off a height, all hear the wind);
+    until then it was only silent in a vehicle and loud again after."""
     _start(game)
     game.run(WIND)
+    game.run('ride(false, 1)')
+    assert game.eval('wind.VolumeMultiplier') == 0 and game.eval('steps.VolumeMultiplier') == 0.8
     game.run('ride(false, 5)')
-    assert game.eval('a.CharacterMovement.Velocity.X') == 1500 and game.eval('asked') == 0
+    assert game.eval('a.CharacterMovement.Velocity.X') == 1500
     game.run('ride(true, 5)')
     assert game.eval('a.CharacterMovement.Velocity.X') == 0
-    assert game.eval('wind.VolumeMultiplier') == 0 and game.eval('steps.VolumeMultiplier') == 0.8
-    assert game.eval('asked') == 1                       # found: not looked for again
     game.run('ride(false, 5)')
-    assert game.eval('wind.VolumeMultiplier') == 0.8
     assert game.eval('a.CharacterMovement.Velocity.X') == 1500
+    assert game.eval('wind.VolumeMultiplier') == 0
+    assert game.eval('asked') == 1                       # found: not looked for again
 
 
 def test_a_wind_made_later_is_found(game):

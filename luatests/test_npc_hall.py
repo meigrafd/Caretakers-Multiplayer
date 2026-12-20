@@ -179,3 +179,4 @@ def test_a_robot_that_gets_no_health_is_not_left_standing(host):
 def test_a_guest_makes_nothing_for_another(guest):
     guest.run('npc.handle({ "npcspring", "1", ROBOT, DATA, "0", "0", "0", "0", from = 3 })')
     assert guest.eval('#made') == 0
+

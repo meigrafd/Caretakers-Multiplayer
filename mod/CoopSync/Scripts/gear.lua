@@ -482,6 +482,32 @@ function M.handle(msg)
     return true
 end
 
+-- For a bug report (user 2026-12-20, report 20261220-013144: a puppet showed
+-- a tool at the holster its player said he did not have, and neither log
+-- said what that player's own game listed as worn nor what the puppet had
+-- been given: the log only names what a list gained or lost). One line: the
+-- pieces this game sends as worn, each with the bone it hangs on, and every
+-- other player's as last received. The body's paint (M,...) is left out.
+local function pieces(list)
+    local out = {}
+    for e in (list or ""):gmatch("[^;]+") do
+        local kind, mesh, socket = e:match("^(%a),([^,]+),([^,]*),")
+        if kind and kind ~= "M" then
+            out[#out + 1] = (mesh:match("[^./]+$") or mesh) .. "@" .. (socket ~= "" and socket or "-")
+        end
+    end
+    table.sort(out)
+    return #out > 0 and table.concat(out, " ") or "-"
+end
+
+function M.describe()
+    local parts, ids = { "own " .. pieces(sent) }, {}
+    for id in pairs(worn) do ids[#ids + 1] = id end
+    table.sort(ids)
+    for _, id in ipairs(ids) do parts[#parts + 1] = "player " .. tostring(id) .. " " .. pieces(worn[id].wanted) end
+    return table.concat(parts, " | ")
+end
+
 function M.reset()
     lastPoll, lastSent, sent, told = -100, -100, nil, {}
     sentLayer, sentPose = nil, nil

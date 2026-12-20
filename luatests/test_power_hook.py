@@ -237,14 +237,76 @@ def test_a_saved_line_is_hung_on_the_piece_it_lies_at(game):
 
 
 def test_an_impossible_cable_length_is_cut_to_the_longest_one(game):
-    # A cable state of 13.9 km (2026-12-16) is 115,000 segments: cut to 1 km.
+    # A cable state of 13.9 km (2026-12-16) is 69,000 segments: cut to 1 km.
     game.run(SETUP)
     game.run('''
-    c = { path = "c", GetFullName = function() return "Class /G.c" end, Cable = { CableLength = 120 }, IsValid = function() return true end,
+    c = { path = "c", GetFullName = function() return "Class /G.c" end, Cable = { CableLength = 120, NumSegments = 6, Particles = { 1, 2, 3, 4, 5, 6, 7 } }, CableSegmentLength = 20, IsValid = function() return true end,
         GetFName = function() return { ToString = function() return "Cable_1" end } end }
     function c:AddSegments(i, n) self.added = (self.added or 0) + n end
     NP.setLength(c, 0, 1387940)
     ''')
-    assert game.eval("c.added") == round((100000 - 120) / 12)
-    game.run('c2 = { GetFullName = c.GetFullName, Cable = { CableLength = 120 }, GetFName = c.GetFName, AddSegments = c.AddSegments } NP.setLength(c2, 0, 3200)')
-    assert game.eval("c2.added") == round((3200 - 120) / 12)
+    assert game.eval("c.added") == 100000 / 20 - 6
+    game.run('c2 = { GetFullName = c.GetFullName, Cable = { CableLength = 120, NumSegments = 6, Particles = {} }, GetFName = c.GetFName, AddSegments = c.AddSegments } NP.setLength(c2, 0, 3200)')
+    assert game.eval("c2.added") == 3200 / 20 - 6
+
+
+MOORED = '''
+bollard = addActor("/Game/L.L:PersistentLevel.Bollard", 2)
+bs = addSocket(bollard, "Post")
+boatEnd = addSocket(gyro, "Cleat")
+moored = hookLine("m", 301)
+moored.socks = { A = boatEnd, B = bs }
+NP.copies["301"] = 2
+NP.setLength(moored, 0, 800)
+NP.plugsSent[power.keyOf(moored)] = "i1#Cleat|i2#Post"
+NP.absentSocket = function() return nil end        -- both are here
+function step() clock = clock + 1 NP.keepMooringCopies() end
+step()
+function at(x) for _, s in ipairs({ moored.SphereA, moored.SphereB }) do s.l = { X = x, Y = 0, Z = 0 } end end
+'''
+
+
+def test_a_moored_copy_whose_bollard_unloads_is_made_again(game):
+    game.run(SETUP)
+    game.run(MOORED)
+    assert game.eval("#destroyed") == 0
+    game.run("at(150000) moored.socks.B = nil step()")
+    assert game.eval("destroyed[1] == moored.path") is True
+    assert game.eval('suppressed["301"]') is True               # its owner keeps the line
+    assert game.eval('NP.wishOf("cable", "i301") ~= nil') is True
+    game.run('w = NP.wishOf("cable", "i301").msgs[1]')
+    assert game.eval("w[3]") == "i301" and game.eval("w[5]") == "i1#Cleat" and game.eval("w[6]") == "i2#Post"
+    assert game.eval("w[8]") == "800" and game.eval("w.from") == 2
+
+
+def test_a_moored_copy_let_go_by_this_player_is_not(game):
+    game.run(SETUP)
+    game.run(MOORED)
+    game.run("at(300) moored.socks.B = nil step()")
+    assert game.eval("destroyed[1] == moored.path") is True
+    assert game.eval('suppressed["301"]') is None               # that is told to its owner
+    assert game.eval('NP.wishOf("cable", "i301")') is None
+
+
+def test_a_moored_copy_its_owner_let_go_meanwhile_is_not(game):
+    game.run(SETUP)
+    game.run(MOORED)
+    game.run('NP.plugsSent["i301"] = "i1#Cleat|-" at(150000) moored.socks.B = nil step()')
+    assert game.eval("destroyed[1] == moored.path") is True
+    assert game.eval('NP.wishOf("cable", "i301")') is None
+
+
+def test_back_within_the_second_the_line_is_made_again_all_the_same(game):
+    # The line came out while the guest was far off, and is looked at when it is
+    # back already: not taken for unplugged here.
+    game.run(SETUP)
+    game.run(MOORED)
+    game.run('at(0) NP.unloadedOut[power.keyOf(moored)] = { a = "i1#Cleat", b = "i2#Post" } moored.socks.B = nil step()')
+    assert game.eval("destroyed[1] == moored.path") is True and game.eval('suppressed["301"]') is True
+
+
+def test_a_line_whose_bollard_is_not_here_was_not_unplugged_by_anyone(game):
+    game.run(SETUP)
+    game.run(MOORED)
+    game.run('at(0) NP.absentSocket = function() return "i2#Post" end moored.socks.B = nil step()')
+    assert game.eval('suppressed["301"]') is True

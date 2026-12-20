@@ -33,15 +33,45 @@ function canister(id)
     function root:GetOwner() return a end
     function root:K2_GetComponentToWorld() return {} end
     a.RootComponent = root
-    local pc = { IsValid = function() return true end, PersistentUniqueId = id, GetOwner = function() return a end }
+    local pc = { IsValid = function() return true end, PersistentUniqueId = id, GetOwner = function() return a end,
+        GetAddress = function() return 700 + id end }
+    a.pc = pc
     function a:GetFullName() return "BP_SUModule_Oxygen_C /Game/L.L:Oxy" .. id end
     function a:GetFName() return { ToString = function() return "Oxy" .. id end } end
     function a:GetComponentByClass(c)
         if c.path:find("Persistent", 1, true) then return pc end
         if c.path:find("ModuleComponent", 1, true) then return { IsValid = function() return true end } end
+        -- A canister is a piece a player can carry; a chip (below) is built in.
+        if c.path:find("DynamicCollision", 1, true) and not a.builtIn then return { IsValid = function() return true end } end
     end
     return a
 end
+-- A built-in module standing on the hull at 1 2 3 of it.
+function chip(id)
+    local a = canister(id)
+    a.builtIn, a.alive = true, true
+    a.IsValid = function() return a.alive end
+    local root = a.RootComponent
+    root.IsValid = function() return a.alive end
+    root.puts = {}
+    function root:SetSimulatePhysics(on) self.sim = on end
+    function root:SetCollisionEnabled() end
+    function root:K2_SetWorldLocationAndRotation(l, r) self.puts[#self.puts + 1] = string.format("%d %d %d yaw %d", l.X, l.Y, l.Z, r.Yaw) end
+    function root:GetAddress() return 900 + id end
+    function root:GetFullName() return "StaticMeshComponent /Game/L.L:Chip" .. id .. ".Root" end
+    function root:WakeAllRigidBodies() end
+    function root:K2_AttachToComponent(p) self.parent = p end
+    return a
+end
+lib.MakeRelativeTransform = function() return { Translation = { X = 1, Y = 2, Z = 3 }, Rotation = {} } end
+lib.Quat_Rotator = function() return { Pitch = 0, Yaw = 90, Roll = 0 } end
+lib.TransformLocation = function(_, _, l) return { X = l.X + 1000, Y = l.Y + 1000, Z = l.Z + 1000 } end
+lib.ComposeRotators = function(_, r) return r end
+lib.WeldPrimitive = function(_, parent, c) c.parent = parent return true end
+lib.IsPrimitiveWelded = function(_, c) return c.parent ~= nil end
+function hull:K2_GetComponentRotation() return { Pitch = 0, Yaw = 0, Roll = 0 } end
+Rot = Rot or function(p, y, r) return { Pitch = p, Yaw = y, Roll = r } end
+function logged(word) for _, l in ipairs(logs) do if l:find(word, 1, true) then return true end end return false end
 native = require("native")
 native.on = true
 kept = {}
@@ -62,7 +92,7 @@ def test_a_module_the_game_moves_onto_the_hull_goes_out_at_its_new_place(game):
     game.run("clock = clock + 0.5 props.movedTick(nil)")
     assert _welds(game) == []
     game.run("clock = clock + 1 props.movedTick(nil)")
-    assert _welds(game) == ["weld|7|900|VehicleMesh|0.0|0.0|0.0|0.0|0.0|0.0"]
+    assert _welds(game) == ["weld|7|900|VehicleMesh|1.0|2.0|3.0|0.0|90.0|0.0"]
     game.run("clock = clock + 1 props.movedTick(nil)")
     assert len(_welds(game)) == 1
 
@@ -80,3 +110,156 @@ def test_off_a_boat_another_game_drives_is_left_to_that_game(game):
     game.run("MINE = false a = canister(7) comesOff(a) a.RootComponent.parent = hull")
     game.run("clock = clock + 2 props.movedTick(nil)")
     assert _welds(game) == []
+
+
+def test_a_built_in_module_that_falls_off_is_put_back_where_it_was(game):
+    """User 2026-12-19: the host walked over a guest's signal chip, the game
+    let it go and it sank; every cable to it popped up and was removed."""
+    for mine in ("true", "false"):                     # the game that drives the boat and one that follows
+        game.run(SETUP)
+        game.run(f"MINE = {mine} a = chip(7) comesOff(a)")
+        game.run("clock = clock + 0.5 props.movedTick(nil)")
+        assert game.eval("#a.RootComponent.puts") == 0     # dismantled it would be gone in this moment
+        game.run("clock = clock + 1 props.movedTick(nil)")
+        assert game.eval("a.RootComponent.puts[1]") == "1001 1002 1003 yaw 90"
+        assert game.eval("a.RootComponent.sim") is not None
+        assert game.eval("a.RootComponent.parent == hull") is True      # and fastened to the part it came off
+        assert game.eval('logged("put back")') is True
+        assert _welds(game) == []                          # every game has it in place: nothing to tell
+        game.run("clock = clock + 1 props.movedTick(nil)")
+        assert game.eval("#a.RootComponent.puts") == 1
+
+
+def test_one_dismantled_carried_or_moved_is_not_put_back(game):
+    game.run(SETUP)
+    game.run("a = chip(7) comesOff(a) a.alive = false")                    # taken down: gone
+    game.run("b = chip(8) comesOff(b) b.RootComponent.parent = hull")       # moved by the game: on a part again
+    game.run("c = canister(9) comesOff(c)")                                 # a piece one can carry, lying loose
+    game.run("d = chip(10) comesOff(d) held = { GetOwner = function() return d end, IsValid = function() return true end }")
+    game.run("clock = clock + 2 props.movedTick(held)")
+    assert game.eval("#a.RootComponent.puts + #b.RootComponent.puts + #d.RootComponent.puts") == 0
+    assert game.eval('logged("put back")') is False
+    # In a game that follows the boat too: one on a part again is left there.
+    game.run(SETUP)
+    game.run("MINE = false b = chip(8) comesOff(b) b.RootComponent.parent = hull clock = clock + 2 props.movedTick(nil)")
+    assert game.eval("#b.RootComponent.puts") == 0
+
+
+LOST = '''
+count = 0            -- the other players here
+props.peers = { count = function() return count end }
+function asks() local n = 0 for _, s in ipairs(sent) do if s:sub(1, 8) == "weldask|" then n = n + 1 end end return n end
+'''
+
+
+def test_a_copy_lying_on_no_part_asks_the_others_for_its_place(game):
+    """The chip that fell before this build: nothing here knows its place,
+    its builder has it on the boat."""
+    game.run(SETUP + LOST)
+    game.run("a = chip(7)")
+    assert game.eval("props.lostCopy(a, false)") is None        # this game's own, never a crate: not asked for
+    assert game.eval("props.lostCopy(a, true)") == "7"          # it wore the crate's marks: a copy
+    game.run("a.RootComponent.parent = hull")
+    assert game.eval("props.lostCopy(a, true)") is None         # on a part
+    assert game.eval("props.lostCopy(canister(8), true)") is None
+
+
+def test_the_others_are_asked_when_one_joins_until_the_weld_came(game):
+    game.run(SETUP + LOST)
+    game.run('IXL = props.lostList() IXL["g2x1_7"] = true props.askLost()')
+    assert game.eval("asks()") == 0                             # alone: nobody to ask
+    game.run("count = 1 props.askLost() props.askLost()")
+    assert game.eval("asks()") == 1 and game.eval("sent[#sent]") == "weldask|g2x1_7"
+    game.run("count = 2 props.askLost()")
+    assert game.eval("asks()") == 2                             # the next one may have it
+    game.run('pcall(props.handle, { "weld", "1", "g2x1_7", "900", "VehicleMesh", "0", "0", "0", "0", "0", "0", from = 2 })')
+    game.run("count = 3 props.askLost()")
+    assert game.eval("asks()") == 2
+
+
+def test_a_game_that_has_it_on_a_part_answers_with_its_weld(game):
+    game.run(SETUP + LOST)
+    game.run("a = chip(7) FindObjects = function(_, cls) return cls == 'VoyagePersistentActorComponent' and { a.pc } or {} end")
+    game.run("props.indexStep()")
+    game.run('props.handle({ "weldask", "1", "7", from = 2 })')
+    assert _welds(game) == []                                   # lying loose here too: no answer
+    game.run('a.RootComponent.parent = hull props.handle({ "weldask", "1", "7", from = 2 })')
+    assert _welds(game) == ["weld|7|900|VehicleMesh|1.0|2.0|3.0|0.0|90.0|0.0"]
+    # A piece one can carry is not answered for: its own sync has its place.
+    game.run("c = canister(8) c.RootComponent.parent = hull FindObjects = function() return { c.pc } end props.indexStep()")
+    game.run('props.handle({ "weldask", "1", "8", from = 2 })')
+    assert len(_welds(game)) == 1
+
+
+# A player box the game fastens or moves (F), in the game that drives the boat --
+
+BOX = '''
+function box(id)
+    local a = canister(id)
+    local root = a.RootComponent
+    -- Welded into the hull it answers for the hull's body: simulated.
+    root.sim, root.RelativeLocation = true, { X = 368, Y = -59, Z = -151 }
+    function root:GetAddress() return 900 + id end
+    function root:IsSimulatingPhysics() return self.sim end
+    function root:K2_GetComponentLocation() return { X = 0, Y = 0, Z = 0 } end
+    function root:K2_GetComponentRotation() return { Pitch = 0, Yaw = 0, Roll = 0 } end
+    return { root = root, actor = a }, a, root
+end
+function count(kind, id)
+    local n = 0
+    for _, s in ipairs(sent) do if s:find("^" .. kind .. "|" .. id .. "|") then n = n + 1 end end
+    return n
+end
+'''
+
+
+def test_a_loose_box_set_on_the_hull_with_F_goes_out_as_welded_there(game):
+    """Report 20261219-213146: a crate lying loose on other crates was set on
+    the ceiling with F; it came off nothing, the poll took it for physics
+    (welded into the simulated hull), and it hung in the air in the other
+    games where it had lain."""
+    game.run(SETUP + BOX)
+    game.run("e, a, root = box(7) props.pollBox(e)")                # first seen: loose
+    assert game.eval('count("weld", 7) + count("prop", 7)') == 0
+    game.run("root.parent, root.RelativeLocation = hull, { X = 60, Y = 180, Z = 70 } props.pollBox(e)")
+    assert game.eval('count("prop", 7)') == 1
+    assert _welds(game) == ["weld|7|900|VehicleMesh|1.0|2.0|3.0|0.0|90.0|0.0"]
+    game.run("props.pollBox(e) props.pollBox(e)")
+    assert len(_welds(game)) == 1
+
+
+def test_a_loose_box_that_fell_is_left_to_its_physics(game):
+    game.run(SETUP + BOX)
+    game.run("e, a, root = box(7) props.pollBox(e)")
+    game.run("function root:K2_GetComponentLocation() return { X = 0, Y = 0, Z = -200 } end props.pollBox(e)")
+    assert game.eval('count("weld", 7) + count("prop", 7) + count("rest", 7)') == 0
+
+
+def test_a_box_moved_on_the_hull_is_told_once_whichever_way_sees_it_first(game):
+    # Off the hull and on it again: the part it came off tells it (movedTick)
+    # and so does its place (the poll).
+    game.run(SETUP + BOX)
+    game.run("e, a, root = box(7) root.parent = hull props.pollBox(e)")
+    game.run("comesOff(a) root.RelativeLocation = { X = 60, Y = 180, Z = 70 } props.pollBox(e)")
+    assert len(_welds(game)) == 1
+    game.run("clock = clock + 2 props.movedTick(nil)")
+    assert len(_welds(game)) == 1
+    # The other way round.
+    game.run("comesOff(a) root.RelativeLocation = { X = 180, Y = 180, Z = 70 } clock = clock + 2 props.movedTick(nil)")
+    assert len(_welds(game)) == 2
+    game.run("props.pollBox(e)")
+    assert len(_welds(game)) == 2
+    # Moved again to where it was told before: told again.
+    game.run("comesOff(a) root.RelativeLocation = { X = 60, Y = 180, Z = 70 } props.pollBox(e)")
+    assert len(_welds(game)) == 3
+
+
+def test_another_games_word_about_the_box_ends_what_this_game_told(game):
+    # Put elsewhere by the other game and back here by this one: news again.
+    game.run(SETUP + BOX)
+    game.run("e, a, root = box(7) props.pollBox(e)")
+    game.run("root.parent, root.RelativeLocation = hull, { X = 60, Y = 180, Z = 70 } props.pollBox(e)")
+    assert game.eval('props.toldThere("7", root)') is True
+    game.run('FindObjects = function(_, cls) return cls == "VoyagePersistentActorComponent" and { a.pc } or {} end props.indexStep()')
+    game.run('pcall(props.handle, { "weld", "1", "7", "900", "VehicleMesh", "300", "60", "70", "0", "0", "0", from = 2 })')
+    assert game.eval('props.toldThere("7", root)') is False

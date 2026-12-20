@@ -119,3 +119,22 @@ def test_a_handler_that_errors_keeps_the_entry(game, tmp_path):
         pending.tick()
     ''')
     assert game.eval('pending.count()') == 1          # the error was caught: try again later
+
+
+def test_a_guest_keeps_what_is_only_not_loaded_there_in_memory(game, tmp_path):
+    _host(game, tmp_path)
+    game.run('''
+        pending.isHost = false
+        tries = 0
+        pending.register('gone', function(key, how) tries = tries + 1 return READY == true end)
+        pending.add('gone', '-77', 'l', true)
+        clock = 11 pending.tick()
+    ''')
+    assert game.eval('pending.count()') == 1 and game.eval('tries') == 1
+    # It comes into the world: looked at now, not at the next pass.
+    game.run("READY = true clock = 12 pending.tick()")
+    assert game.eval('tries') == 1
+    game.run("pending.hurry('gone', '-77') pending.tick()")
+    assert game.eval('tries') == 2 and game.eval('pending.count()') == 0
+    game.run("pending.add('gone', '-78', 'l', true) clock = 99 pending.tick()")
+    assert not [p for p in tmp_path.rglob("*") if p.is_file()]     # a guest's world is in no file

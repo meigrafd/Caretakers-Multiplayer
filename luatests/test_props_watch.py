@@ -323,3 +323,45 @@ def test_a_weld_on_a_part_with_a_snap_socket_is_left_to_the_game(game):
     assert game.eval('#simCalls') == 1 and game.eval('simCalls[1]') is True
     assert game.eval('#attachCalls') == 0 and game.eval('#weldCalls') == 0
     assert any("snap socket" in l for l in game.eval('logs').values())
+
+
+def test_the_games_weld_after_the_watch_is_not_told_a_second_time(game):
+    # The poll of the boxes saw it first and told it (props.lua IX.toldThere).
+    game.run(OWN)
+    game.run('''
+        c = piece()
+        c.RelativeLocation = { X = 10, Y = 20, Z = 30 }
+        c.welded = true
+        props.sendFastened("h1", c)
+        n1 = #sent
+        props.awaitTick("h1", { comp = c, path = c.path, untilT = clock + 30 })
+        n2 = #sent
+        c.RelativeLocation = { X = 10, Y = 20, Z = 90 }      -- elsewhere since: news
+        props.awaitTick("h1", { comp = c, path = c.path, untilT = clock + 30 })
+        n3 = #sent
+    ''')
+    assert game.eval('n1') == 1 and game.eval('n2') == 1 and game.eval('n3') == 2
+
+
+def test_this_players_own_crate_the_game_did_not_weld_is_sent_again_when_it_moved(game):
+    """Report 20261219-213146: a crate let go onto other crates lay loose at
+    the host (the game welds no pile) and fastened where it lay in the other
+    games; nothing looked at it again when the crates under it were taken."""
+    game.run(OWN)
+    game.run('''
+        function rests() local n = 0 for _, s in ipairs(sent) do if s:sub(1, 5) == "rest|" then n = n + 1 end end return n end
+        c = piece()
+        local o = c:GetOwner()
+        o.RootComponent = c
+        function o:IsActorBeingDestroyed() return false end
+        at = { X = 0, Y = 0, Z = 0 }
+        function c:K2_GetComponentLocation() return at end
+        props.watch("h1", c, true)
+        rested("h1")
+        first = rests()
+        at = { X = 0, Y = 0, Z = -120 }
+        clock = clock + 3 props.resendMoved()
+        clock = clock + 3 props.resendMoved()
+    ''')
+    assert game.eval('first') == 1
+    assert game.eval('rests()') == 2

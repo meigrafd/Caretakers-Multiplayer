@@ -32,6 +32,21 @@ function M.line(level, fmt, ...)
     return M.TAG[level] .. string.format(fmt, ...)
 end
 
+-- What of an error's text goes into a log line: its first line. UE4SS's
+-- property errors have their reason on the second ("[push_weakobjectproperty]
+-- Error:", then " Operation::GetParam is not supported", then a stack dump),
+-- and the log showed the first alone, the same for every reason; for those
+-- the reason comes along.
+function M.errorLine(text)
+    text = tostring(text)
+    local first, rest = text:match("^([^\n]*)\n?(.*)$")
+    if first:find("Error:%s*$") then
+        local why = rest:match("^%s*([^\n]-)%s*\n") or rest:match("^%s*([^\n]-)%s*$")
+        if why and why ~= "" then first = first .. " " .. why end
+    end
+    return first
+end
+
 function M.error(fmt, ...) if M.sink then M.sink("error", fmt, ...) end end
 function M.warn(fmt, ...) if M.sink then M.sink("warn", fmt, ...) end end
 function M.info(fmt, ...) if M.sink then M.sink("info", fmt, ...) end end

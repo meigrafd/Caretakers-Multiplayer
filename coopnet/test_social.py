@@ -46,6 +46,18 @@ def test_host_without_guest():
     assert s.incoming("C", b"who")[0] == [("C", b"state|host|testvard|0.3")]
 
 
+def test_the_release_goes_along_with_the_state():
+    s = _social()
+    s.command(["approved", "A"])
+    s.command(["state", "host", "w", "0.5.8-mp8", "0.3.35"])
+    assert s.incoming("A", b"who")[0] == [("A", b"state|host|w|0.5.8-mp8|0.3.35")]
+    assert s.incoming("A", b"state|menu||0.5.8-mp8|0.3.36") == ([], ["steam|0|friendstate|A|menu||0.5.8-mp8|0.3.36"])
+    # Not a release number: left out, the line stays one line.
+    assert s.incoming("A", b"state|menu||0.5.8-mp8|x y\nsteam") == ([], ["steam|0|friendstate|A|menu||0.5.8-mp8"])
+    s.command(["state", "menu", "", "0.5.8-mp8", "bad|one"])
+    assert s.incoming("A", b"who")[0] == [("A", b"state|menu||0.5.8-mp8")]
+
+
 def test_state_from_unknown_ignored():
     s = _social()
     assert s.incoming("X", b"state|host|w|0.3") == ([], [])
@@ -99,9 +111,13 @@ def test_mod_probe_is_answered_to_steam_friends_only():
     assert s.incoming("111", b"mod?") == ([], [])
     s.friend_fn = lambda sid: sid == "111"
     assert s.incoming("111", b"mod?") == ([("111", b"mod|0.5.2-mp8")], [])
+    s.command(["state", "menu", "", "0.5.2-mp8", "0.3.35"])
+    assert s.incoming("111", b"mod?") == ([("111", b"mod|0.5.2-mp8|0.3.35")], [])
     assert s.incoming("222", b"mod?") == ([], [])
 
 
 def test_mod_answer_reaches_lua_cleaned():
     s = social.Social()
     assert s.incoming("111", b"mod|0.5|x\nsteam|0|bad") == ([], ["steam|0|modfriend|111|0.5"])
+    assert s.incoming("111", b"mod|0.5|0.3.35") == ([], ["steam|0|modfriend|111|0.5|0.3.35"])
+    assert s.incoming("111", b"mod|0.5") == ([], ["steam|0|modfriend|111|0.5"])   # an older build: no release

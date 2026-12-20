@@ -223,3 +223,70 @@ def test_a_height_put_here_counts_as_moving(game):
     _run(game, 1)
     game.run('liftpos("Lift", 800, 2)')
     assert game.eval('doors.liftBusyNear({ X = 0, Y = 0, Z = 0 }, 1500, 2)') == "Lift"
+
+
+# An elevator as something a player rides (report 20261218-220107): main.lua
+# asks for the key of what the player stands on, peers.lua for the actor and
+# its moving floor behind a key.
+RIDE = '''
+function floorOf(l, ok)
+    l.Platform = { IsValid = function() return ok ~= false end, name = "Platform" }
+    return l.Platform
+end
+other = { GetAddress = function() return "/Game/Map.Map:PersistentLevel.Crate" end }
+'''
+
+
+def test_an_elevator_gives_its_key_and_its_moving_floor(game):
+    _start(game, 2)
+    game.run(RIDE)
+    game.run('floor = floorOf(LIFTS.Lift)')
+    key = game.eval('doors.liftKey(LIFTS.Lift)')
+    assert key == "lift:/Game/Map.Map:PersistentLevel.Lift"
+    assert game.eval('doors.liftKey(other)') is None            # not an elevator
+    assert game.eval('doors.isLift("lift:/x")') and not game.eval('doors.isLift("id123")')
+    assert not game.eval('doors.isLift(nil)')
+    assert game.eval(f'select(1, doors.liftOf("{key}")) == LIFTS.Lift')
+    assert game.eval(f'select(2, doors.liftOf("{key}")) == floor')
+    assert game.eval('doors.liftOf("id123")') is None and game.eval('doors.liftOf("lift:/nowhere")') is None
+    assert game.eval('doors.liftRaw("id123")') is None
+
+
+def test_an_elevator_streamed_out_is_no_longer_ridden(game):
+    _start(game, 2)
+    game.run(RIDE)
+    game.run('floorOf(LIFTS.Lift)')
+    key = game.eval('doors.liftKey(LIFTS.Lift)')
+    game.run(f'raw = doors.liftRaw("{key}")')
+    assert game.eval('raw ~= nil')
+    # Freed by the game: at once, before the next scan has dropped it.
+    game.run('function LIFTS.Lift:IsValid() return false end unload("Lift")')
+    assert game.eval(f'doors.liftRaw("{key}")') is None and game.eval(f'doors.liftOf("{key}")') is None
+    _run(game, 6)                                               # the scan
+    assert game.eval('doors.liftKey(LIFTS.Lift)') is None
+    # Loaded again as a new actor: a new table, so a puppet attaches anew.
+    game.run('old = LIFTS.Lift addLift("Lift", 0) floorOf(LIFTS.Lift) load("Lift")')
+    _run(game, 6)
+    assert game.eval(f'doors.liftRaw("{key}") ~= nil and doors.liftRaw("{key}") ~= raw')
+    assert game.eval('doors.liftKey(LIFTS.Lift)') == key
+
+
+def test_an_elevator_without_a_floor_and_a_new_world(game):
+    _start(game, 2)
+    game.run(RIDE)
+    key = game.eval('doors.liftKey(LIFTS.Lift)')
+    assert game.eval(f'doors.liftOf("{key}")') is None          # no Platform read
+    game.run('floorOf(LIFTS.Lift, false)')
+    assert game.eval(f'doors.liftOf("{key}")') is None          # its floor is gone
+    game.run('floorOf(LIFTS.Lift)')
+    assert game.eval(f'doors.liftOf("{key}") ~= nil')
+    game.run('doors.reset()')
+    assert game.eval('doors.liftKey(LIFTS.Lift)') is None and game.eval(f'doors.liftRaw("{key}")') is None
+
+
+def test_an_elevator_first_known_from_a_stop_sent_here_can_be_ridden_at_once(game):
+    _setup(game, 2)
+    game.run(RIDE)
+    game.run('addLift("Lift", 0) floorOf(LIFTS.Lift) load("Lift")')
+    game.run('liftpos("Lift", 480, 1)')                         # before any scan
+    assert game.eval('doors.liftKey(LIFTS.Lift)') == "lift:/Game/Map.Map:PersistentLevel.Lift"

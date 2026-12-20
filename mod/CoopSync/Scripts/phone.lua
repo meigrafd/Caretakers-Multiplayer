@@ -81,6 +81,9 @@ function M.init(netModule, logFn, nowFn, isHostFn)
     net, log, now, isHost = netModule, log.of(logFn), nowFn, isHostFn
 end
 
+-- gameev.lua: the game's own call for what this module looks at was heard.
+function M.soon() lastPoll = -100 end
+
 function M.reset()
     phonePath, lastFind, lastPoll = nil, -100, -100
     seenRinging, seenCounter, quietUntil, answeredAt, chanceOff = nil, nil, 0, -100, false

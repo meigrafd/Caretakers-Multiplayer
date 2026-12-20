@@ -21,6 +21,7 @@ for i = 1, N do
     local o = { IsClosed = true, InitialLootSpawned = true }
     function o:IsValid() return true end
     function o:GetFullName() return "BP_Inventory_Box_C " .. path end
+    function o:GetAddress() return path end
     function o:GetComponentByClass() return inv end
     function o:K2_GetActorLocation() return { X = 0, Y = 0, Z = 0 } end
     function o:GetClass()

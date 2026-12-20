@@ -99,6 +99,35 @@ while true do
 end
 check(n == 2048, "the rest in sixes: " .. n)
 
+-- A function told with the object it was given: address, class and path,
+-- kept as text, since the object may be gone when Lua asks.
+local destroyed, number = FakeFn(pawn, "OnThingDestroyed"), FakeFn(pawn, "OnNumber")
+check(CoopNativeHookArg(tick, 20) == false, "no parameters: refused")
+check(CoopNativeHookArg(number, 20) == false, "first parameter not 8 bytes: refused")
+check(CoopNativeHookArg(0, 20) == false and CoopNativeHookArg(destroyed, 0) == false, "no address, no id")
+check(CoopNativeHookArg(destroyed, 21) == true, "hooked with its parameter")
+check(select("#", CoopNativeArgEvents()) == 1, "none yet")
+local pkg, level, crate, part = FakeMake("bare"), FakeMake("bare"), FakeMake("pawn"), FakeMake("comp")
+FakeName(pkg, "/Game/Maps/W") FakeName(level, "W", pkg) FakeName(crate, "Crate_7", level) FakeName(part, "Lid", crate)
+FakeCallArg(pawn, "OnThingDestroyed", false, crate)
+FakeCallArg(other, "OnThingDestroyed", true, part)
+FakeCallArg(pawn, "OnThingDestroyed", false, 0)
+FakeKill(crate)   -- gone before Lua asks: still told
+local a = table.pack(CoopNativeArgEvents())
+check(a.n == 16 and a[1] == 0, "three of them: " .. a.n)
+check(a[2] == 21 and a[3] == pawn and a[4] == crate and a[5] == "Pawn" and a[6] == "/Game/Maps/W.W:Crate_7", "by ProcessEvent: " .. tostring(a[6]))
+check(a[8] == other and a[9] == part and a[10] == "Comp" and a[11] == "/Game/Maps/W.W:Crate_7.Lid", "from script: " .. tostring(a[11]))
+check(a[14] == 0 and a[15] == "" and a[16] == "", "given nothing")
+check(select("#", CoopNativeFnEvents()) == 1, "not told a second time as a plain call")
+check(CoopNativeHookFn(destroyed, 22) == true, "asked again without the parameter")
+FakeCallArg(pawn, "OnThingDestroyed", false, part)
+check(select("#", CoopNativeArgEvents()) == 1 and select(2, CoopNativeFnEvents()) == 22, "then a plain call")
+check(CoopNativeHookArg(destroyed, 23) == true, "and with it again")
+for _ = 1, 512 + 4 do FakeCallArg(pawn, "OnThingDestroyed", false, part) end
+a = table.pack(CoopNativeArgEvents())
+check(a[1] == 4 and a.n == 31 and a[2] == 23, "the oldest lost, six at a time: " .. tostring(a[1]))
+while select("#", CoopNativeArgEvents()) > 1 do end
+
 -- A native function given a name: however the name comes, in order.
 local trig = FakeFn(pawn, "ExecuteUbergraph")
 local before = FakeHooks()
@@ -132,6 +161,46 @@ local rare = CoopNativeRecorded(2)
 check(rare == "1 Pawn:ExecuteUbergraph\n", "rare ones by name: " .. rare)
 check(CoopNativeRecorded(100):find("50 Pawn:ReceiveTick", 1, true), "all of them")
 
+-- The journal: calls of a function called seldom are kept with their time,
+-- a function called all the time is not; script calls only at level 2.
+check(select("#", CoopNativeJournal()) == 2, "off: nothing kept")
+check(CoopNativeJournalOn(1, 300, 3) == true, "journal on")
+local door = FakeMake("pawn")
+FakeName(door, "Door_7")
+FakeCall(door, "OnThingDestroyed", false)
+FakeCall(door, "ExecuteUbergraph", true)                    -- from script: not at level 1
+for _ = 1, 50 do FakeCall(pawn, "ReceiveTick", false) end   -- a tick: its first three, then none
+local j = table.pack(CoopNativeJournal())
+check(j[1] == 0 and j[2] == 0 and j.n == 2 + 4 * 3, "one seldom call and a tick's first three: " .. j.n)
+check(j[3] >= 0 and j[3] < 5000 and j[4] == "Pawn:OnThingDestroyed" and j[5] == "Door_7", "time, function, object: " .. tostring(j[4]) .. " " .. tostring(j[5]))
+check(j[7] == "Pawn:ReceiveTick", "the tick's first calls")
+check(select("#", CoopNativeJournal()) == 2, "told once")
+CoopNativeJournalOn(2, 300, 3)
+FakeCall(door, "ExecuteUbergraph", true)
+j = table.pack(CoopNativeJournal())
+check(j.n == 5 and j[4] == "Pawn:ExecuteUbergraph", "script calls at level 2")
+-- Still called all the time in the next window: still not kept. Two windows
+-- of silence later it is seldom again.
+Sleep(320)
+for _ = 1, 50 do FakeCall(pawn, "ReceiveTick", false) end
+check(select("#", CoopNativeJournal()) == 2, "busy in the window before: not kept")
+Sleep(650)
+FakeCall(pawn, "ReceiveTick", false)
+j = table.pack(CoopNativeJournal())
+check(j.n == 5 and j[4] == "Pawn:ReceiveTick", "seldom again after two quiet windows")
+-- More than the DLL keeps: the oldest are lost and counted; eight at a time.
+CoopNativeJournalOn(1, 300, 1000)
+Sleep(650)
+for _, f in ipairs({ "OnNumber", "OnThingDestroyed", "K2_SetActorLocationAndRotation" }) do
+    for _ = 1, 700 do FakeCall(door, f, false) end
+end
+j = table.pack(CoopNativeJournal())
+check(j[1] == 2100 - 2048 and j.n == 2 + 8 * 3, "lost counted, eight at a time: " .. tostring(j[1]))
+while select("#", CoopNativeJournal()) > 2 do end
+CoopNativeJournalOn(0, 300, 3)
+FakeCall(door, "OnThingDestroyed", false)
+check(select("#", CoopNativeJournal()) == 2, "off again")
+
 local pe, script = CoopNativeHookStats()
 check(pe > 2000 and script >= 2, "calls counted")
 
@@ -142,5 +211,10 @@ CoopNativeTrace(1)
 local traced = FakeBench(other, "K2_SetActorLocationAndRotation", N, false)
 CoopNativeTrace(0)
 local scriptIdle = FakeBench(other, "K2_SetActorLocationAndRotation", N, true)
-print(string.format("hooks: %.0f ns a ProcessEvent call with functions hooked, %.0f ns with the calls kept, %.0f ns a script call", idle, traced, scriptIdle))
+CoopNativeJournalOn(2, 60000, 3)
+local jrPE = FakeBench(other, "K2_SetActorLocationAndRotation", N, false)
+local jrScript = FakeBench(other, "K2_SetActorLocationAndRotation", N, true)
+CoopNativeJournalOn(0, 60000, 3)
+while select("#", CoopNativeJournal()) > 2 do end
+print(string.format("hooks: %.0f ns a ProcessEvent call with functions hooked, %.0f ns with the calls kept, %.0f ns a script call; with the journal %.0f and %.0f ns", idle, traced, scriptIdle, jrPE, jrScript))
 print("done")

@@ -14,6 +14,7 @@ import sys
 import time
 import zipfile
 
+import hostupdate
 import modpack
 import report
 import ring
@@ -87,6 +88,11 @@ GAME_CHECK = 0.5
 ACCEPTED_FILE = (saves.CLIENT + ".sav").encode()
 # The host's mod pack (modpack.py), taken only after the player said yes.
 MOD_FILE = modpack.STAGE.encode()
+# CoopSync itself, from a host of another build (hostupdate.py), also only after a yes.
+SELF_FILE = hostupdate.STAGE.encode()
+# Files that are no world: the game hears of them under a kind of their own,
+# and a world for the same player does not replace them.
+PACKS = (modpack.STAGE, hostupdate.STAGE)
 # Steam session states that lost what the session held: ClosedByPeer and
 # ProblemDetectedLocally. None (0) and Connecting/FindingRoute (1, 2) lose
 # nothing; resending on them only doubled what was in flight.
@@ -151,6 +157,23 @@ def open_game(pid=None):
     # PROCESS_QUERY_LIMITED_INFORMATION, with SYNCHRONIZE for game_ended;
     # without it if that is refused (game_ended then reads the exit code).
     return k.OpenProcess(0x1000 | 0x00100000, False, pid) or k.OpenProcess(0x1000, False, pid) or None
+
+
+def own_game(args, game, watched, name):
+    """(handle, pid) of the game to watch, once the shared memory has told
+    which process it is. tasklist names the first game it finds: with two on
+    one PC the guest's coopnet watched the host's game, and neither ended nor
+    exchanged the files when its own had closed (test, 2026-12-19)."""
+    pid = ring.game_pid(name) if args.watchgame else None
+    if pid is None or pid == watched:
+        return game, watched
+    own = open_game(pid)
+    if not own:
+        return game, watched
+    if game:
+        import ctypes
+        ctypes.windll.kernel32.CloseHandle(ctypes.c_void_p(game))
+    return own, pid
 
 
 def game_ended(handle):
@@ -388,6 +411,7 @@ class Bridge:
         self.social.full_fn = self.session.is_full_for
         self.social.friend_fn = lambda sid: bool(getattr(self.link, "is_friend", lambda _: False)(sid))
         self.updater = None
+        self.hostupdate = hostupdate.HostUpdate(None, io_dir)   # main() gives it the mod folder
         kinds = {"SteamLink": "steam", "LanLink": "lan", "UdpLink": "udp", "NoSteamLink": "none"}
         self.reporter = report.Sender(report.load_webhook(), report.Paths(io_dir, os.environ.get("LOCALAPPDATA", "")), time.time(),
                                       transport=lambda: kinds.get(type(self.game).__name__, type(self.game).__name__))
@@ -701,6 +725,7 @@ class Bridge:
             if self.rx_mods is not None:
                 self.rx_mods.clear()
             self.rx_mods = self.mod_received = None
+            self.hostupdate.left()
             return []
         if cmd in ("approved", "state", "ask", "qsend"):
             packets, lines = self.social.command(args)
@@ -916,6 +941,10 @@ class Bridge:
             if reply:
                 self.to_lua([r.encode("utf-8") for r in reply])
             return
+        if body.startswith(b"selfupd|"):
+            slot = int(dest) if dest.isdigit() and self.session.role == "host" else None
+            self.hostupdate.command(body.decode("utf-8", "replace").split("|")[2:], slot)
+            return
         if body.startswith(b"sendfile|"):
             self.send_file(dest, body)
             return
@@ -947,9 +976,20 @@ class Bridge:
             return
         now = time.monotonic()
         for addr, slot in targets:
-            self.outgoing = [o for o in self.outgoing if o.addr != addr or o.name == modpack.STAGE]
+            self.outgoing = [o for o in self.outgoing if o.addr != addr or o.name in PACKS]
             self.outgoing.append(Outgoing(lines, name, addr, slot, now))
         log.info(f"sending {path} as {name} to {[s for _, s in targets]}")
+
+    def send_self(self, now, lua_lines):
+        """Host: this copy of CoopSync to the guests that asked for it, once
+        it is packed (hostupdate.py)."""
+        for slot, src in self.hostupdate.take_ready():
+            p = self.session.by_slot(slot) if self.session.role == "host" else None
+            if p is None:
+                continue
+            self.outgoing = [o for o in self.outgoing if not (o.addr == p.addr and o.name == hostupdate.STAGE)]
+            self.outgoing.append(Outgoing(src, hostupdate.STAGE, p.addr, p.slot, now))
+            lua_lines.append(f"selfupd|0|sending|{p.slot}|{src.size}".encode("utf-8"))
 
     def send_reports(self):
         """A guest's bug reports to its host, which keeps them (report.py)."""
@@ -1007,10 +1047,13 @@ class Bridge:
                 return
             fname = pkt.split(b"|", 6)[5]
             is_mods = fname == MOD_FILE
-            if fname != ACCEPTED_FILE and not is_mods:
+            if fname != ACCEPTED_FILE and not is_mods and fname != SELF_FILE:
                 return
             tid, i, n = parsed
             self.session.send_control(addr, f"fileack|{tid}|{i}".encode())
+            if fname == SELF_FILE:
+                self.file_progress(tid, self.hostupdate.take_chunk(pkt, parsed), "selfupd|0|progress")
+                return
             if is_mods and self.rx_mods is None:
                 # No yes from this player: acknowledged so the host stops
                 # resending, and nothing is written.
@@ -1045,13 +1088,7 @@ class Bridge:
                 self.file_lua.append(f"savefile|0|{done}".encode("utf-8"))
                 log.info(f"received {done}")
                 return
-            got = rx.progress(tid)
-            if got:
-                step = max(1, got[1] // 20)
-                if got[0] // step != self.reported.get(tid, -1):
-                    self.reported[tid] = got[0] // step
-                    kind = "modpack|0|progress" if is_mods else "fileprogress|0"
-                    self.file_lua.append(f"{kind}|{got[0]}|{got[1]}".encode())
+            self.file_progress(tid, rx.progress(tid), "modpack|0|progress" if is_mods else "fileprogress|0")
             return
         if pkt.startswith(b"fileack|"):
             try:
@@ -1062,6 +1099,16 @@ class Bridge:
             for o in self.outgoing:
                 if o.tid == tid and o.addr == addr:
                     o.ack(i)
+
+    def file_progress(self, tid, got, kind):
+        """The game hears of a file coming in about twenty times."""
+        if not got:
+            self.reported.pop(tid, None)
+            return
+        step = max(1, got[1] // 20)
+        if got[0] // step != self.reported.get(tid, -1):
+            self.reported[tid] = got[0] // step
+            self.file_lua.append(f"{kind}|{got[0]}|{got[1]}".encode())
 
     def link_lost(self, addr):
         """The link's session with addr broke (Steam SessionFailed): what it
@@ -1131,6 +1178,9 @@ class Bridge:
                 if o.name == modpack.STAGE:
                     lua_lines.append(f"modpack|0|sent|{o.slot}".encode("utf-8"))
                     continue
+                if o.name == hostupdate.STAGE:
+                    lua_lines.append(f"selfupd|0|sent|{o.slot}".encode("utf-8"))
+                    continue
                 if report.FILE_RE.fullmatch(o.name):
                     log.info(f"{o.name} is at the host")
                     continue
@@ -1142,7 +1192,7 @@ class Bridge:
                 continue
             if self.session.slot_of(o.addr) != o.slot:
                 self.outgoing.remove(o)
-                if o.name != modpack.STAGE and not report.FILE_RE.fullmatch(o.name):
+                if o.name not in PACKS and not report.FILE_RE.fullmatch(o.name):
                     lua_lines.append(f"fileerror|0|player left|{o.slot}".encode("utf-8"))
         if not self.outgoing:
             return
@@ -1252,7 +1302,7 @@ class Bridge:
         s = self.session
         return bool(s.peers or s.host_addr is not None or self.outgoing or self.rx.pending or self.ring_wait
                     or (self.rx_mods is not None and self.rx_mods.pending)
-                    or (self.updater is not None and self.updater.busy)
+                    or (self.updater is not None and self.updater.busy) or self.hostupdate.busy
                     or now - self.last_activity < ACTIVE_HOLD)
 
     def step(self):
@@ -1307,6 +1357,8 @@ class Bridge:
                 self.link_lost(addr)
         if self.updater:
             lua_lines.extend(self.updater.take_events())
+        self.send_self(time.monotonic(), lua_lines)
+        lua_lines.extend(self.hostupdate.take_events())
         lua_lines.extend(self.reporter.take_events())
         on = self.reporter.enabled()
         if on != self.report_on:
@@ -1331,11 +1383,18 @@ def game_closed(bridge, code):
     says how long it took: Steam counts the game as running until coopnet ends."""
     t0 = time.monotonic()
     log.info("the game is gone, cleaning up")
+    # No game is served from here on. Left behind, the file told a game that
+    # started within 10 s (the restart after an update) that its coopnet was
+    # running, and it started none (live test, 2026-12-19).
+    try:
+        os.remove(os.path.join(bridge.io_dir, "coopnet.alive"))
+    except OSError:
+        pass
     bridge.goodbye()
     r = bridge.reporter
     try:
         info = r.save_last(code)
-        log.error(f"session saved in {r.paths.last_dir} (crash: {'yes' if info['crashed'] else 'no'}, exit code {code})")
+        log.info(f"session saved in {r.paths.last_dir} (crash: {'yes' if info['crashed'] else 'no'}, exit code {code})")
     except OSError as e:
         log.error(f"the session could not be saved: {e}")
     try:
@@ -1345,7 +1404,9 @@ def game_closed(bridge, code):
     t1 = time.monotonic()
     r.wait(60)
     log.info(f"the game has closed, exiting (cleanup {t1 - t0:.1f} s, report upload {time.monotonic() - t1:.1f} s)")
-    bridge.updater.install()
+    # What the host gave and the player said yes to, else a release from GitHub.
+    if not bridge.hostupdate.install():
+        bridge.updater.install()
 
 
 # The mod's inventory files by their names until 0.3.28 (inv.lua): the new
@@ -1389,6 +1450,16 @@ def rename_old_inventories(io_dir):
 
 
 def main():
+    if sys.argv[1:2] == ["--startgame"]:
+        hostupdate.start_game(int(sys.argv[2]), os.path.abspath(sys.argv[0]),
+                              start=lambda pid, mod: hostupdate.wait_and_start(pid, mod, game_there=game_running))
+        return
+    if not sys.argv[1:]:
+        exe = os.path.abspath(sys.argv[0])
+        pid = hostupdate.handed_over(exe)
+        if pid is not None:
+            hostupdate.wait_and_start(pid, os.path.dirname(os.path.dirname(exe)), game_there=game_running)
+            return
     ap = argparse.ArgumentParser()
     ap.add_argument("--dir", required=True, help="CoopSync io folder")
     ap.add_argument("--savedir", default=DEFAULT_SAVEDIR)
@@ -1469,9 +1540,12 @@ def main():
     mod_dir = None if args.udp else os.path.dirname(os.path.dirname(os.path.abspath(sys.argv[0])))
     bridge.updater = update.Updater(mod_dir)
     bridge.updater.check()
+    # With update.ini only, like the updater: the Nexus copy stays as Nexus gave it.
+    bridge.hostupdate = hostupdate.HostUpdate(mod_dir, args.dir, bridge.updater.enabled)
     log.info(f"{args.dir} ({'udp' if args.udp else 'steam'})")
 
     last_report = last_alive = last_check = time.monotonic()
+    watched = None      # the game's process as the shared memory has it
     while True:
         bridge.step()
         now = time.monotonic()
@@ -1483,6 +1557,8 @@ def main():
         # 75-130 ms: then only every 3 s as before.
         if now - last_check > (GAME_CHECK if game else 3):
             last_check = now
+            if bridge.ring is not None:
+                game, watched = own_game(args, game, watched, bridge.ring.name)
             if game_gone(args, game):
                 game_closed(bridge, game_exit_code(game) if game else None)
                 return

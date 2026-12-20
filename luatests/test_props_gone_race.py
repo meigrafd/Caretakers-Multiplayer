@@ -90,6 +90,8 @@ function pickUp(a, count)
     hook({ get = function() return a end }, { get = function() return 0 end })
     PINV.n = PINV.n + count
 end
+-- The world unloads it (EEndPlayReason 3): not destroyed.
+function unload(a) hook({ get = function() return a end }, { get = function() return 3 end }) end
 function tick() clock = clock + 0.05 pcall(props.tick) end
 function goneFrom(id, slot) props.handle({ "gone", "1", tostring(id), from = slot }) end
 '''
@@ -105,6 +107,16 @@ def test_a_crossing_gone_from_a_lower_slot_takes_the_item_back(game):
     assert any(l.startswith("gone|-500") for l in game.eval("sent").values())
     game.run("goneFrom(-500, 1)")
     assert _removed(game) == [3]
+
+
+def test_a_copy_the_game_threw_out_itself_is_not_sent_as_gone(game):
+    # placed.lua knows it (thrownOut): the thing is still there in its placer's
+    # game, and the gone went out under the placer's name for it.
+    game.run(SETUP)
+    game.run('props.thrownOut = function(id) return id == "-500" end')
+    game.run("a = piece(-500, 3) b = piece(-501, 3) pickUp(a, 0) pickUp(b, 0) tick()")
+    gone = [l for l in game.eval("sent").values() if l.startswith("gone|")]
+    assert gone == ["gone|-501"]
 
 
 def test_a_crossing_gone_from_a_higher_slot_keeps_the_item(game):

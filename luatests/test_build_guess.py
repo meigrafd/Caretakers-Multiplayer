@@ -30,6 +30,8 @@ function actor(path, classPath, x, id, isModule)
     end
     function a:GetClass() return cls(classPath) end
     function a:GetAttachParentActor() return nil end
+    -- The game tags what a blueprint made; module() below gives the tag.
+    function a:ActorHasTag(tag) return self.tags ~= nil and self.tags[tag] == true end
     function a:SetActorEnableCollision() end
     function a:K2_SetActorLocationAndRotation(l) self.loc = { X = l.X, Y = l.Y, Z = l.Z } end
     function a:K2_DestroyActor() self.alive = false end
@@ -54,7 +56,11 @@ function blueprint(path, x, id)
     f.FabricationItemOrPattern = actor("/Game/Items/Item_Battery.Item_Battery", "/Script/Voyage.Item", 0, nil, false)
     return f
 end
-function module(path, x, id) return actor(path, "/Game/Modules/BP_Module_Solar.BP_Module_Solar_C", x, id, true) end
+function module(path, x, id)
+    local a = actor(path, "/Game/Modules/BP_Module_Solar.BP_Module_Solar_C", x, id, true)
+    a.tags = { Fabricated = true }
+    return a
+end
 
 FindObjects = function(_, className)
     local list = {}
@@ -92,7 +98,7 @@ function RotP(r) return r and r.Pitch end
 function runDelayed() local d = delayed delayed = {} for _, fn in ipairs(d) do pcall(fn) end end
 
 package.loaded.boat = { isBoat = function() return false end, list = function() return {} end }
-props = { isHost = true, claimedPaths = {},
+props = { isHost = true, claimedPaths = {}, sentDrops = {},
     wire = function(id) return id end, markOwn = function() end, suppressGone = function() end,
     alias = function() end, onBoat = function() return false end }
 net = { HOST = 1, me = 1,
@@ -303,7 +309,54 @@ def test_a_module_loaded_from_the_save_is_never_the_guess(game):
     game.run('''
         blueprint(L .. "FabTurbine", 0, "105") tick() took()
         old = module(L .. "Turbine", 30, "505")
-        function old:ActorHasTag(t) return t == "Restored" end
+        old.saved = true
+        package.loaded.placed = { fromSave = function(a) return a.saved == true end }
         actors[L .. "FabTurbine"].alive = false tick()
     ''')
     assert game.eval('took()') == "bpgone 105"
+
+
+def test_a_saved_blueprint_that_streams_in_later_is_not_sent_as_new(game):
+    # User 2026-12-18, 04:36: a guest 537 m from the boat sent the four saved
+    # turbine blueprints on it as new; the host made a second of each.
+    start(game)
+    game.run('''
+        package.loaded.placed = { fromSave = function(a) return a.saved == true end }
+        old = blueprint(L .. "FabOld", 0, "106") old.saved = true
+        blueprint(L .. "FabNew", 300, "107")
+        tick()
+    ''')
+    assert game.eval('took()') == "bp 107"
+
+
+def test_a_blueprint_of_this_save_heard_under_another_key_is_not_made_twice(game):
+    start(game)
+    game.run('''
+        package.loaded.placed = { fromSave = function(a) return a.saved == true end }
+        old = blueprint(L .. "FabOld", 0, "-9223372031514986614") old.saved = true
+        tick()
+    ''')
+    game.run('''build.handle({ "bp", "1", "g2x750065_-9223372031514986614", "/Game/Items/Item_Battery.Item_Battery",
+        "0", "0", "0", "0", "0", "0", from = 2 })''')
+    assert game.eval('(function() local c = 0 for _ in pairs(actors) do c = c + 1 end return c end)()') == 2   # the blueprint and its item
+    assert any("as its own, named so here, no copy" in l for l in game.eval('logged').values())
+
+
+def test_a_module_no_blueprint_made_is_never_the_guess(game):
+    # The game tags what a blueprint spawned "Fabricated"; a new module near a
+    # vanished blueprint without the tag (placed by hand, a copy) is not it.
+    start(game)
+    game.run('blueprint(L .. "FabGen", 0, "105") tick() took()')
+    game.run('module(L .. "Placed", 50, "505").tags = nil actors[L .. "FabGen"].alive = false tick()')
+    assert game.eval('took()') == "bpgone 105"
+
+
+def test_what_the_own_blueprint_became_counts_as_sent(game):
+    # A statue built by a guest 5 m and more away: ocean.lua removes a loose item
+    # of a guest's own game that is neither sent nor linked (2026-12-19).
+    game.run(WORLD)
+    game.run("""blueprint(L .. "Blue", 300, "9") tick()
+    module(L .. "Statue", 300, "501") hook(L .. "Blue", L .. "Statue")
+    actors[L .. "Blue"].alive = false tick()""")
+    assert "built 9 501" in game.eval("took()")
+    assert game.eval('props.sentDrops["501"]') is True

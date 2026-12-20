@@ -195,6 +195,9 @@ function M.handle(msg)
     return true
 end
 
+-- gameev.lua: the game's own call for what this module looks at was heard.
+function M.soon() lastCheck = -100 end
+
 function M.reset()
     things, shared, heard, versions = {}, {}, {}, {}
     lastList, lastCheck = -100, -100

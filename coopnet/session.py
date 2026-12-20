@@ -77,7 +77,9 @@ ZIP_FROM = 400
 ZIP = b"\x01"
 # The handshake must stay readable by an older coopnet, or it waits in
 # silence instead of showing the version warning: never compressed.
-NO_ZIP = (b"hello|", b"welcome|")
+# Nor the two lines by which a guest of another build gets this one
+# (hostupdate.py): the codec may differ between the two.
+NO_ZIP = (b"hello|", b"welcome|", b"refused|", b"cupd|")
 # What this coopnet reads beyond the base protocol (!caps).
 CAPS = (wire.CAP,)
 # A host that keeps bug reports in a folder of its own (report.local_dir).

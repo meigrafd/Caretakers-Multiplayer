@@ -123,6 +123,10 @@ function M.init(localPCFn, peersModule, roleFunc, levelFunc)
     -- The host settings in effect (hostset.lua): a kick limit or the console
     -- echo switched off explains a report's gaps.
     bugreport.addState("host settings", function() return require("hostset").describe() end)
+    -- What this player wears as its game lists it, and what each puppet was
+    -- given (gear.lua): a tool on a puppet its player does not have could not
+    -- be told from either log.
+    bugreport.addState("worn", function() return require("gear").describe() end)
 end
 
 return M

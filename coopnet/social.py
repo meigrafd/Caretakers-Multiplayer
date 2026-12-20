@@ -33,9 +33,22 @@ def _clean(s):
     return (s or "").replace("|", "/").replace("\n", " ").replace("\r", " ")
 
 
+def _release(s):
+    """A release number as the mod names it (0.3.35, dev), or nothing."""
+    return s if s and len(s) <= 24 and all(c.isalnum() or c in ".-" for c in s) else ""
+
+
+def _with(line, release):
+    """The line with the release as one more field; unchanged without one (as older builds write it)."""
+    return f"{line}|{release}" if release else line
+
+
 class Social:
     def __init__(self, version=""):
         self.version = version
+        # The release the player runs (0.3.35): shown in the friends' lists
+        # next to the protocol version, which only says who fits whom.
+        self.release = ""
         self.mode, self.world = "menu", ""
         self.approved = set()
         # Whether a hosted session has no room for this asker (coopnet sets it).
@@ -55,6 +68,8 @@ class Social:
             self.world = args[2] if len(args) > 2 else ""
             if len(args) > 3 and args[3]:
                 self.version = args[3]
+            if len(args) > 4:
+                self.release = _release(args[4])
             return [], []
         if cmd in ("ask", "qsend") and len(args) < (2 if cmd == "ask" else 3):
             return [], []
@@ -70,7 +85,7 @@ class Social:
         mode = self.mode
         if mode == "host" and self.full_fn(asker):
             mode = "full"
-        return f"state|{mode}|{_clean(self.world)}|{_clean(self.version)}".encode("utf-8")
+        return _with(f"state|{mode}|{_clean(self.world)}|{_clean(self.version)}", self.release).encode("utf-8")
 
     def incoming(self, sender, data):
         parts = data.decode("utf-8", "replace").split("|")
@@ -81,11 +96,11 @@ class Social:
             if sender not in self.approved:
                 return [], []
             mode, world, version = (_clean(p) for p in (parts[1:] + ["", "", ""])[:3])
-            return [], [f"steam|0|friendstate|{sender}|{mode}|{world}|{version}"]
+            return [], [_with(f"steam|0|friendstate|{sender}|{mode}|{world}|{version}", _release(parts[4] if len(parts) > 4 else ""))]
         if kind == "mod?":
-            return ([(sender, f"mod|{_clean(self.version)}".encode("utf-8"))], []) if self.friend_fn(sender) else ([], [])
+            return ([(sender, _with(f"mod|{_clean(self.version)}", self.release).encode("utf-8"))], []) if self.friend_fn(sender) else ([], [])
         if kind == "mod":
-            return [], [f"steam|0|modfriend|{sender}|{_clean(parts[1] if len(parts) > 1 else '')}"]
+            return [], [_with(f"steam|0|modfriend|{sender}|{_clean(parts[1] if len(parts) > 1 else '')}", _release(parts[2] if len(parts) > 2 else ""))]
         if kind == "req":
             return [], [f"steam|0|request|{sender}|{_clean(parts[1] if len(parts) > 1 else '')}"]
         if kind == "ok":

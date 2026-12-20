@@ -118,3 +118,26 @@ def test_a_drop_build_made_already_is_not_made_again(game):
     game.run('drop("h1", IRON, 100) drop("h2", IRON, 200) tick()')
     assert [x for _, x in _spawned(game)] == [200]
     game.run('package.loaded.build = nil')
+
+
+def test_a_built_decoration_is_made_from_its_item_where_it_stands(game):
+    """User 2026-12-19: a statue one player built stood in the other games as
+    an empty shell. build.lua hands it here; it is made like any item copy."""
+    _setup(game)
+    game.run('package.loaded.build = { madeFor = { s1 = true } }')         # as build.lua marks it
+    game.run('how = drops.makeBuilt(3, "s1", IRON, { X = 700, Y = 0, Z = 0 }, Rot(0, 90, 0)) tick()')
+    assert game.eval('how') == "queued"
+    assert [x for _, x in _spawned(game)] == [700]
+    game.run('drop("s1", IRON, 700, 3) tick()')                             # the builder's own line later: no second one
+    assert len(_spawned(game)) == 1
+    game.run('package.loaded.build = nil')
+
+
+def test_a_built_decoration_whose_drop_line_waits_is_made_once(game):
+    _setup(game)
+    game.run('drop("s1", IRON, 700, 3)')
+    game.run('package.loaded.build = { madeFor = { s1 = true } }')
+    game.run('how = drops.makeBuilt(3, "s1", IRON, { X = 700, Y = 0, Z = 0 }, Rot(0, 0, 0)) tick() tick()')
+    assert game.eval('how') == "by their drop line waiting here"
+    assert [x for _, x in _spawned(game)] == [700]
+    game.run('package.loaded.build = nil')

@@ -321,6 +321,19 @@ def test_snapshot_goes_once_to_each_waiting_player_over_ticks(game):
     assert game.eval('power.NP.snap') is None
 
 
+def test_the_snapshot_says_how_a_cable_with_a_loose_end_lies(game):
+    # Laid straight to its end, one slid off a roof in the newcomer's game.
+    g = _setup(game)
+    game.run(SNAP)
+    game.run("""loose = cables[1] loose.socks[loose.ConnectorMeshB] = nil
+    loose.Cable.GetCableParticleLocations = function(_, o) for i = 1, 3 do o[i] = { X = i, Y = 0, Z = 0 } end end
+    ready(2)""")
+    for _ in range(80):
+        game.run('tick()')
+    shapes = [ln for ln in _lines(g, "2") if ln.startswith("cshape|")]
+    assert len(shapes) == 1 and shapes[0].endswith("|1,0,0;2,0,0;3,0,0|l")
+
+
 def test_ready_during_a_pass_waits_for_the_next(game):
     g = _setup(game)
     game.run(SNAP)

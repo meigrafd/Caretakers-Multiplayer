@@ -97,6 +97,7 @@ function actor(name, x, isa, comps)
         return out
     end
     function a:K2_GetActorLocation() return self.loc end
+    function a:GetAttachParentActor() return nil end
     function a:GetTransform() return tf(self.loc) end
     function a:K2_AttachToComponent(p) CALLS[#CALLS + 1] = "attach" a.parent = p end
     a.fname = name .. "_2147480000"
@@ -125,6 +126,7 @@ end
 
 -- The DLL: handles, the follower, ends, sockets and the save record calls.
 MADE, HANDLES, ENDS, SOCKETS = {}, {}, {}, {}
+SPAWNERS = {}
 local nextH = 0
 PROPS, RESTORED = {}, {}
 PROPS_OK, RESTORE_OK = true, true
@@ -137,7 +139,7 @@ package.loaded.native = {
     release = function(h) HANDLES[h] = nil end,
     watchEnd = function(a, fn) ENDS[a.addr] = fn return a.addr end,
     unwatchEnd = function() end,
-    all = function() return SOCKETS end,
+    all = function(c) if c == "VoyagePersistentRuntimeActorComponent" then return SPAWNERS end return SOCKETS end,
     persistOn = true,
     saveBytes = function(s, c) local b = RECORD[c.addr] if b then return b end return nil, "no record" end,
     applyProps = function(s, a, b)
@@ -155,15 +157,18 @@ package.loaded.native = {
 RECORD = {}         -- component address -> bytes the game would save
 
 -- props.lua's id names, as far as used here.
-ALIAS, JOIN, OWN = {}, {}, {}
+ALIAS, JOIN, OWN, MUTED = {}, {}, {}, {}
 BYID = {}
 package.loaded.props = {
     wire = function(id) if OWN[id] then return "g" .. id end return id end,
     stableId = function(pc) if pc.PersistentUniqueId == 0 then return nil end return tostring(pc.PersistentUniqueId) end,
     registerOwn = function(id) OWN[id] = true end,
+    isOwnNew = function(id) return OWN[id] == true end,
     isCopy = function(id) for _, l in pairs(ALIAS) do if l == id then return true end end return false end,
     findByIdNow = function(id) return BYID[id] end,
+    findById = function(id) return BYID[id] end,
     alias = function(w, l) ALIAS[w] = l end,
+    suppressGone = function(l) MUTED[#MUTED + 1] = l end,
     nameForJoiners = function(l, w) JOIN[l] = w end,
 }
 DESTROYED, KEPT_OUT = {}, {}
@@ -191,7 +196,7 @@ LOGGED = {}
 placed = require("placed")
 placed.CFG.ENABLED = true
 placed.init({ send = function(...) sent[#sent + 1] = table.concat({ ... }, ">") end, isHost = function() return HOST end },
-    function(s) LOGGED[#LOGGED + 1] = s end, function() return PC end)
+    function(f, ...) LOGGED[#LOGGED + 1] = string.format(f, ...) end, function() return PC end)
 NEW_ID = -9223372028849323000
 OLD_ID = -9223372031058050083
 
@@ -302,6 +307,50 @@ def test_one_being_built_goes_out_only_when_its_record_stays_the_same(g):
     assert len(_sent(g)) == 1 and _fields(_sent(g)[0])[12] == "04"
 
 
+@pytest.mark.parametrize("looks", [0, 1, 2])
+def test_what_the_build_module_named_meanwhile_is_not_sent_as_well(g, looks):
+    """Build test over all items, 2026-12-19: a mounted cable made from a
+    blueprint went out as built and as placed; every guest had two of it."""
+    g.run('place("BP_MountedCable_Electric_C", NEW_ID, "\\1", 700)')
+    for _ in range(looks):
+        g.step(0.4)
+    g.run('OWN[tostring(NEW_ID)] = true')      # build.lua: "built" went out
+    _settle(g)
+    _settle(g)
+    assert _sent(g) == []
+
+
+def _wait_named(g):
+    g.step()
+    for _ in range(25):
+        g.step(1)
+    return [l for l in g.eval("LOGGED").values() if "sent by no module" in l]
+
+
+ITEM = "/Script/Voyage.VoyageDynamicMeshActor"
+
+
+def test_a_kind_no_module_sent_is_said_once(g):
+    g.run('for i = 0, 1 do place("BP_New_C", NEW_ID + i, "\\1", 700, { "%s" }) end' % ITEM)
+    said = _wait_named(g)
+    assert len(said) == 1 and "BP_New_C" in said[0]
+    assert _sent(g) == []
+
+
+@pytest.mark.parametrize("named", ["OWN[tostring(NEW_ID)] = true", 'ALIAS["g2x1_-5"] = tostring(NEW_ID)'])
+def test_a_kind_another_module_named_is_not_said(g, named):
+    g.run('place("BP_New_C", NEW_ID, "\\1", 700, { "%s" })' % ITEM)
+    g.step()
+    g.step(1.1)                 # looked at, left to the other module
+    g.run(named)                # which names it some seconds later
+    assert _wait_named(g) == []
+
+
+def test_weather_goes_by_its_own_names_and_is_not_said(g):
+    g.run('place("WeatherVolumeActor_C", NEW_ID, "\\1", 700, nil, { "/Script/Voyage.VoyageWeatherVolume" })')
+    assert _wait_named(g) == []
+
+
 def test_what_the_world_streams_in_from_the_save_is_not_sent(g):
     g.run('place("BP_MountedCable_Electric_C", NEW_ID, "x", 0, nil, nil, SUB.SavedLargestRuntimeId - 31478)')
     _settle(g)
@@ -373,6 +422,16 @@ def test_taken_away_here_goes_out_and_streamed_out_does_not(g):
     _settle(g)
     g.run("ENDS[a.addr](0) ENDS[b.addr](2)")
     assert _sent(g)[2:] == ["plcx>g-9223372028849323000"]
+
+
+def test_taken_away_goes_out_under_the_name_it_was_sent_by(g):
+    """props.lua hears the end first and gives the name back: asked then, it is
+    the bare save id, another thing's in the other games (2026-12-19)."""
+    g.run('a = place("BP_MountedCable_Electric_C", NEW_ID, "\\1")')
+    _settle(g)
+    assert _fields(_sent(g)[0])[1] == "g-9223372028849323000"
+    g.run("for id in pairs(OWN) do OWN[id] = nil end ENDS[a.addr](0)")
+    assert _sent(g)[1:] == ["plcx>g-9223372028849323000"]
 
 
 def test_without_the_dll_calls_nothing_is_sent(g):
@@ -474,8 +533,42 @@ def test_one_in_the_world_is_made_at_its_world_place(g):
     assert g.eval("SPAWNED[1].at.X") == 700 and g.eval("c.parent") is None
 
 
-def test_an_end_whose_socket_has_another_id_here_is_left_as_it_came(g):
-    g.run('KEYS["i555"] = BOAT ma = module("BP_Extender_C", 901, 31, 3111, 8)')
+def test_an_end_whose_socket_has_another_number_here_gets_this_games(g):
+    """User 2026-12-20: a number display fed through a cable extender a guest
+    had built showed nothing at the host. Both logs: "socket ...#VoyageModuleSocketView3
+    here has id 1477380955, the record 1024537791: end left as it came", the
+    cable stayed unplugged there. A socket of what a player built has another
+    number in each game; the game looks an end's socket up by it."""
+    g.run('KEYS["i555"] = BOAT ma = module("BP_Extender_C", 901, 31, 3111, 1477380955, { X = 1100, Y = 5, Z = 6 })')
+    g.run('REC = "x" .. savedEnd(11, 1111, 1024537791, 1, 2, 3) .. "y"')
+    g.run('NEXT_ACTOR = actor("BP_MountedCable_Electric_C") NEXT_ACTOR.pc.PersistentUniqueId = 77')
+    g.run('placed.handle(%s)' % _plc(ends="i901#Socket", record=g.eval("placed.hex(REC)")))
+    g.run("E = placed.ends(PROPS[1].bytes)")
+    # The whole end is this game's: the socket's number, its thing, its module, its place.
+    assert [g.eval("E[1].socket"), g.eval("E[1].anchor"), g.eval("E[1].module")] == [1477380955, 31, 3111]
+    assert g.eval('(string.unpack("<ddd", PROPS[1].bytes, E[1].worldAt))') == 1100
+    assert g.eval("#PROPS[1].bytes") == g.eval("#REC")
+    assert g.eval("PROPS[1].bytes:sub(1, 1) .. PROPS[1].bytes:sub(-1)") == "xy"
+
+
+def test_a_copy_at_a_socket_with_another_number_waits_while_that_socket_holds_something_else(g):
+    # It is plugged in here now, so the socket must be free as for any other copy.
+    g.run('KEYS["i555"] = BOAT')
+    g.run('ma, sa = module("BP_Extender_C", 901, 31, 3111, 8)')
+    g.run('mb, sb = module("BP_Pump_C", 902, 32, 3222, 9)')
+    g.run('mx, sx = module("BP_Tank_C", 903, 33, 3333, 5)')
+    g.run('JOINED = { [sa] = sx } for _, s in ipairs({ sa, sb, sx }) do function s:GetConnectedSocket() return JOINED[self] end end')
+    g.run('REC = savedEnd(11, 1111, 7, 1, 2, 3) .. savedEnd(12, 2222, 9, 4, 5, 6)')
+    g.run('NEXT_ACTOR = actor("BP_MountedCable_Electric_C") NEXT_ACTOR.pc.PersistentUniqueId = 77')
+    g.run('placed.handle(%s)' % _plc(wire="g3-5", ends="i901#Socket;i902#Socket", record=g.eval("placed.hex(REC)"), frm=3))
+    assert g.eval("#SPAWNED") == 0
+    g.run("JOINED[sa] = nil")
+    g.step(1.2)
+    assert g.eval("#SPAWNED") == 1
+
+
+def test_an_end_whose_sockets_number_cannot_be_read_is_left_as_it_came(g):
+    g.run('KEYS["i555"] = BOAT ma, sa = module("BP_Extender_C", 901, 31, 3111, 8) sa.SocketId = nil')
     g.run('REC = savedEnd(11, 1111, 7, 1, 2, 3)')
     g.run('NEXT_ACTOR = actor("BP_MountedCable_Electric_C") NEXT_ACTOR.pc.PersistentUniqueId = 77')
     g.run('placed.handle(%s)' % _plc(ends="i901#Socket", record=g.eval("placed.hex(REC)")))
@@ -538,6 +631,9 @@ def test_a_newer_state_makes_the_copy_anew_without_a_word_back(g):
     g.run('NEXT_ACTOR = actor("BP_MountedCable_Electric_C") NEXT_ACTOR.pc.PersistentUniqueId = 78 c2 = NEXT_ACTOR')
     g.run('placed.handle(%s)' % _plc(record="0a0b"))
     assert g.eval("DESTROYED[1]") == g.eval("c1.addr")
+    # Nor as the placer's thing gone (props): the host lost four cables so
+    # when its save sent them anew (user 2026-12-18).
+    assert list(g.eval("MUTED").values()) == ["77"]
     g.run("ENDS[c1.addr](0)")
     assert _sent(g) == []
     assert g.eval('PROPS[2].bytes == "\\10\\11"') and g.eval('ALIAS["h-5"]') == "78"
@@ -615,10 +711,133 @@ def test_a_copy_taken_away_here_goes_everywhere(g):
     assert _sent(g) == ["plcx>h-5"]
 
 
+# A copy the game itself throws out ---------------------------------------------
+
+def _hose(g, joined=None):
+    """A hose from player 3 between the sockets of two modules that are here,
+    and a third socket; joined: the socket the first one holds already."""
+    g.run('KEYS["i555"] = BOAT')
+    g.run('ma, sa = module("BP_Extender_C", 901, 31, 3111, 7)')
+    g.run('mb, sb = module("BP_Pump_C", 902, 32, 3222, 9)')
+    g.run('mx, sx = module("BP_Tank_C", 903, 33, 3333, 5)')
+    g.run('JOINED = {} for _, s in ipairs({ sa, sb, sx }) do function s:GetConnectedSocket() return JOINED[self] end end')
+    if joined:
+        g.run('JOINED[sa] = %s' % joined)
+    g.run('REC = savedEnd(11, 1111, 7, 1, 2, 3) .. savedEnd(12, 2222, 9, 4, 5, 6)')
+    g.run('NEXT_ACTOR = actor("BP_MountedCable_Electric_C") NEXT_ACTOR.pc.PersistentUniqueId = 77 c = NEXT_ACTOR')
+    g.run('placed.handle(%s)' % _plc(wire="g3-5", ends="i901#Socket;i902#Socket", record=g.eval("placed.hex(REC)"), frm=3))
+
+
+def _errors(g):
+    return [l for l in g.eval("LOGGED").values() if "cannot be plugged in here" in l]
+
+
+def test_a_copy_whose_socket_holds_something_else_here_waits_for_the_socket(g):
+    # Made at once the game threw it out three ticks later (see thrownOut).
+    _hose(g, joined="sx")
+    assert g.eval("#SPAWNED") == 0
+    g.step(1.2)
+    assert g.eval("#SPAWNED") == 0
+    g.run("JOINED[sa] = nil")
+    g.step(1.2)
+    assert g.eval("#SPAWNED") == 1 and g.eval('ALIAS["g3-5"]') == "77"
+
+
+def test_what_it_waits_for_is_said_with_both_sockets(g):
+    g.run("placed.CFG.SAY_WAIT = 0")
+    _hose(g, joined="sx")
+    g.step(1.2)
+    said = [l for l in g.eval("LOGGED").values() if "still waits for" in l]
+    assert len(said) == 1 and "its socket i901#Socket to be free (joined to i903#Socket here)" in said[0]
+
+
+def test_a_copy_the_game_threw_out_is_not_told_as_taken_away(g):
+    # Its socket came to hold something else here: the game removes the copy
+    # itself. Told as taken away, the placer's hose was gone in every game
+    # (reports 20261219-204010).
+    _hose(g)
+    assert g.eval("#SPAWNED") == 1
+    g.run("JOINED[sa] = sx")
+    assert g.eval('placed.thrownOut("77")') is True         # props.lua asks as it ends
+    g.run("c.valid = false ENDS[c.addr](0)")
+    assert _sent(g) == []
+    assert len(_errors(g)) == 1 and "its socket i901#Socket is joined to i903#Socket" in _errors(g)[0]
+    # Made again once the socket is free, not before.
+    g.run('NEXT_ACTOR = actor("BP_MountedCable_Electric_C") NEXT_ACTOR.pc.PersistentUniqueId = 78')
+    g.step(1.2)
+    assert g.eval("#SPAWNED") == 1
+    g.run("JOINED[sa] = nil")
+    g.step(1.2)
+    assert g.eval("#SPAWNED") == 2 and g.eval('ALIAS["g3-5"]') == "78"
+
+
+def test_at_the_host_too_a_copy_the_game_threw_out_is_kept_and_made_again(g):
+    g.run("HOST = true")
+    _hose(g)
+    g.run("JOINED[sb] = sx c.valid = false ENDS[c.addr](0)")
+    assert _sent(g) == [] and len(_errors(g)) == 1
+    g.run('JOINED[sb] = nil NEXT_ACTOR = actor("BP_MountedCable_Electric_C") NEXT_ACTOR.pc.PersistentUniqueId = 78')
+    g.step(1.2)
+    assert g.eval("#SPAWNED") == 2
+
+
+@pytest.mark.parametrize("state", ["", "JOINED[sa] = sb JOINED[sb] = sa"])
+def test_a_plugged_in_copy_a_player_takes_away_here_still_goes_everywhere(g, state):
+    # As the game ends it its sockets are free or still joined to each other.
+    _hose(g)
+    g.run(state)
+    assert g.eval('placed.thrownOut("77")') is False
+    g.run("c.valid = false ENDS[c.addr](0)")
+    assert _sent(g) == ["plcx>g3-5"] and _errors(g) == []
+
+
+def test_a_copy_unloaded_while_its_socket_holds_something_else_is_not_thrown_out(g):
+    _hose(g)
+    g.run("JOINED[sa] = sx c.valid = false ENDS[c.addr](3)")
+    assert _sent(g) == [] and _errors(g) == []
+
+
+def test_a_newer_state_is_not_held_back_by_the_sockets_of_its_older_copy(g):
+    # The far end moved: the first socket is joined to the old far socket,
+    # held by the copy that goes as the new one is made.
+    _hose(g)
+    g.run("JOINED[sa] = sb JOINED[sb] = sa")
+    g.run('REC2 = savedEnd(11, 1111, 7, 1, 2, 3) .. savedEnd(13, 3333, 5, 4, 5, 6)')
+    g.run('NEXT_ACTOR = actor("BP_MountedCable_Electric_C") NEXT_ACTOR.pc.PersistentUniqueId = 78')
+    g.run('placed.handle(%s)' % _plc(wire="g3-5", ends="i901#Socket;i903#Socket", record=g.eval("placed.hex(REC2)"), frm=3))
+    assert g.eval("#SPAWNED") == 2 and g.eval('ALIAS["g3-5"]') == "78"
+
+
+def test_a_copy_in_one_socket_only_is_never_counted_as_thrown_out(g):
+    # The game joins nothing then, and removes nothing.
+    g.run('KEYS["i555"] = BOAT ma, sa = module("BP_Extender_C", 901, 31, 3111, 7) mx, sx = module("BP_Tank_C", 903, 33, 3333, 5)')
+    g.run('function sa:GetConnectedSocket() return sx end')
+    g.run('REC = savedEnd(11, 1111, 7, 1, 2, 3)')
+    g.run('NEXT_ACTOR = actor("BP_MountedCable_Electric_C") NEXT_ACTOR.pc.PersistentUniqueId = 77 c = NEXT_ACTOR')
+    g.run('placed.handle(%s)' % _plc(wire="g3-5", ends="i901#Socket", record=g.eval("placed.hex(REC)"), frm=3))
+    assert g.eval("#SPAWNED") == 1 and g.eval('placed.thrownOut("77")') is False
+    g.run("c.valid = false ENDS[c.addr](0)")
+    assert _sent(g) == ["plcx>g3-5"]
+
+
 def test_one_the_receiver_has_from_the_save_is_named_not_made(g):
     g.run('c = actor("BP_MountedCable_Electric_C") c.pc.PersistentUniqueId = 77 BYID["77"] = c.pc KEYS["i555"] = BOAT')
     g.run('placed.handle(%s)' % _plc(wire="h77", raw="77"))
     assert g.eval("#SPAWNED") == 0 and g.eval('ALIAS["h77"]') == "77"
+
+
+def test_one_known_here_by_its_name_is_replaced_not_doubled(g):
+    g.run('old = actor("BP_MountedCable_Electric_C") old.pc.PersistentUniqueId = 66 BYID["h-5"] = old.pc KEYS["i555"] = BOAT')
+    g.run('NEXT_ACTOR = actor("BP_MountedCable_Electric_C") NEXT_ACTOR.pc.PersistentUniqueId = 77')
+    g.run('placed.handle(%s)' % _plc())
+    assert g.eval("#SPAWNED") == 1 and g.eval("old.valid") is False
+    assert g.eval('ALIAS["h-5"]') == "77"
+
+
+def test_one_known_here_by_its_name_stays_until_the_new_one_can_be_made(g):
+    g.run('old = actor("BP_MountedCable_Electric_C") old.pc.PersistentUniqueId = 66 BYID["h-5"] = old.pc')
+    g.run('placed.handle(%s)' % _plc())        # its boat is not here yet
+    assert g.eval("#SPAWNED") == 0 and g.eval("old.valid") is True
 
 
 def test_hex_both_ways(g):
@@ -671,3 +890,138 @@ def test_a_long_cable_whose_origin_is_far_but_whose_length_reaches_the_player_is
     _settle(g)
     assert len(_sent(g)) == 1
 
+
+
+def test_a_record_rewritten_by_a_save_is_not_sent_again(g):
+    # User 2026-12-18: each autosave sent every cable anew, one second after it.
+    g.run('a = place("BP_MountedCable_Electric_C", NEW_ID, "\\1") SINCE = 999')
+    g.run('function SUB:GetTimeSinceLastSave() return SINCE end')
+    _settle(g)
+    g.step(1.2)
+    assert len(_sent(g)) == 1
+    g.run('RECORD[a.pc.addr] = "\\1\\2" SINCE = 0.3')     # the game saved just now
+    g.step(1.2)
+    g.step(1.2)
+    assert len(_sent(g)) == 1
+    g.run('RECORD[a.pc.addr] = "\\1\\3" SINCE = 30')      # a real change later
+    g.step(1.2)
+    assert len(_sent(g)) == 2
+
+
+PC_IN_WORLD = 'function PC:IsValid() return true end function PC:GetFullName() return "PC /Game/Maps/World.World:PersistentLevel.PC_1" end '
+
+
+def test_a_thing_of_the_level_is_never_sent_however_near(g):
+    # Reports 2026-12-18: lamps, containers, spawners and vault units of a
+    # cell that streamed in were "new"; only the 30 m kept them from going out.
+    g.run(PC_IN_WORLD + """
+        a = place("BP_HumanSeedVaultUnit2_C", NEW_ID, "x")
+        function a:GetFullName() return "BP_HumanSeedVaultUnit2_C /Game/Maps/World/_Generated_/CELL1.World:PersistentLevel.BP_HumanSeedVaultUnit2_C_UAID_1" end
+        place("BP_MountedCable_Electric_C", NEW_ID + 1, "y")""")
+    _settle(g)
+    s = _sent(g)
+    assert len(s) == 1 and _fields(s[0])[12] == "79"            # the cable of the world's own level still goes
+
+
+def test_what_a_spawner_of_the_level_made_is_not_sent(g):
+    # Reports 20261218-211521/-212916: four holo memories went to a guest.
+    g.run(PC_IN_WORLD + """
+        SPAWNERS = { obj({ SpawnedId = NEW_ID }), obj({ SpawnedId = 0 }) }
+        place("HoloMemory_ID18_C", NEW_ID, "x")
+        place("BP_MountedCable_Electric_C", NEW_ID + 1, "y")""")
+    _settle(g)
+    s = _sent(g)
+    assert len(s) == 1 and _fields(s[0])[12] == "79"
+
+
+def test_a_level_that_cannot_be_read_holds_nothing_back(g):
+    g.run('function PC:IsValid() return true end function PC:GetFullName() return "PC odd" end place("BP_MountedCable_Electric_C", NEW_ID, "y")')
+    _settle(g)
+    assert len(_sent(g)) == 1
+
+
+def test_a_module_put_down_goes_out_once_with_its_record(g):
+    # drops.lua hands it over; a module is left to others otherwise.
+    g.run('a = place("BP_Tank_C", NEW_ID, "\\1", 100, nil, { "/Script/Voyage.VoyageModuleComponent" })')
+    _settle(g)
+    assert _sent(g) == []
+    assert g.eval("placed.take(a)") is True
+    _settle(g)
+    assert len(_sent(g)) == 1 and _sent(g)[0].startswith("plc>g-9223372028849323000>")
+    # Its fuel changes: that is told by its own module, not by making it anew.
+    g.run('RECORD[a.pc.addr] = "\\2"')
+    _settle(g)
+    assert len(_sent(g)) == 1
+
+
+def test_the_state_of_a_loose_thing_goes_with_its_drop(g):
+    g.run('a = place("BP_Seed_C", NEW_ID, "\\10\\11", 100)')
+    assert g.eval("placed.recordOf(a)") == "0a0b"
+    g.run('b = actor("BP_Seed_C")')
+    assert g.eval("placed.recordOf(b)") == ""
+    assert g.eval('placed.applyRecord(b, "0a0b")') is True
+    assert g.eval('PROPS[1].actor == b.addr and PROPS[1].bytes == "\\10\\11"')
+    assert g.eval('(placed.applyRecord(b, "0x"))') is False
+
+
+def test_one_gone_on_another_players_word_is_not_told_back(g):
+    # "gone" came through props.lua: each guest sent it back (2026-12-19).
+    g.run('KEYS["i555"] = BOAT')
+    g.run('NEXT_ACTOR = actor("BP_MountedCable_Electric_C") NEXT_ACTOR.pc.PersistentUniqueId = 77 c = NEXT_ACTOR')
+    g.run('placed.handle(%s)' % _plc())
+    g.run('package.loaded.props.goneSince = function(id) return id == "h-5" and 1 or nil end')
+    g.run("ENDS[c.addr](0)")
+    assert _sent(g) == []
+
+
+def _laid(g):
+    g.run('KEYS["i555"] = BOAT NEXT_ACTOR = actor("BP_MountedCable_Electric_C") NEXT_ACTOR.pc.PersistentUniqueId = 77 c = NEXT_ACTOR')
+    g.run('placed.handle(%s)' % _plc())
+    g.run('function again() NEXT_ACTOR = actor("BP_MountedCable_Electric_C") NEXT_ACTOR.pc.PersistentUniqueId = 78 end again()')
+
+
+def test_a_copy_the_world_unloaded_is_made_again_when_the_player_is_back(g):
+    # In a guest's game it is in no save: gone for good after a flight of 1.5 km.
+    _laid(g)
+    g.run('FARAWAY = 150000 function PAWN:K2_GetActorLocation() return { X = FARAWAY, Y = 0, Z = 0 } end ENDS[c.addr](3)')
+    for _ in range(5):
+        g.step(1.1)
+    assert g.eval("#SPAWNED") == 1 and _sent(g) == []
+    g.run("FARAWAY = 0")
+    for _ in range(3):
+        g.step(1.1)
+    assert g.eval("#SPAWNED") == 2 and g.eval('ALIAS["h-5"]') == "78"
+
+
+def test_a_copy_taken_away_while_unloaded_does_not_come_back(g):
+    _laid(g)
+    g.run('ENDS[c.addr](3) placed.handle({ "plcx", "1", "h-5", from = 1 })')
+    for _ in range(3):
+        g.step(1.1)
+    assert g.eval("#SPAWNED") == 1
+
+
+def test_at_the_host_the_save_brings_it_back_itself(g):
+    g.run("HOST = true")
+    _laid(g)
+    g.run("ENDS[c.addr](3)")
+    for _ in range(3):
+        g.step(1.1)
+    assert g.eval("#SPAWNED") == 1
+
+
+def test_a_newer_state_waits_for_the_one_that_is_not_loaded(g):
+    g.run('HOST = true KEYS["i555"] = BOAT SAVED = true package.loaded.props.savedHere = function() return SAVED end')
+    g.run('NEXT_ACTOR = actor("BP_MountedCable_Electric_C") NEXT_ACTOR.pc.PersistentUniqueId = 78')
+    g.run('placed.handle(%s)' % _plc())
+    g.step(1.1)
+    assert g.eval("#SPAWNED") == 0
+    g.run('old = actor("BP_MountedCable_Electric_C") old.pc.PersistentUniqueId = 77 BYID["h-5"] = old.pc')
+    g.step(1.1)
+    assert g.eval("#SPAWNED") == 1 and g.eval("old.valid") is False
+
+
+def test_taken_away_while_not_loaded_is_kept_for_when_it_is(g):
+    g.run('kept = {} package.loaded.props.keepGone = function(w) kept[#kept + 1] = w return true end')
+    g.run('placed.handle({ "plcx", "1", "h-5", from = 1 })')
+    assert g.eval("kept[1]") == "h-5"

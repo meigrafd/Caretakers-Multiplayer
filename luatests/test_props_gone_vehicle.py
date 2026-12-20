@@ -33,6 +33,33 @@ def test_an_occupied_vehicle_stays(game):
     assert -700 not in _destroyed(game)
 
 
+BOAT = '''
+boatCls = { IsValid = function() return true end }
+local vehFind = StaticFindObject
+StaticFindObject = function(path) if path == "/Script/Voyage.VoyageBoatPawn" then return boatCls end return vehFind(path) end
+function named(id, class, boat)
+    local a, pc = piece(id, 1)
+    function a:GetClass() return { GetFName = function() return { ToString = function() return class end } end } end
+    function a:IsA(c) return c == boatCls and boat == true end
+    COMPS[#COMPS + 1] = pc
+end
+'''
+
+
+def test_a_boat_stays(game):
+    game.run(SETUP + VEH + BOAT)
+    game.run('named(-710, "BP_Boat_Barge_C", true) tick() goneFrom(-710, 2)')
+    assert -710 not in _destroyed(game)
+
+
+def test_what_is_built_for_a_boat_goes(game):
+    """A boat stabilizer taken away stayed in every other game: its name has
+    "Boat" in it too (build test over all items, 2026-12-19)."""
+    game.run(SETUP + VEH + BOAT)
+    game.run('named(-711, "BP_Module_Boat_Stabilizer_C") tick() goneFrom(-711, 2)')
+    assert -711 in _destroyed(game)
+
+
 def test_an_empty_vehicle_is_removed(game):
     game.run(SETUP + VEH)
     game.run("vehicle(-701, false) tick() goneFrom(-701, 2)")

@@ -293,6 +293,64 @@ local function hideSaveNotices()
     end
 end
 
+-- The game's own word that a save began or ended, heard through the DLL
+-- (native.onCall): VoyageSaveIndicatorWidget's OnSaveGameBegin and
+-- OnSaveGameCompleted, the two functions the game's save notice is told with
+-- (both in the installed game's class list, 2026-12-18). The widget handed
+-- out is the notice itself: where the searches above would collapse it at
+-- their next pass, it is collapsed now, before it has been drawn for up to
+-- a quarter of a second. Their binding is in the game's C++ and nothing
+-- shows that it goes through a call the DLL hears, so the searches stay and
+-- every call heard is logged with the notice's class: from that it is
+-- decided whether they can go.
+local SV = {
+    PATH = "/Script/Voyage.VoyageSaveIndicatorWidget:",
+    FNS = { "OnSaveGameBegin", "OnSaveGameCompleted" },
+    HOOK_EVERY = 10,
+    tryAt = -100, done = false, heard = {},
+}
+M.SV = SV
+
+function SV.on(name)
+    return function(w)
+        SV.heard[name] = (SV.heard[name] or 0) + 1
+        local v = w:GetVisibility()
+        local role = lobby.role()
+        local quiet = role == "host" and os.time() < (lobby.quietUntil or 0)
+        local hide = (role == "guest" or quiet) and v ~= COLLAPSED and not notice.isOwn(w)
+        log.debug("save notice: %s heard on %s, shown %s%s", name, w:GetClass():GetFName():ToString(), tostring(v),
+            hide and ", collapsed" or "")
+        if not hide then return end
+        if quiet then
+            -- Given back what it had when the quiet time is over (quietHost).
+            local path = w:GetFullName():match("%S+%s+(%S+)")
+            if path and quietHidden[path] == nil then quietHidden[path] = v end
+        end
+        w:SetVisibility(COLLAPSED)
+    end
+end
+
+-- The functions are the game's own code, there from the start: hooked at the
+-- first try with the DLL's hooks on, once for the whole game run.
+function SV.hook()
+    if SV.done or os.clock() - SV.tryAt < SV.HOOK_EVERY then return end
+    SV.tryAt = os.clock()
+    local native = package.loaded.native or require("native")
+    if not native.hooks() then SV.done = true return end
+    local all = true
+    for _, name in ipairs(SV.FNS) do
+        if not SV.heard[name] then
+            if native.onCall(SV.PATH .. name, SV.on(name)) then
+                SV.heard[name] = 0
+                log.debug("save notice: %s heard through the DLL", name)
+            else
+                all = false
+            end
+        end
+    end
+    SV.done = all
+end
+
 -- The save terminal on the boat's wall shows the game's slot list, which saves
 -- to and loads from the singleplayer slots (user 2026-11-19). In multiplayer every
 -- open slot list has its slots hidden and says where the world is saved instead.
@@ -398,6 +456,8 @@ M.keepWorldRunning = keepWorldRunning   -- tests
 -- in the round of world modules the menu's rows came seconds after it opened.
 function M.tick()
     pcall(hideSaveNotices)
+    local okS, errS = pcall(SV.hook)
+    if not okS then log.error("save notice: %s", tostring(errS)) end
     pcall(blockSlotLists)
     -- The Multiplayer window or the Options dialog over the menu: the menu
     -- counts as open (boat.lua carries the character then), its rows wait.

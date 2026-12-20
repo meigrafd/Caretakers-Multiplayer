@@ -51,6 +51,8 @@ Source: "..\mod\CoopSync\Scripts\*.lua"; DestDir: "{#ModDir}\Scripts"; Flags: ig
 Source: "..\mod\CoopSync\coopnet\*"; DestDir: "{#ModDir}\coopnet"; Flags: ignoreversion recursesubdirs
 Source: "..\mod\CoopSync\dlls\main.dll"; DestDir: "{#ModDir}\dlls"; Flags: ignoreversion
 Source: "enabled.txt"; DestDir: "{#ModDir}"; Flags: ignoreversion
+; The checksums a host offers its copy by (coopnet\hostupdate.py).
+Source: "..\mod\CoopSync\files.txt"; DestDir: "{#ModDir}"; Flags: ignoreversion
 
 [INI]
 ; coopnet checks GitHub for a newer release only when this file exists (not in the Nexus zip).
@@ -314,6 +316,10 @@ begin
     DelTree(ExpandConstant('{#ModDir}\dlls'), True, True, True);
     DeleteFile(ExpandConstant('{#ModDir}\enabled.txt'));
     DeleteFile(ExpandConstant('{#ModDir}\update.ini'));
+    DeleteFile(ExpandConstant('{#ModDir}\files.txt'));
+    // Earlier copies and half an update from a host (coopnet\hostupdate.py).
+    DelTree(ExpandConstant('{#Win64}\ue4ss\Mods\.coop-update'), True, True, True);
+    DelTree(ExpandConstant('{#Win64}\ue4ss\Mods\.coop-backup\CoopSync-*'), False, True, True);
     if DataToo then DelTree(ExpandConstant('{#ModDir}'), True, True, True)
     else RemoveDir(ExpandConstant('{#ModDir}'));
     if UE4SSToo then RemoveUE4SS;

@@ -8,7 +8,12 @@ nextH, held = 0, {}
 CoopNativeSet = function() return true end
 CoopNativeHold = function(addr) nextH = nextH + 1 held[nextH] = addr return nextH end
 CoopNativeAlive = function(h) local a = held[h] return a ~= nil and byAddr[a] ~= nil end
-CoopNativeObject = function(h) local a = held[h] return a and byAddr[a] end
+CoopNativeObject = function(h, samePath)
+    local a = held[h]
+    local o = a and byAddr[a]
+    if o and samePath and o.renamed then return nil end
+    return o
+end
 CoopNativeDrop = function(h) held[h] = nil end
 byAddr = {}
 function make(path, addr, name)
@@ -48,7 +53,7 @@ def test_a_gone_object_is_asked_again_and_a_new_one_found(game):
 
 def test_a_renamed_object_is_asked_again(game):
     game.run(SETUP)
-    game.run('a = make("/P.A", 100, 7) StaticFindObject("/P.A") a.name = 8 world["/P.A"] = nil r = StaticFindObject("/P.A")')
+    game.run('a = make("/P.A", 100, 7) StaticFindObject("/P.A") a.renamed = true world["/P.A"] = nil r = StaticFindObject("/P.A")')
     assert game.eval('r') is None
     assert game.eval('looks["/P.A"]') == 2
 

@@ -15,6 +15,7 @@ UE4SS_DIR = ROOT / "installer" / "ue4ss"
 SCRIPTS = ROOT / "mod" / "CoopSync" / "Scripts"
 COOPNET = ROOT / "mod" / "CoopSync" / "coopnet"
 DLLS = ROOT / "mod" / "CoopSync" / "dlls"
+FILES = ROOT / "mod" / "CoopSync" / "files.txt"
 MOD = "Voyage/Binaries/Win64/ue4ss/Mods/CoopSync"
 ISCC = [
     r"C:\Program Files (x86)\Inno Setup 6\ISCC.exe",
@@ -64,6 +65,27 @@ def build_native():
     build.build(UE4SS_DIR / "ue4ss" / "UE4SS.dll", DLLS)
 
 
+def mod_files():
+    """{path below the mod folder: the file here} of everything that makes up
+    the mod. Without webhook.txt: a secret that only comes with a release."""
+    files = {f"Scripts/{p.name}": p for p in SCRIPTS.glob("*.lua")}
+    files.update({f"coopnet/{p.relative_to(COOPNET).as_posix()}": p for p in COOPNET.rglob("*")
+                  if p.is_file() and p.name != "webhook.txt"})
+    files["dlls/main.dll"] = DLLS / "main.dll"
+    files["enabled.txt"] = ROOT / "installer" / "enabled.txt"
+    return files
+
+
+def write_files_list(build_id, version):
+    """files.txt: what a host may hand to a guest of another build, and what
+    the guest checks it against (coopnet/hostupdate.py)."""
+    sys.path.insert(0, str(ROOT / "coopnet"))
+    import hostupdate
+    text = hostupdate.write_list(build_id, version, sha256(UE4SS_DIR / "ue4ss" / "UE4SS.dll"),
+                                 {name: sha256(p) for name, p in mod_files().items()})
+    FILES.write_text(text, encoding="utf-8", newline="\n")
+
+
 def build_installer(version):
     iscc = next((p for p in ISCC if os.path.exists(p)), None)
     if not iscc:
@@ -79,6 +101,7 @@ def write_mod(z):
         if p.is_file():
             z.write(p, f"{MOD}/coopnet/{p.relative_to(COOPNET).as_posix()}")
     z.write(DLLS / "main.dll", f"{MOD}/dlls/main.dll")
+    z.write(FILES, f"{MOD}/files.txt")
     z.write(ROOT / "installer" / "enabled.txt", f"{MOD}/enabled.txt")
 
 
@@ -127,10 +150,12 @@ def main(version):
     parts += sorted(f for f in (root / "native" / "src").iterdir() if f.is_file())
     for f in parts:
         h.update(f.name.encode("ascii") + b"\0" + f.read_bytes().replace(b"\r\n", b"\n"))
-    (SCRIPTS / "buildid.lua").write_text(f'return "{h.hexdigest()[:12]}"\n', encoding="ascii")
+    build_id = h.hexdigest()[:12]
+    (SCRIPTS / "buildid.lua").write_text(f'return "{build_id}"\n', encoding="ascii")
     fetch_ue4ss()
     build_native()
     build_coopnet()
+    write_files_list(build_id, version)
     files = [build_installer(version), build_zip(version)]
     files.append(write_sums(files))
     nexus = build_nexus_zip(version)

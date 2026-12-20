@@ -241,3 +241,18 @@ def test_a_guests_line_for_one_player_never_gets_a_new_number(tmp_path, monkeypa
     gn.send("switch", "iS", 1)
     gn.sendTo(3, "switch", "iS", 0)
     assert dict(gn.stateEntries("switch").items()) == {"iS": "1~1.2"}
+
+
+def test_a_long_line_is_hashed_by_the_dll_and_the_word_can_be_read(game):
+    # A chip's program is 37 kB of text: 2 ms in Lua. Short ones stay here.
+    net = _guest(game)
+    game.run('asked = 0 CoopNativeFnv = function(s) asked = asked + 1 local h = 0x811c9dc5 '
+             'for i = 1, #s do h = ((h ~ s:byte(i)) * 0x01000193) & 0xffffffff end return h end')
+    net.send("sigset", "i-5", "ab" * 200, "0102=i-9#Mod")
+    assert game.eval("asked") == 1
+    assert net.stateValue("sigset", "i-5") == "ab" * 200 + "|0102=i-9#Mod"
+    assert net.stateValue("sigset", "i-6") is None
+    drift = game.require("drift")
+    assert "%d:%08x" % net.stateDigest("sigset") == drift.fold(net.stateEntries("sigset"))
+    net.send("doorstate", "/Door.A", "2")
+    assert game.eval("asked") == 1

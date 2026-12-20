@@ -19,11 +19,16 @@ a coopnet that does not know the memory, both ways stay on the files.
 | File | What it is |
 |---|---|
 | `src/main.cpp` | the DLL: `CoopNativeOpen`, `Send`, `Recv`, `Peer`, `Writes`, `Time` |
-| `src/objects.hpp` | handles, `CoopNativeFirst`, `CoopNativeSet` (`mod/.../native.lua`) |
+| `src/objects.hpp` | handles (an object the game unloaded and renamed to a GUID is gone for them), `CoopNativeFirst`, `CoopNativeSet`, `CoopNativeFind` (`mod/.../native.lua`). What the engine is still loading is left out by its internal flags (the whole package's, they stay until it is done): `CoopNativeFind` answers nil, true for it, nil alone for what is not there |
 | `src/live.hpp` | the engine's create and delete listeners: per watched class what was made and destroyed, in order (`CoopNativeTrack`, `CoopNativeEvents`; `native.all` in Lua) |
-| `src/hooks.hpp` | UE4SS' hooks on the game's calls: an actor's end with its reason and callers, functions as they are called, a recorder (`native.watchEnd`, `native.onCall`) |
+| `src/fields.hpp` | which objects of a class are new or changed in the fields named, compared in memory each tick (`native.fields`; the cables' plugs, lengths and directions, `power.lua`) |
+| `src/hooks.hpp` | UE4SS' hooks on the game's calls: an actor's end with its reason and callers, functions as they are called, also with the object they were given, a recorder (`native.watchEnd`, `native.onCall`, `native.onCallArg`) |
 | `src/spawn.hpp` | an actor made in one step: the game's deferred spawn with settings in before it begins play (`native.spawn`) |
-| `src/persist.hpp` | a placed thing as the game's own save record and made from it in another game: `GetPersistentData`, `GetPersistentDataAsByteArray`, `GetPersistentDataFromByteArray`, `SpawnRuntimeActorFromData`, `RestoreActorState` (`CoopNativeSaveBytes`, `SpawnBytes`, `RestoreBytes`; `placed.lua`) |
+| `src/persist.hpp` | a placed thing as the game's own save record and made from it in another game: `GetPersistentData`, `GetPersistentDataAsByteArray`, `GetPersistentDataFromByteArray`, `SpawnRuntimeActorFromData`, `RestoreActorState` (`CoopNativeSaveBytes`, `SpawnBytes`, `RestoreBytes`; `placed.lua`), and whether the loaded world has a thing, loaded right now or not (`CoopNativeSaveHas`; it needs the names of the save components, which `CoopNativeSaveNames` learns from what is loaded) |
+| `src/save_ids.hpp` | the number the game's save records are kept under (`PersistentUniqueIdRuntime`) from the one a thing is known by (`PersistentUniqueId`): their difference is a hash of the component's, the thing's and the world's names |
+| `src/settings.hpp` | the saved settings of signal modules and every other saved field of a watched actor, compared in memory: which ones a player changed (`native.settings` in Lua, used by `sigsync.lua`) |
+| `src/proptext.hpp` | a saved value of the game as text and back by the game's own conversion (`ExportText`, `ImportText`), whole structs and maps: read, written, given to a function, compared in memory (`CoopNativeTextGet`, `TextSet`, `TextCall`, `TextWatch`, `TextChanged`, `TextDrop`) |
+| `src/gate.hpp` | one native function of the game held for single objects: while it runs for one of them, a bool of another object reads true, which the function itself takes as "do nothing" (a pod's `FeedHuman` and its rack's `bPaused`); and a float set to 0 inside the call that destroys an actor (a pod's `GrowTimer` and its seed). `native.gate` in Lua, used by `growth.lua` (`CoopNativeGate`, `Ward`, `GateClear`, `GateTold`) |
 | `src/created.hpp` | the engine's new-object listener: the newest objects of one class (`CoopNativeWatchNew`, `CoopNativeNewSince`) |
 | `src/ring.hpp` | the memory; `coopnet/ring.py` is the same seen from coopnet |
 | `src/ue4ss_abi.hpp`, `src/ue4ss.def` | the part of UE4SS v4.0.0 it needs |

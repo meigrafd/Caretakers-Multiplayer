@@ -75,3 +75,85 @@ def test_a_living_creature_on_a_line_stays_with_the_host(game):
         game.run(f'clock = {100 + i * 0.1} npc.tick() npc.sendStreams()')
     assert game.eval('npc.ownerOf("id7")') == 1
     assert not _lines(g, "npcown")
+
+
+# A dead creature a player carries ------------------------------------------------
+
+CARRY = '''
+CARRIED, MOVED = nil, nil
+package.loaded.props = { streamed = function() return CARRIED end, movedHere = function() return MOVED end }
+fakeBoat.mooringLines = ""
+'''
+
+
+def test_the_host_hands_a_carried_wreck_to_the_carriers_game(game):
+    # Run at the host and moved by a guest's hand, the two places drove each
+    # other on: the shark flew 90 m off in 14 s (report 20261219-212202).
+    g = _host(game)
+    game.run(CARRY + 'shark = giveMesh(makeShark(7)) shark.health = 0 found = { shark }')
+    game.run('CARRIED = { [shark:GetAddress()] = 3 }')
+    for i in range(10):
+        game.run(f'clock = {100 + i * 0.1} npc.tick() npc.sendStreams()')
+    assert game.eval('npc.ownerOf("id7")') == 3
+    own = _lines(g, "npcown")
+    assert own and own[-1][1] == "id7" and own[-1][2] == "3"
+    # Back to the host once it has come to rest (the stream is over).
+    game.run('CARRIED = nil')
+    for i in range(10, 20):
+        game.run(f'clock = {100 + i * 0.1} npc.tick()')
+    assert game.eval('npc.ownerOf("id7")') == 1
+    assert game.eval('shark.Mesh.sim') is True
+    assert _lines(g, "npcown")[-1][2] == "1"
+
+
+def test_a_living_creature_in_a_hand_stays_with_the_host(game):
+    g = _host(game)
+    game.run(CARRY + 'shark = giveMesh(makeShark(7)) found = { shark } CARRIED = { [shark:GetAddress()] = 3 }')
+    for i in range(10):
+        game.run(f'clock = {100 + i * 0.1} npc.tick() npc.sendStreams()')
+    assert game.eval('npc.ownerOf("id7")') == 1
+    assert not _lines(g, "npcown")
+
+
+def test_in_a_hand_and_on_a_line_the_hand_decides(game):
+    g = _host(game)
+    game.run(CARRY + 'fakeBoat.mooringLines = "i7#VoyageModuleSocketView|pBarge.Male_4#View|3"')
+    game.run('shark = giveMesh(makeShark(7)) shark.health = 0 found = { shark } CARRIED = { [shark:GetAddress()] = 3 }')
+    for i in range(10):
+        game.run(f'clock = {100 + i * 0.1} npc.tick() npc.sendStreams()')
+    assert game.eval('npc.ownerOf("id7")') == 3
+
+
+def test_a_body_in_this_players_hand_is_not_placed_from_the_stream(game):
+    # From the grab on, before the leader's word: placed where the other game
+    # has it, it was pulled out of the hand.
+    game.run(SETUP)
+    game.run('fakeNet.me = 2 npc.init(fakeNet, function() end, function() return { Pawn = nil } end,'
+             ' function() return clock end, function() end, false)')
+    game.run('''
+        moves = 0
+        package.loaded.boat = { moveActor = function() moves = moves + 1 end }
+        MOVED = nil
+        package.loaded.props = { movedHere = function() return MOVED end }
+        StaticFindObject = function(path) if copy and copy:GetFullName():match("%S+%s+(%S+)") == path then return copy end end
+        npc.handle({ "npcs", "5", "id7", from = 1 })
+        npc.handle({ "npc", "7", "id7", "/Game/NPC/BP_NPC_Shark.BP_NPC_Shark_C", "20", "0", "0", "0.0", "0", "100.000", "100", "0", from = 1 })
+        clock = 101 npc.tick()
+        copy = makeShark(9)
+        copy.CharacterMovement = {}
+        found = { copy }
+        clock = 102.1 npc.tick()
+        function line(n, x, t) npc.handle({ "npc", tostring(n), "id7", "", tostring(x), "0", "0", "0.0", "0", t, "100", "0", from = 1 }) end
+    ''')
+    game.run('line(8, 40, "102.200") clock = 102.3 npc.frame()')
+    assert game.eval('moves') >= 1
+    before = game.eval('moves')
+    game.run('MOVED = { copy:GetAddress() } clock = 102.45 npc.tick()')
+    assert game.eval('npc.inHand["id7"]') is True
+    game.run('line(9, 80, "102.400") clock = 102.5 npc.frame() line(10, 120, "102.500") clock = 102.6 npc.frame()')
+    assert game.eval('moves') == before
+    # Let go and at rest: placed again.
+    game.run('MOVED = nil clock = 102.75 npc.tick()')
+    assert game.eval('next(npc.inHand)') is None
+    game.run('line(11, 160, "102.700") clock = 102.8 npc.frame()')
+    assert game.eval('moves') > before

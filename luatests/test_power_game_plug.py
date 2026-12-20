@@ -1,6 +1,6 @@
 """power.lua: cables plugged and unplugged through the game (stock-take
 2026-12-14): ConnectCable for both ends, DisconnectCableFromSocket for an end
-another player pulled out of our own real cable. Before, the ends were moved
+another player pulled out, of a copy or of this game's own cable. Before, the ends were moved
 onto the sockets and TryEstablishConnection hoped to catch them, and a cable
 with one end pulled was destroyed and made anew. Mocks from
 test_power_kept_real.py."""
@@ -66,13 +66,35 @@ def test_without_the_library_the_old_way_stays(game):
 def test_an_end_pulled_out_is_unplugged_and_the_cable_kept(game):
     _start(game)
     game.run('a, b = plugsOf(c1)')
-    assert game.eval('power.unplugEnds(c1, a, "-", a, b)') is True
+    assert game.eval('power.NP.takeOut(c1, a, "-")') is True
     assert game.eval('libCalls[1]') == "disconnect false"     # not destroyed
     assert game.eval('select(2, plugsOf(c1))') == "-"
     assert game.eval('c1.gone') is None
 
 
-def test_nothing_to_unplug_is_no_success(game):
+def test_with_the_plugs_right_nothing_is_taken_out(game):
     _start(game)
     game.run('a, b = plugsOf(c1)')
-    assert game.eval('power.unplugEnds(c1, a, b, a, b)') is False
+    assert game.eval('power.NP.takeOut(c1, a, b)') is True
+    assert game.eval('#libCalls') == 0
+
+
+def test_a_socket_that_keeps_its_cable_is_told_to_let_go(game):
+    _start(game)
+    game.run('''
+    a, b = plugsOf(c1) broke = 0
+    function lib:DisconnectCableFromSocket() end
+    s2 = c1.socks.B function s2:BreakConnection() broke = broke + 1 c1.socks.B = nil end
+    ''')
+    assert game.eval('power.NP.takeOut(c1, a, "-")') is True
+    assert game.eval('broke') == 1
+
+
+def test_an_end_comes_out_of_a_module_not_listed_yet(game):
+    # Just back with the player: the cable knows its socket, the mod's list of
+    # things does not know the module (two copies on one PC, 2026-12-19).
+    _start(game)
+    game.run('a, b = plugsOf(c1) for k in pairs(byId) do byId[k] = nil end')
+    assert game.eval('power.findSocket(b)') is None
+    assert game.eval('power.NP.takeOut(c1, a, "-")') is True
+    assert game.eval('select(2, plugsOf(c1))') == "-"

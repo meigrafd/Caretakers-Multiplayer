@@ -78,6 +78,30 @@ def test_gamepid_path_is_unchanged(monkeypatch):
         p.kill()
 
 
+def test_the_game_of_the_shared_memory_is_watched_not_the_first_found(monkeypatch):
+    """Two games on one PC: tasklist found the other one (2026-12-19)."""
+    other, own = _child(), _child()
+    try:
+        monkeypatch.setattr(coopnet, "game_running", _no_tasklist)
+        args = argparse.Namespace(gamepid=None, watchgame=True)
+        game = coopnet.open_game(other.pid)
+        assert coopnet.own_game(args, game, None, "CoopSync.x") == (game, None)
+        game, watched = coopnet.own_game(args, game, None, f"CoopSync.{own.pid}.main")
+        assert watched == own.pid
+        assert coopnet.own_game(args, game, watched, f"CoopSync.{own.pid}.main") == (game, watched)
+        assert coopnet.game_gone(args, game) is False
+        own.kill()
+        own.wait()
+        assert coopnet.game_gone(args, game) is True
+        # A memory left by a game that is gone changes nothing.
+        assert coopnet.own_game(args, 5, None, "CoopSync.999999996.main") == (5, None)
+        assert coopnet.own_game(argparse.Namespace(gamepid=1, watchgame=False), 5, None, f"CoopSync.{other.pid}.m") == (5, None)
+    finally:
+        for p in (other, own):
+            p.kill()
+            p.wait()
+
+
 def test_neither_watches_nothing(monkeypatch):
     monkeypatch.setattr(coopnet, "game_running", _no_tasklist)
     assert coopnet.game_gone(argparse.Namespace(gamepid=None, watchgame=False), None) is False

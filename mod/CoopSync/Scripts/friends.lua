@@ -186,7 +186,7 @@ function M.steamWithMod()
     local since = refreshedAt and now - refreshedAt >= REFRESH_WAIT and refreshedAt or 0
     for id, s in pairs(M.steam) do
         if now - s.at <= PROBE_KEEP and s.at >= since and not M.entries[id] and id ~= lobby.me then
-            out[#out + 1] = { id = id, name = s.name or steamNames[id] or id, version = s.version }
+            out[#out + 1] = { id = id, name = s.name or steamNames[id] or id, version = s.version, release = s.release }
         end
     end
     table.sort(out, function(a, b) return a.name:lower() < b.name:lower() end)
@@ -318,7 +318,7 @@ function M.tick()
     -- coopnet may start after the mod, so the state goes out again now and then.
     if st ~= sentState or now - lastResend >= RESEND_EVERY then
         sentState = st
-        net.send("steam", "state", mode, world, lobby.VERSION)
+        net.send("steam", "state", mode, world, lobby.VERSION, lobby.release())
         net.send("steam", "presence", mode, world)
     end
     if now - lastResend >= RESEND_EVERY then
@@ -354,7 +354,7 @@ function M.handle(msg)
         return false
     elseif what == "friendstate" then
         local e = M.entries[id]
-        if e then e.mode, e.world, e.version, e.seen = msg[5], msg[6], msg[7], os.time() end
+        if e then e.mode, e.world, e.version, e.release, e.seen = msg[5], msg[6], msg[7], msg[8], os.time() end
     elseif what == "request" then
         local e = M.entries[id]
         if e and (e.state == "ok" or e.state == "requested") then
@@ -407,7 +407,7 @@ function M.handle(msg)
     elseif what == "sfrienddone" then
         return true
     elseif what == "modfriend" then
-        M.steam[id] = { name = steamNames[id], version = msg[5], at = os.time() }
+        M.steam[id] = { name = steamNames[id], version = msg[5], release = msg[6], at = os.time() }
     elseif what == "invited" then
         -- coopnet's answer to an invite into this session (mpwindow.lua).
         M.invited = { id = id, ok = msg[5] == "1" }

@@ -276,6 +276,52 @@ def test_ready_sends_the_joiner_the_names_made_before_its_save(game):
     assert not any("-701" in l for l in lines)                  # made after its save
 
 
+def _map_to(game, slot):
+    game.run('props.handle({ "ready", "1", from = %d })' % slot)
+    for _ in range(4):
+        game.run('tick()')
+    return [l for l in _sent_to(game, slot) if l.startswith("idmap|") and l != "idmap|end"]
+
+
+def test_a_copy_destroyed_before_the_joiners_save_is_not_named(game):
+    # A copy made anew for its placer's newer state (placed.lua) keeps the name
+    # and gets a new id. The old ids went to a joiner too, which keeps the first
+    # it is told: a hose in its world had no name there, stayed when its placer
+    # took it away, and every new hose into its socket was removed for everyone
+    # (reports 20261219-204010; the host still had three ids under one name).
+    _setup(game, me=1, host=True, others=(2, 4))
+    game.run('a1, pc1 = crate(-601) props.alias("g2x5_-41", "-601", pc1) clock = clock + 1 pickUp(a1, 0)')
+    game.run('a2, pc2 = crate(-602) props.alias("g2x5_-41", "-602", pc2) clock = clock + 1 pickUp(a2, 0)')
+    game.run('a3, pc3 = crate(-603) props.alias("g2x5_-41", "-603", pc3)')
+    game.run('clock = clock + 1 props.noteSave(4) clock = clock + 1')
+    assert _map_to(game, 4) == ["idmap|g2x5_-41|-603"]
+
+
+def test_a_copy_destroyed_after_the_joiners_save_is_still_named(game):
+    # It is in the save the joiner loads: with its name the joiner can take it
+    # away when it is told so (importId, goneAt).
+    _setup(game, me=1, host=True, others=(2, 4))
+    game.run('a1, pc1 = crate(-601) props.alias("g2x5_-41", "-601", pc1)')
+    game.run('clock = clock + 1 props.noteSave(4) clock = clock + 1 pickUp(a1, 0)')
+    assert _map_to(game, 4) == ["idmap|g2x5_-41|-601"]
+
+
+def test_a_copy_only_unloaded_before_the_joiners_save_is_named(game):
+    # Unloaded is not destroyed (reason 3): it is in the save.
+    _setup(game, me=1, host=True, others=(2, 4))
+    game.run('a1, pc1 = crate(-601) props.alias("g2x5_-41", "-601", pc1) clock = clock + 1 unload(a1)')
+    game.run('clock = clock + 1 props.noteSave(4) clock = clock + 1')
+    assert _map_to(game, 4) == ["idmap|g2x5_-41|-601"]
+
+
+def test_the_names_of_destroyed_copies_do_not_outlast_the_world(game):
+    _setup(game, me=1, host=True, others=(2, 4))
+    game.run('a1, pc1 = crate(-601) props.alias("g2x5_-41", "-601", pc1) clock = clock + 1 pickUp(a1, 0)')
+    assert game.eval('next(up("IX").endedAt) ~= nil') is True
+    game.run('props.reset()')
+    assert game.eval('next(up("IX").endedAt) == nil') is True
+
+
 def test_ready_then_leave_sends_nothing(game):
     _setup(game, me=1, host=True, others=(2, 4))
     game.run('props.markOwn("-700") clock = clock + 1 props.noteSave(4) clock = clock + 1')
@@ -367,3 +413,124 @@ def test_reset_forgets_every_players_state(game):
     assert game.eval('next(up("hiddenOnBack"))') is None
     assert game.eval('#up("sendQueue")') == 0
     assert game.eval('next(up("saveAt"))') is None
+
+
+# What npc.lua asks: whose hand moves an actor (a dead creature carried) ----------
+
+def test_the_actor_another_players_stream_moves_is_named_with_that_player(game):
+    _setup(game)
+    assert game.eval('props.streamed()') is None
+    game.run('a = crate(-518) pose(-518, 3, true)')
+    assert game.eval('props.streamed()[a:GetAddress()]') == 3
+    # Still that player's while it is watched there to its rest (hand "0").
+    game.run('pose(-518, 3, false)')
+    assert game.eval('props.streamed()[a:GetAddress()]') == 3
+    game.run('word("rest", -518, 3)')
+    assert game.eval('props.streamed()') is None
+
+
+def test_the_actors_this_game_moves_by_hand_are_listed(game):
+    _setup(game)
+    assert game.eval('props.movedHere()') is None
+    game.run('a, pc, root = crate(-518) props.watch("-518", root)')
+    assert game.eval('props.movedHere()[1]') == game.eval('a:GetAddress()')
+    assert game.eval('#props.movedHere()') == 1
+
+
+def test_a_creatures_body_is_never_sent_again_as_moved_after_its_rest(game):
+    # Where it lies comes from the game that runs the creature: sent again
+    # from here, a dead shark ended at the world's origin (report 20261219-212202).
+    _setup(game)
+    game.run('CLASSES["/Script/Engine.Pawn"] = "pawn"')
+    game.run('a, pc, root = crate(-518) b, pcb, rootb = crate(-519)')
+    game.run('function b:IsA(c) return c.name == "pawn" end')
+    game.run('function root:GetAttachParent() return nil end function rootb:GetAttachParent() return nil end')
+    game.run('props.noteRested("-518", root) props.noteRested("-519", rootb)')
+    assert game.eval('up("IX").rs.list["-518"] ~= nil') is True
+    assert game.eval('up("IX").rs.list["-519"]') is None
+
+
+FASTENED = '''
+ops = {}
+HULL = { IsValid = function() return true end, GetAddress = function() return 500 end }
+PS = { works = true, IsValid = function() return true end }
+function PS:DetachActor(child)
+    ops[#ops + 1] = "game detach"
+    if self.works then child.RootComponent.parent = nil end
+end
+package.loaded.persist = {
+    detach = function(child) return PS ~= nil and pcall(function() PS:DetachActor(child, false) end) end,
+    attach = function() return false end, destroy = function() end,
+    rewrite = function(a) ops[#ops + 1] = "record anew" WROTE = a return true end,
+}
+function fastened(id)
+    local a, pc, root = crate(id)
+    root.parent = HULL
+    function root:GetAttachParent() return self.parent end
+    function root:K2_DetachFromComponent() self.parent = nil ops[#ops + 1] = "unreal detach" end
+    function root:SetSimulatePhysics(v) ops[#ops + 1] = "physics " .. tostring(v) end
+    return a, pc, root
+end
+function did(what)
+    for _, o in ipairs(ops) do if o == what then return true end end
+    return false
+end
+'''
+
+
+def test_a_fastened_copy_another_player_lifts_comes_off_through_the_game(game):
+    """Report 20261219-223715: two human pods carried to the rocket stood on
+    the boat again for the guest who joined next. The host's game had last
+    fastened them on the boat, a guest lifted them, and this copy came off with
+    Unreal's detach alone: the game's save still had the boat as the parent."""
+    _setup(game)
+    game.run(FASTENED)
+    game.run('a, pc, root = fastened(-541) pose(-541, 3, true)')
+    assert game.eval('root.parent') is None
+    assert game.eval('did("game detach")') is True and game.eval('did("unreal detach")') is False
+    assert game.eval('ops[#ops]') == "physics false"        # whatever the game's detach did to it
+    assert game.eval('rem(-541) ~= nil') is True
+
+
+def test_a_copy_the_games_detach_leaves_on_comes_off_as_before(game):
+    _setup(game)
+    game.run(FASTENED)
+    game.run('PS.works = false a, pc, root = fastened(-542) pose(-542, 3, true)')
+    assert game.eval('root.parent') is None
+    assert game.eval('did("game detach")') is True and game.eval('did("unreal detach")') is True
+
+
+def test_a_loose_copy_another_player_lifts_asks_the_game_for_nothing(game):
+    _setup(game)
+    game.run(FASTENED)
+    game.run('a, pc, root = fastened(-543) root.parent = nil pose(-543, 3, true)')
+    assert game.eval('did("game detach")') is False and game.eval('did("unreal detach")') is False
+    assert game.eval('rem(-543) ~= nil') is True
+
+
+def test_the_kept_record_of_a_piece_taken_off_is_written_anew(game):
+    """User 2026-12-19, 23:34: after save and restart a filled human pod stood
+    on the boat. A guest had carried it from a pallet on the boat to the
+    rocket; the record the game keeps of it still named the pallet as its
+    parent ten minutes and one save later (read in the host's game)."""
+    _setup(game)
+    game.run(FASTENED)
+    game.run('a, pc, root = fastened(-544) pose(-544, 3, true)')
+    assert game.eval('did("record anew")') is True and game.eval('WROTE == a') is True
+    # After the detach: the record is of the piece as it is then.
+    assert game.eval('(function() for i, o in ipairs(ops) do if o == "game detach" then return i end end end)()') \
+        < game.eval('(function() for i, o in ipairs(ops) do if o == "record anew" then return i end end end)()')
+
+
+def test_it_is_written_anew_too_where_only_unreals_detach_took_it_off(game):
+    _setup(game)
+    game.run(FASTENED)
+    game.run('PS.works = false a, pc, root = fastened(-545) pose(-545, 3, true)')
+    assert game.eval('did("unreal detach")') is True and game.eval('did("record anew")') is True
+
+
+def test_a_loose_piece_lifted_has_no_record_written(game):
+    _setup(game)
+    game.run(FASTENED)
+    game.run('a, pc, root = fastened(-546) root.parent = nil pose(-546, 3, true)')
+    assert game.eval('did("record anew")') is False

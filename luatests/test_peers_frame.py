@@ -131,9 +131,13 @@ function makeChar(id)
     function a:WasRecentlyRendered() return self.rendered end
     function a:K2_AttachToActor(deck)
         self.attaches = self.attaches + 1
-        root.parent = { IsValid = function() return true end, GetOwner = function() return deck end }
+        root.parent = { IsValid = function() return true end, GetOwner = function() return deck end,
+            GetAddress = function() return deck.addr + 1 end }
     end
     function a:K2_DetachFromActor() self.detaches = self.detaches + 1 root.parent = nil end
+    -- Onto an elevator's moving floor (a component, not the actor's root).
+    a.floorAttaches = 0
+    function a:K2_AttachToComponent(comp) self.floorAttaches = self.floorAttaches + 1 root.parent = comp end
     return a
 end
 
@@ -146,6 +150,31 @@ function makePuppet(id)
     p.skc = peers.pawnMode and a.Mesh or a.SkeletalMeshComponent
     return a
 end
+
+-- Elevators as doors.lua hands them out (liftOf, liftRaw): key -> the table
+-- kept for it, with the actor and its moving floor. None loaded = not here.
+lifts = {}
+function makeLift(key, addr)
+    local actor = makeDeck(addr)
+    function actor:GetFName() return { ToString = function() return "Lift" .. addr end } end
+    local floor = { addr = addr + 1 }
+    function floor:IsValid() return true end
+    function floor:GetAddress() return self.addr end
+    function floor:GetOwner() return actor end
+    -- For the frames between a floor made anew and the tick that attaches to
+    -- it: placed in the world from the floor's pose (as on a boat's deck).
+    function floor:K2_GetComponentToWorld() return "tf" end
+    function floor:K2_GetComponentRotation() return { Yaw = 0 } end
+    package.preload.UEHelpers = nil
+    package.loaded.UEHelpers.GetKismetMathLibrary = function()
+        return { TransformLocation = function(_, tf, l) return l end, ComposeRotators = function(_, r) return r end }
+    end
+    lifts[key] = { actor = actor, floor = floor }
+    return lifts[key]
+end
+realDoors = require("doors")
+function realDoors.liftRaw(key) return lifts[key] end
+function realDoors.liftOf(key) local l = lifts[key] if l then return l.actor, l.floor end end
 
 seq = 0
 -- A pos line from a player: world place, optionally a deck key and the place on it.
@@ -317,6 +346,70 @@ def test_deck_without_no_leak_places_in_the_world(game, mode):
     ''')
     _walk(game, [2], 100, 101, deck="id1")
     assert game.eval('a.rel') == 0 and game.eval('a.moves') > 20
+    assert _errors(game) == []
+
+
+# Report 20261218-220107: each game runs its own elevator ride and a puppet is
+# shown a little behind its player, so at 4 m a second the host's puppet rode
+# 1.1 to 2.5 m under the floor the guest stood on. A player on an elevator
+# sends the place in the frame of its moving floor; the puppet is attached to
+# this game's floor and placed in that frame.
+@pytest.mark.parametrize("mode", MODES)
+def test_a_puppet_on_an_elevator_rides_this_games_floor(game, mode):
+    _setup(game, mode)
+    game.run('l = makeLift("lift:/L", 700) a = makePuppet(2)')
+    _walk(game, [2], 100, 102, deck="lift:/L")
+    # Attached to the moving floor, not to the actor (its root stays put).
+    assert game.eval('a.floorAttaches') == 1 and game.eval('a.attaches') == 0
+    assert game.eval('a.RootComponent.parent == l.floor')
+    assert game.eval('a.rel') > 60 and game.eval('a.moves') == 0
+    assert any("rides elevator Lift700" in l for l in table(game.eval("logs")))
+    # The elevator's actor made anew: attached to the new floor at once, and
+    # not placed in the old one's frame meanwhile.
+    game.run('l2 = makeLift("lift:/L", 800)')
+    _walk(game, [2], 102, 102.2, deck="lift:/L")
+    assert game.eval('a.floorAttaches') == 2 and game.eval('a.RootComponent.parent == l2.floor')
+    # Off the elevator: detached once, placed in the world again.
+    _walk(game, [2], 102.2, 103)
+    assert game.eval('a.detaches') == 1 and game.eval('a.moves') > 20
+    assert _errors(game) == []
+
+
+@pytest.mark.parametrize("mode", MODES)
+def test_an_elevator_not_loaded_here_leaves_the_puppet_in_the_world(game, mode):
+    _setup(game, mode)
+    game.run('a = makePuppet(2)')
+    _walk(game, [2], 100, 101, deck="lift:/L")
+    assert game.eval('a.floorAttaches') == 0 and game.eval('a.attaches') == 0
+    assert game.eval('a.rel') == 0 and game.eval('a.moves') > 20
+    assert _errors(game) == []
+
+
+@pytest.mark.parametrize("mode", MODES)
+def test_an_elevator_that_goes_while_ridden_is_not_placed_on(game, mode):
+    _setup(game, mode)
+    game.run('makeLift("lift:/L", 700) a = makePuppet(2)')
+    _walk(game, [2], 100, 101, deck="lift:/L")
+    n = game.eval('a.rel')
+    assert n > 20
+    # Streamed out: its table is gone, the floor's memory may be freed. No
+    # relative place into it, from the first frame on.
+    game.run('lifts["lift:/L"] = nil')
+    _walk(game, [2], 101, 101.5, deck="lift:/L")
+    assert game.eval('a.rel') == n
+    assert _errors(game) == []
+
+
+@pytest.mark.parametrize("mode", MODES)
+def test_from_a_boats_deck_onto_an_elevator(game, mode):
+    _setup(game, mode)
+    game.run('decks.id1 = makeDeck(500) l = makeLift("lift:/L", 700) a = makePuppet(2)')
+    _walk(game, [2], 100, 101, deck="id1")
+    assert game.eval('a.attaches') == 1
+    _walk(game, [2], 101, 102, deck="lift:/L")
+    assert game.eval('a.floorAttaches') == 1 and game.eval('a.RootComponent.parent == l.floor')
+    _walk(game, [2], 102, 103, deck="id1")
+    assert game.eval('a.attaches') == 2
     assert _errors(game) == []
 
 

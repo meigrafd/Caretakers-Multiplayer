@@ -39,7 +39,7 @@ local DIGIT_1, DIGIT_MAX = DIGIT_0 + 1, DIGIT_0 + MAX_PLAYERS
 local LOCAL_ONLY = {
     steam = true, save = true, mouse = true, update = true, report = true, rotate = true,
     savefile = true, fileprogress = true, filesent = true, fileerror = true,
-    typing = true, key = true, modpack = true, ring = true,
+    typing = true, key = true, modpack = true, ring = true, selfupd = true,
 }
 
 -- Written lines wait in the file's buffer (one WriteFile per flush instead of
@@ -113,8 +113,21 @@ local function peerBits()
     return okP and tonumber(bits) or 0
 end
 
+-- The memory's name for coopnet. After a fresh install the folder of this game
+-- is not there yet when the mod loads (coopnet makes it): written again at the
+-- next look (flush) until it stands. Written only once, that whole first
+-- session ran on the files, without a word (test copies, 2026-12-19).
+local ringNamed = false
+local function nameRing()
+    local f = io.open(DIR .. "ring", "w")
+    if not f then return end
+    f:write(ring)
+    f:close()
+    ringNamed = true
+end
+
 local function openRing(role)
-    ring, outRing, inRing, ringIn = nil, false, false, ""
+    ring, outRing, inRing, ringIn, ringNamed = nil, false, false, "", false
     ringLines, ringN, ringBytes = {}, 0, 0
     if CoopNativeOpen then
         local tag = role:gsub("[^%w_-]", "_"):sub(1, 32)
@@ -125,11 +138,7 @@ local function openRing(role)
         os.remove(DIR .. "ring")
         return
     end
-    local f = io.open(DIR .. "ring", "w")
-    if f then
-        f:write(ring)
-        f:close()
-    end
+    nameRing()
     -- A Lua reload while coopnet writes to the memory already: in.log stays
     -- quiet, its lines come from there.
     if peerBits() >= 2 then inRing = true end
@@ -206,6 +215,7 @@ function M.flush()
         local now = os.clock()
         if now >= ringCheckAt then
             ringCheckAt = now + M.RING_CHECK
+            if not ringNamed then nameRing() end
             if peerBits() % 2 >= 1 then
                 if dirty and outFile then pcall(outFile.flush, outFile) end
                 toRing()
@@ -293,7 +303,7 @@ end
 -- with the host's and mended from it the same way (drift.lua), where only
 -- doors and machines had a ledger of their own (analysis 2026-12-14: no
 -- shared model, and nothing mends itself).
-local STATE_KEY = { switch = 3, mstate = 3, cdir = 3, sockst = 4, doorstate = 3, paint = 3, term = 3, lvl = 3, boxlid = 3, hoop = 3, cdoor = 3 }
+local STATE_KEY = { switch = 3, mstate = 3, cdir = 3, sockst = 4, doorstate = 3, paint = 3, term = 3, lvl = 3, boxlid = 3, hoop = 3, cdoor = 3, sigset = 3 }
 M.STATE_KINDS = {}
 for k in pairs(STATE_KEY) do M.STATE_KINDS[#M.STATE_KINDS + 1] = k end
 table.sort(M.STATE_KINDS)
@@ -306,7 +316,10 @@ local stateOf = {}
 M.outdated = 0
 
 -- 32-bit FNV-1a, as drift.lua's (luatests/test_net_states.py compares them).
+-- A long line's hash is made in the DLL: a signal chip's program (sigset) is
+-- 37 kB, 2 ms here.
 local function fnv(s)
+    if #s > 256 and type(CoopNativeFnv) == "function" then return CoopNativeFnv(s) end
     local h = 0x811c9dc5
     for i = 1, #s do
         h = ((h ~ s:byte(i)) * 0x01000193) & 0xffffffff
@@ -393,6 +406,15 @@ local function stateTakes(fields, count)
     end
     stateSet(fields[1], key, n, slot, count - 1 > last and table.concat(fields, "|", last + 1, count - 1) or "")
     return true
+end
+
+-- The word that counts for one object, its fields as they stand on the wire
+-- ("a|b"), or nil: for a module whose object comes into the world later than
+-- the line did (sigsync.lua).
+function M.stateValue(kind, key)
+    local of = stateOf[kind]
+    local v = of and of.e[key]
+    return v and v[3] or nil
 end
 
 -- A kind's entries folded, "count, xor": all of them, or those set here at or

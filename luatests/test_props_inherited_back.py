@@ -114,3 +114,35 @@ def test_after_the_drop_it_is_never_taken_for_the_guests_own(game):
         game.run('pcall(props.tick) clock = clock + 1')
     assert game.eval('nSent("onback")') == 0
     assert game.eval('crate.hidden') is True and game.eval('drops') == 1
+
+
+POSE = 'props.handle({ "prop", "1", "-9223372031210930756", "0", "0", "0", "0", "0", "0", "", "100.000", "1", from = 1 })'
+
+
+def test_the_hosts_first_pose_shows_it_before_this_game_has_listed_the_world(game):
+    """Report 20261219-222533: the host carried a human pod in the hand while
+    a guest joined. Its pose came a second after the pod was hidden here,
+    before the list of the world's pieces was made: not found by its id, the
+    mark was taken off without showing it, and it stayed invisible."""
+    _guest(game)
+    game.run('pcall(props.tick)')
+    assert game.eval('crate.hidden') is True
+    game.run(POSE)                      # FindObjects gives nothing: the list does not know it
+    assert game.eval('crate.hidden') is False
+    assert not any("pcall error" in l or "nil value" in l for l in game.eval('logs').values())
+
+
+def test_another_players_leftover_pose_does_not_show_what_hangs_on_the_hosts_back(game):
+    _guest(game)
+    game.run('props.peers = { find = function() return {} end, count = function() return 2 end } pcall(props.tick)')
+    game.run(POSE.replace("from = 1", "from = 3"))
+    assert game.eval('crate.hidden') is True
+    game.run(POSE)
+    assert game.eval('crate.hidden') is False
+
+
+def test_one_that_is_gone_meanwhile_stays_marked_and_nothing_breaks(game):
+    _guest(game)
+    game.run('pcall(props.tick) function crate:IsValid() return false end')
+    game.run(POSE)
+    assert game.eval('crate.hidden') is True

@@ -328,7 +328,7 @@ local function followSacks()
     for id, f in pairs(sackFollow) do
         local ok = pcall(function()
             local c = f.comp
-            if not c then error("gone") end
+            if not c then sackFollow[id] = nil return end
             local k = math.min(1, (t - f.t0) / f.span)
             c:K2_SetWorldLocation({ X = f.from.X + (f.to.X - f.from.X) * k, Y = f.from.Y + (f.to.Y - f.from.Y) * k,
                 Z = f.from.Z + (f.to.Z - f.from.Z) * k }, false, {}, true)

@@ -97,6 +97,49 @@ def test_a_dll_miss_on_a_path_the_game_has_is_taken_as_loading(game):
     assert game.eval('dllCalls') == 2
 
 
+def test_what_is_still_being_loaded_is_not_there_yet(game):
+    # A class whose functions were not in yet was given out by the game's lookup
+    # when the DLL held it back: an actor made of it crashed the guest
+    # (2026-12-19). Neither way gives it out, and the DLL's word is enough.
+    game.run(SETUP)
+    game.run('''
+        a = make("/P.C_C", 600) internal = 0x08000000
+        function a:HasAnyInternalFlags(f) return internal & f ~= 0 end
+        local find = CoopNativeFind
+        CoopNativeFind = function(p) if internal ~= 0 then return nil, true end return find(p) end
+        dll["/P.C_C"] = a
+        r1 = native.find("/P.C_C")
+    ''')
+    assert game.eval('r1') is None and game.eval('looks["/P.C_C"]') is None
+    # Not seen by the DLL, or the DLL off: the game's answer is looked at too.
+    game.run('CoopNativeFind = function() return nil end r2 = native.find("/P.C_C")')
+    assert game.eval('r2') is None and game.eval('native.fast') is True
+    game.run('native.fast = false r3 = native.find("/P.C_C")')
+    assert game.eval('r3') is None
+    game.run('internal = 0x100000 r4 = native.find("/P.C_C")')
+    assert game.eval('r4 == a') is True
+
+
+def test_a_path_only_the_dll_has_is_taken_as_loading(game):
+    # In the tables, not given out by the game yet (a map cell streaming in,
+    # user 2026-12-18; a class just loading, test copies 2026-12-19): not
+    # there, and the DLL stays on. Once loaded it is found.
+    game.run(SETUP)
+    game.run('''
+        native.FAST.CHECK_FIRST = 2
+        a = make("/P.L", 400) dll["/P.L"] = a world["/P.L"] = nil
+        r = native.find("/P.L")''')
+    assert game.eval('r') is None and game.eval('native.fast') is True
+    game.run('world["/P.L"] = a r = native.find("/P.L")')
+    assert game.eval('r == a') is True
+
+
+def test_another_object_at_the_path_turns_the_dll_off(game):
+    game.run(SETUP)
+    game.run('a = make("/P.X", 500) b = make("/P.Y", 501) dll["/P.X"] = b r = native.find("/P.X")')
+    assert game.eval('r == a') is True and game.eval('native.fast') is False
+
+
 def test_many_paths_the_dll_misses_give_up_on_it(game):
     # More than LATE_MAX such paths is no loading any more: fast goes false,
     # the log names the path, later lookups ask the game only.

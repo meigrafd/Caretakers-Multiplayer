@@ -75,6 +75,24 @@ def test_the_memory_is_named_for_coopnet(game):
     assert net.ringState() is None
 
 
+def test_the_memory_is_named_once_the_folder_is_there(game):
+    """The first start after an install: coopnet makes the folder later."""
+    import shutil
+    shutil.rmtree(game.io)
+    dll = FakeDll(game)
+    net = _net(game)
+    assert dll.opened == ["main"]
+    game.io.mkdir()
+    net.flush()                             # looked at once, then every RING_CHECK
+    _later(game, net)
+    net.flush()
+    assert (game.io / "ring").read_text() == "CoopSync.1234.main"
+    (game.io / "ring").unlink()             # named once, not at every look
+    _later(game, net)
+    net.flush()
+    assert not (game.io / "ring").exists()
+
+
 def test_lines_move_to_the_ring_after_the_marker_once_coopnet_reads_it(game):
     dll = FakeDll(game)
     net = _net(game)

@@ -58,6 +58,23 @@ def test_a_cable_far_away_coming_out_at_both_ends_is_not_removed_everywhere(game
     assert _lines(g, "i102") == []
 
 
+def test_an_end_the_world_unloaded_is_not_sent_when_the_player_comes_back(game):
+    # The module's part of the world went, the cable stayed: looked at anew
+    # every second, the end went out as unplugged once the player was near.
+    game.run(GATE_SETUP + FAR)
+    g = game.lua.globals()
+    game.run('place(c2, 230000) poll() poll()')
+    game.run('s = c2.socks.B c2.socks.B = nil poll() poll() place(c2, 100) poll() poll()')
+    assert _lines(g, "i102") == []
+    # The game puts it back, then the player takes it out: that is sent.
+    # (The module looks at it some seconds after its sockets are back, NP.outStep.)
+    game.run('function c2.pc:GetOwner() return c2 end fakeProps.findById = function(id) return id == "102" and c2.pc or nil end')
+    game.run('c2.socks.B = s poll() poll() for _ = 1, 5 do poll() power.NP.outStep() end')
+    assert _lines(g, "i102") == []
+    game.run('c2.socks.B = nil poll()')
+    assert len(_lines(g, "i102")) == 1
+
+
 def test_without_a_player_the_poll_decides_as_before(game):
     game.run(GATE_SETUP + FAR)
     g = game.lua.globals()

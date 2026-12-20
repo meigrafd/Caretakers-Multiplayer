@@ -237,7 +237,13 @@ local function place(actor, loc, rot, m, i)
         pcall(function() actor.RootComponent:SetMobility(2) end)
         -- A simulating root is not attached: the large player box stayed loose,
         -- was put at the world spot and bounced off out of sight (2026-11-19).
-        pcall(function() actor.RootComponent:SetSimulatePhysics(false) end)
+        -- Only a root that can simulate: a blueprint's root is a plain scene
+        -- component, and asking it wrote an error for every blueprint placed
+        -- on a mount (2026-12-18).
+        pcall(function()
+            local root, prim = actor.RootComponent, StaticFindObject("/Script/Engine.PrimitiveComponent")
+            if prim and prim:IsValid() and root:IsA(prim) then root:SetSimulatePhysics(false) end
+        end)
         -- A mount that went stale between the lookup and the attach threw here, and
         -- the piece was then never placed at all - it was missing in the other
         -- player's world (0.2.44: "attempt to call a TrivialObject value"). The world
@@ -457,6 +463,17 @@ end
 
 local function showGhost(key, itemPath, loc, rot, m, from)
     if ghosts[key] then return end
+    -- The same save id as a blueprint of this game's save, under another
+    -- player's key: that player took one from the save for its own (04:36
+    -- above, an older build). Named so here, never made a second time.
+    local raw = tostring(key):match("(%-%d+)$") or tostring(key):match("_(%d+)$")
+    for _, f in pairs(fabs or {}) do
+        if raw and f.fromSave and f.raw and tostring(f.raw) == raw and f.key ~= key then
+            log("build: %s sent blueprint %s of this game's save as its own, named so here, no copy", who(from), key)
+            f.key = key
+            return
+        end
+    end
     for _, f in pairs(fabs or {}) do
         if f.key == key then
             -- This game has it too (came with the save, or a real copy). An
@@ -567,6 +584,19 @@ function M.isVehicle(a)
     return ok and yes == true
 end
 
+-- Whether a part of it falls by itself (simulates physics). Only primitive
+-- components are asked: a plain scene component has no such call.
+function M.falls(a)
+    local ok, yes = pcall(function()
+        for _, e in ipairs(a:K2_GetComponentsByClass(StaticFindObject("/Script/Engine.PrimitiveComponent")) or {}) do
+            local okG, c = pcall(function() return e:get() end)
+            c = (okG and c) or e
+            if c:IsSimulatingPhysics(FName("None")) then return true end
+        end
+    end)
+    return ok and yes == true
+end
+
 local function fastenOnBoat(a)
     if M.isVehicle(a) then return false end
     local root = a.RootComponent
@@ -625,21 +655,63 @@ end
 -- leaves one its id already names alone, and drops.lua makes none for an id
 -- built made (M.madeFor).
 M.madeFor = {}              -- peer id -> true: made here by built
+-- What a blueprint turned into is not always a module. A decoration (a
+-- statue: DA_ItemLoot_Statue_Dancing_Small) becomes the game's plain item
+-- actor (BP_DynamicMeshActor_C), which has nothing of its own: its mesh and
+-- its item come from the item it is spawned for. Made by its class like a
+-- module it stood in the other games as an empty shell, no mesh and no
+-- item (read live at the host, 2026-12-19: the builder saw a statue, the
+-- others nothing), and the builder's game sends no drop for what its own
+-- blueprint made. Such a piece is made the way the game makes an item's
+-- actor (drops.lua, SpawnActorsForItems), with the builder's id.
+-- Told by the piece itself, no list of classes: the game's own base class of
+-- everything that gets its look from an item (VoyageDynamicMeshActor, with
+-- the field CurrentVisualizeItem) and no module on it. A missing module
+-- alone says nothing: Update 8's corner and stair tiles, the wireless
+-- sockets and the mounted cables have none and are classes with a look of
+-- their own. Made from their item they were never linked to the builder's
+-- (drops.lua links item shells and modules), the copy passed for a thing of
+-- this game and went back to the builder, who then had two (build test over
+-- all items, 2026-12-19). The first of a class is made to see that and taken
+-- away again; its class is remembered for the game run.
+M.plain = {}                -- class path -> true: made from its item
+function M.plainPiece(a)
+    local ok, plain = pcall(function()
+        local shell = StaticFindObject("/Script/Voyage.VoyageDynamicMeshActor")
+        if not (shell and shell:IsValid() and a:IsA(shell)) then return false end
+        local c = a:GetComponentByClass(StaticFindObject("/Script/Voyage.VoyageModuleComponent"))
+        return not (c ~= nil and c:IsValid())
+    end)
+    return ok and plain
+end
+function M.fromItem(key, classPath, loc, rot, peerModuleId, itemPath, from)
+    local how = require("drops").makeBuilt(from, peerModuleId, itemPath, loc, rot)
+    log.debug("build: blueprint %s of %s turned into the item %s (%s, no module): made from the item, %s", key, who(from), itemPath, classPath, how)
+end
+
 local function buildRemote(key, classPath, loc, rot, peerModuleId, itemPath, m, from)
     removeRemote(key, "built at " .. who(from))
     recentRemote[#recentRemote + 1] = { loc = loc, t = now() }
-    if M.notModule(classPath) then log("build: %s is not a module, not created", classPath) return end
+    -- (A creature is its builder's own and comes by the creature sync: npc.lua M.claimOwn.)
+    if M.notModule(classPath) then log.debug("build: %s is not a module, not created by the build", classPath) return end
     if peerModuleId and peerModuleId ~= "" and props.findByIdNow and props.findByIdNow(peerModuleId) then
         log.debug("build: blueprint %s of %s turned into %s, already here as their drop, no second one", key, who(from), peerModuleId)
         return
     end
     if peerModuleId and peerModuleId ~= "" then M.madeFor[peerModuleId] = true end
     if itemPath and itemPath ~= "" then M.learn(itemPath, classPath) end
+    local hasItem = itemPath and itemPath ~= "" and peerModuleId and peerModuleId ~= ""
+    if hasItem and M.plain[classPath] then return M.fromItem(key, classPath, loc, rot, peerModuleId, itemPath, from) end
     -- A summoned module registers before it has a save id, gets address 0 and
     -- never joins the power grid: cables to the peer's modules never plugged
     -- in (no power on land, 2026-11-16). The runtime spawn gives the id at once.
     local a = runtimeSpawn(classPath, loc, rot) or summon(classPath)
     if not a then log.error("build: module %s could not be created", classPath) return end
+    if hasItem and M.plainPiece(a) then
+        M.plain[classPath] = true
+        destroyLocal(pathOf(a))
+        return M.fromItem(key, classPath, loc, rot, peerModuleId, itemPath, from)
+    end
     -- Summon puts it in front of the player, often inside the boat; with
     -- collision on it shoved the boat before it was moved.
     pcall(function() a:SetActorEnableCollision(false) end)
@@ -653,7 +725,13 @@ local function buildRemote(key, classPath, loc, rot, peerModuleId, itemPath, m, 
     if not okB then log.error("build: attach to boat: %s", tostring(onBoat)) end
     log.debug("build: %s on the boat: %s%s", placed, tostring(okB and onBoat), vehicle and " (a vehicle: loose, its own physics)" or "")
     if okB and onBoat then placed = nil end
-    if placed then ExecuteInGameThreadWithDelay(500, function()
+    -- What falls gets its collision back now, at its place: for half a second
+    -- without it a portable battery, a water tank, a cart fell 1.2 m into the
+    -- deck it was built on or through it into the sea, 17 m below the
+    -- builder's (test copies, 2026-12-19).
+    if placed and M.falls(a) then
+        pcall(function() a:SetActorEnableCollision(true) end)
+    elseif placed then ExecuteInGameThreadWithDelay(500, function()
         local m2 = StaticFindObject(placed)
         if m2 and m2:IsValid() then pcall(function() m2:SetActorEnableCollision(true) end) end
     end) end
@@ -720,6 +798,11 @@ local function sendBuilt(f, a, id)
     if f.item then M.learn(f.item, cls) end
     heardLook[f.key] = nil
     props.markOwn(id)
+    -- A decoration becomes a loose item (see M.plainPiece): told to the others
+    -- here, so ocean.lua must not take it for one this game made by itself. At a
+    -- guest more than 5 m from its blueprint it was removed 5 s later, and
+    -- only the builder did not see the statue (three players, 2026-12-19).
+    props.sentDrops[tostring(id)] = true
     net.send("built", f.key, cls, string.format("%.1f", v.X), string.format("%.1f", v.Y), string.format("%.1f", v.Z),
         string.format("%.2f", RotP(r) or 0), string.format("%.2f", r.Yaw or 0), string.format("%.2f", r.Roll or 0),
         props.wire(id), f.item or "", mountOf(a))
@@ -750,26 +833,36 @@ local function carried(a)
     return ok and yes
 end
 M.carried = carried
--- Nor a module loaded from the save (tag Restored, props.lua ST): one that
--- streams in after the blueprint was first seen is not in f.near either. A
--- joiner set down 2.3 km away saw four saved turbine blueprints and the
+-- Nor a module loaded from the save (placed.fromSave: its runtime id): one
+-- that streams in after the blueprint was first seen is not in f.near either.
+-- A joiner set down 2.3 km away saw four saved turbine blueprints and the
 -- modules around them load in the same second; the blueprints went, and each
 -- was taken as built into a module that had stood there all along (a sonar,
 -- two switches, a wind turbine). The others got a module for each, and three
 -- turbines stood in one place in the host's save for good (2026-12-16 23:23,
--- found 2026-12-18).
-local function restored(a)
-    local ok, yes = pcall(function() return a:ActorHasTag(FName("Restored")) end)
+-- found 2026-12-18). Not the tag Restored: things made this session have it.
+local function fromSave(a)
+    local pl = package.loaded.placed
+    local ok, yes = pcall(function() return pl and pl.fromSave(a) end)
     return ok and yes == true
 end
-M.restored = restored
+M.fromSave = fromSave
+-- And only what a blueprint made: the game tags every actor a blueprint
+-- spawns "Fabricated" before it attaches it (BP_Location_Fabricator's event
+-- graph, read 2026-12-18: Tags.AddUnique 'ExcludeFromModuleGroups' and
+-- 'Fabricated', then AttachSpawnedActor, always in that order). Whatever
+-- stands near a vanished blueprint without that tag was not built from one.
+local function fabricated(a)
+    local ok, yes = pcall(function() return a:ActorHasTag(FName("Fabricated")) end)
+    return ok and yes == true
+end
 local function guessModule(f)
     local modCls = StaticFindObject(MODULE_COMPONENT)
     local pp = package.loaded.peerpower
     local best, bestD
     for p, a in pairs(actorsNear(f.loc)) do
         if not f.near[p] and not (props.claimedPaths and props.claimedPaths[p]) and not (pp and pp.playerOfSocket(p))
-            and not notModule(pathOf(a:GetClass())) and not carried(a) and not restored(a) then
+            and not notModule(pathOf(a:GetClass())) and not carried(a) and not fromSave(a) and fabricated(a) then
             local c = a:GetComponentByClass(modCls)
             if c and c:IsValid() then
                 local d = dist(a:K2_GetActorLocation(), f.loc)
@@ -787,7 +880,9 @@ local function vanished(path, f)
             f.guessed = true
             spawnedBy[path] = pathOf(g)
             claim(spawnedBy[path])
-            log.debug("build: no hook hit for %s, new module where it stood: %s", f.key, pathOf(g))
+            -- Said in every log: the game calls AttachSpawnedActor for each
+            -- build today, so this line tells when the hook missed one.
+            log("build: no hook hit for %s, new module where it stood: %s", f.key, pathOf(g))
         end
     end
     local spawned = spawnedBy[path]
@@ -880,6 +975,14 @@ local function poll()
                 if not M.firstDone then
                     -- Blueprints that came with the save exist in both games.
                     f.fromSave = true
+                elseif fromSave(fab) then
+                    -- Streamed in later from the save, far from where the
+                    -- player was at the start: no new blueprint. A guest 537 m
+                    -- from the boat sent the four saved turbine blueprints on
+                    -- it as new, and the host made a second of each beside its
+                    -- own (user 2026-12-18, 04:36).
+                    f.fromSave = true
+                    log.debug("build: blueprint %s from the save loaded in (id %s)", path, f.key)
                 elseif not f.item then
                     log("build: new blueprint %s without item", path)
                 else

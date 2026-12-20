@@ -179,6 +179,38 @@ local function isContainer(owner)
     return owner:GetClass():GetFName():ToString():sub(1, 13) == "BP_Inventory_"
 end
 
+-- A recycler's input, what a player puts in at its screen, is a container
+-- too: its VoyageBaseInventory (InteractGetInventory hands that one out; read
+-- in the game's program and in the running game 2026-12-18). The recycler has
+-- two more inventories of the same class, the hidden intake for what is
+-- thrown in and the output: those are machines.lua's. M.onRecycler
+-- (machines.holdRecycler) is told before the input is touched, so a copy that
+-- must not work is held before it gets anything to eat.
+local function isRecycler(owner)
+    return owner:GetClass():GetFName():ToString():sub(1, 18) == "BP_Module_Recycler"
+end
+local function recyclerInput(owner)
+    if M.onRecycler then M.onRecycler(owner) end
+    local inv = owner.VoyageBaseInventory
+    return inv and inv:IsValid() and inv or nil
+end
+
+-- The container at the committees' terminal, filled there and sent to a
+-- committee (committee.lua): the console's CommitteeInventory.
+local function isConsole(owner)
+    return owner:GetClass():GetFName():ToString() == "BP_Committee_Concole_C"
+end
+-- The inventory of something that is no container but has one for the players
+-- (nil: none now), and whether it is such a thing.
+local function ownInput(owner)
+    if isRecycler(owner) then return recyclerInput(owner), true end
+    if isConsole(owner) then
+        local inv = owner.CommitteeInventory
+        return inv and inv:IsValid() and inv or nil, true
+    end
+    return nil, false
+end
+
 local function idOfActor(owner, persistCls)
     -- Placed in the level: the same name in both games, while the save id can
     -- be shared (props.idOf).
@@ -222,8 +254,40 @@ function M.invOf(cand)
     return inv
 end
 
+-- The game's own events for a container, heard through the DLL
+-- (native.onCall): its contents changed, its lid was opened or shut. Read in
+-- the game's program (2026-12-18): BP_Inventory_Container_Base binds
+-- "Inventory Changed" (the name has a space) to its inventory, the player
+-- boxes a component event that redraws their item counter, and IsClosed is
+-- set only in PlayerInteraction and PlayerInteractionRelease. The large
+-- containers bind nothing, and an inventory can be changed without its event
+-- (RemoveItem's bNotifyChanged), so the poll stays: a container whose event
+-- was heard is looked at in that tick instead of up to POLL_EVERY later, and
+-- the log says for every change which of the two found it. Whether the poll
+-- can go for the classes that have an event is decided from that.
+local EV = {
+    DIR = "/Game/Blueprints/Interactives/Containers/",
+    HOOK_EVERY = 10,    -- s between tries to hook what is not loaded yet
+    FNS = {
+        { "BP_Inventory_Container_Base", "Inventory Changed" },
+        { "BP_Inventory_Container_Base", "PlayerInteraction" },
+        { "BP_Inventory_Container_Base", "PlayerInteractionRelease" },
+        { "BP_Inventory_Container_Base_WeightLimited", "PlayerInteraction" },
+        { "BP_Inventory_Container_Base_WeightLimited", "PlayerInteractionRelease" },
+        { "BP_Inventory_PlayerBox",
+            "BndEvt__BP_Inventory_PlayerBox_VoyageInventoryWeightLimited_K2Node_ComponentBoundEvent_1_InventoryDelegate__DelegateSignature" },
+    },
+    hookedAt = {},      -- index in FNS -> the function's address it was hooked at (kept over worlds)
+    done = {}, tryAt = -100, left = nil,
+    byOwner = {},       -- a container's address -> its candidate (from the last scan)
+    heard = {},         -- index in FNS -> times heard
+    now = false,        -- true while a container is looked at because of its event
+}
+M.EV = EV
+
 local function scan()
     candidates = {}
+    EV.byOwner = {}
     local persistCls = StaticFindObject("/Script/Voyage.VoyagePersistentActorComponent")
     local c0 = os.clock()
     local ok, comps = pcall(native.all, "VoyageBaseInventoryComponent", 0x30)
@@ -241,16 +305,24 @@ local function scan()
                 checked = checked + 1
                 e = cacheEntry({ untilT = t + RECHECK + math.random() * RECHECK_SPREAD, comp = c })
                 local owner = c:GetOwner()
-                if owner and owner:IsValid() and isContainer(owner) then
+                local takes = owner and owner:IsValid() and isContainer(owner)
+                if not takes and owner and owner:IsValid() then
+                    local input = ownInput(owner)
+                    takes = input ~= nil and input:GetAddress() == addr
+                end
+                if takes then
                     local id = idOfActor(owner, persistCls)
-                    if id then e.cand, e.owner = candEntry({ path = pathOf(c), id = id, inv = c }), owner
+                    if id then e.cand, e.owner, e.ownerAddr = candEntry({ path = pathOf(c), id = id, inv = c }), owner, owner:GetAddress()
                     else e.untilT = t + RECHECK_EMPTY end
                 end
             end
             cache[addr] = e
             -- The puppet's box is told apart only after it is made.
             local ow = e.cand and e.owner
-            if ow and not (M.skip and M.skip(ow)) then candidates[#candidates + 1] = e.cand end
+            if ow and not (M.skip and M.skip(ow)) then
+                candidates[#candidates + 1] = e.cand
+                EV.byOwner[e.ownerAddr] = e.cand
+            end
         end)
     end
     invCache = cache
@@ -261,11 +333,24 @@ local function scan()
     end
 end
 
+-- For committee.lua: how a console is named to the others, and by that name.
+M.idOfActor = idOfActor
+function M.actorOf(id)
+    local pc = props.findById(id)
+    local owner = pc and pc:IsValid() and pc:GetOwner()
+    return owner and owner:IsValid() and owner or nil
+end
+
 local function inventoryOf(id)
     local pc = props.findById(id)
     if not (pc and pc:IsValid()) then return nil end
     local owner = pc:GetOwner()
     if not (owner and owner:IsValid()) then return nil end
+    local input, own = ownInput(owner)
+    if own then
+        if input then return input, owner end
+        return nil
+    end
     local inv = owner:GetComponentByClass(StaticFindObject(INV_CLASS))
     if inv and inv:IsValid() then return inv, owner end
     return nil
@@ -335,6 +420,11 @@ end
 
 -- true/false, or nil when it cannot be read.
 local function lootSpawned(owner)
+    -- A recycler and the committees' console have no loot: what is in there
+    -- came from a backpack, and an undone change goes back there (an unread
+    -- flag counts as loot).
+    local okR, rec = pcall(function() return isRecycler(owner) or isConsole(owner) end)
+    if okR and rec then return true end
     local ok, v = pcall(function() return owner.InitialLootSpawned end)
     if ok and type(v) == "boolean" then return v end
     return nil
@@ -360,6 +450,45 @@ local function sendFull(id, inv, k, owner)
     local c = counts(inv)
     k.counts, k.fp = c, fingerprint(inv)
     net.send("boxs", props.wire(id), encode(c), lootSpawned(owner) == true and 1 or 0, ackField(id))
+end
+
+-- Host: guests told "not here" (boxnone) about a container, by its wire id.
+-- When the container comes to be here, they get its contents at once. A
+-- guest built a crate and asked in the same moment, before the host's copy
+-- of it was made: told "not here", it asked again only after ASK_ABSENT
+-- (60 s), and for that minute everything it put in was taken out again
+-- (report 20261218-205845). Looked at only when props has linked or indexed
+-- something new (its version, its pass number), never each tick.
+local OW = { ids = {}, n = 0, version = nil, pass = nil }
+M.OW = OW
+local function owedMark() return props.version, props.passNo and props.passNo() end
+local function owe(id, slot)
+    if not (id and slot) then return end
+    if not OW.ids[id] then
+        OW.ids[id], OW.n = {}, OW.n + 1
+        OW.version, OW.pass = owedMark()
+    end
+    OW.ids[id][slot] = true
+end
+local function payOwed()
+    if OW.n == 0 then return end
+    local v, p = owedMark()
+    if v == OW.version and p == OW.pass then return end
+    OW.version, OW.pass = v, p
+    for id in pairs(OW.ids) do
+        local inv, owner = inventoryOf(id)
+        if inv then
+            OW.ids[id], OW.n = nil, OW.n - 1
+            local localId = idOfActor(owner) or id
+            local k = known[localId]
+            if not k then
+                k = { counts = counts(inv), fp = fingerprint(inv), closed = closedOf(owner), spawned = lootSpawned(owner) }
+                known[localId] = k
+            end
+            sendFull(localId, inv, k, owner)
+            log("crates: %s is here now, its contents sent to who asked before", tostring(id))
+        end
+    end
 end
 
 -- Guest: a change of its own to the host, numbered, kept until acked. sp is
@@ -486,7 +615,62 @@ local function watch(id, inv, owner)
         k.counts, k.fp = c, fp
         sendChange(id, k, d, lootSpawned(owner))
     end
-    if log.debugOn then log.debug("crates: %s changed on my side: %s", id, encode(d)) end
+    if log.debugOn then
+        log.debug("crates: %s changed on my side: %s (found by %s)", id, encode(d),
+            EV.now and "its event" or "the poll, " .. owner:GetClass():GetFName():ToString())
+    end
+end
+
+-- A container's event ran here (told by the DLL at the next pump): it is
+-- looked at now, if the poll has seen it before and it is in range (one seen
+-- for the first time is read and asked for by the poll, within its budget).
+-- What this game itself put into a container on another player's word fires
+-- the event too: the baseline was set with it, and nothing is found.
+function EV.on(i)
+    return function(owner)
+        EV.heard[i] = (EV.heard[i] or 0) + 1
+        if EV.heard[i] == 1 then log.debug("crates: %s heard through the DLL for the first time", EV.FNS[i][2]:sub(1, 40)) end
+        local addr = owner:GetAddress()
+        local cand = EV.byOwner[addr]
+        if not (cand and known[cand.id]) then return end
+        local inv = M.invOf(cand)
+        local ow = inv and inv:IsValid() and inv:GetOwner()
+        -- Another object at an address used again: not this candidate's.
+        if not (ow and ow:IsValid() and ow:GetAddress() == addr) then return end
+        local pawn = localPC().Pawn
+        if not (pawn and pawn:IsValid()) then return end
+        local me, l = pawn:K2_GetActorLocation(), ow:K2_GetActorLocation()
+        local dx, dy, dz = l.X - me.X, l.Y - me.Y, l.Z - me.Z
+        if dx * dx + dy * dy + dz * dz >= RANGE * RANGE then return end
+        EV.now = true
+        local ok, err = pcall(watch, cand.id, inv, ow)
+        EV.now = false
+        if not ok then log.error("crates error %s (event): %s", cand.id, tostring(err)) end
+    end
+end
+
+-- Hooked once a class is loaded; again only when it was loaded anew at
+-- another place. Without the DLL's hooks the poll alone finds the changes.
+function EV.hook(t)
+    if EV.left == 0 or t - EV.tryAt < EV.HOOK_EVERY then return end
+    EV.tryAt = t
+    if not native.hooks() then EV.left = 0 return end
+    local left = 0
+    for i, f in ipairs(EV.FNS) do
+        if not EV.done[i] then
+            local path = EV.DIR .. f[1] .. "." .. f[1] .. "_C:" .. f[2]
+            local fn = StaticFindObject(path)
+            if fn and fn:IsValid() then
+                local addr = fn:GetAddress()
+                if EV.hookedAt[i] == addr or native.onCall(path, EV.on(i)) then
+                    EV.hookedAt[i], EV.done[i] = addr, true
+                    log.debug("crates: %s of %s heard through the DLL", f[2]:sub(1, 40), f[1])
+                end
+            end
+            if not EV.done[i] then left = left + 1 end
+        end
+    end
+    EV.left = left
 end
 
 -- Blueprint class names do not work in FindObjects; modules are found through
@@ -552,7 +736,9 @@ function M.reset()
     namedKept = {}
     M.PB.at, M.PB.left, M.PB.loggedAt = 1, 0, -100
     absentLogged, acked = {}, {}
+    OW.ids, OW.n, OW.version, OW.pass = {}, 0, nil, nil
     M.FL.sent, M.FL.unknown, M.FL.at = {}, {}, -100
+    M.EV.done, M.EV.tryAt, M.EV.left, M.EV.byOwner, M.EV.heard = {}, -100, nil, {}, {}
 end
 
 -- A player has left (slot), or the session is over (nil). The host's ack for
@@ -565,6 +751,10 @@ function M.forget(slot)
     slot = tonumber(slot)
     if slot then
         for _, a in pairs(acked) do a[slot] = nil end
+        for id, slots in pairs(OW.ids) do
+            slots[slot] = nil
+            if not next(slots) then OW.ids[id], OW.n = nil, OW.n - 1 end
+        end
         gen[slot] = (gen[slot] or 0) + 1
         return
     end
@@ -594,6 +784,12 @@ M.PB = PB
 function M.tick()
     part.log()
     local t = now()
+    local okE, errE = pcall(EV.hook, t)
+    if not okE then log.error("crates: events: %s", tostring(errE)) end
+    if isHost then
+        local okO, errO = pcall(payOwed)
+        if not okO then log.error("crates: owed contents: %s", tostring(errO)) end
+    end
     -- The scan before the poll's gate: one refused its slot (slots.lua) asks
     -- again next tick, not a poll (10 ticks) later; the poll meanwhile uses
     -- the last scan's candidates.
@@ -774,8 +970,10 @@ function M.handle(msg)
         -- sender is gone, and its seq would hit the slot's next player.
         if kind == "boxq" then
             net.sendTo(msg.from, "boxnone", id, 0)
+            owe(id, msg.from)
         elseif kind == "boxd" and not stale then
             net.sendTo(msg.from, "boxnone", id, tonumber(msg[5]) or "")
+            owe(id, msg.from)
         end
         return true
     end

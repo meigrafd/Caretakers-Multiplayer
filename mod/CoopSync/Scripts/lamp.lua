@@ -226,6 +226,9 @@ function M.init(netModule, logFn, localPCFn, nowFn, _consoleFn, _puppetFunction)
     end
 end
 
+-- gameev.lua: the game's own call for what this module looks at was heard.
+function M.soon() lastPoll = -100 end
+
 function M.reset()
     lampPath, lastFind, lastPoll, sentState = nil, -100, -100, nil
     sentOn, sentParams = false, {}

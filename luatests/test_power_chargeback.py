@@ -18,7 +18,9 @@ function tank:GetTotalResourcesAmountForType(t) return self.level end
 function tank:ForceAddResource(t, d) self.level = self.level + d end
 function tank:AddResource(t, d) self.level = self.level + d end
 function tank:RemoveResource(t, d) self.level = self.level - d end
-local actor = { IsValid = function() return true end, GetComponentByClass = function() return tank end }
+local actor = { IsValid = function() return true end, GetComponentByClass = function() return tank end,
+    GetClass = function() return { IsValid = function() return true end, GetFullName = function() return "Class /Game/BP_Tank.BP_Tank_C" end } end }
+function tank:GetOwner() return actor end
 local pc = { GetOwner = function() return actor end }
 idsStub = { wire = function(s) return s end, findById = function(id) if id == "T1" then return pc end end }
 power.init(fakeNet, function(fmt, ...) logs[#logs + 1] = string.format(fmt, ...) end, function() return { Pawn = nil } end,
@@ -126,3 +128,93 @@ def test_a_set_that_does_not_take_is_not_sent_back_as_a_change(game):
         game.run('clock = clock + 2 charge(1, %d)' % v)
     assert game.eval('#backs') == 0
     assert [l for l in table(game.eval('logs')) if "not sent back" in l]
+
+
+def test_electricity_going_out_at_the_host_is_written_with_what_this_game_had(game):
+    """Power out for the host, 30 s later for the guests, and no log said
+    when which game had what (report 20261218-222501)."""
+    _guest(game)
+    game.run('dbg = {} local L = require("log") L.debugOn = true L.sink = function(_, fmt, ...) dbg[#dbg + 1] = string.format(fmt, ...) end')
+    game.run('tank.level = 80 charge(0, 80) charge(0, 0)')
+    assert game.eval('tank.level') == 0
+    out = [l for l in game.eval('dbg').values() if "electricity out at the host" in l]
+    assert len(out) == 1 and "here 80.0" in out[0] and "now 0.0" in out[0]
+    game.run('charge(0, 0) charge(0, 55)')
+    lines = list(game.eval('dbg').values())
+    assert len([l for l in lines if "electricity out at the host" in l]) == 1     # not every round
+    assert len([l for l in lines if "electricity back at the host" in l]) == 1
+    game.run('require("log").debugOn = false')
+
+
+def test_a_trickle_here_with_none_at_the_host_is_written_once(game):
+    """Report 20261218-232741: doors and lifts got a trickle of electricity in
+    a guest's game each round with none at the host, and the line was written
+    every two seconds, 1783 times in one evening."""
+    _guest(game)
+    game.run('dbg = {} local L = require("log") L.debugOn = true L.sink = function(_, fmt, ...) dbg[#dbg + 1] = string.format(fmt, ...) end')
+    game.run('tank.level = 80 charge(0, 80)')
+    for _ in range(5):
+        game.run('clock = clock + 2 tank.level = 0.04 charge(0, 0)')
+    out = [l for l in game.eval('dbg').values() if "electricity out at the host" in l]
+    game.run('require("log").debugOn = false')
+    assert len(out) == 1, out
+
+
+def _fed(game, state='true|@jag#ElectricSocket|iT1#In'):
+    game.run('power.NP.cableStates = function() return { c1 = "%s" } end' % state)
+
+
+def test_a_module_fed_from_my_body_goes_back_though_the_host_is_silent(game):
+    """Read in the code, 2026-12-19: the host says a 0 once. A guest who
+    charged an empty device from the cable on its body never told the host:
+    its own change is only found when a line comes."""
+    _guest(game)
+    _fed(game)
+    game.run('tank.level = 0 charge(0, 0)')              # the host's one word: empty
+    game.run('tank.level = 30 clock = clock + 2 power.NP.fedBack()')
+    assert game.eval('#backs') == 0                      # one round without a line is not silence
+    game.run('clock = clock + 4 power.NP.fedBack()')
+    assert table(game.eval('backs')) == ["chargeback|iT1=0:30.0"]
+    game.run('clock = clock + 6 power.NP.fedBack()')     # unchanged since: not again
+    assert game.eval('#backs') == 1
+    game.run('tank.level = 55 clock = clock + 6 power.NP.fedBack()')
+    assert game.eval('#backs') == 2 and game.eval('backs[2]') == "chargeback|iT1=0:55.0"
+
+
+def test_while_the_hosts_lines_come_the_look_stays_out(game):
+    _guest(game)
+    _fed(game)
+    game.run('tank.level = 50 charge(0, 50)')
+    for _ in range(5):
+        game.run('clock = clock + 2 tank.level = tank.level + 5 charge(0, 50) n = #backs power.NP.fedBack()')
+        assert game.eval('#backs == n')                  # what NP.levels sent, nothing on top
+    assert game.eval('#backs') >= 1
+
+
+def test_a_module_my_body_does_not_feed_is_not_looked_at(game):
+    _guest(game)
+    _fed(game, 'true|iT9#Out|iT1#In')                      # a cable between two modules
+    game.run('tank.level = 0 charge(0, 0) tank.level = 30 clock = clock + 10 power.NP.fedBack()')
+    assert game.eval('#backs') == 0
+    _fed(game, 'true|@jag#ElectricSocket|iT9#In')         # my cable, another module
+    game.run('clock = clock + 10 power.NP.fedBack()')
+    assert game.eval('#backs') == 0
+
+
+def test_the_look_runs_once_a_charge_round_and_starts_over_after_reset(game):
+    _guest(game)
+    _fed(game)
+    game.run('tank.level = 0 charge(0, 0) clock = clock + 10 power.NP.fedBack()')
+    game.run('tank.level = 30 clock = clock + 1 power.NP.fedBack()')
+    assert game.eval('#backs') == 0                      # within the round
+    game.run('power.reset() clock = clock + 10 power.NP.fedBack()')
+    assert game.eval('#backs') == 0                      # nothing heard in the new world
+    assert game.eval('next(power.NP.fedKeys)') is None
+
+
+def test_a_guest_looks_each_tick_and_the_host_does_not():
+    import re
+    from pathlib import Path
+    src = (Path(__file__).resolve().parent.parent / "mod" / "CoopSync" / "Scripts" / "power.lua").read_text(encoding="utf-8")
+    assert re.search(r'if isHost and together then\s+local okC, errC = part\("charging", sendCharges\)[^\n]*\n[^\n]*\n\s+elseif together then\s+'
+                     r'local okF, errF = part\("fed levels", NP\.fedBack\)', src)

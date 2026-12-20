@@ -151,3 +151,52 @@ def test_lines_let_go_and_plugged_again_lift_the_saved_anchor(game):
     game.run('lines(0) pass(1)')
     game.run('lines(1) pass(1)')
     assert game.eval('lifts') == 1
+
+
+def test_an_anchor_that_cannot_be_read_is_not_told_as_wound_up(game):
+    # The boat is being loaded again after a flight, its modules not given out yet.
+    game.run(SETUP)
+    game.run("""
+    moduleAnchors = find("moduleAnchors")
+    local _, f, i = find("anchorParts")
+    local parts = debug.getupvalue and select(2, debug.getupvalue(f, i))
+    parts.id5 = { { module = "/Game/B.B:L.Anchor_1" }, { module = "/Game/B.B:L.Anchor_2" } }
+    StaticFindObject = function(p)
+        if p:find("Anchor_1", 1, true) then
+            return { VoyageAnchor = { AnchorDropped = true }, IsValid = function() return true end }
+        end
+    end""")
+    assert game.eval('moduleAnchors("id5", actor)') == "Anchor_1=1"
+
+
+def test_a_module_not_given_out_is_asked_nothing(game):
+    # Host's log 2026-12-20, 01:21:52: "pcall error boat.lua:191 ... attempt to
+    # index a nil value (local 'm')" when the boat streamed in through a portal.
+    # main.lua writes the first failed pcall of each place into the log, so
+    # the case the code is written for must not fail one.
+    game.run(SETUP)
+    game.run("""
+    moduleAnchors = find("moduleAnchors")
+    local _, f, i = find("anchorParts")
+    local parts = select(2, debug.getupvalue(f, i))
+    parts.id5 = { { module = "/Game/B.B:L.Anchor_1" }, { module = "/Game/B.B:L.Anchor_2" }, { module = "/Game/B.B:L.Anchor_3" } }
+    -- UE4SS gives a null value for every field of a dead object, and calling one fails.
+    local null = setmetatable({}, { __index = function(_, k)
+        if k == "IsValid" then return function() return false end end
+        return setmetatable({}, { __index = function() return {} end })
+    end })
+    StaticFindObject = function(p)
+        if p:find("Anchor_1", 1, true) then return nil end
+        if p:find("Anchor_2", 1, true) then return null end
+        return { VoyageAnchor = { AnchorDropped = false }, IsValid = function() return true end }
+    end
+    failed = 0
+    local raw = pcall
+    pcall = function(f, ...)
+        local r = table.pack(raw(f, ...))
+        if not r[1] then failed = failed + 1 end
+        return table.unpack(r, 1, r.n)
+    end""")
+    # The first is not there, the second is dead: neither is told; the third is up.
+    assert game.eval('moduleAnchors("id5", actor)') == "Anchor_3=0"
+    assert game.eval('failed') == 0

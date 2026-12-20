@@ -45,6 +45,34 @@ check(select(9, FakeLast()) == before, "nothing called for a gone object")
 check(CoopNativeHold(actor) == nil, "no handle for a gone object")
 check(CoopNativeHold(12) == nil and CoopNativeHold("x") == nil, "no handle for a bad address")
 
+-- Put aside: the game renames an actor it unloads to a GUID and leaves its
+-- component's own name; both are gone then, though valid. Another name (one
+-- the game gives a thing it keeps) is still the same object, not its path.
+local level = FakeMake("bare") FakeName(level, "PersistentLevel")
+local function part()
+    local a, m = FakeMake("actor"), FakeMake("comp")
+    FakeName(a, "BP_SUModule_Battery_C-584540013", level) FakeName(m, "ModuleComponent", a)
+    return a, m, CoopNativeHold(a), CoopNativeHold(m)
+end
+local a1, m1, ha, hm = part()
+check(CoopNativeObject(hm, true) == m1 and CoopNativeObject(ha, true) == a1, "same path")
+FakeName(a1, "0658339644964EB9958458A15995C726", level)
+check(CoopNativeAlive(hm) == false and CoopNativeObject(hm) == nil, "a part of what was put aside")
+check(CoopNativeAlive(ha) == false and CoopNativeSet(ha, 1, 0, 0, 0, 0, 0, 0, true) == nil, "put aside")
+local a2, m2, hb, hn = part()
+FakeName(a2, "BP_SUModule_Battery_C-584540014", level)
+check(CoopNativeObject(hn) == m2 and CoopNativeObject(hb) == a2, "renamed and kept")
+check(CoopNativeObject(hn, true) == nil and CoopNativeObject(hb, true) == nil, "not at its path any more")
+check(CoopNativeObject(hn, true) == nil and CoopNativeAlive(hn) == true, "and stays so")
+FakeName(a2, "0658339644964EB9958458A15995C72", level)
+check(CoopNativeAlive(hn) == true, "31 digits are no GUID")
+FakeName(a2, "0658339644964EB9958458A15995C72G", level)
+check(CoopNativeAlive(hn) == true, "a G is no hex digit")
+-- One found with such a name is what it is (an asset may be named so).
+local g = FakeMake("actor") FakeName(g, "0658339644964EB9958458A15995C726", level)
+check(CoopNativeAlive(CoopNativeHold(g)) == true, "named so from the start")
+for _, x in ipairs({ ha, hm, hb, hn }) do CoopNativeDrop(x) end
+
 -- Dropped handles are used again.
 CoopNativeDrop(c)
 local again = CoopNativeHold(FakeMake("comp"))
@@ -65,4 +93,8 @@ local t0 = CoopNativeTime()
 local hc = CoopNativeHold(FakeMake("actor"))
 for i = 1, 100000 do CoopNativeSet(hc, 1, i, i, i, 0, i, 0, true) end
 print(string.format("set: %.2f us a call", (CoopNativeTime() - t0) / 100000))
+local hm2 = select(4, part())
+t0 = CoopNativeTime()
+for _ = 1, 100000 do CoopNativeAlive(hm2) end
+print(string.format("alive: %.3f us a call", (CoopNativeTime() - t0) / 100000))
 print("done")

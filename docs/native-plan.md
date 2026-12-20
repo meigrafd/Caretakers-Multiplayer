@@ -88,6 +88,9 @@ in the game with two players, then the next.
      for the creature copies, which the mod lost without knowing why.
    - Any function of the game after it returned (`native.onCall`): the
      module is told at the next tick and reads the object's state then.
+   - A journal (`CoopNativeJournalOn`, `CoopNativeJournal`): every call
+     counted per function, the calls of functions called seldom kept with
+     their time and object; `gameev.lua` writes them to the log (debug).
    - A recorder (`CoopNativeRecord`, `CoopNativeRecorded`): the functions
      called while something is done in the game, the rare ones by name.
    Next: one session with the recorder per system (switches, doors,

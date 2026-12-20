@@ -22,6 +22,8 @@
 --   npcDead          world -> save id -> time: creatures killed in a far zone (npc.lua)
 --   worldIds         the host's: slot name -> the world's id, the guests' key (lobby.lua)
 --   puppets          the other players' puppets, for a hot reload (peers.lua)
+--   uplinks          world -> uplink tower -> 2 charged, 3 activated by some player (uplink.lua)
+--   questOpen        world -> mission steps others did that stay open here (questopen.lua)
 --
 -- Written whole on every change, through a .tmp file: a crash between
 -- removing the old file and renaming the new one leaves the .tmp, which is

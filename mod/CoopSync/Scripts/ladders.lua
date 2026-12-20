@@ -115,6 +115,9 @@ function M.handle(msg)
     return true
 end
 
+-- gameev.lua: the game's own call for what this module looks at was heard.
+function M.soon() lastCheck = -100 end
+
 function M.reset()
     ladders, lastCheck, lastList = {}, -100, -100
     extended, listed = {}, false

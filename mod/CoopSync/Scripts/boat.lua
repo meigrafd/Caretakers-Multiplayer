@@ -184,12 +184,18 @@ local function findAnchors(key, actor)
     return list
 end
 
+-- And whether it could be read: while the boat is being loaded its modules are
+-- not given out yet, and that went to the others as an anchor wound up.
+-- A module that is not given out is asked nothing: the lookup gives nil, and
+-- reading on wrote a pcall error line each session (host's log 2026-12-20,
+-- 01:21:52: the boat streamed in through an open portal). One that is given
+-- out as a dead object reads as a null value all the way down, without an
+-- error, and counted as an anchor wound up.
 local function anchorDown(part)
-    local ok, down = pcall(function()
-        local m = StaticFindObject(part.module)
-        return m.VoyageAnchor.AnchorDropped or m.AnchorDropped
-    end)
-    return ok and down == true
+    local m = part.module and StaticFindObject(part.module)
+    if not (m and m:IsValid()) then return false, false end
+    local ok, down = pcall(function() return m.VoyageAnchor.AnchorDropped or m.AnchorDropped end)
+    return ok and down == true, ok
 end
 
 -- Each anchor module's own state, by the module's actor name (the same in both
@@ -199,7 +205,10 @@ end
 local function moduleAnchors(key, actor)
     local out = {}
     for _, part in ipairs(anchorParts[key] or findAnchors(key, actor)) do
-        if part.module then out[#out + 1] = part.module:match("[^%.]+$") .. "=" .. (anchorDown(part) and 1 or 0) end
+        if part.module then
+            local down, known = anchorDown(part)
+            if known then out[#out + 1] = part.module:match("[^%.]+$") .. "=" .. (down and 1 or 0) end
+        end
     end
     return table.concat(out, ",")
 end
@@ -367,6 +376,19 @@ end
 -- throw itself about and sink; compared on the bench 2026-11-19 (skrovpa.lua, PA=0
 -- turns the old way back on).
 M.keepHullPhysics = true
+-- For a test in the running game, off unless turned on there: the followed
+-- hull without physics while its boat sails, as it is while it lies moored in
+-- the other game (follow, s.held). Passengers walk jerkily on a sailing boat
+-- and get up its stairs badly (user 2026-12-18). What is known: the follower
+-- puts the hull before the character's movement ticks, and the engine carries
+-- a character along with a base that simulates physics only after physics
+-- (UCharacterMovementComponent::MaybeUpdateBasedMovement), so the walk of
+-- each frame is swept against a boat that is one step ahead of the character,
+-- 17 cm at 10 m/s and 60 frames a second. With a base that does not simulate
+-- the engine carries first and walks then. Not known: whether that is what
+-- the players feel, and whether taking the wheel from this state still
+-- throws the boat about as it did in November (above).
+M.followKinematic = false
 
 -- The barge flew off after the mooring was released (user 2026-12-13): its
 -- hull and all its parts simulated physics with gravity off, so the jolt of
@@ -1208,16 +1230,28 @@ function own.wildJump(key, actor, hull, p, s)
     return true
 end
 
+-- What a followed boat costs a frame, in three parts beside the frame's
+-- other costs (fr.partNamed, "frame parts ms"): the passengers' games spent
+-- 2 to 4 ms a frame in part 2 against 0.4 ms at the helm (report
+-- 20261218-212916), and which of this it is was not known.
+function own.cost(name, since)
+    local c = os.clock()
+    local n = own.named and own.named()
+    if n then n[name] = (n[name] or 0) + (c - since) end
+    return c
+end
+
 local function follow(key, actor, s)
     local buf = s.buf
     local lag = RT.lag(s.from, FC.now())
     if not buf or #buf == 0 or not lag then return end
+    local c0 = os.clock()
     placedAt[key] = now()
     setOwnMovement(key, actor, false)
     -- A boat moored in the other game: the hull's physics off here too. With it on,
     -- this copy drifted between frames and was put back half the frames, and the
     -- moored boat shook for this player (2026-11-19).
-    if s.held then
+    if s.held or M.followKinematic then
         setHullPhysics(key, actor, false, true)
     elseif hulls[key] then
         setHullPhysics(key, actor, true, nil, true)
@@ -1239,6 +1273,7 @@ local function follow(key, actor, s)
     -- placing and in stillBody, each an IsValid and a physics question).
     local hull = body(actor)
     if own.wildJump(key, actor, hull, p, s) then return end
+    c0 = own.cost("sample", c0)
     -- An unchanged pose is only skipped while the boat is still where it was
     -- put: a moored, held boat sends the same pose for minutes, and the
     -- follower's own boat drifted off meanwhile (2026-11-18). Asked only when
@@ -1317,7 +1352,9 @@ local function follow(key, actor, s)
     -- Also when the placement is skipped: a still boat at the quay skips every
     -- frame, and an anchor dropped there was never held (bench 2026-11-30).
     -- What of it runs on a skipped frame: see holdAnchors.
+    c0 = own.cost("place", c0)
     local okA, errA = pcall(holdAnchors, key, actor, not same)
+    own.cost("anchors", c0)
     if not okA and not s.anchorErr then s.anchorErr = true log("boat %s: anchor hold: %s", key, tostring(errA)) end
     if os.time() - lastFollowLog >= 10 then
         lastFollowLog = os.time()
@@ -2260,8 +2297,23 @@ local partCost = {}
 -- name, whether the trap ran last frame, boatUnder's cache.
 local fr = { poseCache = {}, poseFrame = 0, partNamed = {}, trapWasOn = false,
     under = { addr = nil, boat = false, at = -100 } }
-local diag = { at = 0, frames = 0, maxDt = 0, slow = 0, luaMax = 0, luaSum = 0, relMax = 0, base = "-" }
+local diag = { at = 0, frames = 0, maxDt = 0, slow = 0, luaMax = 0, luaSum = 0, relMax = 0 }
 local lastRel
+-- What the own character stands on, for the diagnosis line: "Class/Component",
+-- "none" with nothing underfoot, "driving" at a wheel. Set by main.lua's deck
+-- check, which reads it in the tick anyway. The line read it for itself, but
+-- only with M.measure on, which no game ever has: every diagnosis line of
+-- every log said "base -" and "character vs boat max 0.0 cm/frame", two values
+-- nobody had measured (host's and guests' logs 2026-12-20).
+M.standing = nil
+-- The diagnosis line. How far the character moved against the boat is in it
+-- only when it was measured (M.measure).
+function M.diagText(d, measured, standing, mode)
+    return string.format("diagnosis: %d frames, longest %.0f ms, %d over 25 ms, mod %.2f ms avg %.2f max per frame, %sbase %s, %s",
+        d.frames, d.maxDt * 1000, d.slow, d.luaSum / d.frames, d.luaMax,
+        measured and string.format("character vs boat max %.1f cm/frame, ", d.relMax) or "",
+        standing or "not read yet", mode)
+end
 -- The checks of the frame, timed apart (P20): what each costs per frame shows
 -- in the log instead of one sum (fr.partNamed). Set by main: called with each
 -- frame's Lua ms.
@@ -2286,30 +2338,28 @@ local function diagnose(t, dt, luaMs)
                 break
             end
         end
-        local mb = pawn.BasedMovement.MovementBase
-        diag.base = (mb and mb:IsValid()) and ((require("alive").class(mb:GetOwner()) or "?") .. "/" .. mb:GetFName():ToString()) or "none"
     end) end
     if t - diag.at >= 5 then
         if diag.at > 0 then M.fps = diag.frames / (t - diag.at) end
         -- The two lines only with debug output on (log.lua); M.fps above always.
         if diag.frames > 0 and log.debugOn then
-            log.debug("diagnosis: %d frames, longest %.0f ms, %d over 25 ms, mod %.2f ms avg %.2f max per frame, character vs boat max %.1f cm/frame, base %s, %s",
-                diag.frames, diag.maxDt * 1000, diag.slow, diag.luaSum / diag.frames, diag.luaMax, diag.relMax, diag.base,
-                next(remote) and "following" or "steering")
+            log.debug("%s", M.diagText(diag, M.measure, M.standing, next(remote) and "following" or "steering"))
             -- ms per frame: 0 diagnose, 1 smoothness measure, 2 boat follow (and
             -- hold, release), 3.. callbacks in order added; then the checks by name.
             local p = {}
             for i = 0, #partCost do p[#p + 1] = string.format("%d:%.2f", i, (partCost[i] or 0) * 1000 / diag.frames) end
-            for _, name in ipairs({ "trap", "tilt", "air" }) do
+            for _, name in ipairs({ "trap", "tilt", "air", "sample", "place", "anchors" }) do
                 p[#p + 1] = string.format("%s:%.2f", name, (fr.partNamed[name] or 0) * 1000 / diag.frames)
             end
             log.debug("frame parts ms: %s", table.concat(p, " "))
         end
         partCost = {}
         fr.partNamed = {}
-        diag = { at = t, frames = 0, maxDt = 0, slow = 0, luaMax = 0, luaSum = 0, relMax = 0, base = diag.base }
+        diag = { at = t, frames = 0, maxDt = 0, slow = 0, luaMax = 0, luaSum = 0, relMax = 0 }
     end
 end
+-- For own.cost (defined before this table).
+function own.named() return fr.partNamed end
 
 -- Airborne on a boat (the user 2026-11-22: walking over items on the deck of a moving
 -- boat slid the character backwards at the boat's speed). In the air the engine lets
@@ -3689,6 +3739,7 @@ function M.reset()
     LH.first, LH.hold, LH.taken = {}, {}, {}
     liftTimes, anchorRestUntil, anchorHeld, moduleHeld = {}, {}, {}, {}
     wantControls, lastControls, lastControlSend, orderedPawn, lastRel = {}, {}, 0, nil, nil
+    M.standing = nil
     guardUntil, guardHealth, healthSent, guardAnchor, calm = {}, {}, {}, {}, {}
     -- Set only by power.lua's cable pass, again after its first pass in the new
     -- world. Kept, the old world's mooring held a boat no line holds and made a

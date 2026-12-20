@@ -1,10 +1,11 @@
-"""power.lua: the "kept real" mark (audit #4). A cable from the save is real in
-every game until one game pulls an end out or moves it: the others then swap
-theirs for a copy, and only that game holds the real cable. It marks the cable
-(NP.keptReal), so NP.laidHere counts it as its own: it hands the cable over
-when another player removes their copy, and does not swap its real cable for a
-copy when the copy's unplug message comes first. Mocks from test_power_gate.py
-plus props.isCopy, props.suppressGone, the cable class and a destroy recorder."""
+"""power.lua: a cable stays the cable it is, whoever pulls at it. An end another
+player takes out or moves is taken out or moved here through the game, on the
+very cable that is here. Before, a cable this player had laid was taken for
+handed over then (destroyed in every game and its length given away), and one of
+the save was swapped for a copy (audit #4 marked the last real one); with two
+copies on one PC both were seen gone for everybody (2026-12-19).
+Mocks from test_power_gate.py plus props.isCopy, props.suppressGone, the cable
+class and a destroy recorder."""
 
 from test_power_gate import SETUP
 
@@ -44,12 +45,21 @@ for _, c in ipairs({ c1, c2, c3 }) do
     function c:K2_DestroyActor() destroyed[#destroyed + 1] = self.path self.gone = true end
 end
 
+function unplugs(s)
+    for _, c in ipairs({ c1, c2, c3 }) do
+        for k, v in pairs(c.socks) do if v == s then c.socks[k] = nil end end
+    end
+end
+gameLib = obj("/Script/Voyage.Default__VoyageMiscBlueprintFunctionLibrary")
+function gameLib:DisconnectCableFromSocket(s) unplugs(s) end
+
+controller = {}
 -- This game is slot `me`, the others are `others`.
 function players(me, others)
     fakeNet.me = me
     guests = {}
     for _, s in ipairs(others) do guests[s] = true end
-    power.init(fakeNet, function() end, function() return { Pawn = pawn } end, function() return clock end, fakeProps,
+    power.init(fakeNet, function() end, function() controller.Pawn = pawn return controller end, function() return clock end, fakeProps,
         function() end, me == 1, nil)
 end
 
@@ -70,137 +80,64 @@ def _setup(game, me=3, others=(1, 2)):
     return game.lua.globals()
 
 
-def _kept(game, key="i101"):
-    return bool(game.eval(f'power.NP.keptReal["{key}"] == true'))
-
-
 def _n(game, name):
     return int(game.eval(f'#{name}'))
 
 
-# --- when the mark is set ---------------------------------------------------
-
-def test_pulling_an_end_out_with_the_other_in_marks_it(game):
-    _setup(game)
-    game.run('c1.socks.B = nil poll()')
-    assert game.eval('sent[#sent][2]').startswith("cable|i101|")
-    assert _kept(game)
-    assert not _kept(game, "i102") and not _kept(game, "i103")
+def _plugs(game):
+    return game.eval("(c1.socks.A and c1.socks.A.path or '-') .. '|' .. (c1.socks.B and c1.socks.B.path or '-')")
 
 
-def test_moving_an_end_to_another_socket_marks_it(game):
-    _setup(game)
-    game.run('c1.socks.B = s7 poll()')
-    assert game.eval('sent[#sent][2]').startswith("cable|i101|")
-    assert _kept(game)
+# --- an end taken out by another player -------------------------------------
+
+def test_an_end_pulled_from_a_cable_of_the_save_comes_out_here_too(game):
+    _setup(game, me=2, others=(1,))
+    a = game.eval("c1.socks.A.path")
+    game.run('cableFrom(1, "i101", "i11#Socket_1", "-")')
+    assert _plugs(game) == f"{a}|-"
+    assert _n(game, 'destroyed') == 0 and _n(game, 'reeled') == 0
 
 
-def test_no_change_no_mark(game):
-    _setup(game)
-    game.run('poll() poll()')
-    assert not _kept(game)
+def test_an_end_pulled_from_a_cable_we_laid_does_not_take_it_away(game):
+    # The fault: both games lost the cable the moment the other touched it.
+    _setup(game, me=2, others=(1,))
+    game.run('fakeProps.wire = function(id) return id == "101" and "g2_101" or id end')
+    game.run('fakeProps.findById = function(id) return byId[(tostring(id):gsub("^g2_", ""))] end')
+    assert game.eval('power.NP.laidHere("ig2_101", "101")') is True
+    game.run('cableFrom(1, "ig2_101", "i11#Socket_1", "-")')
+    assert game.eval('c1.socks.B') is None and game.eval('c1.socks.A ~= nil')
+    assert _n(game, 'destroyed') == 0 and _n(game, 'reeled') == 0 and _n(game, 'released') == 0
 
 
-def test_plugging_a_loose_end_in_does_not_mark(game):
-    # Both games still have the real cable with the loose end: the one
-    # plugging it in must not become a second real holder.
-    game.run(SETUP)
-    game.run(EXTRA)
-    game.run('players(3, { 1, 2 }) c1.socks.B = nil poll() poll()')
-    game.run('c1.socks.B = s2 poll()')
-    assert game.eval('sent[#sent][2]').startswith("cable|i101|")
-    assert not _kept(game)
+def test_an_end_pulled_from_our_copy_keeps_the_copy(game):
+    _setup(game, me=2, others=(1,))
+    game.run('power.NP.copies["101"] = 1')
+    game.run('cableFrom(1, "i101", "-", "i12#Socket_1")')
+    assert game.eval('c1.socks.A') is None and game.eval('c1.socks.B ~= nil')
+    assert _n(game, 'destroyed') == 0
 
 
-def test_both_ends_out_does_not_mark(game):
-    _setup(game)
-    game.run('c1.socks.A, c1.socks.B = nil, nil poll()')
-    assert not _kept(game)
+def test_the_end_pulled_there_is_not_sent_back_as_a_change_here(game):
+    _setup(game, me=2, others=(1,))
+    game.run('cableFrom(1, "i101", "i11#Socket_1", "-") n = #sent clock = clock + 5 poll() clock = clock + 5 poll()')
+    assert not any(game.eval(f'sent[{i}][2]').startswith("cable|i101|")
+                   for i in range(int(game.eval('n')) + 1, _n(game, 'sent') + 1))
 
 
-def test_a_copy_is_not_marked(game):
-    _setup(game)
-    game.run('propsCopies["101"] = true c1.socks.B = nil poll()')
-    assert not _kept(game)
+# --- who hands a removed cable over -----------------------------------------
 
-
-def test_a_mooring_line_is_not_marked(game):
-    _setup(game)
-    game.run('c1.bMooringCable = true c1.socks.B = nil poll()')
-    assert not _kept(game)
-
-
-# --- when it is cleared -----------------------------------------------------
-
-def test_reset_clears_the_mark(game):
-    _setup(game)
-    game.run('c1.socks.B = nil poll()')
-    assert _kept(game)
-    game.run('power.reset()')
-    assert not _kept(game)
-
-
-def test_a_joiner_clears_the_mark_a_respawned_puppet_does_not(game):
-    _setup(game)
-    game.run('power.NP.newcomer(1) power.NP.newcomer(2)')   # the players already here
-    game.run('c1.socks.B = nil poll()')
-    assert _kept(game)
-    game.run('power.NP.newcomer(2)')                         # puppet made again
-    assert _kept(game)
-    game.run('power.NP.newcomer(4)')                         # loads the save: real cable
-    assert not _kept(game)
-
-
-def test_a_player_who_left_and_came_back_clears_the_mark(game):
-    _setup(game)
-    game.run('power.NP.newcomer(2)')
-    game.run('c1.socks.B = nil poll()')
-    game.run('power.NP.left(2) power.NP.newcomer(2)')
-    assert not _kept(game)
-
-
-# --- what the mark does -----------------------------------------------------
-
-def test_three_players_the_holder_hands_over_when_slot_2_removes_its_copy(game):
-    # Host and guest 2 swapped theirs for copies; guest 3 holds the only real
-    # cable. Guest 2 removes its copy: guest 3 must give, though slot 1 is lower.
+def test_a_cable_of_the_save_is_handed_over_by_the_lowest_slot_only(game):
+    # Real everywhere, also after an end was moved here: slot 1 hands it over.
     _setup(game, me=3, others=(1, 2))
     game.run('c1.socks.B = s7 poll()')
-    assert game.eval('fakeProps.goneHook(c1, "101", 2)') is True
-    assert _n(game, 'reeled') == 1 and _n(game, 'destroyed') == 0
-
-
-def test_three_players_unmarked_cable_still_follows_the_slot_rule(game):
-    # Without a change of ours (real everywhere), slot 1 hands it over, not us.
-    _setup(game, me=3, others=(1, 2))
     assert game.eval('fakeProps.goneHook(c1, "101", 2)') is False
     assert _n(game, 'reeled') == 0
 
 
-def test_the_copys_unplug_message_does_not_swap_the_last_real_cable(game):
-    # The copy's "-|x" comes before its gone: the marked real cable is handed
-    # over, not destroyed and replaced by a copy.
-    _setup(game, me=3, others=(1, 2))
-    game.run('c1.socks.B = s7 poll()')
-    game.run('cableFrom(2, "i101", "-", "i12#Socket_7")')
-    assert _n(game, 'destroyed') == 0
-    assert _n(game, 'reeled') == 1
-
-
-def test_two_players_the_copys_unplug_message_does_not_swap(game):
-    _setup(game, me=2, others=(1,))
-    game.run('c1.socks.B = s7 poll()')
-    game.run('cableFrom(1, "i101", "-", "i12#Socket_7")')
-    assert _n(game, 'destroyed') == 0
-    assert _n(game, 'reeled') == 1
-
-
-def test_unmarked_real_cable_is_still_swapped_for_a_copy(game):
-    # Somebody else pulled the end of the save cable: ours becomes a copy.
-    _setup(game, me=2, others=(1,))
-    game.run('cableFrom(1, "i101", "i11#Socket_1", "-")')
-    assert _n(game, 'destroyed') == 1
-    assert _n(game, 'reeled') == 0
+def test_the_lowest_slot_hands_it_over(game):
+    _setup(game, me=1, others=(2, 3))
+    assert game.eval('fakeProps.goneHook(c1, "101", 2)') is True
+    assert _n(game, 'destroyed') == 1 and _n(game, 'reeled') == 0
 
 
 # --- a vehicle's anchor line (user 2026-12-18, report 024525) ---------------------

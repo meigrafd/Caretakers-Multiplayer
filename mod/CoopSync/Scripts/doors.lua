@@ -225,6 +225,9 @@ end
 -- (audit #56; before, only the host sent, only for elevators it had loaded,
 -- and a height for one not loaded here was dropped).
 local lifts, liftScan, liftAt = {}, -100, 0
+-- Actor address -> path of the elevators in `lifts`, made anew at each scan:
+-- M.liftKey is asked every tick with what the player stands on.
+local liftByAddr = {}
 -- path -> { from = slot, at = time }: whose stop counts for the current one.
 -- path -> { d = distance, from = slot }: for an elevator not loaded here.
 local liftOwn, liftWant = {}, {}
@@ -268,6 +271,7 @@ local function liftTick(t)
                     local w = liftWant[path]
                     liftWant[path] = nil
                     lifts[path] = heldEntry(a, { name = a:GetFName():ToString(), d = a.PlatformDistance, moving = false,
+                        addr = a:GetAddress(),
                         want = (w and w.d) or (l and l.want), wantFrom = (w and w.from) or (l and l.wantFrom) })
                 end
             end)
@@ -278,6 +282,10 @@ local function liftTick(t)
                 if l.want then liftWant[path] = { d = l.want, from = l.wantFrom } end
                 lifts[path] = nil
             end
+        end
+        liftByAddr = {}
+        for path, l in pairs(lifts) do
+            if l.addr then liftByAddr[l.addr] = path end
         end
     end
     for path, l in pairs(lifts) do
@@ -302,6 +310,46 @@ local function liftTick(t)
         end)
         if not ok then lifts[path] = nil log.error("elevator error %s: %s", path, tostring(err)) end
     end
+end
+
+-- An elevator as something a player rides (main.lua sends, peers.lua places).
+-- Every game runs its own ride, and a player's puppet is shown a little
+-- behind what that player sent (rt.lua: 0.07 to 0.4 s, by how evenly the
+-- lines come). An elevator goes 4 m a second: the host's puppet rode 1.1 to
+-- 2.5 m under the floor the guest stood on beside it, head at the guest's
+-- feet, for the whole ride (report 20261218-220107). So a player on an
+-- elevator sends the place in the frame of its moving floor, as on a boat's
+-- deck, and the puppet is attached to this game's floor: it rides with it,
+-- whatever the delay, and whatever the two rides differ by.
+-- The frame is the actor's Platform component: it is what moves along the
+-- path, unscaled, and the floor, railings and switches hang on it (read in
+-- the running game 2026-12-18, upright and sideways elevators alike).
+M.LIFT = "lift:"
+
+function M.isLift(key) return type(key) == "string" and key:sub(1, 5) == M.LIFT end
+
+-- owner: the actor of what the player stands on. Its key for the pos line,
+-- nil when it is no elevator known here (the scan finds a new one within 5 s).
+function M.liftKey(owner)
+    local path = liftByAddr[owner:GetAddress()]
+    if path and lifts[path] then return M.LIFT .. path end
+end
+
+-- The table kept for the elevator behind a key while its actor lives, else
+-- nil: a new table when the actor was made anew (peers.lua compares it).
+function M.liftRaw(key)
+    local l = M.isLift(key) and lifts[key:sub(6)]
+    if l and l.a then return l end
+end
+
+-- The elevator's actor and its moving floor, or nil when it is not loaded here.
+function M.liftOf(key)
+    local l = M.liftRaw(key)
+    local a = l and l.a
+    if not a then return nil end
+    local floor = a.Platform
+    if not (floor and floor:IsValid()) then return nil end
+    return a, floor
 end
 
 -- An elevator here within r cm (across, height left out: a shaft is tall)
@@ -414,8 +462,9 @@ local function handleLift(msg)
             lifts[path], liftWant[path] = nil, { d = d, from = from }
             return
         end
-        l = heldEntry(a, { name = a:GetFName():ToString(), d = a.PlatformDistance, moving = false })
+        l = heldEntry(a, { name = a:GetFName():ToString(), d = a.PlatformDistance, moving = false, addr = a:GetAddress() })
         lifts[path] = l
+        liftByAddr[l.addr] = path
     end
     l.want, l.wantFrom = d, from
     local ok, err = pcall(function()
@@ -476,7 +525,7 @@ end
 -- A new world in the same game run.
 function M.reset()
     doors, order, scanAt, cursor, missing = {}, {}, -100, 1, {}
-    lifts, liftScan, liftAt, liftOwn, liftWant = {}, -100, 0, {}, {}
+    lifts, liftScan, liftAt, liftOwn, liftWant, liftByAddr = {}, -100, 0, {}, {}, {}
     lastState, driver, ownSentAt, wanted = {}, {}, {}, {}
     stateAt = {}
 end

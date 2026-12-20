@@ -1,9 +1,9 @@
 """power.lua's giveAway (audit #34): the game that hands a removed cable over
-destroys its real cable and sends the remover the cable's own ItemsConsumed.
-It used to unplug the cable into its own inventory and send, 3 s later,
-whatever that inventory had grown by: two removers within 3 s got both
-refunds in one give, and a cable the player reeled in meanwhile went too.
-Without a recipient or a readable amount the old way stays. Mocks from
+destroys its real cable and sends the remover what it cost: the cable's own
+ItemsConsumed, or a piece a metre for one that says none. (It used to unplug
+the cable into its own inventory and send, 3 s later, whatever that had grown
+by: two removers within 3 s got both refunds in one give; and a cable without a
+cost was never reeled in and stayed behind loose.) Mocks from
 test_power_kept_real.py."""
 from test_power_gate import SETUP
 from test_power_kept_real import EXTRA
@@ -64,33 +64,37 @@ def test_a_fractional_amount_is_sent_whole(game):
     assert game.eval('gives()') == "2|give|/Game/Items/Cable.Cable|4"
 
 
-def test_nothing_consumed_falls_back_to_unplugging(game):
+def test_a_cable_without_a_cost_is_paid_by_its_length_and_goes_too(game):
     _setup(game)
-    game.run('c1.ItemsConsumed = 0')
+    game.run('c1.ItemsConsumed = 0 c1.Cable = c1.Cable or {} c1.Cable.CableLength = 1500')
     game.run('fakeProps.goneHook(c1, "101", 2)')
-    assert game.eval('gives()') == ""
-    assert _n(game, 'released') > 0 and _n(game, 'destroyed') == 0
-    assert _n(game, 'delayed') == 1
+    assert game.eval('gives()') == "2|give|/Game/Items/Cable.Cable|15"
+    assert _n(game, 'destroyed') == 1 and _n(game, 'reeled') == 0 and _n(game, 'released') == 0
 
 
-def test_unknown_recipient_falls_back_and_keeps_the_cable_here(game):
+def test_a_remover_who_has_left_leaves_the_cable_to_this_player(game):
     _setup(game)
-    game.run('c1.ItemsConsumed = 4')
+    game.run('''
+    c1.ItemsConsumed = 4 got = {}
+    function inv:AddItems(items) for it, n in pairs(items) do got[#got + 1] = it.path .. "|" .. n end end
+    function controller:GetInventoryComponent() return inv end
+    ''')
     game.run('fakeProps.goneHook(c1, "101", 5)')
-    assert _n(game, 'released') > 0 and _n(game, 'destroyed') == 0
-    game.run('inv.n = inv.n + 4 for _, fn in ipairs(delayed) do fn() end')
-    assert game.eval('gives()') == "" and _n(game, 'removed') == 0
+    assert _n(game, 'destroyed') == 1
+    assert game.eval('gives()') == "" and game.eval('got[1]') == "/Game/Items/Cable.Cable|4"
 
 
-def test_unplugged_through_the_copy_destroys_and_lets_the_gone_go_out(game):
-    # applyCable's path: both ends out at the remover's copy. The removal
-    # here is sent as gone on purpose (props.lua), so it is not suppressed.
+def test_both_ends_out_at_the_other_is_no_removal(game):
+    # The other pulled both ends out: the cable lies there, here as well. Only
+    # its gone (picked up for good) hands it over.
     _setup(game)
     game.run('c1.ItemsConsumed = 5')
     game.run('cableFrom(2, "i101", "-", "-")')
+    assert game.eval('gives()') == "" and _n(game, 'destroyed') == 0
+    assert game.eval('next(c1.socks)') is None
+    game.run('fakeProps.goneHook(c1, "101", 2)')
     assert game.eval('gives()') == "2|give|/Game/Items/Cable.Cable|5"
-    assert _n(game, 'destroyed') == 1 and _n(game, 'suppressed') == 0
-    assert _n(game, 'released') == 0
+    assert _n(game, 'destroyed') == 1
 
 
 def test_a_mooring_line_is_never_given(game):
@@ -98,28 +102,3 @@ def test_a_mooring_line_is_never_given(game):
     game.run('c1.ItemsConsumed, c1.bMooringCable = 4, true')
     game.run('fakeProps.goneHook(c1, "101", 2)')
     assert game.eval('gives()') == "" and _n(game, 'destroyed') == 1
-
-
-def test_the_fallback_refunds_the_rest_of_the_length_to_the_remover_only(game):
-    # Upstream 0.2.45: the game's unplug gives back a stub of the cable; the
-    # rest of its length (CableLength, cm) is sent too, to the player who
-    # removed it, never to the others.
-    _setup(game)
-    game.run('c1.ItemsConsumed = 0')
-    game.run('c1.Cable = c1.Cable or {} c1.Cable.CableLength = 1500')
-    game.run('fakeProps.goneHook(c1, "101", 2)')
-    game.run('inv.n = inv.n + 4 for _, fn in ipairs(delayed) do fn() end')
-    assert game.eval('gives()') == "2|give|/Game/Items/Cable.Cable|4;2|give|/Game/Items/Cable.Cable|11"
-
-
-def test_the_fallback_without_a_pawn_before_sends_the_length_and_takes_nothing(game):
-    # Measuring needs the same inventories before and after: with no pawn at
-    # "before", its whole stock looked like growth 3 s later and was taken
-    # from this player and sent. Now the cable's length goes instead.
-    _setup(game)
-    game.run('c1.ItemsConsumed = 0')
-    game.run('c1.Cable = c1.Cable or {} c1.Cable.CableLength = 1500')
-    game.run('realPawn = pawn pawn = nil fakeProps.goneHook(c1, "101", 2) pawn = realPawn')
-    game.run('inv.n = inv.n + 4 for _, fn in ipairs(delayed) do fn() end')
-    assert _n(game, 'removed') == 0
-    assert game.eval('gives()') == "2|give|/Game/Items/Cable.Cable|15"

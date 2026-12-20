@@ -11,6 +11,7 @@ local T = require("text")
 local net = require("net")
 local latency = require("latency")
 local modsync = require("modsync")
+local hostupdate = require("hostupdate")
 local UEHelpers = require("UEHelpers")
 local log = require("log")
 
@@ -44,6 +45,15 @@ local lastClickAt = {}   -- address -> os.clock() of its last click, so two clic
 -- (Play where the world name was) ignored the first click. Our entries are equal height until a
 -- text box, so the same list position is the same place on screen; the cached geometry reads
 -- back as zeros through UE4SS (testbank/motor/menygeometri.lua).
+-- What is only to be read stands in a panel of its own, as plain text; only what
+-- can be pressed is a button. Every line was drawn as one of the game's buttons:
+-- of the six on the update page four did nothing (user 2026-12-19).
+local notes = {}         -- panel's address -> { first list position, number of lines }
+local noteCount = 0      -- names of the panels' parts: one used twice replaces the object that has it
+local noteFailed = false
+local NOTE = { WIDTH = 620, SIZE = 17, HEAD = 20, GAP = 14,
+    BACK = { R = 0.004, G = 0.004, B = 0.004, A = 0.92 },
+    TEXT = { R = 0.85, G = 0.85, B = 0.85, A = 1 }, WARN = { R = 1, G = 0.42, B = 0.05, A = 1 } }
 local placeAddr = {}     -- list position -> our button's address (only above any text box)
 local addrPlace = {}     -- our button's address -> list position
 local stillPlace, stillAt = nil, nil   -- position hovered at the redraw, and the cursor then
@@ -184,11 +194,28 @@ local function inviteEntry(add)
 end
 
 
+-- The warnings among the lines of a question, shown in a colour of their own.
+local function isWarning(text) return text == T("mods_warn1") or text == T("mods_warn2") end
+
 local function entries()
     local e = {}
     local function add(text, fn, sig) e[#e + 1] = { text = text, fn = fn, sig = sig } end
     -- The mods of the host are a question, so it is answerable while the join
     -- still runs: that is exactly when the host asks.
+    if page == "modsync" and hostupdate.active() then
+        -- The host's CoopSync (hostupdate.lua): the same page, asked before
+        -- anything else can be. Its first line counts up while the package
+        -- comes: a fixed sig, or the redraw would take Cancel from under a click.
+        for i, line in ipairs(hostupdate.lines()) do add(line, false, "upd" .. i .. hostupdate.state()) end
+        if hostupdate.pending() then
+            add(T("mods_install"), hostupdate.accept)
+            add(T("mods_decline"), function() hostupdate.decline() page = "mp" end)
+        elseif hostupdate.state() ~= "restart" then
+            add(T("cancel"), function() lobby.cancelJoin() page = "mp" end)
+        end
+        return e
+    end
+    if page == "modsync" and not (modsync.pending() or modsync.busy() or modsync.toRestart()) then page = "mp" end
     if page == "modsync" then
         for _, line in ipairs(modsync.lines()) do add(line, false) end
         if modsync.pending() then
@@ -302,13 +329,52 @@ local function applySlot(slot, src)
     pcall(function() slot:SetSize(src.Size) end)
 end
 
+-- The rows of list from i on that are only read, as one panel.
+local function notePanel(menu, list, first, last)
+    local tree = menu.WidgetTree
+    local function new(class)
+        noteCount = noteCount + 1
+        local w = StaticConstructObject(StaticFindObject("/Script/UMG." .. class), tree, FName("CoopNote" .. noteCount))
+        if not (w and w:IsValid()) then error("no " .. class) end
+        return w
+    end
+    local back, size, col = new("Border"), new("SizeBox"), new("VerticalBox")
+    back:SetBrushColor(NOTE.BACK)
+    back:SetPadding({ Left = 24, Top = 18, Right = 24, Bottom = 18 })
+    size:SetWidthOverride(NOTE.WIDTH)
+    size:AddChild(col)
+    back:AddChild(size)
+    local warned
+    for i = first, last do
+        local text = list[i].text
+        local warn = isWarning(text)
+        local tb = new("TextBlock")
+        pcall(function() tb:SetFont(menu.NewBtn.MainTB.Font) end)
+        tb:SetFontSize(i == first and NOTE.HEAD or NOTE.SIZE)
+        tb:SetColorAndOpacity({ SpecifiedColor = warn and NOTE.WARN or NOTE.TEXT, ColorUseRule = 0 })
+        tb:SetAutoWrapText(true)
+        tb:SetText(FText(text))
+        -- The first line apart from the rest, and the warnings as one block.
+        local gap = (i == first + 1 or warn ~= warned) and i > first and NOTE.GAP or (i > first and 4 or 0)
+        col:AddChildToVerticalBox(tb):SetPadding({ Left = 0, Top = gap, Right = 0, Bottom = 0 })
+        warned = warn
+    end
+    return back
+end
+
+local function noteLines(back)
+    local size = children(back)[1]
+    local col = size and children(size)[1]
+    return col and children(col) or {}
+end
+
 -- UMG has no insert, so the game's buttons from Options down are taken out
 -- and put back after ours, which puts ours just above Options.
 local function render(menu, list)
     stillPlace = hoverWas and addrPlace[hoverWas]
     stillAt = stillPlace and mousePos()
     placeAddr, addrPlace = {}, {}
-    liveAt, liveText = {}, {}
+    liveAt, liveText, notes = {}, {}, {}
     local root = buttonPanel(menu)
     for _, w in ipairs(children(root)) do
         local a = w:GetAddress()
@@ -332,8 +398,26 @@ local function render(menu, list)
     local look = slotOf(menu.NewBtn)
     local cls = StaticFindObject(BTN_CLASS)
     local wbl = StaticFindObject(WBL)
+    local shown = 0         -- the last position a panel shows
     for i, x in ipairs(list) do
-        local btn = wbl:Create(menu, cls, localPC())
+        if not x.fn and i > shown and not noteFailed then
+            local last = i
+            while list[last + 1] and not list[last + 1].fn do last = last + 1 end
+            local ok, panel = pcall(notePanel, menu, list, i, last)
+            if ok then
+                applySlot(root:AddChild(panel), look)
+                local a = panel:GetAddress()
+                ours[a], notes[a], shown = false, { i, last }, last
+                for k = i, last do
+                    if list[k].sig then liveAt[k], liveText[a .. ":" .. k] = a .. ":" .. k, list[k].text end
+                end
+            else
+                -- As buttons then, as before: the question must be readable.
+                noteFailed = true
+                log.error("menu: text panel: %s", tostring(panel))
+            end
+        end
+        local btn = i > shown and wbl:Create(menu, cls, localPC())
         if btn and btn:IsValid() then
             copyLook(menu.NewBtn, btn)
             -- The title menu writes its buttons in capitals, the pause menu
@@ -375,6 +459,18 @@ local function updateLive(menu, list)
     local ok, err = pcall(function()
         for _, w in ipairs(children(buttonPanel(menu))) do
             local a = w:GetAddress()
+            local note = notes[a]
+            if note then
+                local lines = noteLines(w)
+                for k = note[1], note[2] do
+                    local id = a .. ":" .. k
+                    local tb = lines[k - note[1] + 1]
+                    if tb and want[id] and want[id] ~= liveText[id] then
+                        tb:SetText(FText(want[id]))
+                        liveText[id] = want[id]
+                    end
+                end
+            end
             local text = want[a]
             if text and text ~= liveText[a] then
                 w:SetText(FText(text), 0)
@@ -494,6 +590,8 @@ end
 -- the signature that decides a redraw.
 M.entries = function() return entries() end
 M.signature = function(list) return signature(list) end
+M.render = function(menu, list) return render(menu, list) end
+M.updateLive = function(menu, list) return updateLive(menu, list) end
 
 function M.init(lobbyModule, logFn, localPCFn, friendsModule)
     lobby, log, localPC, friends = lobbyModule, log.of(logFn), localPCFn, friendsModule
