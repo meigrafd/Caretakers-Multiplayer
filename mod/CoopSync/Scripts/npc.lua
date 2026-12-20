@@ -97,6 +97,42 @@ local function keyOf(a)
     return "p" .. pathOf(a)
 end
 
+-- `hidden` is kept by address, and the game gives the address of an actor it
+-- has freed to one it makes later. A mark left behind by a hidden creature
+-- that is gone (a guest's own sharks are hidden and unload within a minute,
+-- every few minutes while sailing) then took the new creature for a hidden
+-- one: the scan passed it over for as long as it lived, so it was never
+-- hidden, never sent, and swam and bit in this game alone (user 2026-12-20,
+-- report 20261220-225754: of three ram sharks a guest's game made at
+-- 22:39:00 two were hidden within a second and the third never named; it
+-- lived 18 minutes there, went after that guest and was killed by them, and
+-- the host knew of none). A mark counts for the actor it was made for only:
+-- the same full name, and through the DLL the hold made then still alive (a
+-- weak pointer: an address in use again by another object answers gone).
+function M.hiddenHere(addr, full)
+    local h = hidden[addr]
+    if not h then return false end
+    local same = h.name == full
+    if same and h.k and native.holdOn then same = native.held(h.k) ~= nil end
+    if same then return true end
+    hidden[addr] = nil
+    native.unhold(h.k)
+    if log.debugOn then
+        log.debug("npc: the address of the hidden %s, which is gone, is %s's now: not taken for hidden",
+            tostring(h.name):match("[^.:]+$") or "?", tostring(full):match("[^.:]+$") or "?")
+    end
+    return false
+end
+-- The marks of hidden creatures that are gone, let go with their holds
+-- (once per scan, one call into the DLL each; without the DLL nothing can be
+-- asked of an actor that may be freed, and M.hiddenHere tells by the name).
+function M.hiddenGone()
+    if not native.holdOn then return end
+    for addr, h in pairs(hidden) do
+        if h.k and not native.held(h.k) then hidden[addr] = nil end
+    end
+end
+
 -- Active = ticking and possessed; the level also holds idle templates.
 local function scan()
     if now() - lastScan < SCAN_SECONDS then return end
@@ -106,18 +142,21 @@ local function scan()
     lastScan = now()
     local ok, found = pcall(native.all, NPC_CLASS, 0x10)
     if ok and found then M.removeFarDead(found) end
+    M.hiddenGone()
     -- Held (native.heldMap): the list is read every stream tick and kept for
     -- 2 s or more; a creature freed meanwhile (killed, its cell streamed out
     -- while sailing) reads nil instead of an access violation in IsValid.
     local fresh = native.heldMap()
     for _, a in ipairs((ok and found) or {}) do
         pcall(function()
-            if not a:IsValid() or a:GetFullName():find("Default__", 1, true) then return end
+            if not a:IsValid() then return end
+            local full = a:GetFullName()
+            if full:find("Default__", 1, true) then return end
             local addr = a:GetAddress()
             local active = tamed[addr] or (a:IsActorTickEnabled() and a.Controller and a.Controller:IsValid())
             local ck = copyOf[addr]
             if ck and M.owned[ck] and isHost then return end      -- a leader's copy of another player's companion: not its own
-            if active and not hidden[addr] then fresh[M.ownKey[addr] or keyOf(a)] = a end
+            if active and not M.hiddenHere(addr, full) then fresh[M.ownKey[addr] or keyOf(a)] = a end
         end)
     end
     for key in pairs(fresh) do
@@ -584,12 +623,60 @@ end
 -- A creature's shots at a guest. They pass through the guest's puppet (it
 -- answers no projectile and the game deals it no damage, peers.lua), so none of
 -- them ever arrived (reports 2026-12-15: 58 hits on the host, none on a guest).
--- The game counts each ability's shots (TotalNumActivations): those counted
--- while the creature's target is a puppet go to that player, with the weapon's
--- own damage, times the chance to hit that the weapon's spread leaves.
--- Whether the creature can shoot at its target at all is the game's decision.
-M.SHOT = { ABILITIES = { c = "BP_WeaponAbility_Common", s = "BP_WeaponAbility_Special" }, BODY = 50 }  -- BODY: cm, a player's half width with some of the height
-M.fired = {}                 -- key -> { slot, c = count, s = count }
+-- The shots fired while the creature's target is a puppet go to that player,
+-- with the weapon's own damage, times the chance to hit that the weapon's
+-- spread leaves. Whether the creature can shoot at its target at all is the
+-- game's decision.
+-- A shot is the ability's own event (OnAbilityActivated, once per shot), heard
+-- through the DLL (native.onCall). Until 2026-12-20 the ability's
+-- TotalNumActivations was read twice a second and the difference taken for
+-- the shots: the game's blueprint has that variable and never writes it (no
+-- line of BP_WeaponAbility_Common does), so no shot was ever counted and no
+-- creature's shot ever hurt a guest (user 2026-12-20, report 20261220-224416:
+-- a ball robot after player 2 fired three shells, ActivateRangedAbilityInternal,
+-- SpawnShell and OnAbilityActivated three times each in the host's journal,
+-- and nothing was sent; no "shot ... times" line in any log since 0.3.32).
+-- Without the DLL's hooks the shots are not heard and the log says so.
+M.SHOT = { ABILITIES = { c = "BP_WeaponAbility_Common", s = "BP_WeaponAbility_Special" }, BODY = 50,  -- BODY: cm, a player's half width with some of the height
+    FN = "/Game/Blueprints/Weapon/Abilities/BP_WeaponAbility_Common.BP_WeaponAbility_Common_C:OnAbilityActivated",
+    -- s between two tries to hook it: the blueprint is in the game once the
+    -- first weapon or armed creature is.
+    ASK = 5 }
+-- key -> { slot (the puppet's player it is after), addr (the creature's),
+-- ab (ability address -> tag), n (tag -> shots heard, not dealt yet) }
+M.fired = {}
+M.firedAt = {}               -- creature address -> key, for the creatures in M.fired
+M.shotHook = { on = false, at = -100, said = false }   -- for the mod's life: a hook stays in
+function M.listenShots()
+    local h = M.shotHook
+    if h.on or now() - h.at < M.SHOT.ASK then return end
+    h.at = now()
+    h.on = native.onCall(M.SHOT.FN, M.onShot) == true
+    if h.on then
+        log.debug("npc: the creatures' shots are heard")
+    elseif not h.said then
+        h.said = true
+        log.debug("npc: the creatures' shots are not heard yet (no DLL hooks, or no weapon in the world so far): none reaches a guest")
+    end
+end
+-- The game activated a weapon ability (any: a player's weapon as well): one
+-- shot of a creature that is after a puppet.
+function M.onShot(c)
+    if not (c and c:IsValid()) or next(M.firedAt) == nil then return end
+    local o = c:GetOwner()
+    local key = o and o:IsValid() and M.firedAt[o:GetAddress()]
+    local f = key and M.fired[key]
+    local tag = f and f.ab[c:GetAddress()]
+    if tag then f.n[tag] = (f.n[tag] or 0) + 1 end
+end
+function M.forgetShots(key, why)
+    local f = M.fired[key]
+    if not f then return end
+    M.fired[key], M.firedAt[f.addr] = nil, nil
+    local left = 0
+    for _, n in pairs(f.n) do left = left + n end
+    if left > 0 then log.debug("npc: %s fired %d times and %s: dealt to nobody", key, left, why) end
+end
 -- The game adds a random vector of the length `spread` to the direction (game
 -- file, 5e2d590): the share of them that stay within BODY at this distance.
 function M.hitShare(spread, d)
@@ -599,19 +686,28 @@ end
 function M.countShots(key, a, targetAddr, dolls, al)
     local p
     for _, q in ipairs(dolls) do if q.addr == targetAddr then p = q break end end
-    if not (targetAddr and p) then M.fired[key] = nil return end
-    local was = M.fired[key]
-    local f = { slot = p.slot }
-    M.fired[key] = f
-    for tag, field in pairs(M.SHOT.ABILITIES) do
+    if not (targetAddr and p) then M.forgetShots(key, "is after no player's puppet any more") return end
+    local f, addr = M.fired[key], a:GetAddress()
+    if not f or f.slot ~= p.slot or f.addr ~= addr then
+        -- After this puppet from now on: its abilities, to tell their shots apart.
+        M.forgetShots(key, "turned to another player")
+        f = { slot = p.slot, addr = addr, ab = {}, n = {} }
+        for tag, field in pairs(M.SHOT.ABILITIES) do
+            pcall(function()
+                local c = a[field]
+                if c and c:IsValid() then f.ab[c:GetAddress()] = tag end
+            end)
+        end
+        if next(f.ab) == nil then return end
+        M.fired[key], M.firedAt[addr] = f, key
+        M.listenShots()
+        return
+    end
+    for tag, shots in pairs(f.n) do
+        f.n[tag] = nil
         pcall(function()
-            local c = a[field]
+            local c = a[M.SHOT.ABILITIES[tag]]
             if not (c and c:IsValid()) then return end
-            local n = c.TotalNumActivations
-            if type(n) ~= "number" then return end
-            f[tag] = n
-            local shots = was and was.slot == p.slot and was[tag] and n - was[tag] or 0
-            if shots <= 0 then return end
             local w = c.WeaponData
             local dmg, spread, d = w.Attack.Damage, w.DirectionVariance, dist(al, p.at)
             local sum = dmg * shots * M.hitShare(spread, d)
@@ -638,6 +734,11 @@ local function hunt()
                     wet = inWater(doll, M.peers.swims and M.peers.swims(slot)) }
             end)
         end)
+    end
+    -- No shot is kept for a creature that is gone or dead, or with no puppet left.
+    for key in pairs(M.fired) do
+        local a, hs = npcs[key], healthSeen[key]
+        if #dolls == 0 or not (a and a:IsValid()) or (hs and hs.h and hs.h <= 0) then M.forgetShots(key, "is gone or dead") end
     end
     if #dolls == 0 and next(huntTarget) == nil then return end
     local me = localPC().Pawn
@@ -945,11 +1046,12 @@ end
 
 -- quiet: the caller logs its own line.
 local function hide(a, key, quiet)
-    local addr = a:GetAddress()
-    if hidden[addr] then return end
+    local addr, full = a:GetAddress(), a:GetFullName()
+    if M.hiddenHere(addr, full) then return end
     -- The actor, and whether it was this game's own (a copy is hidden quietly):
     -- an own one is shown again when this game leads its zone (M.setRole).
-    hidden[addr] = { k = native.hold(a), own = not quiet }
+    -- name: whose mark this is (M.hiddenHere).
+    hidden[addr] = { k = native.hold(a), own = not quiet, name = full }
     pcall(function() if a.Controller and a.Controller:IsValid() then a.Controller:SetActorTickEnabled(false) end end)
     pcall(function() a:SetActorTickEnabled(false) end)
     pcall(function() a:SetActorEnableCollision(false) end)
@@ -1018,6 +1120,13 @@ end
 
 function M.copyEnded(key, e, reason, text)
     if M.copyHandle[key] ~= e then return end
+    if M.wreckEnded(key, text) then
+        e.tag = nil
+        M.dropHandle(key)
+        M.forgetCopy(key)
+        M.copyEnds[key] = nil
+        return
+    end
     local C = M.COPY
     local age = now() - e.born
     local b = M.copyEnds[key] or { n = 0 }
@@ -1128,7 +1237,7 @@ end
 function M.forgetCopy(key)
     copyObj[key], copies[key] = nil, nil
     for addr, k in pairs(copyOf) do
-        if k == key then copyOf[addr], tamed[addr], M.SETTLE.at[addr] = nil, nil, nil end
+        if k == key then copyOf[addr], tamed[addr], M.SETTLE.at[addr], M.WRECK.at[addr] = nil, nil, nil, nil end
     end
 end
 
@@ -1389,6 +1498,7 @@ function M.mirrorOwned(wanted)
             local a = localFor(key)
             if a then
                 tame(a, key)
+                if deadKeys[key] then M.wreckDies(key, a) end
                 if tamed[a:GetAddress()] then
                     tamed[a:GetAddress()] = now()
                     pcall(M.settle, a, key)
@@ -1417,13 +1527,16 @@ local function mirror()
         local r = remote[key]
         local a = localFor(key)
         if a then
-            if iOwn(key) then (deadKeys[key] and M.ownWreck or untame)(a, key) else tame(a, key) end
+            if iOwn(key) then (deadKeys[key] and M.ownWreck or untame)(a, key) else
+                tame(a, key)
+                if deadKeys[key] then M.wreckDies(key, a) end
+            end
             if tamed[a:GetAddress()] then
                 tamed[a:GetAddress()] = now()
                 pcall(M.settle, a, key)
             end
             wanted[a:GetAddress()] = true
-        elseif r and r.class and not pending and M.copyDue(key) then
+        elseif r and r.class and not pending and M.copyDue(key) and not M.wreckApart(key, r) then
             -- r.class: a line with the class has come (every LIST_SECONDS).
             M.makeCopy(key, r)
         end
@@ -1789,6 +1902,164 @@ local function takeHit(key, dmg, from, own)
     say("npc: player %s hit %s (%.0f): %s, health now %s", tostring(from), key, dmg, ok and "ok" or tostring(err), okH and tostring(h) or "?")
 end
 
+-- A wreck at its owner is a wreck here (user 2026-12-20, reports
+-- 20261220-221709 and -222348: a guest could not take a destroyed ball robot
+-- nor an angel apart).
+-- The game lets the dismantle tool work on a creature that died. A copy only
+-- shown dead (OnVisualizeDeath, since 2026-12-14) had not: alive with all its
+-- health, and no charge of the tool ever began on it (22:16:29). The one copy
+-- the guest's own shots killed after its owner's death (22:22:56) was taken
+-- apart half a minute later. So the copy dies here, by the game's own damage,
+-- when its owner says dead:
+--  * the exp of that death is not this player's gain (prog.mirrored, as for a
+--    quest completed on another's word): the owner's game counted the kill;
+--  * what the copy drops here is this game's own and goes as every own item
+--    the leader does not have (world.lua);
+--  * on the tick only, never in the frame hook, where the npc lines are
+--    handled: a death spawns and may load (what it drops, its effects), and
+--    loading in the frame hook kills the game. At once when the owner's word
+--    comes (npchp), and in the mirror pass, once a second, for a copy made
+--    later or one that is still alive;
+--  * a round is a call into the game, with twice the damage of the round
+--    before (a damage resistance takes its share). A copy still alive after
+--    TRIES rounds, or one with no health at all, is shown dead as before and
+--    the log says that it cannot be taken apart here: a wreck lies there for
+--    minutes, and it would be hit for all of them;
+--  * a copy the game removes after it died here is made anew (M.makeCopy);
+--    that one is only shown dead, or it would die here every few seconds.
+-- A copy taken apart here (the DLL tells its end of play, in
+-- BP_Actor_Recycler) is told to the game that runs the creature, which
+-- removes its wreck (npcscrap): it came back as a fresh copy three seconds
+-- later (22:23:37), alive again, and the wreck lay at the host to be taken
+-- apart a second time. No copy is made for that key until the leader's list
+-- has dropped it, or says that it lives.
+M.WRECK = { TRIES = 6, at = {}, key = {} }   -- at: actor address -> { key, n, done, killed, shown }; key: host key -> "apart" | "shown"
+
+-- The game's own death visuals (ragdoll, effect), once: "ok", or what failed.
+function M.wreckShown(a, st)
+    if st.shown then return st.shown end
+    local okV, errV = pcall(function() a:OnVisualizeDeath() end)
+    st.shown = okV and "ok" or tostring(errV)
+    return st.shown
+end
+
+function M.wreckDies(key, a)
+    local W, addr = M.WRECK, a:GetAddress()
+    local st = W.at[addr]
+    -- (An address is given to a new actor once its old one is freed.)
+    if not st or st.key ~= key then
+        st = { key = key, n = 0 }
+        W.at[addr] = st
+    end
+    if st.done then return end
+    -- One the game is destroying right now is left alone (as in M.frame).
+    local okB, dying = pcall(function() return a:IsActorBeingDestroyed() end)
+    if okB and dying then return end
+    local okH, mine = pcall(healthOf, a)
+    if okH and mine and mine <= 0 then
+        st.done = true
+        log.debug("npc: %s died on owner, dead here as well", key)
+        return
+    end
+    local why
+    if not (okH and mine) then why = "it has no health here"
+    elseif W.key[key] == "shown" then why = "the game removed the copy that had died here"
+    else
+        st.n = st.n + 1
+        local dt, okD, errD = damageType(false), false, "no damage type loaded yet"
+        if dt then
+            local function deal()
+                dealing = true
+                local ok, err = pcall(function()
+                    FindFirstOf("VoyageCombatSubsystem"):DoDamage(a, nil, nil, dt, a:K2_GetActorLocation(),
+                        { X = 0, Y = 0, Z = -1 }, mine * 2 ^ (st.n - 1))
+                end)
+                dealing = false
+                if not ok then error(err, 0) end
+            end
+            local pg = package.loaded.prog
+            okD, errD = pcall(function() if pg and pg.mirrored then pg.mirrored(deal) else deal() end end)
+        end
+        local okA, after = pcall(healthOf, a)
+        if okD and okA and after and after <= 0 then
+            st.done, st.killed = true, true
+            log.debug("npc: %s died on owner, its copy died here by the game's own damage (%.0f health, round %d)", key, mine, st.n)
+            return
+        end
+        if st.n < W.TRIES then
+            -- Looks dead meanwhile.
+            M.wreckShown(a, st)
+            return
+        end
+        why = string.format("%s health left after %d rounds%s", okA and after and string.format("%.0f", after) or "?", st.n,
+            okD and "" or ", the last one failed: " .. tostring(errD))
+    end
+    st.done = true
+    log.warn("npc: %s died on owner, its copy does not die here (%s): shown dead only (%s), it cannot be taken apart in this game",
+        key, why, M.wreckShown(a, st))
+end
+
+-- The game ended the copy of key (M.copyEnded). true: a wreck taken apart
+-- here, which is told and not made anew.
+function M.wreckEnded(key, text)
+    local W, st = M.WRECK, nil
+    for addr, k in pairs(copyOf) do
+        if k == key then st = W.at[addr] or st end
+    end
+    if not deadKeys[key] then return false end
+    if tostring(text):find("BP_Actor_Recycler", 1, true) then
+        W.key[key] = "apart"
+        net.sendTo(M.boss(), "npcscrap", key)
+        log("npc: the wreck of %s was taken apart here: player %s, whose game runs it, is told", key, tostring(M.boss()))
+        return true
+    end
+    if st and st.killed then
+        W.key[key] = "shown"
+        log("npc: the game removed the copy of %s after it died here: the next one is only shown dead", key)
+    end
+    return false
+end
+
+-- Is key a wreck taken apart here that its leader still lists as dead?
+function M.wreckApart(key, r)
+    if M.WRECK.key[key] ~= "apart" then return false end
+    if r and r.h and r.h > 0 then
+        M.WRECK.key[key] = nil
+        return false
+    end
+    return true
+end
+
+-- The leader's new list: what was kept for keys no longer in it goes.
+function M.wreckList(list)
+    local W = M.WRECK
+    for key in pairs(W.key) do
+        if not list[key] then W.key[key] = nil end
+    end
+    for addr, st in pairs(W.at) do
+        if not list[st.key] then W.at[addr] = nil end
+    end
+end
+
+-- The game that runs the creature: a follower took its wreck apart. Removed
+-- without damage (persist.lua), so nothing drops a second time; the others'
+-- copies go when the list no longer has it.
+function M.scrapped(key, from)
+    if not key or not M.leads() then return end
+    local a = npcs[key]
+    if not (a and a:IsValid()) or copyOf[a:GetAddress()] then
+        log.debug("npc: player %s took the wreck of %s apart, which is not in this world (any more)", tostring(from), key)
+        return
+    end
+    local okH, h = pcall(healthOf, a)
+    if not (M.deadHere(key) or (okH and h and h <= 0)) then
+        log.warn("npc: player %s took the wreck of %s apart, which lives here (health %s): left", tostring(from), key, okH and tostring(h) or "?")
+        return
+    end
+    npcs[key] = nil
+    log("npc: player %s took the wreck of %s apart: removed here (%s)", tostring(from), key, tostring(M.removeActor(a)))
+end
+
 -- Follower: health only goes down, by the game's own damage.
 local function followHealth(key, a, h)
     if not h then return end
@@ -1797,14 +2068,9 @@ local function followHealth(key, a, h)
         -- flyer crashed to the deck and lay there) and its place is still sent; hidden
         -- here, the wreck was never seen by 2an (user 2026-11-25, bench 2026-11-27).
         -- It goes when the host's list drops it.
-        if not deadKeys[key] then
-            deadKeys[key] = true
-            -- Shown dead (user 2026-12-14: dead at the host, swimming on at a
-            -- guest). The game's own death visuals only (ragdoll, effect):
-            -- no damage, so no second loot (the owner's game dropped it).
-            local okV, errV = pcall(function() a:OnVisualizeDeath() end)
-            log.debug("npc: %s died on owner, stays as wreck, shown dead: %s", key, okV and "ok" or tostring(errV))
-        end
+        -- Dead here too (user 2026-12-14: dead at the host, swimming on at a
+        -- guest), by the game's own death, on the tick: M.WRECK.
+        deadKeys[key] = true
         return
     end
     local okH, mine = pcall(healthOf, a)
@@ -2291,7 +2557,7 @@ function M.reset()
     owner, lastSwitch, healthSeen, deadKeys = {}, {}, {}, {}
     classOf, classSentAt, npcGates = {}, {}, {}
     M.isBall, M.lockFought = {}, {}
-    M.dataOf, M.fired = {}, {}
+    M.dataOf, M.fired, M.firedAt = {}, {}, {}
     for _, e in ipairs(M.sprung) do native.release(e.h) end
     M.sprung, M.followSince = {}, now and now() or nil
     M.owned, M.ownKey, M.claimed, M.ownSaid = {}, {}, {}, -100
@@ -2307,6 +2573,7 @@ function M.reset()
     M.sessionDead = {}
     M.towing, M.towLast = {}, -100
     M.inHand, M.handLast = {}, -100
+    M.WRECK.at, M.WRECK.key = {}, {}
 end
 
 -- npc lines sent (main.lua's 5 s diagnosis reads and clears it).
@@ -2526,7 +2793,11 @@ function M.handle(msg)
         local r = remote[key]
         if r then r.h, r.hAt = h, now() end
         local a = actorFor(key)
-        if a then followHealth(key, a, h) end
+        if a then
+            followHealth(key, a, h)
+            -- This kind is handled on the tick (inbox.lua): the copy dies now.
+            if h <= 0 and not iOwn(key) then M.wreckDies(key, a) end
+        end
         return true
     elseif kind == "npchit" then
         -- msg[5]: "1" the sender's own hit, "0" something else hit its copy.
@@ -2538,6 +2809,9 @@ function M.handle(msg)
         return true
     elseif kind == "npcnot" then
         if msg.from == net.HOST and msg[3] and M.owned[msg[3]] then M.dropOwned(msg[3], "the host's world has it itself") end
+        return true
+    elseif kind == "npcscrap" then
+        M.scrapped(msg[3], msg.from)
         return true
     elseif kind == "npcspring" then
         local l = { X = tonumber(msg[5]), Y = tonumber(msg[6]), Z = tonumber(msg[7]) }
@@ -2580,6 +2854,7 @@ function M.handle(msg)
         local list = {}
         for key in (msg[3] or ""):gmatch("[^,]+") do list[key] = true end
         for key in pairs(remote) do if not list[key] then remote[key] = nil end end
+        M.wreckList(list)
         hostList, hostListAt = list, now()
         return true
     end

@@ -100,19 +100,133 @@ def test_a_shark_outside_leaves_a_guest_in_the_dry_hall_alone(host):
     assert host.eval('toSlot[1]').startswith("2>npcbite|id7|50.0")
 
 
-def test_shots_at_a_guest_are_counted_and_dealt_to_them(host):
-    host.run('''gun = { TotalNumActivations = 40, WeaponData = { Attack = { Damage = 2 }, DirectionVariance = 0 } }
-        function gun:IsValid() return true end
-        r.BP_WeaponAbility_Common = gun
-        doll(2, 500, -1575) r.Controller.CurrentTarget = ME step(8)''')
-    assert host.eval('#toSlot') == 0                     # what it fired before is nobody's
-    host.run('gun.TotalNumActivations = 43 step()')
+# The DLL's hooks as native.lua asks for them: a hooked function's calls come as
+# (lost, id, object, ...) from CoopNativeFnEvents, at most six at a time.
+SHOTS = '''
+hookedFn, calls = {}, {}
+local shotFn = { IsValid = function() return true end, GetAddress = function() return 4242 end }
+OBJ["/Game/Blueprints/Weapon/Abilities/BP_WeaponAbility_Common.BP_WeaponAbility_Common_C:OnAbilityActivated"] = shotFn
+CoopNativeHooks = function() return true end
+CoopNativeTrace = function() end
+CoopNativeHookFn = function(addr, id) hookedFn[#hookedFn + 1] = { addr, id } return true end
+CoopNativeFnEvents = function()
+    local c = table.remove(calls, 1)
+    if not c or not hookedFn[1] then return 0 end
+    return 0, hookedFn[1][2], c
+end
+CoopNativeEnded = function() end
+-- native.lua asked for the hooks before these mocks were there, and looks
+-- functions up with the StaticFindObject of the moment it was loaded.
+native.hooks()
+native.hooksOn = true
+for i = 1, 60 do
+    local name = debug.getupvalue(native.onCall, i)
+    if not name then break end
+    if name == "rawFind" then debug.setupvalue(native.onCall, i, StaticFindObject) end
+end
+function ability(owner, addr, dmg, spread)
+    local g = { WeaponData = { Attack = { Damage = dmg or 2 }, DirectionVariance = spread or 0 }, TotalNumActivations = 0 }
+    function g:IsValid() return true end
+    function g:GetAddress() return addr end
+    function g:GetOwner() return owner end
+    return g
+end
+-- The game fires n shots with this ability; the mod hears of them at its next pump.
+function fire(g, n) for _ = 1, n or 1 do calls[#calls + 1] = g end native.pump() end
+gun = ability(r, 501)
+r.BP_WeaponAbility_Common = gun
+'''
+
+
+def _armed(host):
+    host.run(SHOTS + 'doll(2, 500, -1575) r.Controller.CurrentTarget = ME step(8)')
+    assert host.eval('r.Controller.CurrentTarget == DOLLS[2]') is True
+    assert host.eval('#hookedFn') == 1 and host.eval('hookedFn[1][1]') == 4242
+    return host
+
+
+def test_shots_at_a_guest_are_heard_and_dealt_to_them(host):
+    """User 2026-12-20: a ball robot did a guest no harm. Its shots were taken
+    from a counter of the game's blueprint that the game never writes."""
+    _armed(host)
+    assert host.eval('#toSlot') == 0
+    host.run('fire(gun, 3) step()')
     assert host.eval('toSlot[#toSlot]') == "2>npcbite|id7|6.00|0.0|0.0|-1587.0|2|c"
     host.run('step(3)')
-    assert host.eval('#toSlot') == 1
-    # Back on the host: the game itself deals those.
-    host.run('DOLLS[2].at.X = 9000 step(2) gun.TotalNumActivations = 60 step(2)')
-    assert host.eval('#toSlot') == 1
+    assert host.eval('#toSlot') == 1                     # each shot once
+
+
+def test_the_games_counter_is_not_what_counts(host):
+    """TotalNumActivations stays as it is in the game, and was all that was read."""
+    _armed(host)
+    host.run('gun.TotalNumActivations = 43 step(2)')
+    assert host.eval('#toSlot') == 0
+    host.run('fire(gun, 1) step()')
+    assert host.eval('toSlot[#toSlot]').startswith("2>npcbite|id7|2.00|")
+
+
+def test_what_it_fired_before_it_was_after_the_guest_is_nobodys(host):
+    host.run(SHOTS + 'r.Controller.CurrentTarget = ME step(2) fire(gun, 5) doll(2, 500, -1575) step(8)')
+    assert host.eval('r.Controller.CurrentTarget == DOLLS[2]') is True
+    assert host.eval('#toSlot') == 0
+
+
+def test_back_on_the_host_the_game_itself_deals_them(host):
+    _armed(host)
+    host.run('DOLLS[2].at.X = 9000 step(2)')
+    assert host.eval('r.Controller.CurrentTarget == ME') is True
+    host.run('fire(gun, 17) step(2)')
+    assert host.eval('#toSlot') == 0
+    # After the guest again: only what it fires from then on.
+    host.run('DOLLS[2].at.X = 500 step(3) fire(gun, 1) step()')
+    assert host.eval('#toSlot') == 1 and host.eval('toSlot[1]').startswith("2>npcbite|id7|2.00|")
+
+
+def test_each_ability_deals_its_own_damage(host):
+    host.run(SHOTS + 'special = ability(r, 502, 30) r.BP_WeaponAbility_Special = special '
+             'doll(2, 500, -1575) r.Controller.CurrentTarget = ME step(8)')
+    host.run('fire(gun, 2) fire(special, 1) step()')
+    got = sorted(host.eval('toSlot').values())
+    assert got == ["2>npcbite|id7|30.00|0.0|0.0|-1587.0|2|s", "2>npcbite|id7|4.00|0.0|0.0|-1587.0|2|c"]
+
+
+def test_a_players_own_shots_and_another_creatures_are_not_this_ones(host):
+    _armed(host)
+    host.run('mine = ability(ME, 777, 99) other = ability({ IsValid = function() return true end, '
+             'GetAddress = function() return 31337 end }, 778, 99) fire(mine, 4) fire(other, 4) step(2)')
+    assert host.eval('#toSlot') == 0
+
+
+def test_an_ability_gone_by_the_time_it_is_told_counts_nothing(host):
+    _armed(host)
+    host.run('dead = ability(r, 501) dead.IsValid = function() return false end fire(dead, 2) step(2)')
+    assert host.eval('#toSlot') == 0
+
+
+def test_a_dead_creature_is_listened_to_no_more(host):
+    _armed(host)
+    host.run('r.health = 0 for _ = 1, 6 do clock = clock + 0.6 npc.tick() npc.sendStreams() end')
+    assert host.eval('next(npc.fired)') is None and host.eval('next(npc.firedAt)') is None
+    host.run('fire(gun, 2) step(3)')
+    assert host.eval('#toSlot') == 0
+
+
+def test_nor_one_whose_guest_has_left(host):
+    _armed(host)
+    host.run('DOLLS[2] = nil step(2)')
+    assert host.eval('next(npc.fired)') is None and host.eval('next(npc.firedAt)') is None
+
+
+def test_the_hook_is_asked_for_once(host):
+    _armed(host)
+    host.run('fire(gun, 1) step(20)')
+    assert host.eval('#hookedFn') == 1
+
+
+def test_without_the_dll_no_shot_is_heard_and_nothing_fails(host):
+    host.run(SHOTS + 'native.hooksOn = false doll(2, 500, -1575) r.Controller.CurrentTarget = ME step(20)')
+    assert host.eval('#hookedFn') == 0 and host.eval('#toSlot') == 0
+    assert host.eval('r.Controller.CurrentTarget == DOLLS[2]') is True
 
 
 def test_the_spread_leaves_fewer_hits_far_off(host):

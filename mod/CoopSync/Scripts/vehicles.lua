@@ -112,6 +112,22 @@ function M.vehicleOfSocket(sock)
     return nil
 end
 
+-- A module's key (power.lua: "i" .. wired id) -> the key of the vehicle whose
+-- own module it is ("v" .. the same id), when that is a vehicle known here.
+function M.ofModule(moduleKey)
+    if type(moduleKey) ~= "string" then return nil end
+    -- (One of several modules of an actor has "~" and its name behind the actor's key.)
+    local id = moduleKey:match("^i([^~#|]+)")
+    local key = id and ("v" .. id)
+    if key and vehicles[key] then return key end
+    return nil
+end
+
+-- Does this player drive the vehicle that module is the module of, now?
+function M.drives(moduleKey)
+    return driving ~= nil and M.ofModule(moduleKey) == driving
+end
+
 -- A vehicle's anchor: one end in a vehicle's socket, the other loose ("-").
 -- The vehicle's key, or nil.
 function M.anchorOf(sockA, sockB)
@@ -909,6 +925,109 @@ local function someoneDrives(key, t)
     return d ~= nil and t - d.at < SEAT_TIMEOUT
 end
 
+-- Riding (user 2026-12-20, report 20261220-215559, both games on 0.3.37: "the
+-- gyro slides on the ship, the anchors hold it", and the guest slid about on
+-- the deck himself while the host sailed, which he had not before).
+-- A boat another game moves is placed here every frame (boat.lua). A vehicle
+-- standing on it with its own physics is not carried by that: it slides and
+-- tips, as crates there bounce metres (props.lua, ownsBoat). Until 0.3.36 the
+-- guest's gyro went through the hull and stayed where the voyage began; with
+-- 0.3.37 its anchor lines stay in (power.lua), so it was dragged over the
+-- deck on them instead, a body with physics tied to a hull that is set from
+-- outside every frame.
+-- A vehicle nobody sits in that stands on a boat another game moves has no
+-- physics here and is set to its place on that boat every frame the boat
+-- moved (boat.poseNow's stamp, as crates and puppets). Its place there is
+-- what its owner or the host said (vrest, in the boat's frame), else where
+-- this game's copy stands once it no longer falls or rises against the boat.
+-- In the game that moves the boat it keeps its physics: without them the
+-- barge pulled on a thing that could not move and stood (see "Towed" below).
+-- Not ended here: a vehicle nobody owns on a boat a guest moves runs its
+-- physics in that guest's game, and where it slides to there is not told.
+M.RIDE_CHECK = 1             -- s between the looks
+local ride = { on = {}, cand = {}, at = -100 }   -- on: key -> { b = boat key, l, r (in its frame), stamp }
+
+function ride.followed(bkey)
+    return bkey ~= nil and bkey ~= "" and boat ~= nil and boat.peerControls ~= nil and boat.poseNow ~= nil
+        and boat.peerControls(bkey) == true
+end
+
+function ride.start(key, bkey, l, r, why)
+    local rd = ride.on[key]
+    if not rd or rd.b ~= bkey then
+        log.debug("vehicle %s: rides on boat %s, which another game moves (%s)", key, bkey, why)
+    end
+    ride.on[key], ride.cand[key] = { b = bkey, l = l, r = r }, nil
+end
+
+-- physics: given back here (not when its driver's lines place it from now on).
+function ride.stop(key, why, physics)
+    ride.cand[key] = nil
+    if not ride.on[key] then return end
+    ride.on[key] = nil
+    if physics then
+        local a = actorOf(key)
+        if a then setPhysics(key, a, true) end
+    end
+    log.debug("vehicle %s: rides no longer (%s)", key, why)
+end
+
+-- Every frame, after the boats were placed (M.frame).
+function ride.frame()
+    local kml
+    for key, rd in pairs(ride.on) do
+        local b, tf, _, stamp = boat.poseNow(rd.b)
+        if b and stamp ~= rd.stamp then
+            local a = actorOf(key)
+            if a then
+                if kml == nil then
+                    local pm = propsMod()
+                    kml = pm and pm.kml and pm.kml() or false
+                end
+                if kml then
+                    setPhysics(key, a, false)
+                    local wl = kml:TransformLocation(tf, rd.l)
+                    local wr = kml:TransformRotation(tf, Rot(rd.r[1], rd.r[2], rd.r[3]))
+                    boat.moveActor(a, wl, Rot(RotP(wr), wr.Yaw, wr.Roll))
+                    rd.stamp = stamp
+                end
+            end
+        end
+    end
+end
+
+-- Once every RIDE_CHECK: who rides no longer, and who stands on a boat
+-- another game moves without anyone having said so (a vehicle from the save
+-- after a join, this player's own after getting out, the boat's wheel taken
+-- by another). The copy's own place is taken once it has not fallen or risen
+-- against the boat for one look: left in the air above the deck, it lands first.
+function ride.watch(t)
+    if t - ride.at < M.RIDE_CHECK then return end
+    ride.at = t
+    if not (boat and boat.peerControls and boat.poseNow) then return end
+    for key, rd in pairs(ride.on) do
+        if someoneDrives(key, t) then
+            ride.stop(key, "someone drives it", key == driving)
+        elseif not boat.peerControls(rd.b) then
+            ride.stop(key, "this game moves the boat now", true)
+        end
+    end
+    for key in pairs(vehicles) do
+        local rem = remote[key]
+        local a = not ride.on[key] and not someoneDrives(key, t) and not (rem and rem.heard and t - rem.heard < REST_SECONDS) and actorOf(key)
+        local fl, fr, fb
+        if a then fl, fr, fb = restPose(a) end
+        local c = ride.cand[key]
+        if not (fb and ride.followed(fb)) then
+            ride.cand[key] = nil
+        elseif c and c.b == fb and math.abs(fl.Z - c.z) <= REST_SPEED * (t - c.at) then
+            ride.start(key, fb, fl, fr, "found standing on it")
+        else
+            ride.cand[key] = { b = fb, z = fl.Z, at = t }
+        end
+    end
+end
+
 local function answerJoiners(t)
     for slot in pairs(joiners) do
         joiners[slot] = nil
@@ -978,6 +1097,8 @@ local function applyRest(key, d)
     local a = actorOf(key)
     if not a then return false end
     if d.f and isFork(key, a) then pcall(setFork, a, d.f[1], d.f[2], t) end
+    -- As said, in that boat's frame: for riding on it (ride, above).
+    local fb, fl, fr = d.b, d.l, d.r
     -- In the boat's frame: put on this game's copy of that boat, wherever it is.
     if d.b then
         local b = boat.find(d.b)
@@ -999,10 +1120,18 @@ local function applyRest(key, d)
     end
     -- The samples it followed would put it back (M.frame rechecks): an old
     -- buffer of a former owner, or the owner's own up to its rest.
-    if d.rests or not there then remote[key] = nil end
-    if d.rests then
-        setPhysics(key, a, true)
-        log.debug("vehicle %s: rests at player %d, its physics run here again", key, d.rests)
+    local rides = ride.followed(fb)
+    if d.rests or rides or not there then remote[key] = nil end
+    if rides then
+        -- On a boat another game moves: no physics here, carried with the boat.
+        ride.start(key, fb, fl, fr, d.rests and ("player " .. d.rests .. " says where") or "the host says where")
+        setPhysics(key, a, false)
+    else
+        ride.stop(key, "it rests elsewhere", true)
+        if d.rests then
+            setPhysics(key, a, true)
+            log.debug("vehicle %s: rests at player %d, its physics run here again", key, d.rests)
+        end
     end
     return true
 end
@@ -1083,6 +1212,10 @@ function M.frame()
             if show >= rem.buf[#rem.buf].st then rem.settled = t end
         end
     end
+    if next(ride.on) then
+        local okR, errR = pcall(ride.frame)
+        if not okR then require("faults").fold("vehicle-ride", "vehicle ride error", errR) end
+    end
     ridden.release(follows)
 end
 
@@ -1158,6 +1291,7 @@ function M.reset()
     compsOf, spinOf, spinBy, probe = {}, {}, {}, nil
     restWatch, restAt, joiners, pendRest, pendDur = {}, -100, {}, {}, {}
     wakeAt = -100
+    ride.on, ride.cand, ride.at = {}, {}, -100
 end
 
 -- veh lines sent (main.lua's 5 s diagnosis reads and clears it).
@@ -1324,6 +1458,7 @@ function M.tick()
             if a then markTaken(driving, a, false, "?") else taken[driving] = nil end
         end
         driving = mine
+        if mine then ride.stop(mine, "I drive it", true) end
     end
     if mine and owner[mine] ~= "me" then
         owner[mine] = "me"
@@ -1346,6 +1481,8 @@ function M.tick()
     end
     -- (The host too: a guest's vehicle at rest whose boat was not here yet.)
     if next(pendRest) or next(pendDur) then applyPending() end
+    local okW, errW = pcall(ride.watch, t)
+    if not okW then require("faults").fold("vehicle-ride-watch", "vehicle ride look error", errW) end
     -- A driver that fell silent without leaving its seat (its game crashed or
     -- hangs): the seat is given free. Its next line, if it comes, takes it again.
     for key, d in pairs(peerDrives) do
@@ -1453,6 +1590,8 @@ function M.handle(msg)
         peerDrives[key] = nil
     end
     local st = tonumber(msg[11]) or t
+    -- Its owner's lines place it from here on.
+    if ride.on[key] or ride.cand[key] then ride.stop(key, "its lines come", false) end
     local rem = remote[key]
     if not rem then
         rem = { from = from, buf = {}, ip = interp.new(rt.BASE) }

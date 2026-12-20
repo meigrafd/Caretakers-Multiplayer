@@ -599,6 +599,7 @@ end
 --   fxFor     address of the puppet they are attached to
 --   want      effect key -> the fields of an effect that is on, kept so that
 --             it can be shown again on a new puppet
+--   waiting   effect key -> true while its effect is being loaded (showWaiting)
 local rx = {}
 local cache = {}
 
@@ -606,7 +607,7 @@ local function stateOf(id)
     local st = rx[id]
     if not st then
         st = { drawn = {}, obj = native.heldMap(), geo = {}, drawnFor = nil, hideAt = 0, fx = {}, fxFor = nil, want = {}, applied = {},
-            vis = {}, hdr = nil, pending = nil, snd = {} }
+            vis = {}, hdr = nil, pending = nil, snd = {}, waiting = {}, id = id }
         rx[id] = st
     end
     return st
@@ -727,6 +728,13 @@ end
 
 -- One effect of one player, as wanted (st.want[key]): the old component goes,
 -- and a new one is attached to that player's puppet when the effect is on.
+-- An effect not loaded here yet is asked for in the background (load) and
+-- shown when it is in (showWaiting): it was dropped, so the first flame of a
+-- weapon not seen before in a session never showed, however long it burned
+-- (report 20261220-223921: a guest's flame pistol, the host's game loaded
+-- NS_Fire_FlamePistol 66 ms after the flame's line came).
+-- What was done is logged: until 2026-12-20 this side wrote nothing, and a
+-- report could not tell whether an effect was made here at all.
 local function showFx(st, puppet, key)
     local addr = puppet:GetAddress()
     if st.fxFor ~= addr then
@@ -737,16 +745,59 @@ local function showFx(st, puppet, key)
     local old = st.fx[key] and StaticFindObject(st.fx[key])
     if old and old:IsValid() then pcall(function() old:K2_DestroyComponent(old:GetOwner()) end) end
     st.fx[key] = nil
+    st.waiting[key] = nil
     local w = st.want[key]
     if not w then return end
+    local name = tostring(w[1]):match("[^.]+$") or tostring(w[1])
     local sys = load(w[1])
-    if not sys then return end
+    if not sys then
+        if assets.pending(w[1]) then
+            st.waiting[key] = true
+            if log.debugOn then log.debug("weapon effect of player %s: %s is being loaded, shown when it is in", tostring(st.id), name) end
+        elseif log.debugOn then
+            log.debug("weapon effect of player %s: %s does not load, not shown", tostring(st.id), name)
+        end
+        return
+    end
     local l, r = nums(w[3] or ""), nums(w[4] or "")
     if #l < 3 or #r < 3 then return end
     local c = StaticFindObject("/Script/Niagara.Default__NiagaraFunctionLibrary"):SpawnSystemAttached(sys,
         anim.mesh(puppet), FName(w[2]), { X = l[1], Y = l[2], Z = l[3] }, { pitch = r[1], Pitch = r[1], Yaw = r[2], Roll = r[3] },
         0, false, true, 0, true)
-    if c and c:IsValid() then st.fx[key] = pathOf(c) end
+    if c and c:IsValid() then
+        st.fx[key] = pathOf(c)
+        if log.debugOn then
+            log.debug("weapon effect of player %s: %s on its puppet (%s at %s, turned %s)", tostring(st.id), name, tostring(w[2]),
+                tostring(w[3]), tostring(w[4]))
+        end
+    elseif log.debugOn then
+        -- The engine may refuse an effect before it is made (its own cull check).
+        log.debug("weapon effect of player %s: %s: the engine made no component (%s at %s)", tostring(st.id), name, tostring(w[2]),
+            tostring(w[3]))
+    end
+end
+
+-- The effects that waited for their load (showFx), once a tick: shown when the
+-- effect is in, forgotten when it went off meanwhile. Without a puppet they
+-- stay in st.want, and puppetMade shows them.
+local function showWaiting()
+    for id, st in pairs(rx) do
+        if next(st.waiting) then
+            local puppet = puppetOf(id)
+            for key in pairs(st.waiting) do
+                local w = st.want[key]
+                if not (w and puppet) then
+                    st.waiting[key] = nil
+                elseif not assets.pending(w[1]) then
+                    local ok, err = pcall(showFx, st, puppet, key)
+                    if not ok then
+                        st.waiting[key] = nil
+                        log.error("weapon effect error: %s", tostring(err))
+                    end
+                end
+            end
+        end
+    end
 end
 
 local function handleWeaponFx(msg)
@@ -1173,6 +1224,7 @@ end
 function M.tick()
     drawPending()
     keepSounds()
+    showWaiting()
 end
 M.drawPending = drawPending
 

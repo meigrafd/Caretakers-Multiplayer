@@ -518,7 +518,9 @@ def test_a_copy_the_game_is_destroying_is_not_moved(game):
 
 def test_a_copy_is_shown_dead_once_when_the_owner_says_so(game):
     # User 2026-12-14: the laser shark dead at the host swam on at a guest.
-    # The game's death visuals only (no damage, no second loot), once.
+    # Here the copy cannot die by the game's own damage (no combat subsystem
+    # in this mock): the game's death visuals, once (test_npc_wreck.py has
+    # the rest).
     g = _guest(game)
     game.run('''
         package.loaded.boat = { moveActor = function() end }

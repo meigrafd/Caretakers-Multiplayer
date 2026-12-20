@@ -58,6 +58,7 @@ local store = require("store")
 -- field 4, the world's id the guests keep their things by (lobby.worldId).
 -- 0.5.9-mp8: pmark, a player's ping (pingmark.lua); hset ends with friendspawn,
 -- whether the death screen offers the other players (hostset.lua).
+-- 0.5.10-mp8: npcscrap, a wreck a follower took apart (npc.lua).
 -- Raise it once per release that changes the wire, in the smallest step (user
 -- 2026-12-06: after 0.5.2-mp8 came 0.5.3-mp8, never a jump like 0.6),
 -- not again for further changes before that release: a kind added, removed
@@ -67,10 +68,10 @@ local store = require("store")
 -- switches debug output (hostset.lua debuglog) instead of the echo of every
 -- line: a 0.3.0 game still reads it as its echo, which only shows or hides
 -- lines in its UE4SS console, so the two still play together.
-M.VERSION = "0.5.9-mp8"
+M.VERSION = "0.5.10-mp8"
 -- Hash of the kinds sent and handled (luatests/wire_kinds.txt). Only the test
 -- reads it: a reminder to raise VERSION, not something compared on the wire.
-M.WIRE_SIG = "53dd905894bd6d38"
+M.WIRE_SIG = "a1a418f35f2d47dc"
 -- Which build of the mod this is (package.py: the version and every script).
 -- Two builds with the same message kinds still act differently, and played
 -- together that showed as bugs nobody could explain (analysis 2026-12-14; on

@@ -2713,6 +2713,89 @@ NP.agreedAt, NP.AGREED_SECONDS = {}, 10
 -- were set back and forth every 4 s for an hour (player report 29/11).
 CFG.CUSTOM_TYPES = { [7] = true, [8] = true, [9] = true }
 
+-- A vehicle's own module (the gyro's, the jet ski's, the forklift's): the
+-- vehicle runs in one game only, the driver's. The others' copies have their
+-- Tick off and show what the driver's lines say (ridden.lua).
+-- User 2026-12-20, report 20261220-214115: a guest had landed the gyro on a
+-- rock, got in again to take off, and the engine went out with the rotor
+-- still turning and 71 l of petrol in the tank. His log has one RemoveResource
+-- on the gyro's module 16 s after he got in. No blueprint of the game makes
+-- that call on a vehicle, and in the mod only setLevel below does: the host's
+-- word about its own copy was set in the gyro he was flying, without a log
+-- line (which type cannot be read from that log; now it can).
+--   NP.ENGINE_ENERGY: what the engine makes while it runs (ridden.lua takes
+--     "engine on" from this amount). It is no store to share: the same log
+--     has the guest's parked copy at 0 and the host's at 3458 to 3472, and
+--     the guest's 0 went back five times ("type 5 from player 2: 3458.3 ->
+--     0.0") and emptied the engine in the host's game each time. Not told
+--     and not set for a vehicle.
+--     And from no module does it go back to the host: nobody fills it in by
+--     hand, so a change of it in a guest's game is that game's copy of an
+--     engine, never something a player did. A boat engine's went back all
+--     the same and cut the engine in the host's game under way ("type 5 from
+--     player 2: 279.5 -> 103.1", twice in ten minutes; user 2026-12-20: "now
+--     the diesel engine went out, now the electric one", report
+--     20261220-220348). The host's amount is still set in a guest's copy of
+--     a boat engine, as before.
+--   NP.keptHere: while this player drives it, the host's word takes nothing
+--     out of the vehicle's module. Less over there than here is the host's
+--     copy lagging (it does not run there); this game's amount goes back
+--     instead. More over there is still put in: someone filling the tank at
+--     the host's.
+NP.ENGINE_ENERGY = 5        -- EModuleResourceType::PhysicalEnergy
+NP.keptSaid = {}            -- "key|type" -> true: logged that the host's lower level was not taken
+-- (vehicles.lua, asked for once: one pattern match and one lookup a call.)
+function NP.vehicles()
+    local v = NP.vehMod
+    if v == nil then
+        local ok, mod = pcall(require, "vehicles")
+        v = ok and type(mod) == "table" and mod.ofModule and mod or false
+        NP.vehMod = v
+    end
+    return v
+end
+function NP.vehicleOf(key)
+    local v = NP.vehicles()
+    return v and v.ofModule(key) or nil
+end
+function NP.drives(key)
+    local v = NP.vehicles()
+    return v ~= false and v.drives(key) == true
+end
+function NP.noLevel(key, t, onVehicle)
+    if CFG.CUSTOM_TYPES[t] then return true end
+    if t ~= NP.ENGINE_ENERGY then return false end
+    if onVehicle == nil then onVehicle = NP.vehicleOf(key) ~= nil end
+    return onVehicle
+end
+-- The types the host tells of a module: e.types without a vehicle's engine
+-- energy. Asked per round (a vehicle may become known after its module's
+-- types were read), the shorter list made once.
+function NP.storesOf(e)
+    if not NP.vehicleOf(e.key) then return e.types end
+    if not e.stores then
+        e.stores = {}
+        for _, t in ipairs(e.types) do
+            if t ~= NP.ENGINE_ENERGY then e.stores[#e.stores + 1] = t end
+        end
+    end
+    return e.stores
+end
+-- The host says host, this game holds mine in the module of the vehicle this
+-- player drives: true when the host's is less and is not to be set. The
+-- amount here goes back each round until the host has it (one short line).
+function NP.keptHere(key, t, host, mine, tol, back)
+    if mine - host <= tol then return false end
+    local k = key .. "|" .. t
+    agreed[k] = mine
+    back[#back + 1] = string.format("%d:%.1f", t, mine)
+    if not NP.keptSaid[k] then
+        NP.keptSaid[k] = true
+        log("level %s type %d: %.1f at the host, %.1f here in the vehicle I drive: not taken out, sending", key, t, host, mine)
+    end
+    return true
+end
+
 local function resourceTypes(key, m)
     local t = typesOf[key]
     if t then return t end
@@ -3093,7 +3176,7 @@ local function sendCharges()
             cand = cand + 1
             local parts, sure = {}, false
             local farParts = {}
-            for _, t in ipairs(e.types) do
+            for _, t in ipairs(NP.storesOf(e)) do
                 local amount = m:GetTotalResourcesAmountForType(t)
                 local k = e.key .. "|" .. t
                 for _, s in ipairs(far) do
@@ -3401,8 +3484,10 @@ function NP.levels(msg)
     end
     NP.wishDrop("charge", key)
     local back = {}
+    local onVehicle = NP.vehicleOf(key) ~= nil
+    local drives = onVehicle and NP.drives(key)
     for t, host in pairs(msg.levels) do
-        if not CFG.CUSTOM_TYPES[t] then
+        if not NP.noLevel(key, t, onVehicle) then
             local k = key .. "|" .. t
             if t == 0 then
                 NP.fedKeys[base] = NP.fedKeys[base] or {}
@@ -3419,11 +3504,14 @@ function NP.levels(msg)
             end
             -- A far level is no baseline for what this player does here later.
             NP.agreedAt[k] = far and -100 or now()
-            if (t ~= 0 or feedsMe(base)) and was and math.abs(mine - was) > math.abs(host - was) + tol then
+            if (t ~= 0 or feedsMe(base)) and t ~= NP.ENGINE_ENERGY and was and math.abs(mine - was) > math.abs(host - was) + tol then
                 agreed[k] = mine
                 back[#back + 1] = string.format("%d:%.1f", t, mine)
                 log.debug("level %s type %d changed here: %.1f -> %.1f (host %.1f), sending", key, t, was, mine, host)
+            elseif drives and NP.keptHere(key, t, host, mine, tol, back) then
+                -- (said in NP.keptHere)
             else
+                NP.keptSaid[k] = nil
                 setLevel(m, t, host)
                 -- What the tank holds after the set, not what was asked: a set
                 -- that did not take (the gyro's fuel at a guest) read as a
@@ -3437,6 +3525,10 @@ function NP.levels(msg)
                 if t == 0 and (host > 0) ~= (mine > 0) and log.debugOn and NP.elecSaid[k] ~= (host > 0) then
                     NP.elecSaid[k] = host > 0
                     log.debug("level %s: electricity %s at the host, here %.1f, set: now %.1f%s", key, host > 0 and "back" or "out", mine, after, far and " (far)" or "")
+                end
+                -- A vehicle's module: every set is written (rare: only beyond 2 %).
+                if onVehicle and after ~= mine then
+                    log.debug("level %s type %d: the host's %.1f set in a vehicle's module, %.1f -> %.1f%s", key, t, host, mine, after, drives and " (I drive it)" or "")
                 end
                 if math.abs(after - host) > math.max(1, host * 0.02) then
                     if not NP.noStick[k] then
@@ -3519,12 +3611,17 @@ local function receiveChargeBack(msg)
         pcall(function()
             local _, m = NP.moduleOf(key)
             if not (m and m:IsValid()) then return end
+            local onVehicle = NP.vehicleOf(key) ~= nil
             for ts, v in list:gmatch("(%d+):([%d%.%-]+)") do
                 local t, want = tonumber(ts), tonumber(v)
-                local cur = m:GetTotalResourcesAmountForType(t)
-                setLevel(m, t, want)
-                if log.debugOn then
-                    log.debug("level %s type %d from player %s: %.1f -> %.1f", key, t, tostring(msg.from), cur, m:GetTotalResourcesAmountForType(t))
+                -- Engine energy is never a guest's to say (NP.ENGINE_ENERGY; a
+                -- guest of an older build still sends it).
+                if t ~= NP.ENGINE_ENERGY and not NP.noLevel(key, t, onVehicle) then
+                    local cur = m:GetTotalResourcesAmountForType(t)
+                    setLevel(m, t, want)
+                    if log.debugOn then
+                        log.debug("level %s type %d from player %s: %.1f -> %.1f", key, t, tostring(msg.from), cur, m:GetTotalResourcesAmountForType(t))
+                    end
                 end
             end
         end)
@@ -6892,7 +6989,7 @@ function M.reset()
     cableStates, lastPoll, baselineAt, settling = nil, 0, nil, {}
     mooringCopies, mooringPlugged, emptiedAt, returned, lastMooringCheck = {}, {}, {}, {}, 0
     follow, givenAway, lastCharge, chargeSent, typesOf, agreed = {}, {}, -100, {}, {}, {}
-    NP.agreedAt = {}
+    NP.agreedAt, NP.keptSaid = {}, {}
     NP.fedKeys, NP.fedAt = {}, -100
     NP.follow, NP.shapeKeys, NP.sockAt, NP.sockByPath, NP.sockN = follow, {}, -100, {}, 0
     for _, e in pairs(FZ.held) do NP.unhold(e.k) end
