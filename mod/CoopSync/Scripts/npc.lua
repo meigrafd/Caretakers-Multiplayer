@@ -2481,6 +2481,36 @@ function M.noteFarDead(key, from)
     log("npc: %s died in player %s's zone, kept to remove from this world", key, tostring(from))
 end
 
+-- props.lua tells the others of every saved thing that is removed here (gone),
+-- and they remove what has that save id. A creature has one too, the same in
+-- every game, but its end is told by the game that runs it and by no other.
+-- This game's stand-in for another game's creature, a copy, one it hid, and
+-- its own one that it removes because the creature died elsewhere
+-- (M.removeFarDead) went out as a gone all the same: a guest removed its own
+-- hidden arch angel 9 s after the angel was shot, and the wreck lying on the
+-- deck vanished in the host's and the third player's game (user 2026-12-21,
+-- report 20261221-221004, both angels); the same evening a dead shark the
+-- game took away in a guest's game took the host's wreck with it (report
+-- 20261221-215325, 21:26:41). Asked by props.lua as the game ends the actor:
+-- why its end is not told, or nil.
+-- quietEnd: address -> full name of one this game removes for itself.
+M.NPC_PATH = "/Script/Voyage." .. NPC_CLASS
+M.quietEnd = {}
+function M.endNotTold(a)
+    local cls = StaticFindObject(M.NPC_PATH)
+    -- (Marks by address alone: a creature only, never the thing that got a freed one's address.)
+    if not (cls and cls:IsValid() and a:IsA(cls)) then return nil end
+    local addr, full = a:GetAddress(), a:GetFullName()
+    local q = M.quietEnd[addr]
+    M.quietEnd[addr] = nil
+    if q == full then return "removed here for its death in another game" end
+    if copyOf[addr] then return "a copy of another game's creature" end
+    if tamed[addr] then return "another game runs it" end
+    local h = hidden[addr]
+    if h and h.name == full then return "hidden here" end
+    return nil
+end
+
 function M.removeFarDead(found)
     if not net or now() - M.farDeadAt < M.FAR_DEAD_EVERY then return end
     M.farDeadAt = now()
@@ -2501,6 +2531,7 @@ function M.removeFarDead(found)
             local okH, h = pcall(healthOf, a)
             if okH and h and h <= 0 then return end
             npcs[key] = nil
+            M.quietEnd[addr] = a:GetFullName()
             log("npc: %s died in another game, removed from this world (%s)", key, M.removeActor(a))
         end)
     end

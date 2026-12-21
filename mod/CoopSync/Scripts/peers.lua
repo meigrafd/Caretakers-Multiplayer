@@ -790,6 +790,7 @@ function PP.spawn(p)
     local skc = a.Mesh
     p.puppet, p.animState, p.on, p.placedValid, p.velPrevValid, p.tag = a, nil, false, false, false, nil
     p.root, p.skc, p.attAddr, p.attRaw, p.hidden = a.RootComponent, skc, nil, nil, false
+    p.healthMax, p.healed = nil, nil
     setAnimTickOption(p, skc)
     anim.reset(p.anim)
     anim.resetPawn(p.anim)
@@ -890,6 +891,36 @@ function PP.broken(a)
     return bad
 end
 
+-- A character under water keeps its health for about 66 s and then loses 7.5
+-- a second, whatever bCanBeDamaged says and with its survival component not
+-- ticking (read on the host 2026-12-21 while all three players dived: of its
+-- values only the health fell, and a puppet made anew lived 80 s; which rule
+-- of the game takes it is not found, a player's air is none of these
+-- values). So every 80 s each diving player's puppet died in the other
+-- games: the game played its death sound and dulled all sound as at the own
+-- death, and the puppet was made anew (report 20261221-215325). The look that
+-- asks every PP.CHECK s whether a character broke now fills its health up
+-- again, so it loses 7.5 at most.
+PP.HEALTH = 8       -- EVoyageSurvivalAttributeType::Health
+function PP.heal(p)
+    local s = p.puppet.SurvivalComponent
+    if not (s and s:IsValid()) then return end
+    local o = {}
+    if not p.healthMax then
+        if not (s:HasAttribute(PP.HEALTH) and s:GetAttributeMaxValue(PP.HEALTH, o)) then return end
+        p.healthMax = o.OutValue
+    end
+    s:GetAttributeValue(PP.HEALTH, o)
+    local cur = o.OutValue
+    if not (cur and p.healthMax and cur < p.healthMax) then return end
+    -- Without the game's word of a change: no health bar or warning hangs on a puppet.
+    s:SetAttributeValue(PP.HEALTH, p.healthMax, false)
+    if not p.healed then
+        p.healed = true
+        log.debug("puppet %d: health %.0f of %.0f, filled up (said once per puppet)", p.id, cur, p.healthMax)
+    end
+end
+
 -- The character puppet for a player in the tick: rebuilt when broken, spawned
 -- when missing (at most every PP.RETRY s). Whether it stands now.
 function PP.update(p)
@@ -898,7 +929,12 @@ function PP.update(p)
         if rt - p.brokenAt < PP.CHECK and rt >= p.brokenAt then return true end
         p.brokenAt = rt
         local bad = PP.broken(p.puppet)
-        if not bad or os.time() - p.spawnedAt < PP.RETRY then return true end
+        if not bad then
+            local okH, errH = pcall(PP.heal, p)
+            if not okH then require("faults").fold("puppet-health:" .. p.id, string.format("puppet health error (puppet %d)", p.id), errH) end
+            return true
+        end
+        if os.time() - p.spawnedAt < PP.RETRY then return true end
         log("puppet %d: %s, rebuilt", p.id, bad)
         pcall(function() p.puppet:K2_DestroyActor() end)
         anim.resetPawn(p.anim)

@@ -7,6 +7,7 @@ recv bclaim
 recv bctl
 recv bhp
 recv boat
+recv boom
 recv boxd
 recv boxlid
 recv boxnone
@@ -62,6 +63,7 @@ recv hostbye
 recv hostmove
 recv hsaved
 recv hset
+recv hung
 recv idmap
 recv key
 recv ladder
@@ -174,6 +176,7 @@ recv swk
 recv swn
 recv swp
 recv term
+recv thrown
 recv typing
 recv update
 recv uplink
@@ -198,6 +201,7 @@ send bclaim
 send bctl
 send bhp
 send boat
+send boom
 send boxd
 send boxlid
 send boxnone
@@ -249,6 +253,7 @@ send hostbye
 send hostmove
 send hsaved
 send hset
+send hung
 send idmap
 send ladder
 send lamp
@@ -356,6 +361,7 @@ send swk
 send swn
 send swp
 send term
+send thrown
 send update
 send uplink
 send vault

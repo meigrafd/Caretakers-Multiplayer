@@ -120,6 +120,142 @@ end
 -- A copy made for another player's drop is linked to that player's id.
 local function isLinked(id) return props.isCopy(id) end
 
+-- Fruit on a tree (user 2026-12-21, reports 212837 and 213026). A tree
+-- (BP_FarmingSeed) makes each fruit as a loose item fastened to it, growing
+-- from a tenth of its size; pulled off, the fruit's own blueprint ends it and
+-- makes a loose one in its place, which goes to whoever stands within five
+-- metres. Every game's tree bore its own. The host's went out as world loot
+-- when the host stood away, and the copy fell off the branch at once, full
+-- size. A guest beside its tree kept its own, drops.lua sent them as its
+-- drops, and the host lifting such a copy pulled the guest's fruit off its
+-- tree, into the guest's backpack. A guest farther away removed one every
+-- 8 s for as long as the tree stood.
+-- Now a tree bears in one game, as a trash area spawns in one: the game that
+-- decides about the tree's place (zone.lua: the leader of the player nearest
+-- to it; the host and a guest who stays at the trees both have them loaded
+-- once the host flies off). A game that decides about no tree it has loaded
+-- sets the fruit's chance to 0 (SpawnChance of the fruit's data, which the
+-- tree's blueprint reads before each new fruit; that is per kind of fruit,
+-- not per tree; its own value is kept here and put back when the game
+-- decides about a tree again and on leaving the world), and a fruit a tree
+-- made in a game that does not decide about it is removed like other loot
+-- of its own, at the player's feet too. The deciding game's fruit goes out
+-- as a "t" drop, which the others hang on their copy of the tree
+-- (drops.lua): there the game's own rules hold, an unripe one cannot be
+-- touched, and one pulled off ends there, which takes it off the owner's
+-- tree. Its size is told as it grows ("hung") by the game that sent it,
+-- also after the place became another game's. Not solved: that other
+-- game's tree does not know the fruits hanging there already and can grow
+-- one of its own at the same spot of the branch.
+local TREE = {
+    SEED = "/Script/Voyage.VoyageFarmingSeedActor",
+    INFO = "VoyageSeedFruitInfo",
+    SEEDS = "VoyageFarmingSeedActor",
+    KML = "/Script/Engine.Default__KismetMathLibrary",
+    LOOK = 10,          -- how often a game asks whether it decides about a tree here: players move, trees and fruit data stream in
+    SECONDS = 5,        -- how often the size of this game's hanging fruits is read
+    STEP = 0.05,        -- told from this much growth on: a fruit grows from 0.1 to 1, so 18 words at most
+    chance = {},        -- fruit data's path -> its own chance while it is 0 here; kept over worlds
+    sent = {},          -- wire id -> { h = DLL handle or nil, path, s = size told }: the hanging fruits this game sent
+    lookAt = -100, sizeAt = -100,
+}
+M.TREE = TREE
+
+-- The tree a fruit hangs on; nil for anything else.
+function TREE.of(a)
+    local ok, t = pcall(function()
+        local p = a:GetAttachParentActor()
+        if not (p and p:IsValid()) then return nil end
+        local c = StaticFindObject(TREE.SEED)
+        return c and c:IsValid() and p:IsA(c) and p or nil
+    end)
+    return ok and t or nil
+end
+
+function TREE.each(fn)
+    local ok, found = pcall(native.all, TREE.INFO, 0x10)
+    for _, f in ipairs((ok and found) or {}) do
+        local okF, errF = pcall(function()
+            if f:IsValid() then fn(f, f:GetFullName():match("%S+%s+(%S+)")) end
+        end)
+        if not okF then require("faults").fold("tree-fruit", "tree fruit error", errF) end
+    end
+end
+
+function TREE.stop()
+    TREE.each(function(f, path)
+        local c = f.SpawnChance
+        if c ~= 0 then
+            TREE.chance[path] = TREE.chance[path] or c
+            f.SpawnChance = 0
+            log.debug("trees: %s bears nothing in this game (its chance %.2f is kept)", path, c)
+        end
+    end)
+end
+
+function TREE.resume()
+    if next(TREE.chance) == nil then return end
+    TREE.each(function(f, path)
+        local c = TREE.chance[path]
+        if c and f.SpawnChance == 0 then
+            f.SpawnChance = c
+            TREE.chance[path] = nil
+            log.debug("trees: %s bears again in this game (chance %.2f)", path, c)
+        end
+    end)
+end
+
+-- How a hanging fruit is told: its place seen from the tree (the other game's
+-- tree may stand on a boat that sailed on) and the tree's id.
+function TREE.told(tree, l)
+    local rel = StaticFindObject(TREE.KML):InverseTransformLocation(tree:GetTransform(), l)
+    local pc = tree:GetComponentByClass(StaticFindObject(PERSIST_CLASS))
+    local id = pc and pc:IsValid() and pc.PersistentUniqueId
+    return rel, id and id ~= 0 and props.wire(tostring(id)) or ""
+end
+
+-- The size of the hanging fruits this game sent, told once one has grown by
+-- STEP or is ripe (size 1: only then can it be picked). One that was picked
+-- or pulled off is forgotten: its end goes out by props.lua.
+function TREE.sizes()
+    if now() - TREE.sizeAt < TREE.SECONDS then return end
+    TREE.sizeAt = now()
+    local parts = {}
+    for id, e in pairs(TREE.sent) do
+        local okS, hangs = pcall(function()
+            -- By handle, as the sacks are; by path only without the DLL.
+            local a
+            if e.h then a = native.get(e.h) else a = StaticFindObject(e.path) end
+            if not (a and a:IsValid() and TREE.of(a)) then return false end
+            local s = a:GetActorScale3D().X
+            if s - e.s >= TREE.STEP or (s >= 1 and e.s < 1) then
+                e.s = s
+                parts[#parts + 1] = string.format("%s:%.2f", id, s)
+            end
+            return true
+        end)
+        if not (okS and hangs) then
+            native.release(e.h)
+            TREE.sent[id] = nil
+        end
+    end
+    if #parts > 0 then net.send("hung", table.concat(parts, ";")) end
+end
+
+function TREE.receive(msg)
+    for id, s in (msg[3] or ""):gmatch("([^:;]+):([%d%.]+)") do
+        local okR, errR = pcall(function()
+            local v = tonumber(s)
+            if TREE.sent[id] or not v then return end
+            local pc = props.findById(id)
+            local owner = pc and pc:GetOwner()
+            local root = owner and owner:IsValid() and owner.RootComponent
+            if root and root:IsValid() then root:SetWorldScale3D({ X = v, Y = v, Z = v }) end
+        end)
+        if not okR then require("faults").fold("tree-fruit", "tree fruit error", errR) end
+    end
+end
+
 local function stopAreas()
     local ok, found = pcall(native.all, "VoyageOceanTrashArea", 0x10)
     for _, a in ipairs((ok and found) or {}) do
@@ -166,6 +302,25 @@ local function ownsHere(actor)
     return not ok or mine
 end
 
+-- Does this game's fruit count? A follower's never. A leader's unless
+-- plants stand here and every one of them at a place another leader decides
+-- about (with no plant loaded nothing is switched off).
+function TREE.mine()
+    if not isHost then return false end
+    local ok, found = pcall(native.all, TREE.SEEDS, 0x10)
+    local others = false
+    for _, t in ipairs((ok and found) or {}) do
+        local okT, own = pcall(function() return t:IsValid() and (ownsHere(t) and 1 or 0) end)
+        if okT and own == 1 then return true end
+        if okT and own == 0 then others = true end
+    end
+    return not others
+end
+
+function TREE.look()
+    if TREE.mine() then TREE.resume() else TREE.stop() end
+end
+
 -- A leader stops the areas that lie in another zone and lets them go again
 -- once they are its own.
 local function zoneAreas()
@@ -198,23 +353,55 @@ local function hostScan(baseline)
     local sent = 0
     for _, x in ipairs(loot()) do
         if x.saved and not known[x.id] then known[x.id] = true suspects[x.id] = nil end
-        if not known[x.id] and not baseline and not isLinked(x.id) and not props.sentDrops[x.id] then
+        -- What the save has not stored and hangs on a tree was made just now,
+        -- also in the first minute of a world: never the save's.
+        local base = baseline
+        if base and not known[x.id] and TREE.of(x.actor) then base = false end
+        -- Sent by this game before it followed and led again: not a second time.
+        local old = base or isLinked(x.id) or props.sentDrops[x.id] or (props.worldIds and props.worldIds[x.id]) or false
+        if not known[x.id] and not old then
             suspects[x.id] = suspects[x.id] or now()
         end
-        if not known[x.id] and (baseline or isLinked(x.id) or props.sentDrops[x.id] or now() - suspects[x.id] >= HOST_GRACE) then
+        if not known[x.id] and (old or now() - suspects[x.id] >= HOST_GRACE) then
             known[x.id] = true
             suspects[x.id] = nil
-            if not baseline and not isLinked(x.id) and not props.sentDrops[x.id] and not nearOwnPawn(x.actor) and ownsHere(x.actor) then
+            -- A fruit on its tree is nobody's drop, however near the player stands.
+            local tree = not old and TREE.of(x.actor) or nil
+            if tree and not ownsHere(x.actor) then
+                -- The tree stands where another leader decides: its game's fruit
+                -- comes here as a copy, this one would be a second.
+                props.suppressGone(x.id)
+                if log.debugOn then
+                    log.debug("world: own fruit %s (id %s) hangs where another player's game decides, removed", x.item:GetFName():ToString(), x.id)
+                end
+                pcall(function() require("persist").destroy(x.actor) end)
+            elseif not old and (tree or not nearOwnPawn(x.actor)) and ownsHere(x.actor) then
                 local l, r = x.actor:K2_GetActorLocation(), x.actor:K2_GetActorRotation()
+                local wire, path = props.wire(x.id), x.item:GetFullName():match("%S+%s+(%S+)")
                 props.markOwn(x.id)
                 if props.worldIds then props.worldIds[x.id] = true end
                 if x.sack then
-                    sentSacks[props.wire(x.id)] = { path = x.actor:GetFullName():match("%S+%s+(%S+)"), h = native.keep(x.actor) }
+                    sentSacks[wire] = { path = x.actor:GetFullName():match("%S+%s+(%S+)"), h = native.keep(x.actor) }
                 end
-                net.send("drop", props.wire(x.id), x.item:GetFullName():match("%S+%s+(%S+)"), f1(l.X), f1(l.Y), f1(l.Z),
-                    f1(RotP(r)), f1(r.Yaw), f1(r.Roll), 1, "w")
+                if tree then
+                    local s = x.actor:GetActorScale3D().X
+                    local okT, rel, key = pcall(TREE.told, tree, l)
+                    if not okT then
+                        require("faults").fold("tree-fruit", "tree fruit error", rel)
+                        rel, key = nil, ""
+                    end
+                    TREE.sent[wire] = { h = native.keep(x.actor), path = x.actor:GetFullName():match("%S+%s+(%S+)"), s = s }
+                    net.send("drop", wire, path, f1(l.X), f1(l.Y), f1(l.Z), f1(RotP(r)), f1(r.Yaw), f1(r.Roll), 1, "t", "",
+                        rel and f1(rel.X) or "", rel and f1(rel.Y) or "", rel and f1(rel.Z) or "", "", "", "", "",
+                        string.format("%.2f", s), key)
+                    if log.debugOn then
+                        log.debug("world: new fruit %s (id %s) on tree %s sent, size %.2f", x.item:GetFName():ToString(), x.id, key, s)
+                    end
+                else
+                    net.send("drop", wire, path, f1(l.X), f1(l.Y), f1(l.Z), f1(RotP(r)), f1(r.Yaw), f1(r.Roll), 1, "w")
+                    if log.debugOn then log.debug("world: new item %s (id %s) sent", x.item:GetFName():ToString(), x.id) end
+                end
                 sent = sent + 1
-                if log.debugOn then log.debug("world: new item %s (id %s) sent", x.item:GetFName():ToString(), x.id) end
             end
         end
     end
@@ -258,7 +445,11 @@ local function guestScan(baseline)
     if not okG then sackFault("egg-sack-guest", errG) end
     for _, x in ipairs(items) do
         if not known[x.id] then
-            if baseline or x.saved or isLinked(x.id) or props.sentDrops[x.id] or nearOwnPawn(x.actor) then
+            -- A fruit this game's tree made hangs at the player's feet or was made
+            -- in the first minute and is still not the leader's: only the save's,
+            -- a copy, or one this game sent while it led (worldIds) stays.
+            if x.saved or isLinked(x.id) or props.sentDrops[x.id] or (props.worldIds and props.worldIds[x.id])
+                or ((baseline or nearOwnPawn(x.actor)) and not TREE.of(x.actor)) then
                 known[x.id] = true
             else
                 suspects[x.id] = suspects[x.id] or now()
@@ -266,6 +457,8 @@ local function guestScan(baseline)
                     known[x.id] = true
                     suspects[x.id] = nil
                     props.suppressGone(x.id)
+                    -- Its data was loaded after the last look: no further one.
+                    if TREE.of(x.actor) then TREE.lookAt = -100 end
                     if log.debugOn then log.debug("world: own item %s (id %s) does not exist on host, removed", x.item:GetFName():ToString(), x.id) end
                     pcall(function() require("persist").destroy(x.actor) end)
                 end
@@ -339,6 +532,11 @@ end
 
 -- The host's word only: a guest also gets what other guests send.
 function M.handle(msg)
+    -- From whoever sent the fruit: a game that led once goes on telling of its own.
+    if msg[1] == "hung" then
+        TREE.receive(msg)
+        return true
+    end
     if msg[1] ~= "sackp" then return false end
     local z = package.loaded.zone
     if not isHost and msg.from == (z and z.leader() or net.HOST) then
@@ -360,7 +558,11 @@ function M.setRole(leader)
     if leader == isHost then return end
     if leader then pcall(resumeAreas) end
     isHost = leader
+    -- Its hanging fruits stay its own to tell of, whoever leads now.
+    local mine = TREE.sent
+    TREE.sent = {}
     M.reset()
+    TREE.sent = mine
     if leader then log("ocean: leading the zone, own loot") else log("ocean: following another player") end
 end
 
@@ -368,6 +570,19 @@ function M.reset()
     worldSince, lastScan, lastAreas, known, suspects, stoppedAreas, sackPaths, itemCache = nil, -100, -100, {}, {}, {}, {}, {}
     for _, e in pairs(sentSacks) do native.release(e.h) end
     sentSacks, sackSent, sackFollow, lastSacks = {}, {}, {}, -100
+    -- A world left: its trees bear again until this game follows someone anew.
+    pcall(TREE.resume)
+    for _, e in pairs(TREE.sent) do native.release(e.h) end
+    TREE.sent, TREE.lookAt, TREE.sizeAt = {}, -100, -100
+end
+
+-- The session is over (main.lua, lobby.onLeave): nothing here runs any more,
+-- and the player may go on alone in this world or load another. The fruit's
+-- data outlives both, so its chance is put back now: left at 0, no tree of
+-- this player bore fruit until the game was started anew.
+function M.sessionEnd()
+    local ok, err = pcall(TREE.resume)
+    if not ok then require("faults").fold("tree-fruit", "tree fruit error", err) end
 end
 
 function M.tick()
@@ -379,12 +594,18 @@ function M.tick()
     else
         followSacks()
     end
+    local okH, errH = pcall(TREE.sizes)
+    if not okH then require("faults").fold("tree-fruit", "tree fruit error", errH) end
     -- The areas and the loot, each a walk of its own every SCAN_SECONDS, never in
     -- the same tick: together they were the host's most frequent long ones.
     if now() - lastAreas >= SCAN_SECONDS then
         lastAreas = now()
         local okA, errA = part("areas", isHost and zoneAreas or stopAreas)
         if not okA then require("faults").fold("sea-areas", "sea error", errA) end
+        if now() - TREE.lookAt >= TREE.LOOK then
+            TREE.lookAt = now()
+            part("trees", TREE.look)
+        end
         return
     end
     if now() - lastScan < SCAN_SECONDS then return end

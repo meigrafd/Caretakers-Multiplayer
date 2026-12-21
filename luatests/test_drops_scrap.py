@@ -29,6 +29,9 @@ function scrap(a)
 end
 props.worldIds, props.worldLoot = props.worldIds or {}, props.worldLoot or {}
 props.markOwn = props.markOwn or function() end
+-- What the game is left to break is marked as this player's doing.
+marked = {}
+function props.touch(a) marked[#marked + 1] = a end
 tick()
 '''
 
@@ -94,3 +97,29 @@ def test_a_sea_mine_copy_not_known_as_a_world_piece_is_left_to_the_game(game):
         scrap(mine)
     ''')
     assert game.eval('moved') == 0
+
+
+def test_a_piece_the_game_breaks_is_marked_as_this_players_doing(game):
+    """Report 20261221-225858: plates taken off a wall with the dismantle tool
+    stayed for the others. A piece of the world has no save id here, never was
+    in a hand, and its end is told by item and place only with this mark."""
+    game.run(HOOK)
+    game.run('mine = looseItem("Mine", MINE, 10) scrap(mine)')
+    assert game.eval('#marked') == 1 and game.eval('marked[1] == mine') is True
+
+
+def test_a_piece_the_mod_does_not_sync_is_marked_too(game):
+    game.run(HOOK)
+    game.run('part = looseItem("Part", PART, 10) scrap(part)')
+    assert game.eval('moved') == 0
+    assert game.eval('#marked') == 1 and game.eval('marked[1] == part') is True
+
+
+def test_a_piece_kept_from_scrapping_is_not_marked(game):
+    game.run(HOOK)
+    game.run("""
+        part = looseItem("Drop", PART, 10)
+        props.sentDrops[part.id] = true
+        scrap(part)
+    """)
+    assert game.eval('moved') > 0 and game.eval('#marked') == 0

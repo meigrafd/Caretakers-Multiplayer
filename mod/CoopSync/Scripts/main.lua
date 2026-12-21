@@ -785,7 +785,7 @@ local function handle(msg, inWorld)
         return
     end
     if doors.handle(msg) or ladders.handle(msg) or quests.handle(msg) or swarms.handle(msg) or props.handle(msg) or drops.handle(msg) or paint.handle(msg) or gear.handle(msg) or shots.handle(msg) or zap.handle(msg) or drone.handle(msg) or power.handle(msg) or mods.handle(msg) or prog.handle(msg) or build.handle(msg) or boat.handle(msg) or weather.handle(msg) or npc.handle(msg) or boxes.handle(msg) or machines.handle(msg) or repair.handle(msg) or vehicles.handle(msg) or lamp.handle(msg) or phone.handle(msg) or terminals.handle(msg) or rocket.handle(msg) or npcfx.handle(msg) or peerinv.handle(msg) or peerpower.handle(msg) or anim.handle(msg) or ocean.handle(msg) or require("zone").handle(msg)
-        or require("hoop").handle(msg) or require("cdoors").handle(msg) or require("pingmark").handle(msg) or require("placed").handle(msg) or require("layview").handle(msg) or require("sigsync").handle(msg) or require("scans").handle(msg) or require("questlogic").handle(msg) or require("uplink").handle(msg) or require("mapicons").handle(msg) or require("mapmarks").handle(msg) or require("codelocks").handle(msg) or require("portals").handle(msg) or require("worldlogic").handle(msg) or require("committee").handle(msg) or require("growth").handle(msg) then return end
+        or require("hoop").handle(msg) or require("cdoors").handle(msg) or require("pingmark").handle(msg) or require("placed").handle(msg) or require("layview").handle(msg) or require("sigsync").handle(msg) or require("scans").handle(msg) or require("questlogic").handle(msg) or require("uplink").handle(msg) or require("mapicons").handle(msg) or require("mapmarks").handle(msg) or require("codelocks").handle(msg) or require("portals").handle(msg) or require("worldlogic").handle(msg) or require("committee").handle(msg) or require("growth").handle(msg) or require("thrown").handle(msg) then return end
 end
 
 local sectionCost, sectionAt = {}, os.time()
@@ -999,7 +999,7 @@ local function tick()
             -- nothing of the old world carries over into the next one.
             inbox.worldLeft()
             net.worldLeft()
-            props.reset() power.reset() cableload.reset() drops.reset() doors.reset() ladders.reset() prog.reset() quests.reset() require("scans").reset() require("questlogic").reset() require("questskills").reset() require("questopen").reset() require("gameev").reset() require("uplink").reset() require("gone").reset() require("mapicons").reset() require("mapmarks").reset() require("codelocks").reset() require("portals").reset() require("worldlogic").reset() require("committee").reset() require("growth").reset()
+            props.reset() power.reset() cableload.reset() drops.reset() doors.reset() ladders.reset() prog.reset() quests.reset() require("scans").reset() require("questlogic").reset() require("questskills").reset() require("questopen").reset() require("gameev").reset() require("uplink").reset() require("gone").reset() require("mapicons").reset() require("mapmarks").reset() require("codelocks").reset() require("portals").reset() require("worldlogic").reset() require("committee").reset() require("growth").reset() require("thrown").reset()
             faults.reset() drift.worldLeft() hostset.worldLeft() slots.reset()
         end
         settledAt, calmSince, lastTickAt, lastHitchAt = nil, nil, nil, nil
@@ -1063,6 +1063,7 @@ local function tick()
     timed("worldlogic", require("worldlogic").tick, realTime())
     timed("committee", require("committee").tick, realTime())
     timed("growth", require("growth").tick, realTime())
+    timed("thrown", require("thrown").tick, realTime())
     timed("mods", mods.tick)
     timed("deck", refreshDeck)
     -- A guest sends its place only once spot.lua has put it back where it
@@ -1173,6 +1174,7 @@ require("portals").init(net, lobby, log)
 require("worldlogic").init(net, lobby, log)
 require("committee").init(net, lobby, log, localPC)
 require("growth").init(net, lobby, log, peers)
+require("thrown").init(net, log, localPC, realTime, peers, props)
 quests.init(net, log, localPC)
 props.init(net, log, localPC, realTime)
 drops.init(net, log, localPC, realTime, props)
@@ -1229,7 +1231,7 @@ boat.onJump = function() pcall(power.boatJump) end
 -- on would, among other things, stop the swarm spawners in a singleplayer world).
 -- Parked modules (faults.lua) run again in the next session's world: with the
 -- role gone the tick no longer reaches the world-left reset.
-lobby.onLeave = function() role = nil mods.setRole(nil) require("modsync").forget() hostupdate.forget() notice.reset() peers.clear() grafik.leave() faults.reset() latency.reset() overview.reset() drift.reset() hostset.reset() boxes.forget() slots.reset() heap.clean("end of session") end
+lobby.onLeave = function() role = nil ocean.sessionEnd() mods.setRole(nil) require("modsync").forget() hostupdate.forget() notice.reset() peers.clear() grafik.leave() faults.reset() latency.reset() overview.reset() drift.reset() hostset.reset() boxes.forget() slots.reset() heap.clean("end of session") end
 -- The session's players as lobby learns of them (the host from coopnet, a
 -- guest from the host's roster). The overview takes the time it first saw
 -- each one (by epoch: a new player in a freed slot starts at zero).

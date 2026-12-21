@@ -86,3 +86,37 @@ def test_a_loose_box_that_physics_moves_is_not_looked_at_further(game):
     game.run('r = boxes[4].RootComponent r.parent = nil poll() asked = 0')
     game.run('r.sim = true function r:K2_GetComponentLocation() return { X = 500, Y = 0, Z = 0 } end poll()')
     assert game.eval('asked') == 0
+
+
+# Debug lines go through log.lua itself.
+DEBUG = '''
+local LOG = require("log")
+LOG.debugOn = true
+LOG.sink = function(_, fmt, ...) logs[#logs + 1] = string.format(fmt, ...) end
+'''
+
+
+def _loose(game):
+    return [l for l in game.eval('logs').values() if "lies loose with physics now" in l]
+
+
+def test_a_fastened_box_that_came_off_by_itself_is_said(game):
+    # No game's log had a line about a crate that fell from the ceiling below
+    # deck in a fight (report 20261221-221004): the game's own word of a
+    # detach comes for what the game takes off.
+    game.run(ATTACHED + DEBUG)
+    game.run('r = boxes[4].RootComponent r.parent = nil r.sim = true poll()')
+    assert len(_loose(game)) == 1 and "crate Box4 was fastened" in _loose(game)[0] and "collision 3" in _loose(game)[0]
+    assert game.eval('asked') == 0            # and nothing is sent for it, as before
+    game.run('poll() poll()')
+    assert len(_loose(game)) == 1             # once: loose at the last look already
+
+
+def test_a_loose_box_that_physics_moves_gets_no_such_line(game):
+    game.run(ATTACHED + DEBUG)
+    game.run('r = boxes[4].RootComponent r.parent = nil poll()')
+    game.run('r.sim = true function r:K2_GetComponentLocation() return { X = 500, Y = 0, Z = 0 } end poll()')
+    assert _loose(game) == []
+    # The line itself is heard here: a held box that is let go gets none either.
+    game.run('q = boxes[5].RootComponent q.parent = nil q.sim = true poll()')
+    assert len(_loose(game)) == 1

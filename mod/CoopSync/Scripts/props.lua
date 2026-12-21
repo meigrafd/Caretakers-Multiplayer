@@ -22,6 +22,9 @@ local native = require("native")
 -- Dead objects answer false without a line in the report log (see alive.lua).
 local alive = require("alive")
 local stack = require("stack")
+-- Physics off with the body of a piece with joints coming along (see still.lua).
+-- A field: the chunk is at Lua's limit of 200 locals.
+M.still = require("still")
 local net, localPC, now
 
 -- The frame's time (boat.frameNow, upstream 0.2.37), or this module's clock
@@ -502,7 +505,11 @@ function M.isOwnNew(id) return id ~= nil and ownNew[tostring(id)] == true end
 -- The rest of a component's piece kept now, and the rest check (tests).
 function M.noteRestOf(pc) IX.noteRest(pc) end
 function M.restTick() IX.restTickAt = -100 IX.restTick() end
--- Marks an actor as held by this player (the grab code; tests).
+-- An actor whose end is nobody's news (thrown.lua: a grenade, told by its own
+-- lines): nothing is sent when it ends. The mark goes with the actor.
+function M.endIsQuiet(actor) IX.quiet[actor:GetAddress()] = true end
+-- Marks an actor as held by this player (the grab code; tests), or as broken
+-- by it (drops.lua, the game's scrap call).
 function M.touch(actor) IX.touched[actor:GetAddress()] = true end
 -- The address of the actor the own player holds now, or nil (drops.nearLoose
 -- never takes that one for another player's piece).
@@ -519,16 +526,16 @@ function M.suppressGone(localId) removedByPeer[localId] = true end
 -- not removals the peer should mirror.
 local muteUntil = 0
 local goneQueue = {}
--- Junk taken apart with the dismantle tool spawns in each game with its own save id:
--- the gone message found nothing and the other player could take it apart again for
--- the same materials (Zanek31 2026-12-07, 136 and 274 misses in one evening). Its
--- class and place go along, and the nearest one of that class within IX.PLACE_RADIUS goes.
--- Untested whether both games place it at the same spot: a miss logs the nearest distance.
--- Every player gets the line and takes its own piece; the one who took it apart
--- ignores the others' (removedByPeer). Fields, not locals (Lua's 200-local limit).
-M.BY_PLACE = { BP_Actor_Recycler_C = true }
--- Tight: a wider radius took a neighbouring piece of the same class on the bench.
-IX.PLACE_RADIUS = 50
+-- The game's own helper of a dismantling: it stands at the piece for a moment,
+-- breaks it (its owner, BP_Actor_Recycler's RecycleTarget) and ends itself. It
+-- is made only in the game that takes the piece apart, with a save id of its
+-- own, so its end is told to nobody. It was told with its class and place
+-- (upstream 0.2.47, taken for the junk itself), and no game ever had one
+-- there: 882 misses and not one hit in the reports of December 2026, while
+-- the piece that was broken stayed for the others (told by drops.lua's scrap
+-- hook and props.touch now). Its id alone could also have named another
+-- thing in the other game. Fields, not locals (Lua's 200-local limit).
+M.NOT_TOLD = { BP_Actor_Recycler_C = true }
 function M.muteGone(seconds) muteUntil = os.time() + seconds end
 
 -- Two players take the same piece within the network delay: each game
@@ -1039,8 +1046,8 @@ local function onEndPlay(ctx, reason)
     end)
     if okC and part then return end
     local id = idOf(pc)
-    -- Only a piece this player held goes out by item and place: the game
-    -- removes untouched loose loot by itself (IX.touched).
+    -- Only a piece this player held or broke goes out by item and place: the
+    -- game removes untouched loose loot by itself (IX.touched).
     -- Removed for good (picked up, recycled): no place to go back to.
     if id then IX.restAt[id] = nil end
     -- Loose loot without a save id: the others have their own piece of it,
@@ -1069,6 +1076,16 @@ local function onEndPlay(ctx, reason)
         if not alive.of(byId[id]) then byId[id] = nil end
     end
     if removedByPeer[id] then removedByPeer[id] = nil return end
+    -- A creature another game runs (npc.lua, M.endNotTold): its end here is
+    -- not the creature's, and a gone took the wreck away in its own game.
+    local np = package.loaded.npc
+    if np and np.endNotTold then
+        local okN, why = pcall(np.endNotTold, actor)
+        if okN and why then
+            if log.debugOn then log.debug("gone not told, %s: %s (id %s)", why, actor:GetFName():ToString(), id) end
+            return
+        end
+    end
     -- A copy the game itself threw out (placed.lua, thrownOut): the thing is
     -- still there in its placer's game, and this went out under its name.
     if M.thrownOut then
@@ -1083,14 +1100,11 @@ local function onEndPlay(ctx, reason)
         if log.debugOn then log.debug("gone far away, counted as unloading: %s (id %s)", actor:GetFullName(), id) end
         return
     end
+    if M.NOT_TOLD[actor:GetClass():GetFName():ToString()] then return end
     local g = { id = id, wireId = wireId, name = actor:GetFullName(), addr = okQ and qa or nil }
-    local className = actor:GetClass():GetFName():ToString()
-    if M.BY_PLACE[className] then
-        local l = actor:K2_GetActorLocation()
-        g.place = string.format("%s|%.0f|%.0f|%.0f", className, l.X, l.Y, l.Z)
-    elseif wireId == id and touched then
-        -- A bare id the others may not know (unshared loose loot), held by
-        -- this player: item and place go with it.
+    if wireId == id and touched then
+        -- A bare id the others may not know (unshared loose loot), held or
+        -- broken by this player: item and place go with it.
         local okL, loose = pcall(IX.loosePlace, actor)
         if okL and loose then g.place = loose end
     end
@@ -2114,7 +2128,7 @@ function IX.placeOn(a, part)
 end
 function IX.putBack(a, root, part, was)
     local kml = IX.kml()
-    pcall(function() root:SetSimulatePhysics(false) end)
+    pcall(M.still.off, root)
     root:K2_SetWorldLocationAndRotation(kml:TransformLocation(part:K2_GetComponentToWorld(), { X = was.X, Y = was.Y, Z = was.Z }),
         kml:ComposeRotators(Rot(was.Pitch, was.Yaw, was.Roll), part:K2_GetComponentRotation()), false, {}, true)
     local attached, welded = weldInto(root, part)
@@ -2284,7 +2298,7 @@ end
 -- physics: loose on the guest's boat, which the mod places every frame, a
 -- piece shook until picked up (2026-11-18).
 fastenWithoutWeld = function(comp, hull)
-    pcall(function() comp:SetSimulatePhysics(false) end)
+    pcall(M.still.off, comp)
     -- Through the game's persistent subsystem (AttachActor) where the piece is
     -- an actor's root, as the game attaches what it saves: the save gets the
     -- hull as the parent (stock-take 2026-12-14). Unreal's attach where the
@@ -2296,7 +2310,7 @@ fastenWithoutWeld = function(comp, hull)
             local pa = comp:GetAttachParent()
             onHull = pa ~= nil and pa:IsValid() and pa:GetAddress() == hull:GetAddress()
             -- The subsystem may have turned physics back on: off, as fastened.
-            if onHull then comp:SetSimulatePhysics(false) end
+            if onHull then M.still.off(comp) end
         end
     end)
     if not onHull then pcall(function() comp:K2_AttachToComponent(hull, FName("None"), 1, 1, 1, false) end) end
@@ -2341,7 +2355,7 @@ local function handOver(id, comp, b, key)
     pcall(function() root = comp:GetOwner().RootComponent end)
     local okV, v = pcall(function() return comp:GetPhysicsLinearVelocity(FName("None")) end)
     v = okV and v or { X = 0, Y = 0, Z = 0 }
-    pcall(function() root:SetSimulatePhysics(false) end)
+    pcall(M.still.off, root)
     pcall(function() comp:GetOwner():SetActorEnableCollision(false) end)
     if not key then
         local okK, k = pcall(function() return require("boat").keyOf(b) end)
@@ -2738,7 +2752,11 @@ function M.settle(id)
     loosen(rem.comp)
     pcall(function() rem.comp:SetSimulatePhysics(true) end)
     pcall(IX.noteRest, rem.comp)
-    if log.debugOn then log.debug("prop %s rests with the owner, lies here with physics: %s", id, where(rem.comp)) end
+    if log.debugOn then
+        local okB, apart = pcall(M.still.apart, rem.comp)
+        log.debug("prop %s rests with the owner, lies here with physics: %s%s", id, where(rem.comp),
+            okB and apart and string.format(", its body %.0f cm from it", apart) or "")
+    end
     revealOutput(owner, "rests at the other player")
 end
 
@@ -2800,7 +2818,7 @@ local function reweld(d, grabbedNow)
         return
     end
     lastReweld[id] = now()
-    pcall(function() root:SetSimulatePhysics(false) end)
+    pcall(M.still.off, root)
     local attached, welded = weldInto(root, parent)
     log.debug("crate %s was knocked loose, welded back (attached %s, welded %s)", id, tostring(attached), tostring(welded))
 end
@@ -2919,7 +2937,7 @@ local function dropInherited()
     if not (okS and comp and onMyBody(comp)) then return end
     local owner = comp:GetOwner()
     local ok, err = pcall(function() grab:DropStowed() end)
-    pcall(function() owner.RootComponent:SetSimulatePhysics(false) end)
+    pcall(function() M.still.off(owner.RootComponent) end)
     pcall(function() owner:SetActorEnableCollision(false) end)
     pcall(function() owner:SetActorHiddenInGame(true) end)
     if id then
@@ -3161,6 +3179,7 @@ function IX.pollBox(e)
     -- crate followed or watched, for each box (audit #65).
     -- d: how far, where the two places are in one frame (the same parent).
     local d = o.key == key and o.onParent == onParent and math.sqrt((x - o.x) ^ 2 + (y - o.y) ^ 2 + (z - o.z) ^ 2) or nil
+    local wasOn = o.key ~= 0
     o.key, o.onParent, o.x, o.y, o.z = key, onParent, x, y, z
     if d and d < CFG.BOX_MOVE then return end
     local addr = root:GetAddress()
@@ -3177,7 +3196,22 @@ function IX.pollBox(e)
     -- unnoticed: it hung in the air in the other games, where it had lain
     -- (report 20261219-213146, read live: on the ceiling at the host,
     -- "physics true", and not a line about it in the host's log).
-    if key == 0 and root:IsSimulatingPhysics(FName("None")) then return end
+    if key == 0 and root:IsSimulatingPhysics(FName("None")) then
+        -- Fastened at the last look and loose now, in nobody's hand (boxBusy
+        -- above): a box that came off by itself. The game's own word of it
+        -- (CFG.DETACH_HOOK) comes for what the game takes off; of a crate
+        -- that fell from the ceiling below deck in a fight no game's log had
+        -- a line (user 2026-12-21, report 20261221-221004). Said here, with
+        -- where it lies and whether it still collides.
+        if wasOn and log.debugOn then
+            local okS, errS = pcall(function()
+                log.debug("crate %s was fastened and lies loose with physics now, in nobody's hand: %s, collision %s",
+                    e.actor and e.actor:GetFName():ToString() or "?", where(root), tostring(root:GetCollisionEnabled()))
+            end)
+            if not okS then require("faults").fold("box-loose", "crate came loose: line failed", errS) end
+        end
+        return
+    end
     local act = e.actor
     if not act then return end
     local pc = act:GetComponentByClass(IX.cls(CFG.PERSIST_CLASS))
@@ -3633,7 +3667,7 @@ function IX.ownHand()
             local okV, v = pcall(function() return held:GetPhysicsLinearVelocity(FName("None")) end)
             v = okV and v or { X = 0, Y = 0, Z = 0 }
             if alive.of(root) then
-                pcall(function() root:SetSimulatePhysics(false) end)
+                pcall(M.still.off, root)
                 pcall(function() owner:SetActorEnableCollision(false) end)
             end
             -- The boat it was let go on goes along and stays with the frozen
@@ -3778,7 +3812,7 @@ end
 local goneAt = {}
 
 local goneFrom = {}         -- id -> slot that said it was gone (for a replay later)
-IX.gonePlace = {}           -- id -> { class, x, y, z } of a gone line by place (M.BY_PLACE)
+IX.gonePlace = {}           -- id -> { class, x, y, z, item } of a gone line by item and place
 
 function IX.nearestByPlace(className, x, y, z)
     local best, bestD = nil, math.huge
@@ -3839,43 +3873,27 @@ function M.removeQuiet(a)
     require("persist").destroy(a)
 end
 
--- Junk taken apart elsewhere (M.BY_PLACE): this game's piece of that class at
--- that place, which has a save id of its own. True when it went.
+-- Unshared loose loot gone elsewhere (place: class, x, y, z and its item):
+-- this game's own unshared piece of that item at the place (drops.nearLoose),
+-- which has a save id of its own or none. True when it went.
 function IX.goneByPlace(id, place)
-    local className = place and place[1]
     local x, y, z = tonumber(place and place[2]), tonumber(place and place[3]), tonumber(place and place[4])
-    -- Unshared loose loot (place[5] its item): this game's own unshared piece
-    -- of that item at the place (drops.nearLoose).
     local itemPath = place and place[5]
-    if itemPath and itemPath ~= "" and x and y and z then
-        local drops = package.loaded.drops
-        if not (drops and drops.nearLoose) then return false end
-        local a, d = drops.nearLoose(itemPath, { X = x, Y = y, Z = z }, drops.LOOSE.GONE)
-        if not a then
-            log.debug("gone %s: no own %s at the place", id, itemPath:match("([^.]+)$") or itemPath)
-            return false
-        end
-        log("removing own %s at the place (%.0f cm, %s there)", a:GetFullName(), d, id)
-        M.removeQuiet(a)
-        return true
-    end
-    if not (className and M.BY_PLACE[className] and x and y and z) then return false end
-    local a, d = IX.nearestByPlace(className, x, y, z)
-    if a and d > IX.PLACE_RADIUS then
-        log("gone %s: no %s at the place, nearest %.0f cm away", id, className, d)
+    if not (itemPath and itemPath ~= "" and x and y and z) then return false end
+    local drops = package.loaded.drops
+    if not (drops and drops.nearLoose) then return false end
+    local a, d = drops.nearLoose(itemPath, { X = x, Y = y, Z = z }, drops.LOOSE.GONE)
+    if not a then
+        log.debug("gone %s: no own %s at the place", id, itemPath:match("([^.]+)$") or itemPath)
         return false
     end
-    if not a then return false end
-    local apc = a:GetComponentByClass(IX.cls(CFG.PERSIST_CLASS))
-    local aid = apc and apc:IsValid() and idOf(apc)
-    if aid then removedByPeer[aid] = true end
-    log("removing %s at the place (%.0f cm, id %s here, %s there)", a:GetFullName(), d, tostring(aid), id)
-    require("persist").destroy(a)
+    log("removing own %s at the place (%.0f cm, %s there)", a:GetFullName(), d, id)
+    M.removeQuiet(a)
     return true
 end
 
 -- again: the second try after this game let go of it (IX.dropNext). place:
--- class and place of junk taken apart (msg[4..7]), or nil.
+-- class, place and item of unshared loose loot (msg[4..8]), or nil.
 local function handleGone(id, from, again, place)
     -- Loose loot without a save id over there: only its place names it.
     if id == "0" then
@@ -4150,7 +4168,7 @@ local function handleWeld(msg)
     end
     -- Never WeldPrimitive(crate, hull): it welded the boat into the crate and
     -- the guest fell through the whole boat.
-    pcall(function() root:SetSimulatePhysics(false) end)
+    pcall(M.still.off, root)
     root:K2_SetWorldLocationAndRotation(kml:TransformLocation(parent:K2_GetComponentToWorld(), loc),
         kml:ComposeRotators(rot, parent:K2_GetComponentRotation()), false, {}, true)
     boxQuiet[root:GetAddress()] = now() + 2
@@ -4645,7 +4663,7 @@ function M.handle(msg)
         if owner and owner:IsValid() then
             -- A watch here would keep streaming it off that player's back.
             remote[id], watching[id], awaiting[id] = nil, nil, nil
-            pcall(function() owner.RootComponent:SetSimulatePhysics(false) end)
+            pcall(function() M.still.off(owner.RootComponent) end)
             pcall(function() owner:SetActorEnableCollision(false) end)
             pcall(function() owner:SetActorHiddenInGame(true) end)
             hiddenOnBack[id] = who or true
@@ -4725,7 +4743,7 @@ function M.handle(msg)
         -- The game's own detach, so its save lets go of the parent too
         -- (IX.takeOff); it may turn physics on, which goes off right here.
         pcall(IX.takeOff, root)
-        pcall(function() root:SetSimulatePhysics(false) end)
+        pcall(M.still.off, root)
         rem = remEntry({ comp = root, path = pathOf(root) })
         remote[id] = rem
         IX.told[id] = nil

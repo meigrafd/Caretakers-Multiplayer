@@ -201,3 +201,26 @@ def test_a_failing_held_hook_keeps_the_piece_as_before(game):
         tick()
     ''')
     assert game.eval("released") == 0 and game.eval("#destroyed") == 0
+
+
+def _gone(game):
+    return [l for l in game.eval("sent").values() if l.startswith("gone|")]
+
+
+def test_the_end_of_a_creature_another_game_runs_is_not_sent_as_gone(game):
+    # npc.lua knows it (endNotTold): a guest's own hidden arch angel, removed
+    # there, took the wreck away in the host's game (report 20261221-221004).
+    game.run(SETUP)
+    game.run('require("log").debugOn = true')
+    game.run('package.loaded.npc = { endNotTold = function(a) if a.id == -500 then return "hidden here" end end }')
+    game.run("a = piece(-500, 0) b = piece(-501, 0) pickUp(a, 0) pickUp(b, 0) tick()")
+    assert _gone(game) == ["gone|-501"]
+    game.run('package.loaded.npc = nil')
+
+
+def test_a_creature_this_game_runs_and_a_failing_question_are_sent(game):
+    game.run(SETUP)
+    game.run('package.loaded.npc = { endNotTold = function(a) if a.id == -500 then error("gone") end return nil end }')
+    game.run("a = piece(-500, 0) b = piece(-501, 0) pickUp(a, 0) pickUp(b, 0) tick()")
+    assert sorted(_gone(game)) == ["gone|-500", "gone|-501"]
+    game.run('package.loaded.npc = nil')

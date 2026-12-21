@@ -21,6 +21,8 @@ local queueEntry = native.heldFields("actor")
 local followEntry = native.heldFields("comp")
 local pendingEntry = native.heldFields("boat", "actor")
 local alive = require("alive")
+-- Physics off with the body of a piece with joints coming along (see still.lua).
+local still = require("still")
 local piecekeep = require("piecekeep")
 
 local DYN_CLASS = "/Script/Voyage.VoyageDynamicMeshActor"
@@ -214,7 +216,7 @@ local function freezeOnFollowedBoat(actor, entry)
         entry.hide = true
         props.hideOutput(actor)
     end
-    actor.RootComponent:SetSimulatePhysics(false)
+    still.off(actor.RootComponent)
     local r = actor:K2_GetActorRotation()
     local okF, floor = pcall(onFloor, actor, l)
     if okF and floor and floor.Z < l.Z then l = floor end
@@ -582,6 +584,74 @@ end
 -- bound: the pending drop this actor was spawned for (onBeginPlay saw it begin
 -- play inside the spawn call); only that one is taken then. Without it the copy
 -- is found by item and place as before, among the pendings no actor is tied to.
+-- A fruit that hangs on another game's tree ("t" drop, ocean.lua): hung on
+-- this game's copy of that tree, the way the tree's own blueprint hangs one
+-- (the save system's attach, no physics), at the size it has there. Fastened
+-- like that the game treats it as its own: an unripe one cannot be touched,
+-- and one pulled off ends here and comes to the puller as a loose fruit, which
+-- takes it off the owner's tree through its removal (props.lua). Left loose
+-- (as a "w" drop until 2026-12-21) the copy fell off the branch full size, and
+-- lifting it pulled the fruit off the owner's tree, into the owner's backpack
+-- (reports 20261221-212837 and -213026).
+-- The copy of a fruit whose tree is not loaded here yet (this player is far
+-- off while the fruit comes) waits in M.HUNG.waiting and is hung once the
+-- tree is: left loose it could be lifted, which pulls the fruit off the
+-- owner's tree. No end to the wait but the copy's own: it lasts as long as
+-- the fruit does. Asked every SECONDS, only while a copy waits.
+M.HUNG = { SECONDS = 5, waiting = {}, at = -100 }
+
+-- This game's actor of the tree the drop names.
+function M.HUNG.tree(p)
+    if (p.tree or "") == "" then return nil end
+    local ok, t = pcall(function()
+        local pc = props.findById(p.tree)
+        local a = pc and pc:IsValid() and pc:GetOwner()
+        return a and a:IsValid() and a or nil
+    end)
+    return ok and t or nil
+end
+
+function M.HUNG.hang(actor, root, p, tree)
+    pcall(still.off, root)
+    local okA, hung = false, false
+    if tree then okA, hung = pcall(function() return require("persist").attach(actor, tree.Root) end) end
+    if p.scale then pcall(function() root:SetWorldScale3D({ X = p.scale, Y = p.scale, Z = p.scale }) end) end
+    if okA and hung then
+        log.debug("drop from player %s: fruit %s hung on tree %s, size %.2f", tostring(p.from), p.peerId, p.tree, p.scale or 1)
+        return true
+    end
+    if p.waits then return false end
+    -- It stays in the air where it hangs in the other game.
+    log("drop from player %s: fruit %s is not hung on a tree here yet (tree %s: %s), left in its place without physics", tostring(p.from),
+        p.peerId, p.tree ~= "" and p.tree or "not named", tree and "the game refused" or "not found")
+    if p.tree ~= "" then
+        p.waits = true
+        M.HUNG.waiting[#M.HUNG.waiting + 1] = queueEntry({ actor = actor, p = p })
+    end
+    return false
+end
+
+-- From M.tick: the copies whose tree was not here.
+function M.HUNG.retry()
+    if #M.HUNG.waiting == 0 or now() - M.HUNG.at < M.HUNG.SECONDS then return end
+    M.HUNG.at = now()
+    for i = #M.HUNG.waiting, 1, -1 do
+        local e = M.HUNG.waiting[i]
+        local ok, done = pcall(function()
+            local actor = e.actor
+            if not alive.of(actor) then return true end
+            local tree = M.HUNG.tree(e.p)
+            if not tree then return false end
+            if e.p.treeRel then
+                actor:K2_SetActorLocationAndRotation(const(KML):TransformLocation(tree:GetTransform(), e.p.treeRel), e.p.rot, false, {}, true)
+            end
+            return M.HUNG.hang(actor, actor.RootComponent, e.p, tree)
+        end)
+        if not ok then log.error("drop error (fruit copy): %s", tostring(done)) end
+        if not ok or done then table.remove(M.HUNG.waiting, i) end
+    end
+end
+
 local function claimForPeer(actor, item, loc, bound)
     for i, p in ipairs(pendingPeer) do
         local hit
@@ -595,6 +665,11 @@ local function claimForPeer(actor, item, loc, bound)
             local pb = p.boat
             if pb then
                 p.loc = const(KML):TransformLocation(pb:GetTransform(), p.rel)
+            end
+            -- A fruit hangs where its tree stands in this game.
+            local tree = p.hung and M.HUNG.tree(p) or nil
+            if tree and p.treeRel then
+                pcall(function() p.loc = const(KML):TransformLocation(tree:GetTransform(), p.treeRel) end)
             end
             actor:K2_SetActorLocationAndRotation(p.loc, p.rot, false, {}, true)
             if id then props.alias(p.peerId, id, pc) end
@@ -613,7 +688,10 @@ local function claimForPeer(actor, item, loc, bound)
             showCopy(p, actor, "at the claim")
             -- Held on the boat since the spawn: let go before it gets physics.
             local function free() if p.held then props.unfasten(root) end end
-            if p.world then
+            if p.hung then
+                free()
+                M.HUNG.hang(actor, root, p, tree)
+            elseif p.world then
                 free()
                 pcall(function() root:SetSimulatePhysics(true) end)
                 pcall(piecekeep.set, root, p.peerId, "fall")
@@ -627,7 +705,7 @@ local function claimForPeer(actor, item, loc, bound)
                 -- Falls here like this game's own machine output; streamed until it rests.
                 -- One at a time: arriving in a burst, five copies at the outlet at once
                 -- got physics together and flew apart (2026-11-19).
-                pcall(function() root:SetSimulatePhysics(false) end)
+                pcall(still.off, root)
                 machineQueue[#machineQueue + 1] = { path = pathOf(actor), id = p.peerId, held = p.held, boat = piecekeep.ref(p.boat) }
                 if p.held then pcall(piecekeep.set, root, p.peerId, "hold", p.boat) end
             elseif p.frozen and props.onBoat(p.loc) then
@@ -645,7 +723,7 @@ local function claimForPeer(actor, item, loc, bound)
                 -- Whoever streams it (the dropper, or the game that moves the boat)
                 -- sends the rest message that puts it down (settle): no physics
                 -- until then, here or on a boat that only follows.
-                pcall(function() root:SetSimulatePhysics(false) end)
+                pcall(still.off, root)
                 if p.held then pcall(piecekeep.set, root, p.peerId, "hold", p.boat) end
                 waiting[#waiting + 1] = { path = pathOf(actor), untilT = now() + WAIT_FOR_REST,
                     h = native.keep(actor), id = p.peerId, t = now() }
@@ -797,7 +875,7 @@ local function examine(entry)
     end
     if entry.frozen then
         pcall(function()
-            actor.RootComponent:SetSimulatePhysics(false)
+            still.off(actor.RootComponent)
             actor:K2_SetActorLocationAndRotation(entry.frozen.loc, entry.frozen.rot, false, {}, true)
         end)
     end
@@ -805,6 +883,11 @@ local function examine(entry)
     -- The same wait for a copy found by item and place (PENDING_TIMEOUT is longer).
     if not saveId(actor) and now() - entry.t < 2 then return "retry" end
     if claimForPeer(actor, item, loc) then return end
+    -- A fruit this game's tree just made hangs on it: the tree's, never this
+    -- player's drop however near the player stands (ocean.lua sends the
+    -- leader's and removes a follower's).
+    local oc = package.loaded.ocean
+    if oc and oc.TREE and oc.TREE.of(actor) then return end
     if entry.other then
         local why = notMine(entry, actor)
         if why == "retry" then return "retry" end
@@ -1259,9 +1342,16 @@ local function pickUpInstead(ctx)
     local weapon = name:find("DA_Weapon_", 1, true) ~= nil
     -- Loose copies were broken too (the host's crafted parts arrived loose at
     -- the guest, 2026-11-30), so only rubbish and loot are left to the game.
-    if not weapon and scrapOk(name) then return end
+    -- What the game breaks here is marked as this player's doing (props.touch):
+    -- a piece of the world has no save id, or another one in every game, and
+    -- its end is told to the others by item and place only with that mark.
+    -- Taken apart with the dismantle tool it was never in a hand, nothing was
+    -- told, and the plates one player cleared off a wall stayed on it for the
+    -- others (report 20261221-225858: ten pieces in a minute, none told).
+    if not weapon and scrapOk(name) then props.touch(actor) return end
     if not weapon and not synced(actor) then
         log.debug("scrapped by the game: %s is not synced", name)
+        props.touch(actor)
         return
     end
     local pawn = localPC().Pawn
@@ -1338,6 +1428,7 @@ function M.tick()
     if not okQ then log.error("drop error (queue): %s", tostring(errQ)) end
     local okL, errL = part("lifted", laterLifted)
     if not okL then log.error("drop error (lifted): %s", tostring(errL)) end
+    M.HUNG.retry()
     local okM, errM = part("machine", releaseMachineOutput)
     if not okM then log.error("drop error (machine): %s", tostring(errM)) end
     local okO, errO = part("waiting", putDownOrphans)
@@ -1431,7 +1522,8 @@ local function parseDrop(msg)
     local rec = { from = msg.from, peerId = msg[3], path = msg[4], tq = now(),
         loc = { X = tonumber(msg[5]), Y = tonumber(msg[6]), Z = tonumber(msg[7]) },
         rot = Rot(tonumber(msg[8]), tonumber(msg[9]), tonumber(msg[10])), count = tonumber(msg[11]) or 1,
-        mode = msg[12], boatKey = msg[13], state = msg[17] or "", flags = msg[18] or "", map = msg[19] or "", record = msg[20] or "" }
+        mode = msg[12], boatKey = msg[13], state = msg[17] or "", flags = msg[18] or "", map = msg[19] or "", record = msg[20] or "",
+        scale = tonumber(msg[21]), tree = msg[22] or "" }
     if tonumber(msg[16]) then rec.rel = { X = tonumber(msg[14]), Y = tonumber(msg[15]), Z = tonumber(msg[16]) } end
     return rec
 end
@@ -1453,7 +1545,9 @@ local function spawnNow(rec)
     -- t is the spawn, not the receipt: PENDING_TIMEOUT counts from here.
     local pending = pendingEntry({ from = rec.from, peerId = rec.peerId, item = rec.path, loc = loc, rel = rel, boat = b, rot = rec.rot, t = now(),
         count = rec.count, world = rec.mode == "w", frozen = rec.mode == "f" or rec.mode == "m", machineOut = rec.mode == "m",
-        state = rec.state, flags = rec.flags, map = rec.map, record = rec.record })
+        state = rec.state, flags = rec.flags, map = rec.map, record = rec.record,
+        -- "t": hangs on a tree (M.HUNG); its place seen from the tree comes where a boat's would.
+        hung = rec.mode == "t", scale = rec.scale, tree = rec.tree, treeRel = rec.mode == "t" and rec.rel or nil })
     pendingPeer[#pendingPeer + 1] = pending
     local transform = {
         Translation = loc,
@@ -1596,6 +1690,7 @@ function M.reset()
         for _, u in ipairs(l) do piecekeep.drop(u.boat) end
     end
     queue, pendingPeer, following, waiting, machineQueue = {}, {}, {}, {}, {}
+    M.HUNG.waiting, M.HUNG.at = {}, -100
     underway, underwayAt = {}, -100
     piecekeep.reset()
     spawning = nil

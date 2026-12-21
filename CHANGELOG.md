@@ -12,6 +12,7 @@ Network protocol 0.5.10-mp8: all players need this build.
 - A creature's shots did a guest no harm: the host counted them from a value the game never writes. Each shot is now heard through the DLL as the game fires it (report 20261220-224416).
 - A guest could not take a creature's wreck apart: its copy was only shown dead. The copy now dies for real, and a wreck a guest takes apart is removed for everyone (reports 20261220-221709, -222348).
 - The first flame of another player's flamethrower never showed while its effect was still loading (report 20261220-223921). Still open: the burning projectiles of other players are not shown.
+- A creature's wreck vanished for everyone a few seconds after the kill: a guest's game removed its own hidden one of that creature and told the others, who removed the wreck. A creature's end is now told only by the game that runs it (report 20261221-221004).
 
 #### Boat and vehicles
 
@@ -26,6 +27,10 @@ Network protocol 0.5.10-mp8: all players need this build.
 
 - Scrap a player collected in a heap, and a crate's contents the recycler took in, stayed for the others: more than 25 pieces gone in one tick were taken for the world unloading and not told. What the game says it collected or destroyed for good is now always told (reports 20261221-002611, 20261221-005049).
 - The dismantle tool emptied another player's backpack onto the ground: a puppet and what hangs on it can no longer be taken apart (report 20261220-211952).
+- Junk of the world one player took apart with the dismantle tool (plates on a wall, barrels, beams) stayed for the others: only the game's helper of the dismantling was told, which no other game has. The piece itself is now told by its item and place (report 20261221-225858).
+- A grenade another player threw was not seen or heard: the game makes it only for the one who throws it. The others now see it fly, blink and explode or burn, at the place where it did for its thrower; it deals its damage in the thrower's game alone (report 20261221-231817).
+- A dead robot another player had carried could be seen but not taken apart or picked up: only its picture was moved, its body stayed where he had lifted it. The body now comes along (report 20261221-233927).
+- While diving, the game's death sound came every 80 seconds though nobody died: under water the game takes a character's health, and each diving player's puppet died in the other games and was made anew. A puppet's health is now filled up every second (report 20261221-215325).
 
 #### Missions
 
@@ -34,12 +39,14 @@ Network protocol 0.5.10-mp8: all players need this build.
 #### Machines and power
 
 - Soil a guest threw into a plant bed stayed in his game: the others read "soil volume 0 %". The game's call that fills the bed is now heard through the DLL and the new level goes to the host at once (report 20261221-204105).
+- A tree's fruit was missing for the others, fell off the branch in their games, or went into another player's backpack when lifted: every game grew its own fruit and shared it as a loose item. A tree now bears in one game only, and its fruit hangs on the others' trees at the size it has grown to (reports 20261221-212837, -213026).
 
 ### Logs and reports
 
 - A guest did not see a creature that stood where the host's was (report 20261220-232549); the cause is not found. A guest's log now says how far each creature near it is and whether its body is drawn.
 - A fabricator's working sound is sometimes missing for the host; the cause is not found. The log line for it now carries everything the sound depends on.
 - A plant a guest set on the boat's roof hung under the roof; both games had it where the guest let go of it. The log now says how a piece stood when it was let go of: its turn, what is under it and how far the player is above it.
+- A crate fell from the ceiling below deck in a fight (report 20261221-221004); no log had a line of it, the cause is not found. The log now says when a fastened crate lies loose with nobody holding it.
 
 ## 0.3.36 — pings, respawn at players as a host setting, joining a host of another version, the DLL watches every class the mod asks for
 
