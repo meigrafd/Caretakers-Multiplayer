@@ -436,6 +436,14 @@ function M.fields(classPath, names)
     return idx and (CoopNativeFieldsWatch(className, idx, cls:GetAddress(), names))
 end
 
+-- One byte inside a structure of an object: what the game keeps there without
+-- telling the engine of it. nil without the DLL, or when the structure is not
+-- `size` bytes long (another version of the game).
+function M.fieldByte(obj, field, size, at)
+    if type(CoopNativeFieldByte) ~= "function" then return nil end
+    return (CoopNativeFieldByte(obj:GetAddress(), field, size, at))
+end
+
 function M.changed(watch, fn)
     while true do
         local t = table.pack(CoopNativeFieldsChanged(watch))

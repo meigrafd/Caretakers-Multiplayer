@@ -13,6 +13,12 @@
 //   CoopNativeFieldsChanged(watch) -> up to PAIRS pairs (kind, object):
 //       kind 1 = made since, 2 = changed since it was last told. Asked again
 //       until none comes; the next call after that compares anew.
+//   CoopNativeFieldByte(object address, field, size, at) -> the byte `at`
+//       bytes into the object's field, or nil: no such object or field, or the
+//       field is not `size` bytes long. For a value the game keeps inside a
+//       structure without telling the engine of it (a socket's direction, in
+//       ModuleSocketComponent.Port): with the size given, a game update that
+//       changes the structure reads as nil, not as another value.
 //
 // Why: the mod looked at every cable from Lua once a second, about 20 reads
 // each for some 200 cables, 22 ms a second, and a cable plugged and the world
@@ -78,7 +84,7 @@ namespace coopsync::fields
         return w;
     }
 
-    inline bool find_field(const UClass* cls, const std::wstring& name, int& at, int& size)
+    inline bool find_field(const UClass* cls, const std::wstring& name, int& at, int& size, int most = FIELD_MAX)
     {
         for (auto* st = reinterpret_cast<UStruct*>(const_cast<UClass*>(cls)); st; st = st->GetSuperStruct())
             for (FField* f = st->GetChildProperties(); f; f = coopsync_access::Fields::next(f))
@@ -87,7 +93,7 @@ namespace coopsync::fields
                 auto* p = static_cast<FProperty*>(f);
                 at = p->GetOffset_Internal();
                 size = p->GetElementSize() * p->GetArrayDim();
-                return at > 0 && size > 0 && size <= FIELD_MAX;
+                return at > 0 && size > 0 && size <= most;
             }
         return false;
     }
@@ -276,11 +282,34 @@ namespace coopsync::fields
         return n * 2;
     }
 
+    inline int byte_of(const RC::Lua& lua)
+    {
+        auto refuse = [&lua] {
+            lua.set_nil();
+            return 1;
+        };
+        const int64_t address = lua.is_integer() ? lua.get_integer() : 0;
+        if (address < 0x10000 || !lua.is_string()) return refuse();
+        const auto name8 = lua.get_string();
+        const std::wstring name(name8.begin(), name8.end());
+        const int64_t want = lua.is_integer() ? lua.get_integer() : 0;
+        const int64_t byte = lua.is_integer() ? lua.get_integer() : -1;
+        if (want <= 0 || want > 4096 || byte < 0 || byte >= want) return refuse();
+        Weak there;
+        there.hold(reinterpret_cast<const UObject*>(address));
+        const UObject* o = there.get();
+        int at = 0, size = 0;
+        if (!o || !find_field(const_cast<UObject*>(o)->GetClassPrivate(), name, at, size, 4096) || size != want) return refuse();
+        lua.set_integer(reinterpret_cast<const unsigned char*>(o)[at + byte]);
+        return 1;
+    }
+
     inline void reset() { watches().clear(); }
 
     inline void register_all(const RC::Lua& lua)
     {
         lua.register_function("CoopNativeFieldsWatch", &watch);
         lua.register_function("CoopNativeFieldsChanged", &changed);
+        lua.register_function("CoopNativeFieldByte", &byte_of);
     }
 } // namespace coopsync::fields

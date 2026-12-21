@@ -21,6 +21,7 @@ Network protocol 0.5.10-mp8: all players need this build.
 - A vehicle on a boat another player steers slid over the deck, and guests slid with it: it is carried with the boat, without physics (reports 20261220-215559, -220348).
 - A mooring line hooked to a vehicle was removed again seconds later (report 20261220-210140).
 - Boat engines went out under way: an engine's energy no longer goes back from a guest to the host (report 20261220-220348).
+- Mounted cables and hoses laid between things behind the boat's stern stayed fixed in the world, so the boat hung on them and could not go ahead. A mounted cable with both ends on a boat or vehicle is now fastened to it, also one from the save the boat has left behind (reports 20261221-235813, 20261222-000045).
 - The gyrocopter's engine went out as a guest took off: the host no longer lowers a vehicle's levels while a player drives it (report 20261220-214115).
 
 #### Players
@@ -39,6 +40,7 @@ Network protocol 0.5.10-mp8: all players need this build.
 #### Machines and power
 
 - Soil a guest threw into a plant bed stayed in his game: the others read "soil volume 0 %". The game's call that fills the bed is now heard through the DLL and the new level goes to the host at once (report 20261221-204105).
+- The direction of a mounted cable (balance, in, out) a player set with F stayed in his own game. It is now shared, and a player who joins gets it (report 20261221-235503).
 - A tree's fruit was missing for the others, fell off the branch in their games, or went into another player's backpack when lifted: every game grew its own fruit and shared it as a loose item. A tree now bears in one game only, and its fruit hangs on the others' trees at the size it has grown to (reports 20261221-212837, -213026).
 
 ### Logs and reports

@@ -76,6 +76,17 @@ FakeCreate("pawn", 20000, false)
 t, k = told(w)
 check(k == 20000, "after too many: " .. k)
 
+-- One byte inside a field, only of an object that is there and a field of that size.
+FakePoke(a, "Wide", 0x0102030405060708)
+check(CoopNativeFieldByte(a, "Wide", 8, 0) == 8 and CoopNativeFieldByte(a, "Wide", 8, 7) == 1, "the bytes of a field")
+FakePoke(a, "Pair", 0x0A, 1)
+check(CoopNativeFieldByte(a, "Pair", 8, 4) == 10, "the second element's")
+check(CoopNativeFieldByte(a, "Wide", 4, 0) == nil and CoopNativeFieldByte(a, "Wide", 8, 8) == nil, "another size, past its end")
+check(CoopNativeFieldByte(a, "Wide", 8, -1) == nil and CoopNativeFieldByte(a, "Nothing", 8, 0) == nil, "before it, no such field")
+check(CoopNativeFieldByte(5, "Wide", 8, 0) == nil and CoopNativeFieldByte() == nil, "no object")
+check(CoopNativeFieldByte(many[3], "Wide", 8, 0) == nil, "a gone one")
+FakePoke(a, "Wide", 0)
+
 -- The cost.
 w = CoopNativeFieldsWatch("Pawn", 120, pawnClass, "Number;Pair;Wide;Timer")
 local t0 = CoopNativeTime()

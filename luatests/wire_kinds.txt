@@ -81,6 +81,7 @@ recv mapmark
 recv markask
 recv marks
 recv mclaim
+recv mdir
 recv mod
 recv modget
 recv modhash
@@ -270,6 +271,7 @@ send mapmark
 send markask
 send marks
 send mclaim
+send mdir
 send mod
 send modget
 send modhash

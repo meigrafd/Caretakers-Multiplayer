@@ -47,6 +47,10 @@ local CFG = {
         { "rocket", "/Game/Blueprints/Rocket/BP_Rocket_Functional.BP_Rocket_Functional_C:OnLaunched_Event" },
         { "rocket", "/Game/Blueprints/Rocket/BP_Rocket_Functional.BP_Rocket_Functional_C:OnLanding_Event" },
         { "rocket", "/Game/Blueprints/Rocket/BP_Rocket_Functional.BP_Rocket_Functional_C:OnLanded_Event" },
+        -- A socket joined, let go or turned (balance, in, out): the game's
+        -- SetSocketDirectionType calls it on the module. In a guest's journal
+        -- when they turned a mounted cable (23:54:37, report 20261221-235503).
+        { "mounted", "/Script/Voyage.ConnectableInterface:ConnectionsChanged" },
     },
     -- The journal. Only with debug lines on (the host's setting).
     JOURNAL = {

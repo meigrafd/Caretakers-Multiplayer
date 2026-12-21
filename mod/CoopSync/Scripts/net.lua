@@ -303,7 +303,7 @@ end
 -- with the host's and mended from it the same way (drift.lua), where only
 -- doors and machines had a ledger of their own (analysis 2026-12-14: no
 -- shared model, and nothing mends itself).
-local STATE_KEY = { switch = 3, mstate = 3, cdir = 3, sockst = 4, doorstate = 3, paint = 3, term = 3, lvl = 3, boxlid = 3, hoop = 3, cdoor = 3, sigset = 3 }
+local STATE_KEY = { switch = 3, mstate = 3, cdir = 3, sockst = 4, doorstate = 3, paint = 3, term = 3, lvl = 3, boxlid = 3, hoop = 3, cdoor = 3, sigset = 3, mdir = 3 }
 M.STATE_KINDS = {}
 for k in pairs(STATE_KEY) do M.STATE_KINDS[#M.STATE_KINDS + 1] = k end
 table.sort(M.STATE_KINDS)
