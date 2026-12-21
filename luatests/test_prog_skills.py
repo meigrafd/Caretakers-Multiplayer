@@ -386,3 +386,70 @@ def test_a_call_that_throws_leaves_notes_and_quest_as_they_were(game):
     _poll(game)
     _poll(game, 6)
     _quiet(game)
+
+
+# Skills a mission's finished steps give (questskills.lua) are every
+# player's, whatever the host's setting: "First Roots" gave its Eden parts to
+# the host alone (report 20261221-202550).
+
+def test_a_missions_skills_are_given_with_own_skills_too_and_only_once(game):
+    _prog(game)
+    game.run(GAME_ADD)
+    game.run('LOBBY.role = function() return "host" end MODE.skills = false')
+    game.run('PS = likeTheGame(newPS({ "/Game/S/A.A" }, {}, 5, 0)) VAULT.n = { ["/Game/I/GunA.GunA"] = 1 }')
+    # In play, as the game gives a skill: its note, its quest, its item.
+    assert game.eval('prog.giveMission("Roots", { "/Game/S/A.A", "/Game/S/C.C" }, false)') == 1
+    assert _held(game) == ["/Game/S/A.A", "/Game/S/C.C"]
+    assert game.eval('VAULT.n["/Game/I/GunC.GunC"]') == 1
+    assert game.eval("#NOTES") == 2 and game.eval("BEGUN") == 1
+    assert any("1 skills of the mission Roots given here (a step was done): C" in l for l in game.eval("LOGS").values())
+    assert game.eval('prog.giveMission("Roots", { "/Game/S/A.A", "/Game/S/C.C" }, false)') == 0
+    assert game.eval("#NOTES") == 2
+
+
+def test_a_missions_skills_of_a_loaded_world_come_without_notes_and_quests(game):
+    _prog(game)
+    game.run(GAME_ADD)
+    game.run('LOBBY.role = function() return "host" end')
+    game.run('PS = likeTheGame(newPS({ "/Game/S/A.A" }, {}, 5, 0)) VAULT.n = { ["/Game/I/GunA.GunA"] = 1 }')
+    assert game.eval('prog.giveMission("Roots", { "/Game/S/C.C" }, true)') == 1
+    assert _held(game) == ["/Game/S/A.A", "/Game/S/C.C"] and game.eval('VAULT.n["/Game/I/GunC.GunC"]') == 1
+    _quiet(game)
+
+
+def test_a_missions_skill_that_cannot_be_given_is_said_and_the_others_are(game):
+    _prog(game)
+    game.run(GAME_ADD)
+    game.run('LoadAsset = function() end FAIL = "/Game/S/B.B" PS = likeTheGame(newPS({}, {}, 5, 0))')
+    assert game.eval('prog.giveMission("Roots", { "/Game/S/B.B", "/Game/S/Gone.Gone", "/Game/S/C.C" }, true)') == 1
+    assert _held(game) == ["/Game/S/C.C"]
+    logs = list(game.eval("LOGS").values())
+    assert any("skill /Game/S/B.B of the mission Roots not given" in l for l in logs)
+    assert any("cannot find skill /Game/S/Gone.Gone of the mission Roots" in l for l in logs)
+    _quiet(game)
+
+
+def test_without_a_player_no_mission_skill_is_given(game):
+    _prog(game)
+    game.run('function localPC() return nil end')
+    game.run('prog.init(NET, logFn, localPC, nowFn, LOBBY, "main")')
+    assert game.eval('prog.giveMission("Roots", { "/Game/S/C.C" }, true)') is None
+    assert game.eval('prog.settled()') is False
+
+
+def test_the_skills_are_settled_once_a_guests_own_are_in_place_and_the_missions_are_asked_again(game):
+    _prog(game)
+    game.run('AGAIN = 0 package.loaded.questskills = { again = function() AGAIN = AGAIN + 1 end }')
+    game.run('PS = newPS({ "/Game/S/A.A" }, {}, 5, 0)')
+    assert game.eval('prog.settled()') is True              # shared: as the world has them
+    game.run('MODE.skills = false')
+    assert game.eval('prog.settled()') is False             # the guest's own come first
+    _poll(game)
+    assert game.eval('prog.settled()') is False and game.eval('AGAIN') == 0
+    _poll(game, 6)
+    assert game.eval('prog.settled()') is True and game.eval('AGAIN') == 1
+    _poll(game)
+    assert game.eval('AGAIN') == 1
+    # The host's are its world's.
+    game.run('prog.reset() LOBBY.role = function() return "host" end')
+    assert game.eval('prog.settled()') is True

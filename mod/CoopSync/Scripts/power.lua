@@ -3463,6 +3463,104 @@ end
 -- full and topped the guest's up again every 2 s (user 2026-11-30). For such
 -- a module electricity goes back to the host like the other types.
 function NP.cableStates() return cableStates end
+-- A store a player fills by hand --------------------------------------------
+-- User 2026-12-21, report 20261221-204105: a guest had thrown biomass into a
+-- plant bed; his game showed "soil volume 102 %", the host's 0 %.
+-- The bed's soil is a store of its module (type 10), and the bed's blueprint
+-- adds to it when a piece of what it takes hits its soil box
+-- (BP_FarmingSeedBed: ForceAddResource(10, the piece's mass), then the piece
+-- is destroyed). That ran in the guest's game alone: the copies of the piece
+-- went with its gone message in the other games before they hit anything.
+-- A guest's own change of a level is found when a line of the host's comes
+-- for that type (NP.levels), and the host says a 0 once. The guest's journal
+-- has the bed's hit call at 20:31:15; no log of the three has a level of the
+-- bed going back.
+-- So the game's call that fills by hand is heard (native.onCall), in the
+-- tick it happens, and the types it adds to are compared with what both
+-- games last had. A change goes to the host at once, whose next round
+-- spreads it. The host's own game needs none of this: what it holds above 0
+-- goes out each round.
+--   FILLS: { the function's path, the types it adds to }, read in the game's
+--     program. Of the game's blueprints only the plant bed adds to a shared
+--     store on a player's throw (all of them searched 2026-12-21: the others
+--     set a machine's own working state, Custom1-3, or electricity).
+--   at: "key|type" -> when this game's word went. A near line of the host's
+--     within one charge round after it may have been sent before the host
+--     heard: it is not set here for that type (the host says a level above 0
+--     again each round).
+NP.HAND = {
+    HOOK_EVERY = 10,        -- s between tries to hook a function whose class is not loaded yet
+    FILLS = {
+        { "/Game/Blueprints/Farming/New/BP_FarmingSeedBed.BP_FarmingSeedBed_C:BndEvt__BP_FarmingSeedBed_SoilCollider_K2Node_ComponentBoundEvent_0_ComponentHitSignature__DelegateSignature", { 10 } },
+    },
+    hookedAt = {},          -- index in FILLS -> the function's address it was hooked at (kept over worlds)
+    done = {}, tryAt = -100, left = nil,
+    at = {},
+}
+
+function NP.HAND.justTold(k)
+    local at = NP.HAND.at[k]
+    if not at then return false end
+    local age = now() - at
+    if age >= 0 and age < CFG.CHARGE_SECONDS then return true end
+    NP.HAND.at[k] = nil
+    return false
+end
+
+-- actor: what the call was made on. A hit that added nothing (a stone, a
+-- piece the bed does not take, a full bed) leaves the level and sends nothing.
+function NP.HAND.filled(actor, types)
+    if isHost or not (actor and actor:IsValid()) then return end
+    local akey = keyOf(actor)
+    local cls = actor:GetClass():GetFName():ToString()
+    for _, m in ipairs(NP.modulesOf(actor)) do
+        local key = NP.moduleKey(actor, m, akey, cls)
+        local has, back = {}, {}
+        for _, t in ipairs(resourceTypes(key, m)) do has[t] = true end
+        for _, t in ipairs(types) do
+            if has[t] and not NP.noLevel(key, t) then
+                local k = key .. "|" .. t
+                local mine, was = m:GetTotalResourcesAmountForType(t), agreed[k] or 0
+                -- 2 % as in setLevel: less is not put in at the host either.
+                if math.abs(mine - was) > math.max(1, was * 0.02) then
+                    agreed[k], NP.agreedAt[k], NP.HAND.at[k] = mine, now(), now()
+                    back[#back + 1] = string.format("%d:%.1f", t, mine)
+                    log.debug("level %s type %d filled by hand here: %.1f -> %.1f, sending", key, t, was, mine)
+                end
+            end
+        end
+        if #back > 0 then net.sendHost("chargeback", key .. "=" .. table.concat(back, ",")) end
+    end
+end
+
+-- Hooked once the function's class is loaded (a bed built or streamed in);
+-- again only when it was loaded anew at another place. Without the DLL's
+-- hooks nothing is heard.
+function NP.HAND.tick()
+    local H = NP.HAND
+    if H.left == 0 or now() - H.tryAt < H.HOOK_EVERY then return end
+    H.tryAt = now()
+    if not native.hooks() then H.left = 0 return end
+    local n = 0
+    for i, f in ipairs(H.FILLS) do
+        if not H.done[i] then
+            local fn = StaticFindObject(f[1])
+            if fn and fn:IsValid() then
+                local addr = fn:GetAddress()
+                if H.hookedAt[i] == addr or native.onCall(f[1], function(obj)
+                    local ok, err = pcall(H.filled, obj, f[2])
+                    if not ok then log.error("level filled by hand: %s", tostring(err)) end
+                end) then
+                    H.hookedAt[i], H.done[i] = addr, true
+                    log.debug("levels: %s heard through the DLL (fills type %s by hand)", f[1]:match("[^:]+$"), table.concat(f[2], ","))
+                end
+            end
+            if not H.done[i] then n = n + 1 end
+        end
+    end
+    H.left = n
+end
+
 local function feedsMe(key)
     local mark = "|" .. key .. "#"
     for _, st in pairs(NP.cableStates() or {}) do
@@ -3487,7 +3585,8 @@ function NP.levels(msg)
     local onVehicle = NP.vehicleOf(key) ~= nil
     local drives = onVehicle and NP.drives(key)
     for t, host in pairs(msg.levels) do
-        if not NP.noLevel(key, t, onVehicle) then
+        -- (NP.HAND: a near line from before the host heard what was filled in here.)
+        if not NP.noLevel(key, t, onVehicle) and not (not far and NP.HAND.justTold(key .. "|" .. t)) then
             local k = key .. "|" .. t
             if t == 0 then
                 NP.fedKeys[base] = NP.fedKeys[base] or {}
@@ -6874,6 +6973,8 @@ function M.tick()
     elseif together then
         local okF, errF = part("fed levels", NP.fedBack)
         if not okF then log.error("fed level error: %s", tostring(errF)) end
+        local okH, errH = part("hand fills", NP.HAND.tick)
+        if not okH then log.error("hand fill error: %s", tostring(errH)) end
     end
     snapPart()
     part.log()
@@ -6991,6 +7092,7 @@ function M.reset()
     follow, givenAway, lastCharge, chargeSent, typesOf, agreed = {}, {}, -100, {}, {}, {}
     NP.agreedAt, NP.keptSaid = {}, {}
     NP.fedKeys, NP.fedAt = {}, -100
+    NP.HAND.at, NP.HAND.done, NP.HAND.tryAt, NP.HAND.left = {}, {}, -100, nil
     NP.follow, NP.shapeKeys, NP.sockAt, NP.sockByPath, NP.sockN = follow, {}, -100, {}, 0
     for _, e in pairs(FZ.held) do NP.unhold(e.k) end
     FZ.list, FZ.held, FZ.cursor, FZ.followAt = {}, {}, nil, -100

@@ -412,3 +412,21 @@ def test_a_trigger_not_loaded_yet_is_set_when_it_loads(game):
     game.run('late = addTrig("Room3", false, true) onOnPersistentActorPostLoad(late)')
     assert game.eval('late.Triggered') is True
     assert game.eval('nSent("questtrig")') == 0
+
+
+# questskills.lua: what a mission's finished steps give of skills follows the
+# mission's state (report 20261221-202550).
+
+def test_every_missions_state_is_told_when_first_read_and_at_each_change(game):
+    game.run(SETUP)
+    game.run(POLL)
+    game.run('told = {} package.loaded.questskills = { note = function(name, s) told[#told + 1] = name .. " " .. s end }')
+    game.run('addQuest("Q") addQuest("R") STATE.Q = { status = 4, tasks = {} } STATE.R = { status = 6, tasks = { [0] = 1 } } poll(10)')
+    assert sorted(game.eval('told').values()) == ["Q InProgress", "R Completed 0=1"]
+    game.run('poll(20)')
+    assert game.eval('#told') == 2
+    # A step completed here on another player's word.
+    game.run('msg("questtask", 2, "Q", "1") STATE.Q.tasks[1] = 1 poll(30)')
+    assert list(game.eval('told').values())[2:] == ["Q InProgress 1=1"]
+    # questskills.lua asks which steps are done.
+    assert game.eval('quests.taskDone("Q", 1)') is True and game.eval('quests.taskDone("Q", 0)') is False

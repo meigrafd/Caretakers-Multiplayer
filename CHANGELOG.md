@@ -24,13 +24,22 @@ Network protocol 0.5.10-mp8: all players need this build.
 
 #### Players
 
-- Scrap a player collected in a heap still lay there for the others: more than 25 pieces gone in one tick were taken for the world unloading and not told. What the game says it collected is now always told (report 20261221-002611).
+- Scrap a player collected in a heap, and a crate's contents the recycler took in, stayed for the others: more than 25 pieces gone in one tick were taken for the world unloading and not told. What the game says it collected or destroyed for good is now always told (reports 20261221-002611, 20261221-005049).
 - The dismantle tool emptied another player's backpack onto the ground: a puppet and what hangs on it can no longer be taken apart (report 20261220-211952).
+
+#### Missions
+
+- With skills of their own (host setting), the Eden parts the mission "First Roots" gives reached the host alone: the step was completed for the others on the host's word before their own game gave them. What a mission's finished steps give of skills is now every player's, also for steps done earlier (report 20261221-202550).
+
+#### Machines and power
+
+- Soil a guest threw into a plant bed stayed in his game: the others read "soil volume 0 %". The game's call that fills the bed is now heard through the DLL and the new level goes to the host at once (report 20261221-204105).
 
 ### Logs and reports
 
 - A guest did not see a creature that stood where the host's was (report 20261220-232549); the cause is not found. A guest's log now says how far each creature near it is and whether its body is drawn.
 - A fabricator's working sound is sometimes missing for the host; the cause is not found. The log line for it now carries everything the sound depends on.
+- A plant a guest set on the boat's roof hung under the roof; both games had it where the guest let go of it. The log now says how a piece stood when it was let go of: its turn, what is under it and how far the player is above it.
 
 ## 0.3.36 — pings, respawn at players as a host setting, joining a host of another version, the DLL watches every class the mod asks for
 

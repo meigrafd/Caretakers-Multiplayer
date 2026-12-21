@@ -94,6 +94,14 @@ local function taskDone(name, idx)
     if not (qo and qo:IsValid()) then return nil end
     return qo:IsTaskCompleted(idx)
 end
+M.taskDone = taskDone
+
+-- questskills.lua: what a mission's finished steps give of skills follows
+-- its state, as first read in a world and at every change.
+local function told(name, s)
+    local ok, err = pcall(function() require("questskills").note(name, s) end)
+    if not ok then log.error("quest %s: its skills are not looked at: %s", name, tostring(err)) end
+end
 
 local function tasksOf(s)
     local out = {}
@@ -357,7 +365,7 @@ function M.tick(t)
     if not okT then log.error("quest triggers: %s", tostring(errT)) end
     if not known then
         local list, n = {}, 0
-        for name, s in pairs(now) do n = n + 1 list[#list + 1] = name .. " " .. s end
+        for name, s in pairs(now) do n = n + 1 list[#list + 1] = name .. " " .. s told(name, s) end
         table.sort(list)
         log("quests: %d in the world: %s", n, table.concat(list, "; "))
         known = now
@@ -371,6 +379,7 @@ function M.tick(t)
     for name, s in pairs(now) do
         if known[name] ~= s then
             log("quest %s: %s -> %s", name, known[name] or "new", s)
+            told(name, s)
             local active, was = ACTIVE[statusOf(s)], ACTIVE[statusOf(known[name])]
             -- Became active here, and not on another player's word.
             if active and not was and not started[name] then net.send("queststart", name) end

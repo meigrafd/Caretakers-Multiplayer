@@ -790,6 +790,59 @@ local function restoreOwn(pc, ps, path)
         found and "saved" or "none yet", n, m, own.cap, put)
 end
 
+-- The player's skills are the ones this world is played with: always, but
+-- for a guest with skills of its own, whose kept ones come in a few seconds
+-- after the world (restoreOwn replaces what the host's save held).
+function M.settled()
+    local _, ps = playerState()
+    if not ps then return false end
+    if M.shared() or not ownKey() then return true end
+    return restored
+end
+
+-- Skills the finished steps of a mission give (questskills.lua), whatever the
+-- host's setting says: a mission is everyone's, and so is what it gives
+-- (they cost no point and cannot be bought). quiet: what the world came
+-- with, given without the game's notes and without the skill's own quest,
+-- as the skills of a loaded world are; else as the game gives a skill in
+-- play. Returns how many were given, nil without a player.
+function M.giveMission(quest, paths, quiet)
+    local _, ps = playerState()
+    if not ps then return nil end
+    local given = {}
+    for _, path in ipairs(paths) do
+        local skill = StaticFindObject(path)
+        if not (skill and skill:IsValid()) then
+            pcall(LoadAsset, path:match("^(.-)%.") or path)
+            skill = StaticFindObject(path)
+        end
+        if not (skill and skill:IsValid()) then
+            log.warn("progression: cannot find skill %s of the mission %s", path, quest)
+        elseif not ps:HasSkill(skill) then
+            local ok, res
+            if quiet then
+                ok, res = pcall(function()
+                    local added
+                    quietly(ps, function() added = giveBack(ps, skill) end)
+                    return added
+                end)
+            else
+                ok, res = pcall(function() return ps:AddSkill(skill, true) end)
+            end
+            if ok and res then
+                given[#given + 1] = path:match("[^%.]+$") or path
+            else
+                log.error("progression: skill %s of the mission %s not given: %s", path, quest, tostring(res))
+            end
+        end
+    end
+    if #given > 0 then
+        log("progression: %d skills of the mission %s given here (%s): %s", #given, quest,
+            quiet and "its steps were done when the world came" or "a step was done", table.concat(given, ", "))
+    end
+    return #given
+end
+
 -- Separate mode, guest: own skills in place once per world, then kept in the
 -- file whenever they change.
 local function ownTick(pc, ps)
@@ -802,6 +855,8 @@ local function ownTick(pc, ps)
         local ok, err = pcall(restoreOwn, pc, ps, path)
         if not ok then log.error("progression: own skills could not be put in place: %s", tostring(err)) end
         assetCache = {}
+        -- What the missions gave while this player was away is not among them.
+        pcall(function() require("questskills").again() end)
     end
     -- The host (no own file: its world save keeps its vault) and a guest
     -- after its restore: the others' skill items out, once per world.

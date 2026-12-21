@@ -1078,7 +1078,7 @@ local function onEndPlay(ctx, reason)
     -- Two safety nets from Not The Last Caretaker: an actor destroyed more than
     -- 30 m from this player is the world unloading it, not a removal; and a tick
     -- with more than 25 removals is a mass unload, sent as nothing (flushGone),
-    -- but for what this player collected (IX.COLLECT).
+    -- but for what the game says it destroyed in play (IX.PLAYED).
     if IX.farAway(actor) then
         if log.debugOn then log.debug("gone far away, counted as unloading: %s (id %s)", actor:GetFullName(), id) end
         return
@@ -1099,69 +1099,93 @@ local function onEndPlay(ctx, reason)
     if not okN then log.error("gone error: %s", tostring(errN)) end
 end
 
--- What this player collected. More than 25 removals in a tick count as the
--- game unloading its things and are not sent (flushGone), and a player who
--- collects a heap at once makes as many: the host picked 208 scraps up in
--- two seconds, 30 to 49 a tick, none of it was told, and for the two guests
--- the scrap lay there still; they then picked it up as well (user 2026-12-21,
--- report 20261221-002611, "N removals at once are not sent" eight times in
--- the host's log and seven in the guests'). The game calls an item's Collect
--- for each piece it takes (VoyageItemInterface, heard in the DLL's journal);
--- the piece is gone when that call returns, so the DLL tells it by its
--- address (native.onCallSelf). A removal with that mark is a pick-up and is
--- sent, however many there are; the rest are counted as before.
--- The mark comes at the tick's pump, before the flush of the same tick, and
--- is taken with its removal. KEEP: one left over (a Collect that took a part
--- of a stack and left the piece) is dropped after 2 s, so that it cannot
--- speak for another piece that gets the address later.
-IX.COLLECT = { FN = "/Script/Voyage.VoyageItemInterface:Collect", KEEP = 2, ASK = 5, MASS = 25,
-    at = {}, on = false, asked = -100, said = false }
-function IX.listenCollect()
-    local C = IX.COLLECT
-    if C.on or now() - C.asked < C.ASK then return end
+-- What the game itself destroyed in play. More than 25 removals in a tick
+-- count as the game unloading its things and are not sent (flushGone), and
+-- play makes as many: the host picked 208 scraps up in two seconds, 30 to 49 a
+-- tick, none of it was told, and for the two guests the scrap lay there still
+-- (user 2026-12-21, report 20261221-002611); a crate thrown into the recycler
+-- spilled 74 stacks that the recycler took in at once, 40 and 64 a tick, and
+-- at the guests they hung in the air before it (report 20261221-005049). The
+-- number says nothing; the game does, in two calls heard through the DLL:
+--   an item's Collect (VoyageItemInterface) for each piece a player takes;
+--     the piece is gone when the call returns, so the DLL tells it by its
+--     address (native.onCallSelf, needs the DLL of 0.3.37);
+--   the save system's "destroyed" for each of its things that is removed for
+--     good, told to the scatter subsystem with the thing (onCallArg). For a
+--     thing it only unloads it does not say so: in the journals of 32 reports
+--     the call stands in 1 of 61 seconds with a cell unloaded and in 5 of 140
+--     with the unloading's own GetUnloadedActorClass.
+-- A removal with such a mark is sent, however many there are; the rest are
+-- counted as before. The marks come at the tick's pump, before the flush of
+-- the same tick, and are taken with their removal. KEEP: one left over (a
+-- removal that is not this game's to tell, a Collect that took a part of a
+-- stack) is dropped after 2 s, so that it cannot speak for another thing that
+-- gets the address later.
+IX.PLAYED = { KEEP = 2, ASK = 5, MASS = 25, at = {}, took = {}, asked = -100, said = false,
+    HEAR = {
+        { fn = "/Script/Voyage.VoyageItemInterface:Collect", what = "pick-ups", self = true },
+        { fn = "/Script/Voyage.VoyageScatterSubsystem:OnPersistentActorDestroyed", what = "things destroyed for good" },
+    } }
+function IX.listenPlayed()
+    local C = IX.PLAYED
+    if C.all or now() - C.asked < C.ASK then return end
     C.asked = now()
-    C.on = native.onCallSelf(C.FN, function(addr) C.at[addr] = now() end) == true
-    if C.on then
-        log("props: the game's pick-ups are heard through the DLL: pieces collected at once are told, however many")
-    elseif not C.said then
+    local missing
+    for _, h in ipairs(C.HEAR) do
+        if not h.on then
+            if h.self then
+                h.on = native.onCallSelf(h.fn, function(addr) C.at[addr], C.took[addr] = now(), true end) == true
+            else
+                h.on = native.onCallArg(h.fn, function(_, addr) if addr and addr ~= 0 then C.at[addr] = now() end end) == true
+            end
+            if h.on then
+                log("props: the game's %s are heard through the DLL: such removals are told to the others, however many at once", h.what)
+            else
+                missing = (missing and missing .. ", " or "") .. h.what
+            end
+        end
+    end
+    C.all = missing == nil
+    if missing and not C.said then
         C.said = true
-        log("props: the game's pick-ups are not heard (no DLL hooks, or an older DLL): more than %d pieces collected in one tick are not told to the others", C.MASS)
+        log("props: not heard from the game (no DLL hooks, or an older DLL): %s; more than %d such removals in one tick are not told to the others", missing, C.MASS)
     end
 end
 
 local function flushGone()
-    local C = IX.COLLECT
-    IX.listenCollect()
+    local C = IX.PLAYED
+    IX.listenPlayed()
     local q = goneQueue
-    local picked, rest = 0, 0
+    local played, took, rest = 0, 0, 0
     for _, g in ipairs(q) do
         if g.addr and C.at[g.addr] then
-            C.at[g.addr] = nil
-            g.picked = true
-            picked = picked + 1
+            if C.took[g.addr] then took = took + 1 end
+            C.at[g.addr], C.took[g.addr] = nil, nil
+            g.played = true
+            played = played + 1
         else
             rest = rest + 1
         end
     end
     if next(C.at) ~= nil then
-        for addr, t in pairs(C.at) do if now() - t > C.KEEP then C.at[addr] = nil end end
+        for addr, t in pairs(C.at) do if now() - t > C.KEEP then C.at[addr], C.took[addr] = nil, nil end end
     end
     if #q == 0 then return end
     goneQueue = {}
     local mass = rest > C.MASS
     if log.debugOn and (mass or #q > C.MASS) then
         local eg
-        for _, g in ipairs(q) do if not g.picked then eg = g.name break end end
+        for _, g in ipairs(q) do if not g.played then eg = g.name break end end
         if not mass then
-            log.debug("%d removals at once, %d of them collected by this player: all sent", #q, picked)
-        elseif picked > 0 then
-            log.debug("%d removals at once: %d collected by this player are sent, %d are not (unloading), e.g. %s", #q, picked, rest, eg)
+            log.debug("%d removals at once, %d of them destroyed by the game in play (%d collected): all sent", #q, played, took)
+        elseif played > 0 then
+            log.debug("%d removals at once: %d destroyed by the game in play (%d collected) are sent, %d are not (unloading), e.g. %s", #q, played, took, rest, eg)
         else
             log.debug("%d removals at once are not sent (unloading), e.g. %s", #q, eg)
         end
     end
     for _, g in ipairs(q) do
-        if g.picked or not mass then
+        if g.played or not mass then
             if g.place then
                 net.send("gone", g.wireId or wire(g.id), g.place)
             else
@@ -1671,6 +1695,40 @@ local function where(comp)
     return string.format("on the boat %.0f %.0f %.0f", r.X, r.Y, r.Z)
 end
 M.where = where
+
+-- How a piece handed to another game's physics stood when it was let go of,
+-- for the log. A plant a guest "set on the wheelhouse roof" hung under the
+-- roof at the host, three times, each time where the guest had let go of it
+-- (the same place in both logs to 10 cm, user 2026-12-21); by the players'
+-- places it was some 85 cm under the guest's own feet. The game turns the
+-- collision of a carried piece with the boat off, so a piece can be carried
+-- through a roof; whether it was, the logs did not say. One trace, at the
+-- let-go only.
+function M.letGoText(comp, owner)
+    local parts = {}
+    pcall(function()
+        local l = comp:K2_GetComponentLocation()
+        local r = comp:K2_GetComponentRotation()
+        parts[#parts + 1] = string.format("turned %.0f %.0f %.0f", r.Pitch, r.Yaw, r.Roll)
+        pcall(function()
+            local p = localPC().Pawn:K2_GetActorLocation()
+            parts[#parts + 1] = string.format("my middle %.0f cm above it", p.Z - l.Z)
+        end)
+        local o = {}
+        local col = { R = 0, G = 0, B = 0, A = 0 }
+        local hit = StaticFindObject("/Script/Engine.Default__KismetSystemLibrary"):LineTraceSingle(owner, l,
+            { X = l.X, Y = l.Y, Z = l.Z - CFG.UNDER_DEPTH }, 0, false, { owner }, 0, o, true, col, col, 0)
+        if hit ~= true then
+            parts[#parts + 1] = string.format("nothing under it within %d cm", CFG.UNDER_DEPTH)
+            return
+        end
+        local h = o.OutHit or o
+        local at = h.ImpactPoint or h.Location
+        local okN, name = pcall(function() return h.Component:get():GetFullName():match("([^%.:]+%.[^%.:]+)$") end)
+        parts[#parts + 1] = string.format("%.0f cm over %s", l.Z - at.Z, okN and name or "something")
+    end)
+    return table.concat(parts, ", ")
+end
 
 -- Collision and physics state, for the log: the host's copy of a crate the
 -- guest let go of fell through the boat and the sea floor.
@@ -3595,7 +3653,7 @@ function IX.ownHand()
             pcall(sendProp, wire(heldId), held, true, true)
             net.send("letgo", wire(heldId), f1(v.X), f1(v.Y), f1(v.Z), key or "")
             sendLevels(held, wire(heldId))
-            if log.debugOn then log.debug("releasing id %s: %s", tostring(heldId), where(root)) end
+            if log.debugOn then log.debug("releasing id %s: %s, %s", tostring(heldId), where(root), M.letGoText(held, owner)) end
         end
         log.debug("released id %s, the other takes over physics", tostring(heldId))
         held, heldId = nil, nil
@@ -4765,7 +4823,7 @@ function M.reset()
     goneFrom, IX.gonePlace, IX.hung = {}, {}, {}
     HO.list = {}
     muteUntil, goneQueue = 0, {}
-    IX.COLLECT.at = {}
+    IX.PLAYED.at, IX.PLAYED.took = {}, {}
     boxes, boxListAt, boxPollAt, boxQuiet = {}, -100, -100, {}
     boxByAddr, queryOnly, queryOnlyBox, IX.libs = {}, native.heldMap(), {}, {}
     IX.bt.open, IX.bt.list, IX.bt.keys = false, nil, nil
