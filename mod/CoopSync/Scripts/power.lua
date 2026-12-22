@@ -1106,7 +1106,8 @@ end
 function NP.moorAgain(c, len)
     local key = M.keyOf(c)
     local a, b = (key and NP.plugsSent[key] or "-|-"):match("^(.-)|(.*)$")
-    if a == "-" or b == "-" or not (NP.unloadedOut[key] or NP.farFromPlayer(c) or NP.absentSocket(a, b)) then return false end
+    local one = a == "-" or b == "-"
+    if (one and not NP.keptOut[key]) or not (NP.unloadedOut[key] or NP.farFromPlayer(c) or NP.absentSocket(a, b)) then return false end
     local pc = c:GetComponentByClass(StaticFindObject(CFG.PERSIST_CLASS))
     local id = pc and pc:IsValid() and tostring(pc.PersistentUniqueId)
     local from = id and copies[id]
@@ -1125,6 +1126,10 @@ local function keepMooringCopies()
         local c = StaticFindObject(path)
         local okP, a, b = false, nil, nil
         if c and c:IsValid() then okP, a, b = pcall(plugsOf, c) end
+        if okP and a == "-" and b == "-" then
+            local okK, key = pcall(M.keyOf, c)
+            if okK and key and NP.keptOut[key] and NP.pinAgain(key, c) then okP, a, b = pcall(plugsOf, c) end
+        end
         -- Our copy of their mooring line, unplugged here: it stood stiff at
         -- full length (2026-11-18). It is removed; the removal reaches the
         -- owner, who removes the line too, and both boats get their own
@@ -1157,6 +1162,8 @@ local function keepMooringCopies()
             log.debug("mooring %s: taken off the vehicle here, copy removed", path:match("[^.]+$"))
         elseif okP and (a == "-" or b == "-") and not mooringPlugged[path] and now() - since > NP.MOOR_HALF then
             mooringCopies[path], NP.moorSince[path], NP.anchorIn[path] = nil, nil, nil
+            -- An anchor line whose vehicle is not here now: made again with it.
+            pcall(NP.moorAgain, c, len)
             pcall(function()
                 local pc = c:GetComponentByClass(StaticFindObject(CFG.PERSIST_CLASS))
                 local id = pc and pc:IsValid() and pc.PersistentUniqueId
@@ -1279,14 +1286,43 @@ NP.keptIn = {}
 -- 20261220-210140: "mooring line removed by the other" 3-4 s after each of
 -- four lines). The word that the end was let go on its anchor piece, a second
 -- after the first, was dropped at the guest as older than the plugs there.
+-- The game names an end's socket by what the end hangs on, and nothing else:
+-- hung there by NP.pinEnd, the copy reads as plugged in, just as the other has
+-- it (here == told). That ended the entry, the game then let the end go again,
+-- and the anchor line went out as taken off after all (user 2026-12-22, report
+-- 20261222-002521: six lines of the host in seven minutes, each removed 3-4 s
+-- after it was laid). So both readings are the copy's own.
 NP.keptOut = {}
 function NP.keptOutNow(key, told, here)
     local ko = NP.keptOut[key]
     if not ko then return false end
-    if ko.told == told and ko.here == here then return true end
+    if ko.told == told and (ko.here == here or told == here) then return true end
     NP.keptOut[key] = nil
     return false
 end
+-- Such a copy's end that the game has let go of, back on its socket. Not one
+-- in this player's hand. True when it hangs there.
+function NP.pinAgain(key, c)
+    local ko = NP.keptOut[key]
+    if not ko or select(2, pcall(NP.grabbing, c)) == true then return false end
+    local sa, sb = ko.told:match("^(.-)|(.*)$")
+    local ok, done = pcall(NP.pinEnd, sa == "-" and c.SphereB or c.SphereA, sa == "-" and sb or sa)
+    if not ko.said then
+        ko.said = true
+        log.debug("cable %s: the game let its end go, hung on the socket again: %s", key, tostring(ok and done))
+    end
+    return ok and done == true
+end
+-- A vehicle's anchor line this player has in hand or has fastened to the deck
+-- (its anchor piece). No vehicle does that by itself.
+function NP.anchoredHere(c, st, a, b)
+    if not NP.anchorWas(st) then return false end
+    if select(2, pcall(NP.grabbing, c)) == true then return true end
+    local ok, piece = pcall(NP.pieceOf, c, a, b)
+    return ok and piece ~= nil
+end
+-- Cables taken for the boat's own line back in its socket, never told: key -> true.
+NP.untold = {}
 -- Copies this game has just made, by path, until the DLL has told of them as
 -- made (CS.hear): such a one is no cable the world loaded again (NP.cameBack).
 -- It was taken for one, having points like a cable of a save (NP.ofSave):
@@ -1932,8 +1968,15 @@ function CS.readCable(c, path, p, last)
     local prev = not first and cableStates[key]
     if not first and not prev and ((emptiedAt[a] and now() - emptiedAt[a] < CFG.RETURN_SECONDS)
         or (emptiedAt[b] and now() - emptiedAt[b] < CFG.RETURN_SECONDS)) then
-        returned[key] = now() + CFG.RETURN_SECONDS
+        returned[key], NP.untold[key] = now() + CFG.RETURN_SECONDS, true
         log.debug("cable %s: boat's own line back in empty socket, not sending", key)
+    end
+    -- A line laid anew within those seconds is no line that came back: the
+    -- gyro anchored again right after its line was removed was anchored for
+    -- this player only (user 2026-12-22, report 20261222-002521).
+    if NP.untold[key] and not (rawId and copies[rawId]) and NP.anchoredHere(c, st, a, b) then
+        returned[key], NP.untold[key], NP.plugsSent[key], prev = nil, nil, nil, nil
+        log.debug("cable %s: the vehicle's line laid by this player, told to the others", key)
     end
     if returned[key] then
         if returned[key] > now() then prev = st else returned[key] = nil prev = prev or st end
@@ -2032,6 +2075,13 @@ function CS.readCable(c, path, p, last)
     if not first and prev and not plugsChanged and told and told ~= a .. "|" .. b and not NP.keptIn[key] and not keptOut
         and not limited[key] then
         plugsChanged, prev = true, told .. "|0"
+    end
+    -- A copy hung on its socket (NP.keptOut), on it or let go by the game: no
+    -- doing of this player's, unless the line is in hand.
+    if keptOut and not first and prev and (plugsChanged or told ~= a .. "|" .. b)
+        and select(2, pcall(grabbing, c)) ~= true then
+        if told ~= a .. "|" .. b then NP.pinAgain(key, c) end
+        prev, plugsChanged = st, false
     end
     -- Plugs the other player has that this game could not take, or that came
     -- out here again by themselves, are not this player's doing. The host
@@ -4135,6 +4185,7 @@ end
 -- doing: a copy plugged in again after its shape was built).
 function NP.applyPlugs(cable, key, sockA, sockB, class, maxLen, len, from)
     applyingCable[key] = now() + 3
+    local kept = NP.keptOut[key]
     NP.keptOut[key] = nil
     local joined = NP.joined[key]
     if joined and (joined.a ~= sockA or joined.b ~= sockB) then NP.unjoin(key, "plugged otherwise at the other") end
@@ -4167,6 +4218,8 @@ function NP.applyPlugs(cable, key, sockA, sockB, class, maxLen, len, from)
         -- host's cables more than once) took out again what the player here
         -- had just plugged in (two copies on one PC, 2026-12-19).
         NP.wanted[key] = nil
+        -- As the other has it because it was hung there (NP.pinEnd): still so.
+        if isCopy and kept and kept.told == sockA .. "|" .. sockB then NP.keptOut[key] = kept end
         NP.looseEnd(key, cable, sockA, sockB, isCopy)
         return
     end
@@ -7117,7 +7170,7 @@ function M.reset()
     CS.list, CS.at, CS.ownerKey, CS.fp, CS.last, CS.scratch = {}, -100, {}, {}, {}, {}
     CS.watch, CS.soon, CS.born = nil, {}, {}
     NP.back, NP.unloadedOut, NP.savedSaid, NP.falling, NP.keptIn = {}, {}, {}, {}, {}
-    NP.keptOut, NP.madeCopy = {}, {}
+    NP.keptOut, NP.madeCopy, NP.untold = {}, {}, {}
     NP.loose, NP.lies = {}, {}
     CS.pawnAddr, CS.sockSig, CS.sockTab, CS.version, CS.forceNext = nil, nil, nil, nil, false
     CS.stats = { full = 0, gated = 0, missed = 0, at = -100 }

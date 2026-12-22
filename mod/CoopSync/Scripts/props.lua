@@ -1856,15 +1856,58 @@ end
 -- portable generator, gas containers); a built-in module has none. Of 404
 -- module actors in the host's world 76 had it, and the one without it that
 -- still wore "Detachable" was the mod's copy of a guest's actuator.
+-- The component alone does not make a loose piece: wind turbines, solar
+-- panels, the water purifier and the diesel generator have it too. A guest's
+-- large wind turbine wore "Detachable" at the host, and the game lets a piece
+-- with that tag and "WeldChain" go when anything hits it (its own rule,
+-- IsActorDetachableFromImpacts): one shot in a fight, and it hung upside down
+-- through the deck (report 20261222-003820). The game's own weld (AttachActor)
+-- gives the tag to a piece whose root has physics of its own and takes it off
+-- any other. So the piece's class is asked: its root as the class makes it
+-- has physics on for whatever is carried and off for what is built in. Read
+-- live in the host's world: true for all 43 pieces the game had fastened itself.
 CFG.LOOSE_CLASS = "/Script/Voyage.VoyageDynamicCollisionComponent"
 CFG.FIXED_BASE = "VoyageModuleActor"
+CFG.TEMPLATE = "_GEN_VARIABLE"
+-- The root component as the piece's class makes it: the blueprint's template
+-- of that name, of the class itself or the nearest one above that has it; for
+-- a root made in the game's code the class default object's. nil: not to be told.
+function IX.rootTemplate(owner)
+    local name = owner.RootComponent:GetFName():ToString() .. CFG.TEMPLATE
+    local first
+    local cls = owner:GetClass()
+    while alive.of(cls) do
+        local pkg, short = cls:GetFullName():match("%S+%s+(.*)%.([^%.]+)$")
+        if not pkg or pkg:sub(1, 8) == "/Script/" then break end
+        first = first or pkg .. ".Default__" .. short
+        local t = StaticFindObject(pkg .. "." .. short .. ":" .. name)
+        if alive.of(t) then return t end
+        cls = cls:GetSuperStruct()
+    end
+    local def = first and StaticFindObject(first)
+    local own = alive.of(def) and def.RootComponent
+    return alive.of(own) and own or nil
+end
+-- Whether a piece of this class is built in though it has the component of a
+-- loose one. Kept by class name: a class does not change while the game runs.
+IX.builtIn = {}
+function IX.builtInClass(owner)
+    local name = owner:GetClass():GetFullName()
+    local known = IX.builtIn[name]
+    if known ~= nil then return known end
+    local t = IX.rootTemplate(owner)
+    local sim = t and t.BodyInstance.bSimulatePhysics
+    if type(sim) ~= "boolean" then return false end     -- not to be told: as a piece one can carry
+    IX.builtIn[name] = not sim
+    return not sim
+end
 function IX.fixedPiece(owner)
     local ok, fixed = pcall(function()
         local loose = IX.cls(CFG.LOOSE_CLASS)
         -- Not to be told (the class is not there): as before.
         if not alive.of(loose) then return false end
         if not alive.of(owner:GetComponentByClass(IX.cls(CFG.MODULE_CLASS))) then return false end
-        return not alive.of(owner:GetComponentByClass(loose))
+        return not alive.of(owner:GetComponentByClass(loose)) or IX.builtInClass(owner)
     end)
     return ok and fixed == true
 end
@@ -1877,8 +1920,8 @@ end
 
 -- A built-in module that still wears the crate's marks (made by an older
 -- build, kept by the save): "Detachable" off, the collision type and the
--- answers the weld changed as the module's own class has them (its class
--- default object's root: type 1, blocking, read live). True when it wore them.
+-- answers the weld changed as the module's own class has them (type 1,
+-- blocking, read live). True when it wore them.
 function IX.undress(owner)
     if not (alive.of(owner) and IX.fixedPiece(owner) and hasTag(owner, CFG.WELD_TAGS[1])) then return false end
     local keep = {}
@@ -1889,11 +1932,8 @@ function IX.undress(owner)
     owner.Tags:Empty()
     for i, n in ipairs(keep) do owner.Tags[i] = FName(n) end
     pcall(function()
-        local root = owner.RootComponent
-        local pkg, name = owner:GetClass():GetFullName():match("%S+%s+(.*)%.([^%.]+)$")
-        local def = StaticFindObject(pkg .. ".Default__" .. name)
-        local own = alive.of(def) and def.RootComponent
-        if not alive.of(own) then return end
+        local root, own = owner.RootComponent, IX.rootTemplate(owner)
+        if not own then return end
         root:SetCollisionObjectType(own:GetCollisionObjectType())
         for _, ch in ipairs(CFG.WELD_IGNORE) do root:SetCollisionResponseToChannel(ch, own:GetCollisionResponseToChannel(ch)) end
     end)
@@ -2019,6 +2059,15 @@ function M.weldBurst(addr)
     return true
 end
 
+-- Physics on before a weld, as every weld of the mod had it. A built-in module
+-- stays without physics of its own, as the game welds it: with physics on, the
+-- game's own weld (AttachActor) gives it the loose piece's tag, and coming off
+-- it would fall.
+function IX.wakeToWeld(comp)
+    local ok, fixed = pcall(function() return IX.fixedPiece(comp:GetOwner()) end)
+    if not (ok and fixed) then comp:SetSimulatePhysics(true) end
+end
+
 -- The weld the game itself makes (AttachActor is its autoweld's own function), for
 -- a piece that is its actor's root. True when the piece hangs on parent after it.
 function IX.gameWeld(comp, parent)
@@ -2027,7 +2076,7 @@ function IX.gameWeld(comp, parent)
         if owner.RootComponent:GetAddress() ~= comp:GetAddress() then return false end
         comp:SetCollisionEnabled(3)
         unwatch(comp)
-        comp:SetSimulatePhysics(true)
+        IX.wakeToWeld(comp)
         if not require("persist").attach(owner, parent) then return false end
         local pa = comp:GetAttachParent()
         if not (alive.of(pa) and pa:GetAddress() == parent:GetAddress()) then return false end
@@ -2073,7 +2122,7 @@ local function weldInto(comp, parent)
     end
     pcall(function() comp:SetCollisionEnabled(3) end)
     unwatch(comp)
-    pcall(function() comp:SetSimulatePhysics(true) end)
+    pcall(IX.wakeToWeld, comp)
     pcall(M.noteWeld, parent:GetAddress())
     -- WeldPrimitive only welds into a hull with physics on; a moored boat's hull has
     -- it off, and the crate was only attached, without physics or the hull's body

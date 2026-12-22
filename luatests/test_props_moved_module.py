@@ -122,12 +122,38 @@ def test_a_built_in_module_that_falls_off_is_put_back_where_it_was(game):
         assert game.eval("#a.RootComponent.puts") == 0     # dismantled it would be gone in this moment
         game.run("clock = clock + 1 props.movedTick(nil)")
         assert game.eval("a.RootComponent.puts[1]") == "1001 1002 1003 yaw 90"
-        assert game.eval("a.RootComponent.sim") is not None
+        assert game.eval("a.RootComponent.sim") is False        # welded without physics of its own, as the game does
         assert game.eval("a.RootComponent.parent == hull") is True      # and fastened to the part it came off
         assert game.eval('logged("put back")') is True
         assert _welds(game) == []                          # every game has it in place: nothing to tell
         game.run("clock = clock + 1 props.movedTick(nil)")
         assert game.eval("#a.RootComponent.puts") == 1
+
+
+OWN_BOAT = '''
+package.loaded.boat = { list = function() return { boatActor } end, find = function() return boatActor end,
+    keyOf = function() return "id900" end, peerControls = function() return false end }
+boatActor.GetVelocity = function() return { X = 0, Y = 0, Z = 0 } end
+simAtWeld, by = {}, {}
+lib.WeldPrimitive = function(_, parent, c) c.parent = parent simAtWeld[#simAtWeld + 1] = c.sim by[#by + 1] = "mod" return true end
+package.loaded.persist = { attach = function(o, parent)
+    o.RootComponent.parent = parent simAtWeld[#simAtWeld + 1] = o.RootComponent.sim by[#by + 1] = "game" return true end }
+'''
+
+
+def test_it_is_welded_without_physics_of_its_own_on_the_deck_and_on_a_pallet(game):
+    """With physics on the game's own weld marks it as a loose piece, and
+    coming off it falls."""
+    game.run(SETUP + OWN_BOAT)
+    game.run("a = chip(7) comesOff(a) clock = clock + 2 props.movedTick(nil)")
+    game.run('require("stack").isPallet = function() return true end require("stack").carrier = function() return boatActor end')
+    game.run('require("stack").freeChain = function() end')
+    game.run("b = chip(8) comesOff(b) clock = clock + 2 props.movedTick(nil)")
+    assert list(game.eval("by").values()) == ["mod", "game"]
+    assert list(game.eval("simAtWeld").values()) == [False, False]
+    # A piece one can carry gets its physics on for the weld, as before.
+    game.run("c = chip(9) c.builtIn = false props.putBack(c, c.RootComponent, hull, { X = 0, Y = 0, Z = 0, Pitch = 0, Yaw = 0, Roll = 0 })")
+    assert game.eval("simAtWeld[3]") is True
 
 
 def test_one_dismantled_carried_or_moved_is_not_put_back(game):
