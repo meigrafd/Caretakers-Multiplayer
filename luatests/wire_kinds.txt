@@ -99,6 +99,7 @@ recv mstates
 recv needmat
 recv npc
 recv npcbite
+recv npcdown
 recv npcfx
 recv npchit
 recv npchp
@@ -292,6 +293,7 @@ send mstates
 send needmat
 send npc
 send npcbite
+send npcdown
 send npcfx
 send npchit
 send npchp

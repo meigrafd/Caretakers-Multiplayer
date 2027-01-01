@@ -198,13 +198,8 @@ function M.puppet(id)
     return nil
 end
 
--- Does that player swim or dive (the gait it sends, anim.lua)? nil: not known.
-function M.swims(id)
-    local p = M.list[tonumber(id) or -1]
-    local w = p and p.anim and p.anim.want
-    if not (w and w.flags) then return nil end
-    return w.flags:find("[WD]") ~= nil
-end
+-- slot -> true while that player is dead (npc.lua, npcdown).
+M.down = {}
 
 -- Every puppet standing in the world: fn(id, actor, player).
 function M.each(fn)
@@ -896,10 +891,11 @@ end
 
 -- Not The Last Caretaker rebuilds its character puppet when it died, fell into
 -- ragdoll or ended up away from where it was placed; the same here.
-function PP.broken(a)
+-- down: marked dead for the creatures (npc.lua), as its player is.
+function PP.broken(a, down)
     local bad
     pcall(function()
-        if not a:IsAlive() then bad = "dead" return end
+        if not down and not a:IsAlive() then bad = "dead" return end
         if a.Mesh:IsSimulatingPhysics(FName("None")) then bad = "ragdoll" return end
         local m, l = a.Mesh:K2_GetComponentLocation(), a:K2_GetActorLocation()
         if (m.X - l.X) ^ 2 + (m.Y - l.Y) ^ 2 + (m.Z - l.Z) ^ 2 > 450 * 450 then bad = "body far away" end
@@ -944,7 +940,7 @@ function PP.update(p)
     if valid(p.puppet) then
         if rt - p.brokenAt < PP.CHECK and rt >= p.brokenAt then return true end
         p.brokenAt = rt
-        local bad = PP.broken(p.puppet)
+        local bad = PP.broken(p.puppet, M.down[p.id])
         if not bad then
             local okH, errH = pcall(PP.heal, p)
             if not okH then require("faults").fold("puppet-health:" .. p.id, string.format("puppet health error (puppet %d)", p.id), errH) end

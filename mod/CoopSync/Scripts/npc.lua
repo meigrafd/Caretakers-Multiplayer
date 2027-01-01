@@ -568,53 +568,26 @@ local function sendAll()
     end
 end
 
--- Damage to the guest. The host's AI attacks only what it perceives, and the
--- guest is a puppet it cannot see: given the puppet as target the shark swam
--- to it but never bit (2026-11-15). So the host keeps the puppet as the
--- target of a shark near the guest in the water and bites for it: within the
--- shark's melee range, at most every BITE_COOLDOWN s, it sends the shark's
--- melee damage, and the guest's game takes it through its combat subsystem
--- (its own health, effects and death).
--- Without perceiving the puppet the shark circles 7-9 m from it instead of
--- closing in, so it bites from up to its melee range plus BITE_SLACK.
--- The host's own shark took about 20 health per 5 s from the host; 75 every
--- 1.5 s killed the guest in two bites. To be tuned in play.
--- With several guests the same is done for each puppet and the NPC is turned
--- to one of them: a player who hit it before one who did not, then the
--- nearest. Only that player gets the bite.
-local HUNT_RADIUS, WATER_Z, BITE_COOLDOWN, BITE_SLACK, HUNT_EVERY = 3000, 0, 4, 600, 0.5
-local LAND_RADIUS = 20000
-local lastBite, lastHunt = {}, -100      -- key -> time of its last bite
-huntTarget = {}              -- key -> slot of the player it is turned to (declared above sendAll)
--- Another player must be this much nearer before an NPC lets go of the one it
--- is after: two players side by side would have it turn back and forth.
-local HUNT_STICK = 300
--- A shark only goes for someone who hit it; left alone it swims off. Hunting
--- for the guest whenever the guest swam near made the shark chase both
--- players all the time (2026-11-18). So the host hunts for the guest only
--- this long after the guest's last hit on that shark.
-local PROVOKED_SECONDS = 30
-local provokedAt = {}        -- key -> { slot -> time of that player's last hit }
+-- Whom a creature goes for is the game's own choice, the same for every player: a
+-- pawn is seen by the creatures because the game registers it with their sight, and
+-- a puppet was not. It is registered as it is made (M.showPuppet), so they see,
+-- chase, remember and lose a guest as they do the host, and a guest's hit, dealt by
+-- the puppet, turns them as the host's own does. Until 0.3.36 the mod picked the
+-- target by rules of its own (30 s after a hit, in the water, the nearest): sharks
+-- left guests alone or turned back and forth, and flying and rolling creatures kept
+-- to the host. Found and measured by Bemno (upstream 2026-12-27).
+-- The bite is dealt here: a puppet takes no damage. In the game's rhythm, FIRST s
+-- into an attack and every EVERY s while it goes on, if the creature's mouth
+-- (AttackPoint) is within REACH cm of the puppet.
+M.BITE = { FIRST = 0.55, EVERY = 2.9, REACH = 230 }
+local HUNT_EVERY, lastHunt = 0.5, -100
+huntTarget = {}              -- key -> slot of the player it is after (declared above sendAll)
+M.nextBite = {}              -- key -> when the attack going on bites next
+M.struck = {}                -- key -> when its hit on a puppet was last told (M.puppetShot)
 M.peer = nil                 -- still set by main.lua (any one puppet); M.peers is used instead
 
 local function dist(a, b) return math.sqrt((a.X - b.X) ^ 2 + (a.Y - b.Y) ^ 2 + (a.Z - b.Z) ^ 2) end
 
--- swims: false when the player is known not to swim, nil when not known. Below
--- the sea's level is not in the sea: the halls of a sunken station are dry, and
--- two ball robots in one never went for the guests there (user 2026-12-15).
-local function inWater(actor, swims)
-    local l = actor:K2_GetActorLocation()
-    if l.Z > WATER_Z or swims == false then return nil end
-    local pa = actor.RootComponent:GetAttachParent()
-    if pa and pa:IsValid() then return nil end     -- on a boat's deck
-    return l
-end
-
--- On land too: the rolling enemy (always hostile) and the big flying creatures never
--- went for 2an, since the host's AI perceives only the host (user 2026-11-24/25). A
--- creature already after the host turns to the guest when the guest is nearer, as it
--- would to the nearest player; one the guest hit goes for the guest as the shark does.
-local fromHost = {}          -- key -> true: was after the host when turned to the puppet
 local function targetOf(c)
     local okT, t = pcall(function() return c.CurrentTarget end)
     if okT and t and t:IsValid() then return t end
@@ -719,10 +692,31 @@ function M.countShots(key, a, targetAddr, dolls, al)
     end
 end
 
+function M.showPuppet(slot, doll)
+    local ok, seen = pcall(function()
+        return StaticFindObject("/Script/AIModule.Default__AIPerceptionSystem"):RegisterPerceptionStimuliSource(
+            localPC(), StaticFindObject("/Script/AIModule.AISense_Sight"), doll)
+    end)
+    local say = ok and seen and log.debug or log.error
+    say("npc: the creatures see player %s's puppet: %s", tostring(slot), tostring(seen))
+end
+
+-- A dead player is left alone by the creatures: each game says when its own player
+-- dies and lives again, and the puppet is marked so.
+function M.sayDown()
+    local down = localPC().Pawn:GetComponentByClass(StaticFindObject("/Script/Voyage.VoyageSurvivalComponent")):IsDead() and true or false
+    if down == (M.downSent or false) then return end
+    M.downSent = down
+    net.send("npcdown", down and "1" or "0")
+end
+function M.markDown(slot, doll)
+    local s, down = doll.SurvivalComponent, M.peers.down[slot] == true
+    if s and s:IsValid() and (s.bIsDead and true or false) ~= down then s.bIsDead = down end
+end
+
 local function hunt()
     if now() - lastHunt < HUNT_EVERY then return end
     lastHunt = now()
-    -- Every puppet in the world, in slot order: equally good ones go to the lower slot.
     local dolls = {}
     if M.peers then
         M.peers.each(function(slot, doll)
@@ -730,8 +724,8 @@ local function hunt()
             local z = package.loaded.zone
             if z and not z.mate(slot) then return end
             pcall(function()
-                dolls[#dolls + 1] = { slot = slot, doll = doll, addr = doll:GetAddress(), at = doll:K2_GetActorLocation(),
-                    wet = inWater(doll, M.peers.swims and M.peers.swims(slot)) }
+                dolls[#dolls + 1] = { slot = slot, addr = doll:GetAddress(), at = doll:K2_GetActorLocation() }
+                M.markDown(slot, doll)
             end)
         end)
     end
@@ -741,98 +735,52 @@ local function hunt()
         if #dolls == 0 or not (a and a:IsValid()) or (hs and hs.h and hs.h <= 0) then M.forgetShots(key, "is gone or dead") end
     end
     if #dolls == 0 and next(huntTarget) == nil then return end
-    local me = localPC().Pawn
-    local meAt = me and me:IsValid() and me:K2_GetActorLocation()
-    local ml
-    if meAt then
-        -- EMovementMode 1: walking.
-        local okW, walks = pcall(function() return me.CharacterMovement.MovementMode == 1 end)
-        ml = inWater(me, not (okW and walks) and nil)
-    end
     for key, a in pairs(npcs) do
         if ownerSlot(key) ~= M.boss() then goto continue end
         pcall(function()
             if not a:IsValid() then return end
-            -- A dead one hunts nobody: the laser shark killed at 23:01 was set
-            -- on a player again every few seconds (host log 2026-12-14).
             local hs = healthSeen[key]
             if hs and hs.h and hs.h <= 0 then
-                huntTarget[key], lastBite[key] = nil, nil
+                huntTarget[key], M.nextBite[key] = nil, nil
                 return
             end
-            local al = a:K2_GetActorLocation()
-            local c = a.Controller
-            -- A ball robot walks, however deep the hall it is in lies.
             M.lockOf(key, a)
-            local aquatic = al.Z <= WATER_Z and not M.isBall[key]
-            -- The flying creatures keep 80-130 m up and 140 m off (bench 2026-11-27);
-            -- neither they nor the rolling enemy have a melee ability.
-            local melee = a.EnableMeleeAbility
-            local hits = provokedAt[key]
+            local c = a.Controller
             local target = c and c:IsValid() and targetOf(c)
-            local targetAddr = target and target:GetAddress()
-            local onHost = meAt and targetAddr and targetAddr == me:GetAddress()
-            -- After any puppet: it may turn to a nearer player, as it would from the host.
-            local onDoll = false
-            if targetAddr then
-                for _, p in ipairs(dolls) do
-                    if p.addr == targetAddr then onDoll = true break end
-                end
-            end
-            M.countShots(key, a, targetAddr, dolls, al)
-            local cur = huntTarget[key]
-            local best, bestD, bestProvoked, curP, curD, curProvoked
-            for _, p in ipairs(dolls) do
-                local dl = aquatic and p.wet or (not aquatic and p.at)
-                local d = dl and dist(al, dl)
-                if d and d <= (aquatic and HUNT_RADIUS or LAND_RADIUS) then
-                    local provoked = hits ~= nil and now() - (hits[p.slot] or -1e9) <= PROVOKED_SECONDS
-                    local wanted
-                    if aquatic then
-                        -- The host in the water and nearer: the shark's own choice stands.
-                        wanted = provoked and not (ml and dist(al, ml) < d)
-                    else
-                        local nearer = not meAt or dist(al, meAt) > d
-                        wanted = (provoked or onHost or onDoll) and (nearer or provoked)
-                    end
-                    if wanted then
-                        if p.slot == cur then curP, curD, curProvoked = p, d, provoked end
-                        if not best or (provoked and not bestProvoked) or (provoked == bestProvoked and d < bestD) then
-                            best, bestD, bestProvoked = p, d, provoked
-                        end
-                    end
-                end
-            end
-            if best and curP and best.slot ~= cur and curProvoked == bestProvoked and curD <= bestD + HUNT_STICK then
-                best, bestD = curP, curD
-            end
-            if not best then
-                if cur then
-                    huntTarget[key], lastBite[key] = nil, nil
-                    -- Back to the host when it was turned to a puppet: the host's AI
-                    -- may not pick its target again by itself.
-                    if fromHost[key] and onDoll and meAt then c:SetCurrentTarget(me) end
-                    fromHost[key] = nil
-                    log.debug("npc: %s leaves player %d", key, cur)
-                end
-                return
-            end
-            if not cur and onHost then fromHost[key] = true end
-            if c and c:IsValid() then c:SetCurrentTarget(best.doll) end
-            if cur ~= best.slot then
-                huntTarget[key] = best.slot
-                log.debug("npc: %s chases player %d (%.1f m, %s)", key, best.slot, bestD / 100, aquatic and "water" or "land")
-            end
-            if melee and bestD <= a:GetMeleeAttackRange() + BITE_SLACK and now() - (lastBite[key] or -100) >= BITE_COOLDOWN then
-                lastBite[key] = now()
-                local dmg = a.MeleeAttack.Damage
-                -- To the bitten player only; the slot is in the line as well, so a
-                -- bite that went astray hurts nobody else.
-                net.sendTo(best.slot, "npcbite", key, f1(dmg), f1(al.X), f1(al.Y), f1(al.Z), best.slot)
-                log.debug("npc: %s bites player %d (%.0f) at %.1f m", key, best.slot, dmg, bestD / 100)
-            end
+            local addr, slot = target and target:GetAddress(), nil
+            for _, p in ipairs(dolls) do if p.addr == addr then slot = p.slot break end end
+            M.countShots(key, a, addr, dolls, a:K2_GetActorLocation())
+            if slot == huntTarget[key] then return end
+            log.debug("npc: %s %s player %d", key, slot and "chases" or "leaves", slot or huntTarget[key])
+            huntTarget[key], M.nextBite[key] = slot, nil
         end)
         ::continue::
+    end
+end
+
+function M.bite()
+    local t, B = now(), M.BITE
+    for key, slot in pairs(huntTarget) do
+        pcall(function()
+            local a, doll = npcs[key], M.peers.puppet(slot)
+            if M.peers.down[slot] or not (doll and doll:IsValid() and a and a:IsValid() and a.EnableMeleeAbility and a.AttackingMelee) then
+                M.nextBite[key] = nil
+                return
+            end
+            local due = M.nextBite[key]
+            if not due then M.nextBite[key] = t + B.FIRST return end
+            if t < due then return end
+            M.nextBite[key] = due + B.EVERY
+            local al = a.AttackPoint:K2_GetComponentLocation()
+            local d = dist(al, doll:K2_GetActorLocation())
+            -- Its hit on the puppet went out as such already (M.puppetShot).
+            if d > B.REACH or t - (M.struck[key] or -100) < B.EVERY then return end
+            local dmg = a.MeleeAttack.Damage
+            -- To the bitten player only; the slot is in the line as well, so a
+            -- bite that went astray hurts nobody else.
+            net.sendTo(slot, "npcbite", key, f1(dmg), f1(al.X), f1(al.Y), f1(al.Z), slot)
+            log.debug("npc: %s bites player %d (%.0f) at %.1f m", key, slot, dmg, d / 100)
+        end)
     end
 end
 
@@ -1382,8 +1330,9 @@ function M.spring(class, data, l, yaw, from)
     local a, key = M.makeReal(class, data, l, yaw, string.format("player %s's trap", tostring(from)))
     if not a then return end
     M.sprung[#M.sprung + 1] = { x = l.X, y = l.Y, class = class, h = native.keep(a), key = key }
-    -- It goes for the one who set it off.
-    if from then provokedAt[key] = { [from] = now() } end
+    -- It goes for the one who set it off; from then on it is the game's choice.
+    local doll = from and M.peers and M.peers.puppet(from)
+    if doll then pcall(function() a.Controller:SetCurrentTarget(doll) end) end
     log.debug("npc: player %s's trap let %s out", tostring(from), key)
 end
 
@@ -1771,7 +1720,7 @@ end
 -- Ranged attacks (user 2026-12-14): the laser shark shot at a guest's puppet
 -- in the host's game, the host saw the beam, the guest took nothing. The
 -- shark's AI fires its own weapon ability at the target the host's game has
--- (hunt sets the puppet), so its hits land on the puppet here. Damage to a
+-- (a puppet too, M.showPuppet), so its hits land on the puppet here. Damage to a
 -- puppet while one of this game's creatures is after it goes to that player
 -- as a bite (npcbite: the amount and where it came from). Who dealt it is not
 -- read (the instigator read crashed UE4SS, 2026-12-10): a creature with that
@@ -1801,6 +1750,7 @@ function M.puppetShot(a, d)
                 local q = M.shotQueue[slot]
                 if not q then q = { key = key, d = 0 } M.shotQueue[slot] = q end
                 q.d, q.l = q.d + d, n:K2_GetActorLocation()
+                M.struck[key] = now()
                 return true
             end
         end
@@ -1865,7 +1815,7 @@ local function hookDamage()
 end
 
 -- Host: a guest's hit, dealt to this game's NPC with that guest's puppet as
--- the one who did it; the NPC then goes for that guest (hunt).
+-- the one who did it; the NPC then goes for that guest.
 -- The same damage on the same NPC from two guests at the same moment is one
 -- event that happened in both their games (something other than a player hit
 -- their copies): it is dealt once. Only when neither guest says the hit was
@@ -1881,10 +1831,6 @@ local function takeHit(key, dmg, from, own)
     if was and not own and not was.own and was.from ~= from and was.dmg == dmg
         and now() - was.t < SAME_HIT_SECONDS then return end
     lastHit[key] = { t = now(), dmg = dmg, from = from, own = own }
-    if from then
-        provokedAt[key] = provokedAt[key] or {}
-        provokedAt[key][from] = now()
-    end
     local doll = M.peers and from and M.peers.puppet(from)
     local dt = damageType(true)
     if not dt then log.warn("npc: damage type missing, hit on %s is not taken", key) return end
@@ -2382,23 +2328,12 @@ local function playerLeft(slot)
     for key, who in pairs(M.owned) do
         if who == slot then M.dropOwned(key, "that player left, its copy removed") end
     end
-    for _, hits in pairs(provokedAt) do hits[slot] = nil end
+    if M.peers then M.peers.down[slot] = nil end
     for _, was in pairs(lastHit) do if was.from == slot then was.from = nil end end
     if not isHost then return end
-    local doll = M.peers and M.peers.puppet(slot)
     for key, who in pairs(huntTarget) do
         if who == slot then
-            huntTarget[key], lastBite[key] = nil, nil
-            pcall(function()
-                local a = npcs[key]
-                local c = a and a:IsValid() and a.Controller
-                local t = c and c:IsValid() and targetOf(c)
-                local me = localPC().Pawn
-                if fromHost[key] and doll and t and t:GetAddress() == doll:GetAddress() and me and me:IsValid() then
-                    c:SetCurrentTarget(me)
-                end
-            end)
-            fromHost[key] = nil
+            huntTarget[key], M.nextBite[key] = nil, nil
             log.debug("npc: %s leaves player %d (gone)", key, slot)
         end
     end
@@ -2545,6 +2480,7 @@ function M.init(netModule, logFn, localPCFn, nowFn, consoleFn, host)
     if M.peers and not leaveHooked then
         leaveHooked = true
         M.peers.onLeave(playerLeft)
+        M.peers.onPuppet(function(slot, _, doll) M.showPuppet(slot, doll) end)
     end
 end
 
@@ -2597,7 +2533,7 @@ function M.reset()
     M.isCompanion = {}
     -- The keys are save ids, the same in the next world: who was hunted and who
     -- had hit what must not follow along.
-    lastBite, huntTarget, provokedAt, fromHost, lastHit, lastHunt = {}, {}, {}, {}, {}, -100
+    M.nextBite, M.struck, huntTarget, lastHit, lastHunt = {}, {}, {}, {}, -100
     M.shotQueue = {}
     if M.hurt then M.sayHurt(math.huge) end
     clearedAt, clearSince = nil, nil
@@ -2725,12 +2661,14 @@ function M.tick()
     if M.hurt then M.sayHurt(now()) end
     scan()
     pcall(M.where)
+    pcall(M.sayDown)
     local okH, errH = pcall(M.noteHands)
     if not okH then require("faults").fold("npc-hand", "npc hand error", errH) end
     if isHost then
         clearNearBoat()
         local ok, err = pcall(hunt)
         if not ok then log.error("npc chase error: %s", tostring(err)) end
+        M.bite()
         local okO, errO = pcall(decideOwners)
         if not okO then log.error("npc owner error: %s", tostring(errO)) end
         local okT, errT = pcall(M.decideTowed)
@@ -2877,6 +2815,9 @@ function M.handle(msg)
     elseif kind == "npcspring" then
         local l = { X = tonumber(msg[5]), Y = tonumber(msg[6]), Z = tonumber(msg[7]) }
         if isHost and msg[3] and msg[4] and l.X and l.Y and l.Z then M.spring(msg[3], msg[4], l, tonumber(msg[8]) or 0, msg.from) end
+        return true
+    elseif kind == "npcdown" then
+        if msg.from and M.peers then M.peers.down[msg.from] = msg[3] == "1" or nil end
         return true
     elseif kind == "npcbite" then
         if isHost or msg.from ~= M.boss() then return true end

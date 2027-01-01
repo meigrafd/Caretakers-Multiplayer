@@ -95,6 +95,8 @@ function fakePeers.minDist2(ws, x, y, z)
 end
 function fakePeers.each() end
 function fakePeers.onLeave() end
+function fakePeers.onPuppet() end
+fakePeers.down = {}
 function fakePeers.puppet(id) return nil end
 '''
 
@@ -145,7 +147,7 @@ def test_without_player_registry_nothing_is_thinned(game):
 def test_hunting_npc_is_never_thinned(game):
     g = _npc_host(game)
     # Far from everyone (by the registry's places) but hunting a player: the
-    # hunt part turns it to the puppet slot 2 stands in (its puppet is near).
+    # game has it after the puppet slot 2 stands in.
     game.run('''
         fakePeers.at[2] = { wx = 0, wy = 90000, wz = 0 }
         doll = { IsValid = function() return true end, GetAddress = function() return 77 end,
@@ -154,14 +156,11 @@ def test_hunting_npc_is_never_thinned(game):
         function fakePeers.each(fn) fn(2, doll) end
         shark = makeShark(7) found = { shark }
         shark.pos.Z = -500
-        shark.Controller.SetCurrentTarget = function() end
-        shark.Controller.CurrentTarget = nil
+        shark.Controller.CurrentTarget = doll
         shark.EnableMeleeAbility = false
         function shark:GetMeleeAttackRange() return 200 end
     ''')
-    # Provoked by slot 2 (a hit on the NPC the scan found), so the host hunts for it.
     game.run('clock = 99 npc.tick()')
-    game.run('npc.handle({ "npchit", "", "id7", "10", "1", from = 2 })')
     _swim(game, 40)
     assert len(_lines(g, "npc")) >= 39
     assert game.eval('npc.thinned') == 0

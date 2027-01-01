@@ -1,6 +1,6 @@
 """npc.lua with several guests (audit #68): a hit says who dealt it, the
-same hit seen in two games counts once, a shark goes for the player who hit
-it, only that player is bitten, a player who leaves is forgotten, and the
+same hit seen in two games counts once, a creature goes for whom the game's own
+sight picks, only that player is bitten, a player who leaves is forgotten, and the
 host's word (npcown, npcbite) counts only from the host."""
 from test_npc_line import SETUP
 
@@ -29,6 +29,8 @@ npc.peers = {
     each = function(fn) for slot = 1, 8 do if DOLLS[slot] then fn(slot, DOLLS[slot]) end end end,
     puppet = function(slot) return DOLLS[slot] end,
     nearest = function() return nil end,
+    down = {},
+    onPuppet = function(fn) puppetFn = fn end,
     onLeave = function(fn) leaveFns[#leaveFns + 1] = fn end,
 }
 function leave(slot) for _, fn in ipairs(leaveFns) do fn(slot) end DOLLS[slot] = nil end
@@ -85,25 +87,77 @@ def test_a_hit_is_dealt_by_the_senders_puppet(game):
     assert game.eval('damage[1].by == d3') is True
 
 
-def test_the_shark_goes_for_who_hit_it_and_bites_only_that_player(game):
+def test_a_puppet_is_shown_to_the_creatures_as_it_is_made(game):
+    """The game registers a pawn with their sight itself, a puppet it does not:
+    creatures went for the host only (found by Bemno)."""
     _host(game)
-    game.run('doll(2, 500) doll(3, 1500)')
-    game.run('clock = clock + 1 npc.tick()')
-    assert game.eval('#targets') == 0                        # nobody hit it: it swims on
-    game.run('hit(3, 10, true) clock = clock + 1 npc.tick()')
-    assert game.eval('targets[#targets] == DOLLS[3]') is True
-    bites = list(game.eval('toSlot').values())
-    assert bites and all(b.startswith("3>npcbite|id7|") and b.endswith("|3") for b in bites)
+    game.run('''
+        StaticFindObject = function(path)
+            if path:find("AIPerceptionSystem", 1, true) then
+                return { RegisterPerceptionStimuliSource = function(_, _, sense, who) shownTo, shown = sense, who return true end }
+            end
+            return path
+        end
+        puppetFn(2, {}, doll(2, 500))
+    ''')
+    assert game.eval('shown == DOLLS[2]') is True and game.eval('shownTo') == "/Script/AIModule.AISense_Sight"
+
+
+ATTACK = '''
+shark.AttackPoint = { K2_GetComponentLocation = function() return { X = MOUTH, Y = 0, Z = -50 } end }
+MOUTH = 1400
+function after(slot) shark.Controller.CurrentTarget = DOLLS[slot] if DOLLS[slot] then DOLLS[slot].IsValid = function() return true end end end
+function run(seconds) for _ = 1, math.floor(seconds / 0.05 + 0.5) do clock = clock + 0.05 npc.tick() end return #toSlot end
+'''
+
+
+def test_the_shark_bites_whom_the_game_has_it_after_in_the_games_rhythm(game):
+    _host(game)
+    game.run(ATTACK + 'doll(2, 500) doll(3, 1500) after(3)')
+    assert game.eval('run(5)') == 0                          # after it, but no attack yet
+    assert game.eval('#targets') == 0                        # and the mod picks nothing
+    game.run('shark.AttackingMelee = true')
+    assert game.eval('run(0.4)') == 0
+    assert game.eval('run(0.3)') == 1
+    assert game.eval('toSlot[1]') == "3>npcbite|id7|12.0|1400.0|0.0|-50.0|3"
+    assert game.eval('run(2.5)') == 1 and game.eval('run(0.5)') == 2
+    game.run('MOUTH = 1000')                                 # it snaps at nothing
+    assert game.eval('run(6)') == 2
+
+
+def test_a_hit_the_game_itself_dealt_is_not_told_twice(game):
+    _host(game)
+    game.run(ATTACK + 'doll(3, 1500) after(3) run(1) shark.AttackingMelee = true run(0.3) '
+             'npc.puppetShot(DOLLS[3], 12) run(0.5)')
+    assert game.eval('#toSlot') == 1
+
+
+def test_a_dead_player_is_left_alone(game):
+    _host(game)
+    game.run(ATTACK + '''doll(3, 1500).SurvivalComponent = { bIsDead = false, IsValid = function() return true end }
+        after(3) shark.AttackingMelee = true npc.handle({ "npcdown", "1", "1", from = 3 }) run(3)''')
+    assert game.eval('#toSlot') == 0 and game.eval('DOLLS[3].SurvivalComponent.bIsDead') is True
+    game.run('npc.handle({ "npcdown", "1", "0", from = 3 }) run(3)')
+    assert game.eval('#toSlot') >= 1 and game.eval('DOLLS[3].SurvivalComponent.bIsDead') is False
+
+
+def test_a_player_says_once_that_it_died_and_lives_again(game):
+    _guest(game)
+    game.run('''DEAD = false
+        function pawn:GetComponentByClass() return { IsDead = function() return DEAD end } end
+        said = {}
+        fakeNet.send = function(kind, v) if kind == "npcdown" then said[#said + 1] = v end end
+        function run() for _ = 1, 3 do clock = clock + 0.05 npc.sayDown() end return table.concat(said) end''')
+    assert game.eval('run()') == ""
+    assert game.eval('(function() DEAD = true return run() end)()') == "1"
+    assert game.eval('(function() DEAD = false return run() end)()') == "10"
 
 
 def test_a_player_who_leaves_is_no_longer_hunted_or_remembered(game):
     _host(game)
-    game.run('doll(2, 500) doll(3, 1500) hit(3, 10, true) clock = clock + 1 npc.tick()')
-    game.run('toSlot = {} leave(3) clock = clock + 1 npc.tick()')
-    assert list(game.eval('toSlot').values()) == []
-    # A new player in slot 3 did not hit the shark.
-    game.run('doll(3, 1500) clock = clock + 1 npc.tick()')
-    assert list(game.eval('toSlot').values()) == []
+    game.run(ATTACK + 'doll(2, 500) doll(3, 1500) after(3) shark.AttackingMelee = true npc.peers.down[3] = true run(1)')
+    game.run('npc.peers.down[3] = nil leave(3) shark.Controller.CurrentTarget = nil')
+    assert game.eval('run(4)') == 0
 
 
 def test_the_npcs_a_leaver_ran_come_back_to_the_host(game):

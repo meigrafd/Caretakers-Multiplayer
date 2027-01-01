@@ -57,8 +57,8 @@ function ME:IsValid() return true end
 function ME:GetAddress() return 9000 end
 function ME:K2_GetActorLocation() return self.pos end
 ME.RootComponent = { GetAttachParent = function() return nil end }
-swim = {}
-npc.peers.swims = function(slot) return swim[slot] end
+-- The game's own AI has picked this player's puppet.
+function AIM(slot) r.Controller:SetCurrentTarget(DOLLS[slot] or doll(slot, 500, -1575)) end
 function step(n) for _ = 1, n or 1 do clock = clock + 0.6 npc.tick() end end
 '''
 
@@ -75,7 +75,7 @@ def _start(game, host):
 @pytest.fixture
 def host(game):
     _start(game, True)
-    game.run('r = robot(7) found = { r } swim[2], swim[3] = false, false')
+    game.run('r = robot(7) found = { r }')
     return game
 
 
@@ -84,20 +84,6 @@ def guest(game):
     _start(game, False)
     game.run('npc.reset()')                              # following since now
     return game
-
-
-def test_a_robot_below_sea_level_goes_for_the_nearer_guest(host):
-    host.run('doll(2, 500, -1575) r.Controller.CurrentTarget = ME step(8)')
-    assert host.eval('r.Controller.CurrentTarget == DOLLS[2]') is True
-
-
-def test_a_shark_outside_leaves_a_guest_in_the_dry_hall_alone(host):
-    host.run('''r.bBallLocomotion = false r.EnableMeleeAbility, r.MeleeAttack = true, { Damage = 50 }
-        function r:GetMeleeAttackRange() return 400 end
-        doll(2, 500, -1575) step(5) npc.handle({ "npchit", "1", "id7", "5", "1", from = 2 }) step(5)''')
-    assert host.eval('#toSlot') == 0
-    host.run('swim[2] = true npc.handle({ "npchit", "1", "id7", "5", "1", from = 2 }) step(5)')
-    assert host.eval('toSlot[1]').startswith("2>npcbite|id7|50.0")
 
 
 # The DLL's hooks as native.lua asks for them: a hooked function's calls come as
@@ -139,8 +125,7 @@ r.BP_WeaponAbility_Common = gun
 
 
 def _armed(host):
-    host.run(SHOTS + 'doll(2, 500, -1575) r.Controller.CurrentTarget = ME step(8)')
-    assert host.eval('r.Controller.CurrentTarget == DOLLS[2]') is True
+    host.run(SHOTS + 'AIM(2) step(8)')
     assert host.eval('#hookedFn') == 1 and host.eval('hookedFn[1][1]') == 4242
     return host
 
@@ -166,25 +151,23 @@ def test_the_games_counter_is_not_what_counts(host):
 
 
 def test_what_it_fired_before_it_was_after_the_guest_is_nobodys(host):
-    host.run(SHOTS + 'r.Controller.CurrentTarget = ME step(2) fire(gun, 5) doll(2, 500, -1575) step(8)')
-    assert host.eval('r.Controller.CurrentTarget == DOLLS[2]') is True
+    host.run(SHOTS + 'r.Controller.CurrentTarget = ME step(2) fire(gun, 5) AIM(2) step(8)')
     assert host.eval('#toSlot') == 0
 
 
 def test_back_on_the_host_the_game_itself_deals_them(host):
     _armed(host)
-    host.run('DOLLS[2].at.X = 9000 step(2)')
-    assert host.eval('r.Controller.CurrentTarget == ME') is True
+    host.run('r.Controller.CurrentTarget = ME step(2)')
     host.run('fire(gun, 17) step(2)')
     assert host.eval('#toSlot') == 0
     # After the guest again: only what it fires from then on.
-    host.run('DOLLS[2].at.X = 500 step(3) fire(gun, 1) step()')
+    host.run('AIM(2) step(3) fire(gun, 1) step()')
     assert host.eval('#toSlot') == 1 and host.eval('toSlot[1]').startswith("2>npcbite|id7|2.00|")
 
 
 def test_each_ability_deals_its_own_damage(host):
     host.run(SHOTS + 'special = ability(r, 502, 30) r.BP_WeaponAbility_Special = special '
-             'doll(2, 500, -1575) r.Controller.CurrentTarget = ME step(8)')
+             'AIM(2) step(8)')
     host.run('fire(gun, 2) fire(special, 1) step()')
     got = sorted(host.eval('toSlot').values())
     assert got == ["2>npcbite|id7|30.00|0.0|0.0|-1587.0|2|s", "2>npcbite|id7|4.00|0.0|0.0|-1587.0|2|c"]
@@ -226,7 +209,6 @@ def test_the_hook_is_asked_for_once(host):
 def test_without_the_dll_no_shot_is_heard_and_nothing_fails(host):
     host.run(SHOTS + 'native.hooksOn = false doll(2, 500, -1575) r.Controller.CurrentTarget = ME step(20)')
     assert host.eval('#hookedFn') == 0 and host.eval('#toSlot') == 0
-    assert host.eval('r.Controller.CurrentTarget == DOLLS[2]') is True
 
 
 def test_the_spread_leaves_fewer_hits_far_off(host):

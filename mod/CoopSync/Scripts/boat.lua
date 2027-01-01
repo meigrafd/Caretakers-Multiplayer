@@ -1317,7 +1317,7 @@ local function follow(key, actor, s)
     -- A boat moored in the other game: the hull's physics off here too. With it on,
     -- this copy drifted between frames and was put back half the frames, and the
     -- moored boat shook for this player (2026-11-19).
-    if s.held or M.followKinematic then
+    if s.held or M.followKinematic or M.riding(key) then
         setHullPhysics(key, actor, false, true)
     elseif hulls[key] then
         setHullPhysics(key, actor, true, nil, true)
@@ -2572,6 +2572,64 @@ function own.watchJump(pawn)
         d, t - (lastPawn.prevT or t), px, py, pz, x, y, z, okM and tostring(mode) or "?", okB and b and bkey or "none", movedBy or "no")
 end
 
+-- On the stairs of a boat another player drives (see M.followKinematic for why he was
+-- pushed down them): while he is on sloping floor under way the hull is without
+-- physics, and the mod carries him with the boat in the frame it is placed and tells
+-- the engine that is done (OldBaseLocation/OldBaseQuat). Not all the time on board:
+-- taken over without physics the boat leapt 3 m, so LINGER is shorter than the way from
+-- the stairs to the wheel. Found and measured by Bemno (upstream 2026-12-27).
+M.ride = { SLOPE = 0.95, SPEED = 100, LINGER = 1, JUMP = 200, AHEAD = 50, EVERY = 0.1, looked = 0, at = -100 }
+function M.riding(key)
+    return M.ride.key == key and now() - M.ride.at < M.ride.LINGER
+end
+function M.ride.yaw(q)
+    return math.deg(math.atan(2 * (q.W * q.Z + q.X * q.Y), 1 - 2 * (q.Y * q.Y + q.Z * q.Z)))
+end
+-- A slow walker is held at the foot of the stairs and never gets onto the slope: it is
+-- also looked for just ahead of his feet, the way he walks.
+function M.ride.ahead(pawn, cm)
+    local ride, t = M.ride, now()
+    if t - ride.looked < ride.EVERY then return false end
+    ride.looked = t
+    local a = cm:GetCurrentAcceleration()
+    local d = math.sqrt(a.X ^ 2 + a.Y ^ 2)
+    if d < 1 then return false end
+    local l = pawn:K2_GetActorLocation()
+    local x, y = l.X + a.X / d * ride.AHEAD, l.Y + a.Y / d * ride.AHEAD
+    local foot = l.Z - pawn.CapsuleComponent:GetScaledCapsuleHalfHeight()
+    local hit, col = {}, { R = 0, G = 0, B = 0, A = 0 }
+    local found = StaticFindObject(CFG.KSL):LineTraceSingle(pawn, { X = x, Y = y, Z = foot + 60 },
+        { X = x, Y = y, Z = foot - 60 }, 0, false, {}, 0, hit, true, col, col, 0)
+    local n = found and hit.ImpactNormal
+    return n and n.Z > 0.6 and n.Z < ride.SLOPE
+end
+function M.carryOnStairs(pawn, cm, key)
+    local ride, s = M.ride, remote[key]
+    if not (s and s.v and M.peerControls(key)) then ride.key = nil return end
+    if s.v.X ^ 2 + s.v.Y ^ 2 > ride.SPEED ^ 2 and (cm.CurrentFloor.HitResult.ImpactNormal.Z < ride.SLOPE or ride.ahead(pawn, cm)) then
+        ride.key, ride.at = key, now()
+    end
+    if not (M.riding(key) and hulls[key]) then return end
+    local kml = UEHelpers.GetKismetMathLibrary()
+    local tr = pawn.BasedMovement.MovementBase:K2_GetComponentToWorld()
+    local tl, tq, sc, ol, oq = tr.Translation, tr.Rotation, tr.Scale3D, cm.OldBaseLocation, cm.OldBaseQuat
+    if math.abs(tl.X - ol.X) + math.abs(tl.Y - ol.Y) + math.abs(tl.Z - ol.Z) > ride.JUMP then return end
+    local function at(l, q)
+        return { Translation = { X = l.X, Y = l.Y, Z = l.Z }, Rotation = { X = q.X, Y = q.Y, Z = q.Z, W = q.W }, Scale3D = { X = sc.X, Y = sc.Y, Z = sc.Z } }
+    end
+    local old, new = at(ol, oq), at(tl, tq)
+    own.movedBy = "on the stairs"
+    pawn:K2_SetActorLocation(kml:TransformLocation(new, kml:InverseTransformLocation(old, pawn:K2_GetActorLocation())), false, {}, true)
+    local turn = wrap(ride.yaw(new.Rotation) - ride.yaw(old.Rotation))
+    if math.abs(turn) > 0.0001 then
+        local r, pc = pawn:K2_GetActorRotation(), localPC()
+        pawn:K2_SetActorRotation(Rot(RotP(r) or 0, r.Yaw + turn, r.Roll), true)
+        local c = pc:GetControlRotation()
+        pc:SetControlRotation(Rot(RotP(c) or 0, c.Yaw + turn, c.Roll))
+    end
+    cm.OldBaseLocation, cm.OldBaseQuat = new.Translation, new.Rotation
+end
+
 -- Walking on a boat this was about 28 game calls a frame. Whether the pawn is
 -- a boat and its movement component are kept with the pawn (own.pawnInfo; the
 -- component is asked IsValid every frame and read again when that fails or
@@ -2604,6 +2662,7 @@ local function carryAirborne()
         if b then
             carry.key, carry.loc, carry.rot = bkey, b:K2_GetActorLocation(), b:K2_GetActorRotation()
             if was == bkey and remote[bkey] then own.deckStep = { loc, rot, carry.loc, carry.rot } end
+            pcall(M.carryOnStairs, pawn, cm, bkey)
         end
         return
     end
@@ -3597,6 +3656,8 @@ function M.tick()
             else
                 if remote[key] and now() - remote[key].t > 1.0 then
                     log("boat %s: no updates, releasing", key)
+                    -- Off for the stairs (M.ride): follow, which turns it on, runs no longer.
+                    if not remote[key].held then setHullPhysics(key, actor, true, nil, true) end
                     remote[key] = nil
                 end
                 -- The owner's game went silent without leaving the session: after
@@ -3808,7 +3869,7 @@ end
 -- world were kept after a reload, and the host's boat tick took 140 ms
 -- from then on (2026-11-21).
 function M.reset()
-    own.defaults, FC.course = {}, {}
+    own.defaults, FC.course, M.ride.key = {}, {}, nil
     lastPlaced, tickMyKey = {}, nil
     fr.poseCache = {}
     fr.under.addr, fr.under.boat, fr.under.key = nil, false, nil
