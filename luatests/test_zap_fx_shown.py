@@ -102,3 +102,34 @@ def test_the_effect_the_engine_refuses_is_not_kept(game):
 def test_an_effect_going_off_ends_its_component(game):
     game.run(SHOWN + 'arrive(FLAME) on() off()')
     assert game.eval('#spawned') == 1 and game.eval('destroyed') == 1
+
+
+def test_the_effects_values_go_onto_the_copy(game):
+    """A flame pistol's fire has Multiplier 0 of itself: the copy ran unseen."""
+    game.run(SHOWN + '''
+        set = {}
+        local spawn = lib.SpawnSystemAttached
+        function lib:SpawnSystemAttached(...)
+            local c = spawn(self, ...)
+            function c:SetVariableFloat(name, v) set[#set + 1] = tostring(name) .. "=" .. v end
+            return c
+        end
+        FName = function(n) return n end
+        function value(v) return zap.handle({ "wfxv", "1", "jet", v, from = 2 }) end
+        value("Multiplier:1.50") arrive(FLAME) on()         -- told before the effect was made
+    ''')
+    assert list(game.eval("set").values()) == ["Multiplier=1.5"]
+    game.run('value("Multiplier:0.25,Charge:-1.00")')
+    assert list(game.eval("set").values())[1:] == ["Multiplier=0.25", "Charge=-1.0"]
+    game.run('off() on()')                                  # a new flame does not get the old one's
+    assert game.eval("#set") == 3
+
+
+def test_the_effects_values_are_read_from_its_own_store(game):
+    game.run(SHOWN + '''
+        local bytes = { string.pack("<ff", 7, 1.5):byte(1, -1) }
+        local function off(n, o) return { Name = { ToString = function() return n end }, Offset = o } end
+        read = zap.fxValues.read({ OverrideParameters = { ParameterData = bytes,
+            SortedParameterOffsets = { off("User.Other", 0), off("User.Multiplier", 4) } } })
+    ''')
+    assert game.eval("read") == "Multiplier:1.50"

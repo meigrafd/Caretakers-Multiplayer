@@ -20,7 +20,7 @@ M.EARLY_MAX = 20000
 -- streams filled EARLY_MAX and pushed out the one-off events.
 local EARLY_SKIP = {
     pos = true, boat = true, bctl = true, npc = true, npcs = true, dron = true,
-    anim = true, amon = true, swp = true, wvol = true, wvols = true, wtime = true, zap = true, fx = true, wfx = true,
+    anim = true, amon = true, swp = true, wvol = true, wvols = true, wtime = true, zap = true, fx = true, wfx = true, wfxv = true,
     ping = true, pong = true, sum = true,
 }
 -- A crate's, vehicle's or door's last pose goes out once, at the end of the

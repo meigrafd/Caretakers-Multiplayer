@@ -310,3 +310,63 @@ def test_a_player_who_leaves_takes_the_light_away(game):
     game.run(LAMP + RECEIVER)
     game.run('say("1") LEAVE(2)')
     assert game.eval('#DESTROYED') == 1 and game.eval('DESTROYED[1] == MADE[1]')
+
+
+SHOWN = LAMP + '''
+made = {}
+FName = function(n) return n end
+Rot = function() return {} end
+body = {}
+puppet = { IsValid = function() return true end, GetAddress = function() return 9 end }
+function puppet:AddComponentByClass(cls)
+    local l = { cls = cls.path, gone = false }
+    made[#made + 1] = l
+    for _, f in ipairs({ "SetMobility", "K2_SetRelativeLocationAndRotation", "SetIntensity", "SetInnerConeAngle",
+        "SetAttenuationRadius", "SetLightColor" }) do l[f] = function() end end
+    function l:IsValid() return not self.gone end
+    function l:GetOwner() return puppet end
+    function l:K2_DestroyComponent() self.gone = true end
+    function l:K2_AttachToComponent(_, socket) self.socket = socket end
+    function l:SetOuterConeAngle() self.cone = true end
+    function l:SetVisibility(on) self.on = on end
+    return l
+end
+package.loaded.anim = { mesh = function() return body end }
+for _, k in ipairs({ "Spot", "Point" }) do
+    local p = "/Script/Engine." .. k .. "LightComponent"
+    objects[p] = { path = k, IsValid = function() return true end }
+end
+attached = {}
+'''
+
+
+def test_the_nebula_lamp_is_a_point_light(game):
+    """Only spot lights were looked for: the Nebula lamp was dark for the others."""
+    game.run(LAMP + '''
+        local s1 = spot("/Game/L.L:PersistentLevel.Nebula_HeadLight_C_1.Light")
+        s1.LightColor = { R = 1, G = 2, B = 3 }
+        function s1:GetClass() return { GetFName = function() return { ToString = function() return "PointLightComponent" end } end } end
+        local head = actor("BP_Nebula_HeadLight_C", { s1 })
+        s1.owner = head
+        attached = { head }
+        lamp.tick()
+    ''')
+    assert game.eval("sent[1]") == "lamp|1|5000.00|0|0|0.00|1|2|3|P"
+
+
+def test_the_light_shown_is_of_the_same_kind(game):
+    game.run(SHOWN + '''
+        package.loaded.lamp = nil
+        lamp = require("lamp")
+        lamp.peers = { puppet = function() return puppet end, onLeave = function(f) leave = f end, onPuppet = function() end }
+        lamp.init({ send = function() end, sendTo = function() end }, function() end, function() return { Pawn = pawn } end, function() return clock end)
+        function say(what, kind) lamp.handle({ what, "1", "1", "5", "40", "20", "900", "1", "2", "3", kind, from = 2 }) lamp.tick() end
+        say("lamp", "P")
+    ''')
+    assert (game.eval("made[1].cls"), game.eval("made[1].cone"), game.eval("made[1].on")) == ("Point", None, True)
+    game.run('say("lamp", nil)')                            # an older build, or a spot light put on instead
+    assert (game.eval("made[2].cls"), game.eval("made[2].cone"), game.eval("made[1].gone")) == ("Spot", True, True)
+    game.run('say("stick", "P")')
+    assert (game.eval("made[3].cls"), game.eval("made[3].socket"), game.eval("made[2].gone")) == ("Point", "hand_rSocket", False)
+    game.run('leave(2)')
+    assert game.eval("made[2].gone") and game.eval("made[3].gone")

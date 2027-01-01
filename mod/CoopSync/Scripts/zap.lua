@@ -527,12 +527,34 @@ local function pollToolSounds(a)
     end
 end
 
+-- The game drives its effects by float values of the component: the flame pistol's fire
+-- has Multiplier 0 of itself, so a copy without them ran and showed nothing. Read from the
+-- component's own store and told while it runs. Found by Bemno (upstream 2026-12-21).
+local FXV = { NAMES = { ["User.Multiplier"] = "Multiplier", ["User.Charge"] = "Charge", ["User.Amount"] = "Amount",
+    ["User.RefractionPower"] = "RefractionPower" }, EVERY = 0.1, at = -100, sent = {} }
+function FXV.read(c)
+    local store, out = c.OverrideParameters, {}
+    local offsets, data = store.SortedParameterOffsets, store.ParameterData
+    for i = 1, #offsets do
+        local name = FXV.NAMES[offsets[i].Name:ToString()]
+        if name then
+            local o = offsets[i].Offset
+            out[#out + 1] = string.format("%s:%.2f", name, (string.unpack("<f", string.char(data[o + 1], data[o + 2], data[o + 3], data[o + 4]))))
+        end
+    end
+    return table.concat(out, ",")
+end
+function FXV.write(c, s)
+    for name, v in (s or ""):gmatch("(%a+):(%-?[%d%.]+)") do c:SetVariableFloat(FName(name), tonumber(v) or 0) end
+end
+M.fxValues = FXV     -- tests
+
 local function pollWeaponFx(a)
     local addr = a and a:GetAddress()
     if addr ~= fxHeld then
         for key in pairs(fxOn) do net.send("wfx", key, "0") end
         releaseFx()
-        fxHeld, fxComps, fxOn, fxScanAt = addr, {}, {}, -100
+        fxHeld, fxComps, fxOn, fxScanAt, FXV.sent = addr, {}, {}, -100, {}
         if not a then return end
     end
     if not a then return end
@@ -563,6 +585,8 @@ local function pollWeaponFx(a)
         end
     end
     M.parts.fxScan = (os.clock() - r0) * 1000
+    local values = now() - FXV.at >= FXV.EVERY
+    if values then FXV.at = now() end
     for _, f in ipairs(fxComps) do
         local c = fxComp(f)
         local on = c and c:IsValid() and c:IsActive() and c:IsVisible()
@@ -584,7 +608,14 @@ local function pollWeaponFx(a)
             fxOn[f.key] = fields or true
         elseif not on and fxOn[f.key] then
             net.send("wfx", f.key, "0")
-            fxOn[f.key] = nil
+            fxOn[f.key], FXV.sent[f.key] = nil, nil
+        end
+        if on and values then
+            local v = FXV.read(c)
+            if v ~= (FXV.sent[f.key] or "") then
+                FXV.sent[f.key] = v
+                net.send("wfxv", f.key, v)
+            end
         end
     end
 end
@@ -607,7 +638,7 @@ local function stateOf(id)
     local st = rx[id]
     if not st then
         st = { drawn = {}, obj = native.heldMap(), geo = {}, drawnFor = nil, hideAt = 0, fx = {}, fxFor = nil, want = {}, applied = {},
-            vis = {}, hdr = nil, pending = nil, snd = {}, waiting = {}, id = id }
+            vis = {}, hdr = nil, pending = nil, snd = {}, waiting = {}, values = {}, id = id }
         rx[id] = st
     end
     return st
@@ -766,6 +797,7 @@ local function showFx(st, puppet, key)
         0, false, true, 0, true)
     if c and c:IsValid() then
         st.fx[key] = pathOf(c)
+        FXV.write(c, st.values[key])
         if log.debugOn then
             log.debug("weapon effect of player %s: %s on its puppet (%s at %s, turned %s)", tostring(st.id), name, tostring(w[2]),
                 tostring(w[3]), tostring(w[4]))
@@ -816,6 +848,7 @@ local function handleWeaponFx(msg)
         if c and c:IsValid() then return end
     end
     st.want[key] = w
+    if not w then st.values[key] = nil end
     -- Without a puppet yet the effect waits in st.want (puppetMade).
     if puppet then showFx(st, puppet, key) end
 end
@@ -1083,7 +1116,10 @@ end
 local function resendFx(id)
     if not id then return end
     for key, fields in pairs(fxOn) do
-        if type(fields) == "table" then net.sendTo(id, "wfx", key, "1", table.unpack(fields)) end
+        if type(fields) == "table" then
+            net.sendTo(id, "wfx", key, "1", table.unpack(fields))
+            if FXV.sent[key] then net.sendTo(id, "wfxv", key, FXV.sent[key]) end
+        end
     end
     for path, on in pairs(sndOn) do net.sendTo(id, "wsnd", path, "1", on.socket, on.state) end
 end
@@ -1133,6 +1169,17 @@ function M.handle(msg)
     if msg[1] == "wsnd" then
         local ok, err = pcall(handleToolSound, msg)
         if not ok then log.error("tool sound error: %s", tostring(err)) end
+        return true
+    end
+    if msg[1] == "wfxv" then
+        local ok, err = pcall(function()
+            local st = msg.from and msg[3] and stateOf(msg.from)
+            if not st then return end
+            st.values[msg[3]] = msg[4]
+            local c = st.fx[msg[3]] and StaticFindObject(st.fx[msg[3]])
+            if c and c:IsValid() then FXV.write(c, msg[4]) end
+        end)
+        if not ok then log.error("weapon effect error: %s", tostring(err)) end
         return true
     end
     if msg[1] == "wfx" then

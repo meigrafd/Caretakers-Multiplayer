@@ -542,6 +542,55 @@ local function refuse(k, inv, owner, d, loot)
     return rest, any
 end
 
+-- Name, colour and the two icons a player gave a crate (boxlook): a word of the
+-- shared state store (net.lua), so the newest counts in every game; a crate loaded
+-- after the word came takes it when it is first looked at. The fields and the game's
+-- own setters are from Bemno (upstream 2026-12-31).
+M.LOOK_EVERY = 1
+function M.lookOf(inv)
+    local c = inv.Color
+    return string.format("%.4f,%.4f,%.4f,%.4f,%d,%d,", c.R, c.G, c.B, c.A, inv.PrimaryIconIndex, inv.SecondaryIconIndex)
+        .. inv.Name:ToString():gsub("[%%|\r\n]", function(ch) return string.format("%%%02X", ch:byte()) end)
+end
+function M.setLook(inv, look)
+    local pat = "^([^,]+,[^,]+,[^,]+,[^,]+),(%-?%d+),(%-?%d+),(.*)$"
+    local color, one, two, name = look:match(pat)
+    local r, g, b, a = (color or ""):match("^([^,]+),([^,]+),([^,]+),([^,]+)$")
+    r, g, b, a = tonumber(r), tonumber(g), tonumber(b), tonumber(a)
+    if not (name and r and g and b and a) then return false end
+    local color0, one0, two0, name0 = M.lookOf(inv):match(pat)
+    if color ~= color0 then inv:SetInventoryColor({ R = r, G = g, B = b, A = a }) end
+    if one ~= one0 then inv:SetPrimaryIconIndex(math.tointeger(tonumber(one))) end
+    if two ~= two0 then inv:SetSecondaryIconIndex(math.tointeger(tonumber(two))) end
+    if name ~= name0 then
+        inv:SetInventoryName(FText((name:gsub("%%(%x%x)", function(h) return string.char(tonumber(h, 16)) end))))
+    end
+    return color ~= color0 or one ~= one0 or two ~= two0 or name ~= name0
+end
+function M.watchLook(id, inv, k)
+    if now() - (k.lookAt or -100) < M.LOOK_EVERY then return end
+    k.lookAt = now()
+    local look = M.lookOf(inv)
+    if not k.look then
+        local word = net.stateValue("boxlook", props.wire(id))
+        if word and M.setLook(inv, word) then look = M.lookOf(inv) end
+    elseif look ~= k.look then
+        net.send("boxlook", props.wire(id), look)
+        log.debug("crates: %s has another name, colour or icon, sent", id)
+    end
+    k.look = look
+end
+function M.tookLook(id, msg)
+    local inv, owner = inventoryOf(id)
+    if not inv then
+        props.parkIfUnsure("boxlook", id, function() M.tookLook(id, msg) end)
+        return
+    end
+    local localId = idOfActor(owner) or id
+    if M.setLook(inv, msg[4] or "") then log.debug("crates: %s got its name, colour or icon from player %s", localId, tostring(msg.from)) end
+    if known[localId] then known[localId].look = M.lookOf(inv) end
+end
+
 local function watch(id, inv, owner)
     local k = known[id]
     if not k then
@@ -559,6 +608,7 @@ local function watch(id, inv, owner)
         k.closed = closed
         net.send("boxlid", props.wire(id), closed and 1 or 0)
     end
+    pcall(M.watchLook, id, inv, k)
     if k.pending then
         if now() - k.asked > ASK_AGAIN then k.asked = now() net.sendHost("boxq", props.wire(id)) end
         return
@@ -909,6 +959,11 @@ end
 
 function M.handle(msg)
     local kind = msg[1]
+    if kind == "boxlook" then
+        local ok, err = pcall(M.tookLook, msg[3], msg)
+        if not ok then log.error("crates: look of %s: %s", tostring(msg[3]), tostring(err)) end
+        return true
+    end
     if kind ~= "boxs" and kind ~= "boxd" and kind ~= "boxq" and kind ~= "boxlid" and kind ~= "boxnone"
         and kind ~= "boxr" and kind ~= "boxpos" then return false end
     -- Questions and changes are for the host; contents and "not here" are the

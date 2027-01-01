@@ -16,6 +16,8 @@ from conftest import table
 
 SETUP = '''
 logs = {}
+loops = {}
+LoopInGameThreadWithDelay = function(ms, fn) loops[#loops + 1] = fn end
 local function obj(t) t = t or {} function t:IsValid() return true end return t end
 local function name(s) return { ToString = function() return s end } end
 SURV = obj()
@@ -428,3 +430,30 @@ def test_a_respawn_at_a_player_asked_for_while_off_means_the_boat(game):
     assert tuple(game.eval(f'me.tp.{k}') for k in "XYZ") == (5000, 6000, 400)
     assert any("turned the respawn at players off" in l for l in table(game.eval('logs')))
     game.run('package.loaded.hostset = nil')
+
+
+def test_after_a_respawn_the_body_is_kept_warm_for_a_while(game):
+    """On a cold land place the revived player froze to death within seconds."""
+    game.run(SETUP)
+    _die(game)
+    game.run('''
+        AT = { [1] = 12, [7] = 40 }
+        survival.HasAttribute = function(_, t) return AT[t] ~= nil end
+        survival.GetAttributeMaxValue = function(_, t, o) o.OutValue = 100 return true end
+        survival.GetAttributeMinValue = function(_, t, o) o.OutValue = 0 end
+        survival.GetAttributeValue = function(_, t, o) o.OutValue = AT[t] end
+        survival.SetAttributeValue = function(_, t, v) AT[t] = v end
+        T = 1000
+        os.clock = function() return T end
+        death.keepWarm() dead = false
+        loops[1]()
+    ''')
+    assert (game.eval("AT[1]"), game.eval("AT[7]")) == (37, 0)
+    game.run("AT[1] = 39 loops[1]()")                       # a fever is not cooled
+    assert game.eval("AT[1]") == 39
+    game.run("AT[1] = 5 dead = true loops[1]()")            # not while dead
+    assert game.eval("AT[1]") == 5
+    game.run("dead = false T = 1301 loops[1]() loops[1]()") # over
+    assert game.eval("AT[1]") == 5
+    game.run("death.keepWarm()")
+    assert game.eval("#loops") == 1                         # one loop, however often

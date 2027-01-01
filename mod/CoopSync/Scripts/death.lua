@@ -392,6 +392,31 @@ end
 -- For the chat (chat.lua): its line closes when the death screen comes.
 function M.screenOpen() return deathHud() ~= nil end
 
+-- Revived on a cold land place the player froze to death again within seconds. The
+-- body's temperature set once goes back to the surroundings', so it is held for
+-- SECONDS. Found by Bemno (upstream 2026-12-12).
+M.WARM = { SECONDS = 300, EVERY = 250, TEMPERATURE = 1, BODY = 37 }
+function M.holdWarm()
+    local W = M.WARM
+    if not W.untilT then return end
+    if os.clock() >= W.untilT then
+        W.untilT = nil
+        log.debug("death: the warmth after the respawn is over")
+        return
+    end
+    local p = pawn()
+    local s = p and survival(p)
+    if not s or s:IsDead() then return end
+    setAttr(s, W.TEMPERATURE, function(cur) if cur < W.BODY then return W.BODY end end)
+    setAttr(s, A.Hypothermia, function(cur, mn) if cur > mn then return mn end end)
+end
+function M.keepWarm()
+    M.WARM.untilT = os.clock() + M.WARM.SECONDS
+    if M.WARM.loop then return end
+    M.WARM.loop = true
+    LoopInGameThreadWithDelay(M.WARM.EVERY, function() pcall(M.holdWarm) end)
+end
+
 local function respawn(where)
     local p = pawn()
     if not p then return end
@@ -440,6 +465,7 @@ local function respawn(where)
     local hud = deathHud()
     if hud then step("hud", function() hud:RequestOverlayRemoval() end) end
     revive(p)
+    M.keepWarm()
     if dest then
         step("move", function()
             p:K2_TeleportTo({ X = dest.X, Y = dest.Y, Z = dest.Z }, Rot(0, yaw or p:K2_GetActorRotation().Yaw, 0))
@@ -611,7 +637,7 @@ function M.init(logFn, localPCFn, puppetFnArg)
 end
 
 function M.reset()
-    M.watch, M.notTakenWhy = nil, nil
+    M.watch, M.notTakenWhy, M.WARM.untilT = nil, nil, nil
     alive, aliveFor, startPos, dead, buttons, hoverWas, pending, hudAddr = nil, nil, nil, false, {}, nil, nil, nil
     builtFor = nil
 end

@@ -1534,30 +1534,75 @@ function IX.detachedObjects(d)
     return StaticFindObject(d.child), StaticFindObject(d.parent)
 end
 
--- What the own player takes off a boat this game only follows (the game's own tag while
--- a piece flies into the backpack). The game pulls it with the deck's speed in the sum,
--- and a followed deck stands still for the engine: at 12 m/s the piece hung 2 m behind
--- and knocked about the deck for 3 s, until the game gave up waiting and took it (user
--- 2027-01-01; 0.3 s at the one who steers). So on a boat under way it is at the player
--- in every frame until the game has taken it.
-CFG.COLLECTING = "Collecting"
+-- A boat this game only follows is placed every frame and has no speed for the game,
+-- which pulls what the player takes or holds against the speed of the body he stands on:
+-- the thing hung behind by the boat's way. Only that missing speed is added here; putting
+-- the thing where it belongs threw the game's own flight away (it looked odd and knocked
+-- on the deck, user 2027-01-01). The idea and the numbers of the grip are from Bemno's
+-- deckcarry.lua (nightly 0.3.00).
+function IX.frameStep()
+    return math.max(0, math.min(M.frameNow() - M.prevFrameNow(), 0.05))     -- the game counts 50 ms at most
+end
+function IX.speedUp(comp, x, y) comp:SetPhysicsLinearVelocity({ X = x, Y = y, Z = 0 }, true, FName("None")) end
+
+-- Picked up (the game's own tag while a piece flies into the backpack): per second the
+-- game adds 12 times (pull + speed of what the player stands on - speed of the piece).
+CFG.COLLECTING, CFG.COLLECT_DRAG = "Collecting", 12
 IX.taken = {}           -- { piece, boat } (native.hold), everything that came off since the last frame
 function IX.pullTaken()
     local list = IX.taken
     if #list == 0 then return end
     IX.taken = {}
-    local me = localPC().Pawn:K2_GetActorLocation()
     for _, e in ipairs(list) do
         local a, b = native.held(e.piece), native.held(e.boat)
         if a and b and not a:IsActorBeingDestroyed() and a:ActorHasTag(FName(CFG.COLLECTING)) then
             local v = require("boat").speedOf(b)
-            if v.X * v.X + v.Y * v.Y > M.underwaySpeed * M.underwaySpeed then
-                a:K2_SetActorLocation(me, false, {}, true)
-                a.RootComponent:SetPhysicsLinearVelocity(v, false, FName("None"))
-            end
+            -- It left a hull without speed: the first time all of it.
+            local k = CFG.COLLECT_DRAG * IX.frameStep() + (e.met and 0 or 1)
+            e.met = true
+            IX.speedUp(a.RootComponent, v.X * k, v.Y * k)
             IX.taken[#IX.taken + 1] = e
         end
     end
+end
+
+-- In the hand: DRAG is the grip's brake per second, given forward again. The grip's force
+-- ends at about 4700 * MassGrabStrength / mass, lifting included; half of it (FORCE) holds
+-- 60 kg at 11 m/s, more made it fly ahead of the hand. Less the faster it already is than
+-- the boat, none from OVER cm/s on. What is too heavy to lift is drawn along by up to PULL.
+IX.GRIP = { DRAG = 15, FORCE = 2350, OVER = 250, PULL = 1000 }
+IX.gripped = nil        -- address of the component last helped
+function M.gripOnDeck(comp)
+    local was = IX.gripped
+    IX.gripped = nil
+    if not comp then return end
+    local pawn = localPC().Pawn
+    local b = M.boatAt(pawn:K2_GetActorLocation())
+    if not b or M.ownsBoat(b) then return end
+    local v = require("boat").speedOf(b)
+    local speed = math.sqrt(v.X * v.X + v.Y * v.Y)
+    if speed <= M.underwaySpeed then return end
+    local grab = pawn:GetComponentByClass(IX.cls(CFG.GRAB_CLASS))
+    local inHand = grab and grab:IsValid() and grab.GrabbedComponent:Get()
+    -- Let go since the last tick: without the brake the push would throw it forward.
+    if not (inHand and inHand:IsValid() and inHand:GetAddress() == comp:GetAddress()) then return end
+    -- Fastened or welded it goes with the hull (and answers as simulating).
+    local pa = comp:GetAttachParent()
+    if not comp:IsSimulatingPhysics(FName("None")) or (pa and pa:IsValid()) or IX.lib(CFG.MISC):IsPrimitiveWelded(comp) then return end
+    IX.gripped = comp:GetAddress()
+    local own, dt, G = comp:GetPhysicsLinearVelocity(FName("None")), IX.frameStep(), IX.GRIP
+    local lackX, lackY = v.X - own.X, v.Y - own.Y
+    if was ~= IX.gripped then return IX.speedUp(comp, lackX, lackY) end
+    local mass, strength = math.max(comp:GetMass(), 0.1), grab.MassGrabStrength
+    if mass > strength then
+        local lack = math.sqrt(lackX * lackX + lackY * lackY)
+        local k = math.min(0.5, G.PULL * dt / math.max(lack, 1))
+        return IX.speedUp(comp, lackX * k, lackY * k)
+    end
+    local over = (own.X * v.X + own.Y * v.Y) / speed - speed
+    local share = math.max(0, math.min(1, 1 - over / G.OVER))
+    local k = share * math.min(G.DRAG * speed, G.FORCE * strength / mass) * dt / speed
+    IX.speedUp(comp, v.X * k, v.Y * k)
 end
 
 -- Registered once the world has settled; during loading EndPlay runs for many
@@ -4945,7 +4990,8 @@ function M.frame() return IX.withBoats(true, IX.frame) end
 function IX.frame()
     local t = now()
     catchFallingBoxes()
-    IX.pullTaken()
+    pcall(IX.pullTaken)
+    pcall(M.gripOnDeck, heldNow())
     if heldNow() and heldId and t - lastHeldSent >= CFG.HELD_INTERVAL * M.heldStep() then
         lastHeldSent = t
         pcall(function() sendProp(wire(heldId), held, true, nil, M.prevFrameNow()) end)

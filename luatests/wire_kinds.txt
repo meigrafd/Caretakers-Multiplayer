@@ -10,6 +10,7 @@ recv boat
 recv boom
 recv boxd
 recv boxlid
+recv boxlook
 recv boxnone
 recv boxpos
 recv boxq
@@ -167,6 +168,7 @@ recv sigset
 recv sockact
 recv sockst
 recv steam
+recv stick
 recv sum
 recv swa
 recv swd
@@ -190,6 +192,7 @@ recv welcome
 recv weld
 recv weldask
 recv wfx
+recv wfxv
 recv wlogic
 recv worldname
 recv wsnd
@@ -206,6 +209,7 @@ send boat
 send boom
 send boxd
 send boxlid
+send boxlook
 send boxnone
 send boxpos
 send boxq
@@ -354,6 +358,7 @@ send sigset
 send sockact
 send sockst
 send steam
+send stick
 send sum
 send swa
 send swd
@@ -376,6 +381,7 @@ send welcome
 send weld
 send weldask
 send wfx
+send wfxv
 send wlogic
 send worldname
 send wsnd

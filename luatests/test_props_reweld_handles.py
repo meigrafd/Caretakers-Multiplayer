@@ -71,30 +71,67 @@ def test_a_world_left_gives_the_queued_handles_back(game):
     assert game.eval('released') == 2
 
 
-def test_a_piece_taken_off_a_sailing_boat_stays_at_the_player_until_it_is_in(game):
-    """It fell behind the deck and knocked about for 3 s (user 2027-01-01)."""
+def test_a_piece_taken_off_a_followed_boat_gets_the_speed_the_deck_lacks(game):
+    """It fell behind the deck and knocked about for 3 s (user 2027-01-01). The
+    flight stays the game's: the piece is never placed, only its speed is topped
+    up by what the game counts too low."""
     game.run(HOOK + HANDLES)
     game.run("""
         FName = function(n) return n end
         native.hold, native.held = function(o) return o end, function(k) return not k.gone and k or nil end
-        require("boat").speedOf = function() return { X = SPEED, Y = 0, Z = 0 } end
-        props.init(net, function() end, function() return { Pawn = { IsValid = function() return true end,
-            GetComponentByClass = function() end, K2_GetActorLocation = function() return { X = 7, Y = 8, Z = 9 } end } } end, function() return clock end)
-        function take(tag, speed)
-            SPEED, puts, pushed = speed, 0, nil
+        require("boat").speedOf = function() return { X = 1000, Y = 0, Z = 5 } end
+        props.frameNow, props.prevFrameNow = function() return STEP end, function() return 0 end
+        function take(tag)
+            STEP, added = 0.02, {}
             box = thing("Box", false)
-            box.RootComponent = { IsValid = function() return true end, SetPhysicsLinearVelocity = function(_, v) pushed = v.X end }
+            box.RootComponent = { IsValid = function() return true end,
+                SetPhysicsLinearVelocity = function(_, v, add) assert(add and v.Z == 0) added[#added + 1] = v.X end }
             function box:IsActorBeingDestroyed() return false end
             function box:ActorHasTag(t) return t == tag end
-            function box:K2_SetActorLocation(l) puts = puts + 1 at = l.X end
             comesOff(box) props.frame() props.frame()
         end
     """)
-    game.run('take("Collecting", 1200)')
-    assert (game.eval("puts"), game.eval("at"), game.eval("pushed")) == (2, 7, 1200)
+    game.run('take("Collecting")')
+    # All of it once, then 12 x 1000 cm/s x 0.02 s a frame.
+    assert [round(v) for v in game.eval("added").values()] == [1240, 240]
+    game.run('STEP = 0.2 props.frame()')                    # the game counts 50 ms at most
+    assert round(game.eval("added[3]")) == 600
     game.run('box.gone = true props.frame()')
-    assert game.eval("puts") == 2
-    game.run('take("Collecting", 10)')                      # the game's own flight arrives
-    assert game.eval("puts") == 0 and game.eval("pushed") is None
-    game.run('box.gone = true take("Detachable", 1200)')                    # knocked loose
-    assert game.eval("puts") == 0
+    assert game.eval("#added") == 3
+    game.run('take("Detachable")')                          # knocked loose
+    assert game.eval("#added") == 0
+
+
+def test_a_held_thing_gets_the_speed_the_deck_lacks(game):
+    """It hung behind the hand and was torn out of it on a boat another steers."""
+    game.run(HOOK + HANDLES)
+    game.run("""
+        FName = function(n) return n end
+        require("boat").speedOf = function() return { X = SPEED, Y = 0, Z = 0 } end
+        props.frameNow, props.prevFrameNow = function() return 0.02 end, function() return 0 end
+        MINE, SPEED, MASS, OWN = false, 1000, 50, 0
+        props.boatAt, props.ownsBoat = function() return {} end, function() return MINE end
+        comp = { IsValid = function() return true end, GetAddress = function() return 5 end,
+            IsSimulatingPhysics = function() return true end, GetAttachParent = function() end,
+            GetPhysicsLinearVelocity = function() return { X = OWN, Y = 0, Z = 0 } end, GetMass = function() return MASS end,
+            SetPhysicsLinearVelocity = function(_, v, add) assert(add) added = v.X end }
+        HAND = comp
+        grab = { IsValid = function() return true end, MassGrabStrength = 50, GrabbedComponent = { Get = function() return HAND end } }
+        pawn = { IsValid = function() return true end, K2_GetActorLocation = function() return { X = 0, Y = 0, Z = 0 } end,
+            GetComponentByClass = function() return grab end }
+        props.init(net, function() end, function() return { Pawn = pawn } end, function() return clock end)
+        StaticFindObject = function() return { IsValid = function() return true end, IsPrimitiveWelded = function() return WELDED == true end } end
+        function frame() added = nil props.gripOnDeck(comp) return added and math.floor(added + 0.5) end
+    """)
+    assert game.eval("frame()") == 1000                     # just grabbed: all of it
+    game.run("OWN = 1000")
+    assert game.eval("frame()") == 47                       # 2350 x 50 / 50 x 0.02: half the grip's force
+    game.run("SPEED, OWN = 100, 100")
+    assert game.eval("frame()") == 30                       # the brake alone: 15 x 100 x 0.02
+    game.run("OWN = 400")
+    assert game.eval("frame()") == 0                        # well ahead of the boat
+    game.run("SPEED, OWN, MASS = 1000, 900, 80")
+    assert game.eval("frame()") == 20                       # too heavy to lift: drawn along
+    for off in ("MINE = true", "MINE, WELDED = false, true", "WELDED, SPEED = false, 10", "SPEED, HAND = 1000, nil"):
+        game.run(off)
+        assert game.eval("frame()") is None, off

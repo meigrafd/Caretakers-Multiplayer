@@ -902,8 +902,12 @@ end
 -- mod's clock: the game's real time plus the smallest gap between the two.
 -- The game's real time falls behind over hitches (about 150 ms per 10 s on the
 -- guest); taken up in one step, the boat jumped 60 cm, so the gap glides up.
+-- The game counts at most 50 ms of a frame (LONGEST, a little under it): what a
+-- longer frame took beyond that is added in the same frame. Many of them in a row
+-- lost more than SLEW makes good, and RESET then took it in one step of up to 3 m
+-- (found and measured by Bemno, upstream 2026-12-27).
 -- One local: the chunk is at Lua's limit of 200.
-local FC = { SLEW = 0.05, RESET = 0.3 }
+local FC = { SLEW = 0.05, RESET = 0.3, LONGEST = 0.049 }
 function FC.update()
     local last = FC.t
     FC.t = nil
@@ -917,7 +921,10 @@ function FC.update()
     -- The game's real time starts again with each world; a long hitch is a jump anyway.
     if not FC.off or rt < FC.rt or gap > FC.off + FC.RESET then
         FC.off, FC.winMin, FC.prevMin, FC.winAt, FC.rt = gap, gap, gap, c, rt
+    elseif FC.wall and rt - FC.rt >= FC.LONGEST then
+        FC.off = math.min(gap, FC.off + math.max(0, (c - FC.wall) - (rt - FC.rt)))
     end
+    if rt ~= FC.rt or not FC.wall then FC.wall = c end
     if gap < FC.winMin then FC.winMin = gap end
     if c - FC.winAt > 2 then FC.prevMin, FC.winMin, FC.winAt = FC.winMin, gap, c end
     if gap < FC.off then
@@ -948,6 +955,7 @@ end
 
 -- Past the newest state the boat carries on along its last motion this long.
 FC.AHEAD = 0.3
+FC.course = {}      -- boat key -> where its course put it last (FC.eased)
 
 -- Place and course from the fitted line (even to the cm although the sender's
 -- stamps are not), height and tilt on a curve through the states themselves:
@@ -961,6 +969,35 @@ local function sample(buf, renderT)
     return p
 end
 M.sample = sample     -- tests
+
+-- While the driver's game hangs its boat stands, but here it runs on along its
+-- course for AHEAD, and the next state then lies up to 2 m behind: the boat was
+-- thrown back. A place off the course by more than OFF cm is reached gradually
+-- (TAU seconds); further than MAX is a real move. From Bemno (upstream 2026-12-27).
+FC.EASE = { OFF = 10, MAX = 600, TAU = 0.6 }
+function FC.eased(e, p, buf, t)
+    local last, first = buf[#buf], buf[#buf]
+    for i = #buf - 1, 1, -1 do
+        if buf[i].st < last.st - CFG.FIT_WINDOW then break end
+        first = buf[i]
+    end
+    local span = last.st - first.st
+    local dt = e and t - e.t
+    -- Too few states for a course: placed as told.
+    if not e or math.abs(dt) > 1 or span <= 0.15 then
+        e = { ex = 0, ey = 0 }
+    else
+        local vx, vy = (last.x - first.x) / span, (last.y - first.y) / span
+        local dx, dy = e.x + vx * dt - p.x, e.y + vy * dt - p.y
+        local d = math.sqrt(dx * dx + dy * dy)
+        local k = math.exp(-math.max(dt, 0) / FC.EASE.TAU)
+        e.ex, e.ey = e.ex * k, e.ey * k
+        if d > FC.EASE.MAX then e.ex, e.ey = 0, 0 elseif d > FC.EASE.OFF then e.ex, e.ey = e.ex + dx, e.ey + dy end
+    end
+    e.x, e.y, e.t = p.x, p.y, t
+    p.x, p.y = p.x + e.ex, p.y + e.ey
+    return e
+end
 
 function M.rawSample(buf, renderT)
     local n = #buf
@@ -1287,6 +1324,7 @@ local function follow(key, actor, s)
     end
     local renderT = FC.now() - lag
     local p = sample(buf, renderT)
+    FC.course[key] = FC.eased(FC.course[key], p, buf, renderT)
     local q0 = placedCount.prevRaw
     if q0 then
         if renderT == q0.rt then
@@ -3770,7 +3808,7 @@ end
 -- world were kept after a reload, and the host's boat tick took 140 ms
 -- from then on (2026-11-21).
 function M.reset()
-    own.defaults = {}
+    own.defaults, FC.course = {}, {}
     lastPlaced, tickMyKey = {}, nil
     fr.poseCache = {}
     fr.under.addr, fr.under.boat, fr.under.key = nil, false, nil

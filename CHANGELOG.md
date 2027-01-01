@@ -19,6 +19,7 @@ Network protocol 0.5.10-mp8: all players need this build.
 - A creature's shots did a guest no harm: the host counted them from a value the game never writes. Each shot is now heard through the DLL as the game fires it (report 20261220-224416).
 - A guest could not take a creature's wreck apart: its copy was only shown dead. The copy now dies for real, and a wreck a guest takes apart is removed for everyone (reports 20261220-221709, -222348).
 - The first flame of another player's flamethrower never showed while its effect was still loading (report 20261220-223921). Still open: the burning projectiles of other players are not shown.
+- The flame pistol's fire of another player ran unseen: the game drives it by values that were not sent. They go along now (found by Bemno; not seen in the game yet).
 - A creature's wreck vanished for everyone a few seconds after the kill: a guest's game removed its own hidden one of that creature and told the others, who removed the wreck. A creature's end is now told only by the game that runs it (report 20261221-221004).
 
 #### Saves and worlds
@@ -42,6 +43,7 @@ Network protocol 0.5.10-mp8: all players need this build.
 
 - A machine another player built on the boat could shove it, up to throwing it into the air: only its main part was joined to the hull. Its other solid parts are joined too.
 - A large crate that fell through the hull of a sailing boat was lost under the sea: it is put back where it last lay.
+- A boat another player steers jumped up to 3 m when this game or the driver's had long frames: lost time is made good in the same frame, and a late place is reached gradually (after Bemno; not seen in the game yet).
 - The boat's place was sent as the middle of the map for a moment when its owner came back from far away. Such a jump is now held back.
 
 #### Players
@@ -53,6 +55,8 @@ Network protocol 0.5.10-mp8: all players need this build.
 - A dead robot another player had carried could be seen but not taken apart or picked up: only its picture was moved, its body stayed where he had lifted it. The body now comes along (report 20261221-233927).
 - While diving, the game's death sound came every 80 seconds though nobody died: under water the game takes a character's health, and each diving player's puppet died in the other games and was made anew. A puppet's health is now filled up every second (report 20261221-215325).
 - On a boat another player steers, the names over the players' heads jittered.
+- The Nebula head lamp and a glowstick in the hand gave no light in the others' games (the lamp found by Bemno; not seen in the game yet).
+- Revived at a cold place, a player froze to death again within seconds: the body is kept warm for five minutes (after Bemno; not seen in the game yet).
 
 #### Items
 
@@ -65,7 +69,9 @@ Network protocol 0.5.10-mp8: all players need this build.
 - With three players taking the same item at once, two could keep it.
 - What a guest dropped on a boat under way stayed hanging in the air: it now falls onto the deck.
 - What one player dropped could not be grabbed by the others, only put into the backpack.
-- A guest picking something up on a boat under way waited up to 3 seconds while it dragged along the deck behind them: it now comes at once. Still open: how it looks and the knocking sound on the way.
+- A guest picking something up on a boat under way waited up to 3 seconds while it dragged along the deck behind them: it is now given the speed the deck lacks for the game's physics and comes as it does for the host (not seen in the game yet).
+- Something heavy held in the hands lagged behind and fell out of them on a fast boat another player steers; it gets the same speed (after Bemno; not seen in the game yet).
+- A crate's name, colour and icons changed by one player were seen by the others only after joining again (after Bemno; not seen in the game yet).
 - A charged battery or fuelled backpack came out of a shared box empty (not seen in the game yet).
 
 #### Missions
