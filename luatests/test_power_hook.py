@@ -357,6 +357,7 @@ def test_a_line_to_a_creature_pulls_where_the_creature_is_run(game):
         boat.list = function() return { id5 = BOAT } end
         boat.linesOf = function() return {} end             -- a line to a creature moors no boat
         boat.peerControls = function() return true end
+        require("vehicles").anchorOf = function() end          -- nor is it a gyro's anchor
     ''')
     game.run('OWNER = 1')
     assert game.eval('NP.runsEnd("i-77#VoyageModuleSocketView1")') is True
@@ -365,6 +366,6 @@ def test_a_line_to_a_creature_pulls_where_the_creature_is_run(game):
     assert game.eval('NP.runsEnd("i-77#VoyageModuleSocketView1")') is False
     # And the line itself, on a boat another moves.
     game.run('OWNER = 1 clock = clock + 1 NP.keepMooringCopies()')
-    assert game.eval("copy.CableStrengthMax") == 0          # its ends are the quay and the boat
+    assert game.eval("copy.CableStrengthMax") == 0          # no creature at its ends
     game.run('NP.runsEnd = function() return true end clock = clock + 1 NP.keepMooringCopies()')
     assert game.eval("copy.CableStrengthMax") == 1000
