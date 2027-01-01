@@ -340,32 +340,32 @@ def test_a_mooring_copy_gets_segments_and_no_line_pulls_a_boat_another_moves(gam
     assert game.eval("copy.CableStrengthMax") == 1000 and game.eval("own.CableStrengthMax") == 1000
 
 
-def test_a_line_to_a_creature_pulls_where_the_creature_is_run(game):
-    """A whale in tow of a guest's boat: the host runs the whale, so the line has to
-    draw it there, though the host only follows the boat."""
+def test_a_line_to_a_creature_pulls_only_where_the_creature_is_run(game):
+    """A whale in tow: the host runs it, so the line has to draw it there though the
+    host only follows the boat, and must not tug the boat of the guest who steers."""
     game.run(SETUP)
     game.run('''
         local npc = require("npc")
         npc.known = function(k) return k == "id-77" end
         npc.ownerOf = function() return OWNER end
         boat = package.loaded.boat
-        copy = hookLine("copy", 301)
-        copy.socks.B = gs
-        copy.CableStrengthMax = 1000
-        NP.copies["301"] = 2
-        NP.setLength(copy, 2000, 2020)
+        line = hookLine("tow", 301)
+        line.CableStrengthMax = 1000
         boat.list = function() return { id5 = BOAT } end
         boat.linesOf = function() return {} end             -- a line to a creature moors no boat
-        boat.peerControls = function() return true end
-        require("vehicles").anchorOf = function() end          -- nor is it a gyro's anchor
+        boat.mooringCables = { line.path }
+        function look(owner, theirs)
+            OWNER = owner
+            boat.peerControls = function() return theirs end
+            clock = clock + 1
+            NP.keepMooringCopies()
+            return line.CableStrengthMax
+        end
+        tows = NP.tows
+        NP.tows = function() return tows("-", "i-77#VoyageModuleSocketView1") end
+        ME = net and net.me or 1
     ''')
-    game.run('OWNER = 1')
-    assert game.eval('NP.runsEnd("i-77#VoyageModuleSocketView1")') is True
-    assert game.eval('NP.runsEnd("i-78#Bollard") or NP.runsEnd("-")') is False
-    game.run('OWNER = 2')
-    assert game.eval('NP.runsEnd("i-77#VoyageModuleSocketView1")') is False
-    # And the line itself, on a boat another moves.
-    game.run('OWNER = 1 clock = clock + 1 NP.keepMooringCopies()')
-    assert game.eval("copy.CableStrengthMax") == 0          # no creature at its ends
-    game.run('NP.runsEnd = function() return true end clock = clock + 1 NP.keepMooringCopies()')
-    assert game.eval("copy.CableStrengthMax") == 1000
+    assert game.eval("look(ME, true)") == 1000
+    assert game.eval("look(ME + 1, false)") == 0
+    assert game.eval("look(ME, true)") == 1000
+    assert game.eval('tows("i-78#Bollard", "-")') is None

@@ -1020,10 +1020,16 @@ local function weMoveBoat()
     return isHost
 end
 
--- Is this end in a creature this game runs (a whale in tow)? Only here can it be drawn.
-function NP.runsEnd(plug)
-    local id, npc = tostring(plug):match("^i(.-)#"), require("npc")
-    return id ~= nil and npc.known("id" .. id) and npc.ownerOf("id" .. id) == (net.me or (isHost and net.HOST))
+-- A line to a creature (a whale in tow): true where this game runs it, false where
+-- another does, nil when neither end is in one. Only its own game can draw it; a copy is
+-- put where that one's lies, a fixed point that tugs the boat of a driving guest and
+-- makes it lean (found by Bemno, upstream 2026-12-22; here 14 degrees, log 2027-01-01).
+function NP.tows(a, b)
+    local npc = require("npc")
+    for _, plug in ipairs({ a, b }) do
+        local id = tostring(plug):match("^i(.-)#")
+        if id and npc.known("id" .. id) then return npc.ownerOf("id" .. id) == (net.me or (isHost and net.HOST)) end
+    end
 end
 
 function NP.pulls(c, pulls)
@@ -1125,6 +1131,10 @@ local function keepMooringCopies()
         for key in pairs(boat.list()) do
             for _, path in ipairs(boat.linesOf(key)) do pull[path] = not boat.peerControls(key) end
         end
+        for _, path in ipairs(boat.mooringCables) do
+            local c = pull[path] == nil and StaticFindObject(path)
+            if c and c:IsValid() then pull[path] = NP.tows(plugsOf(c)) end
+        end
     end)
     for path, len in pairs(mooringCopies) do
         local c = StaticFindObject(path)
@@ -1182,7 +1192,7 @@ local function keepMooringCopies()
             require("persist").destroy(c)
             log.debug("mooring %s: %s, copy removed", path:match("[^.]+$"), okK and again and "what it was in was unloaded" or "unplugged here")
         elseif c and c:IsValid() then
-            if pull[path] == nil then pull[path] = weMoveBoat() or NP.runsEnd(a) or NP.runsEnd(b) end
+            if pull[path] == nil then pull[path] = weMoveBoat() end
         else
             mooringCopies[path], NP.moorSince[path], NP.anchorIn[path] = nil, nil, nil
         end
