@@ -591,14 +591,20 @@ function M.tookLook(id, msg)
     if known[localId] then known[localId].look = M.lookOf(inv) end
 end
 
+-- Guest: asks the host for a container's contents, by the name both games know it by.
+local function ask(id, k)
+    k.asked, k.name = now(), props.wire(id)
+    net.sendHost("boxq", k.name)
+end
+
 local function watch(id, inv, owner)
     local k = known[id]
     if not k then
         k = { counts = counts(inv), fp = fingerprint(inv), closed = closedOf(owner), spawned = lootSpawned(owner) }
         known[id] = k
         if not isHost then
-            k.pending, k.asked = true, now()
-            net.sendHost("boxq", props.wire(id))
+            k.pending = true
+            ask(id, k)
         end
         return
     end
@@ -609,8 +615,12 @@ local function watch(id, inv, owner)
         net.send("boxlid", props.wire(id), closed and 1 or 0)
     end
     pcall(M.watchLook, id, inv, k)
+    -- A crate just built here is asked for before build.lua has named it: the host
+    -- never has one by that first name, and for ASK_ABSENT everything put in was
+    -- taken out again (report 20270101-234747). Named since, it is asked for at once.
+    if (k.pending or k.noHost) and k.name ~= props.wire(id) then ask(id, k) end
     if k.pending then
-        if now() - k.asked > ASK_AGAIN then k.asked = now() net.sendHost("boxq", props.wire(id)) end
+        if now() - k.asked > ASK_AGAIN then ask(id, k) end
         return
     end
     if k.noHost and M.ownZone() then
@@ -622,7 +632,7 @@ local function watch(id, inv, owner)
             k.counts, k.fp, k.short = counts(inv), fingerprint(inv), nil
             log.debug("crates: %s not on host, own zone: the change is kept here", id)
         end
-        if now() - k.asked > ASK_ABSENT then k.asked = now() net.sendHost("boxq", props.wire(id)) end
+        if now() - k.asked > ASK_ABSENT then ask(id, k) end
         return
     end
     if k.noHost then
@@ -649,7 +659,7 @@ local function watch(id, inv, owner)
             end
             k.fp = (not k.short) and fingerprint(inv) or nil
         end
-        if now() - k.asked > ASK_ABSENT then k.asked = now() net.sendHost("boxq", props.wire(id)) end
+        if now() - k.asked > ASK_ABSENT then ask(id, k) end
         return
     end
     local fp = fingerprint(inv)

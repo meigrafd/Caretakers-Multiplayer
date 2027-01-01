@@ -705,6 +705,33 @@ def test_a_container_that_comes_to_be_at_the_host_is_told_to_who_asked():
     assert any("is here now" in l for l in w[1].lua.eval('logs').values())
 
 
+def test_a_crate_named_after_it_was_asked_for_is_asked_for_again_at_once():
+    """Report 20270101-234747: a guest's new crate was asked for by its bare id, then
+    named; the host built it by that name only. The question was never answered, and
+    for 60 s every item put in went back to the backpack."""
+    w = World(2, {}, {2: {Y: 2}})
+    w[1].run('props.findById = function() return nil end')
+    w[2].tick()
+    w.deliver(2, 1)
+    w.deliver(1, 2)                                  # not here
+    w[1].run('''
+        props.findById = function(id)
+            if id ~= "g2x" .. BOX_ID then return nil end
+            return { IsValid = function() return true end, GetOwner = function() return owner end }
+        end
+        props.wire = function(id) return "g2x" .. id end
+    ''')
+    w[2].run('''
+        local find = props.findById
+        props.findById = function(id) return find((id:gsub("^g2x", ""))) end
+        props.wire = function(id) return "g2x" .. id end
+    ''')
+    w.settle(2)
+    w[2].put(Y)
+    w.settle(2)
+    assert (w[1].box(Y), w[2].box(Y), w[2].pack(Y)) == (1, 1, 1)
+
+
 def test_a_player_who_left_is_not_owed_a_containers_contents():
     w = _start(2, {X: 2})
     w[1].run('realFind = props.findById props.version = 1 props.findById = function() return nil end')

@@ -56,6 +56,7 @@ Network protocol 0.5.10-mp8: all players need this build.
 - A seed dropped and put into a human pod within seconds fell out of the pod again for the other players (report 20270101-225339).
 - What was built or picked up at the host while another player was still loading stayed in that player's world: a teddy's blueprint made a second teddy there (report 20270101-232648).
 - Another player's head lamp shone from behind the head, which shaded it; its light now sits at the head where the game has it.
+- What a guest put into a crate just built went back to the backpack for the first minute (report 20270101-234747).
 - Loose things on an elevator hopped and fell over for a guest: they ride fixed to its floor and are loose again when it stops (report 20270101-213553).
 - A machine another player built on the boat could shove it, up to throwing it into the air: only its main part was joined to the hull. Its other solid parts are joined too.
 - A large crate that fell through the hull of a sailing boat was lost under the sea: it is put back where it last lay.
