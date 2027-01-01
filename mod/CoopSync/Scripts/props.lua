@@ -169,7 +169,7 @@ function IX.reset()
     IX.unsure, IX.asked, IX.replaying, IX.lastNow, IX.nowAt = false, nil, false, -100, -100
     IX.joinNames = {}
     -- our id -> when its thing was destroyed here, for one that has a name
-    -- (toPeer, joinNames): see queueForJoiner.
+    -- (toPeer, ownNew, joinNames): see queueForJoiner.
     IX.endedAt = {}
     -- our id -> true for a thing of a level instance that ended here: the save does
     -- not know the level's own things, loaded or not (measured 2026-12-29), and the
@@ -483,6 +483,7 @@ M.version = 0
 -- Something made here this session (a drop, a module, a cable, ocean loot).
 local function noteMade(id)
     if not madeAt[id] then madeAt[id] = now and now() or 0 end
+    IX.endedAt[id] = nil
 end
 -- A name from the host's id map turned out to belong to something made or
 -- linked here since: the live link is right.
@@ -1086,7 +1087,7 @@ local function onEndPlay(ctx, reason)
                 aliased[w] = nil
                 if r == CFG.END_DESTROYED then IX.localOf[w] = nil end
             end
-            if r == CFG.END_DESTROYED and (w or IX.joinNames[id]) then IX.endedAt[id] = now() end
+            if r == CFG.END_DESTROYED and (w or ownNew[id] or IX.joinNames[id]) then IX.endedAt[id] = now() end
         end
         if okA and addr then
             known[addr], indexed[addr] = nil, nil
@@ -1156,6 +1157,10 @@ local function onEndPlay(ctx, reason)
     local own = ownNew[id]
     if own then
         ownNew[id] = nil
+        -- Still in the save of a player who is loading, and the gone goes by this name:
+        -- a teddy's blueprint finished meanwhile stayed there without a name and made
+        -- that player a second teddy (report 20270101-232648).
+        if M.isHost then IX.joinNames[id] = wireId end
         M.version = M.version + 1
     end
     if byId[id] then

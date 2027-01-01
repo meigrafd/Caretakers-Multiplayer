@@ -54,6 +54,7 @@ Network protocol 0.5.10-mp8: all players need this build.
 - Human pods, canisters and batteries knocked loose on a boat another player steers go back where they stood; they were left behind in the sea in that game.
 - A line to a whale draws it only in the game that runs the whale: a guest towing one had his boat tugged and tilted by his copy of it (found by Bemno), and a whale on the guest's own line stayed where it was.
 - A seed dropped and put into a human pod within seconds fell out of the pod again for the other players (report 20270101-225339).
+- What was built or picked up at the host while another player was still loading stayed in that player's world: a teddy's blueprint made a second teddy there (report 20270101-232648).
 - Loose things on an elevator hopped and fell over for a guest: they ride fixed to its floor and are loose again when it stops (report 20270101-213553).
 - A machine another player built on the boat could shove it, up to throwing it into the air: only its main part was joined to the hull. Its other solid parts are joined too.
 - A large crate that fell through the hull of a sailing boat was lost under the sea: it is put back where it last lay.

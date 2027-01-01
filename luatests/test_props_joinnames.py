@@ -4,6 +4,7 @@ id unless the host names it in the joiner's id map; then build.lua renames
 the save blueprint to the placer's key, and bpgone/built for it match."""
 
 from test_build_guess import WORLD
+from test_props_gone_race import SETUP as ENDS
 
 PROPS = '''
 clock = 100
@@ -128,3 +129,45 @@ def test_joiner_renames_the_save_blueprint_and_bpgone_removes_it(game):
     game.run('build.handle({ "bpgone", "x", "g2x5_-12", from = 2 })')
     assert game.eval('build.ledger()[L .. "FabSaved"]') is None
     assert game.eval('actors[L .. "FabSaved"].alive') is False
+
+
+def _names(game):
+    return sorted(filter(None, game.eval('NAMES').split(",")))
+
+
+def test_what_ended_while_a_player_loads_keeps_its_name_for_that_player(game):
+    """A teddy's blueprint made before a joiner's save was finished at the host while the
+    joiner loaded. Left out of the names, the host's gone found nothing there, and the
+    joiner's own blueprint made a second teddy (report 20270101-232648)."""
+    game.run(ENDS)
+    game.run('''
+        props.isHost, NET.me, NAMES = true, 1, ""
+        NET.sendTo = function(slot, kind, ...)
+            if kind == "idmap" and (...) ~= "end" then
+                local f = { ... }
+                for i = 1, #f, 2 do NAMES = NAMES .. f[i] .. "=" .. f[i + 1] .. "," end
+            end
+        end
+        before, during, stays = piece(-501, 1), piece(-502, 1), piece(-503, 1)
+        for _, id in ipairs({ "-501", "-502", "-503" }) do props.markOwn(id) end
+        clock = clock + 1 pickUp(before, 0)
+        clock = clock + 1 props.noteSave(3)
+        clock = clock + 1 pickUp(during, 0)
+        clock = clock + 1 props.handle({ "ready", "x", from = 3 })
+        for _ = 1, 5 do tick() end
+    ''')
+    assert _names(game) == ["h-502=-502", "h-503=-503"]      # not the one that is in no save
+
+
+def test_a_gone_heard_before_the_name_takes_the_piece_once_it_is_named(game):
+    game.run(ENDS)
+    game.run('''
+        props.isHost = false
+        a, c = piece(-502, 1) COMPS = { c }
+        for _ = 1, 80 do tick() end
+        props.handle({ "gone", "1", "h-502", from = 1 })
+        for _ = 1, 80 do tick() end
+    ''')
+    assert game.eval('#destroyed') == 0
+    game.run('props.handle({ "idmap", "1", "h-502", "-502", from = 1 }) for _ = 1, 80 do tick() end')
+    assert game.eval('destroyed[1]') == -502
