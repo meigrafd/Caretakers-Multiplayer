@@ -1020,6 +1020,12 @@ local function weMoveBoat()
     return isHost
 end
 
+-- Is this end in a creature this game runs (a whale in tow)? Only here can it be drawn.
+function NP.runsEnd(plug)
+    local id, npc = tostring(plug):match("^i(.-)#"), require("npc")
+    return id ~= nil and npc.known("id" .. id) and npc.ownerOf("id" .. id) == (net.me or (isHost and net.HOST))
+end
+
 function NP.pulls(c, pulls)
     if (c.CableStrengthMax == 0) == pulls then c.CableStrengthMax = pulls and CFG.MOORING_STRENGTH or 0 end
 end
@@ -1176,7 +1182,7 @@ local function keepMooringCopies()
             require("persist").destroy(c)
             log.debug("mooring %s: %s, copy removed", path:match("[^.]+$"), okK and again and "what it was in was unloaded" or "unplugged here")
         elseif c and c:IsValid() then
-            if pull[path] == nil then pull[path] = weMoveBoat() end
+            if pull[path] == nil then pull[path] = weMoveBoat() or NP.runsEnd(a) or NP.runsEnd(b) end
         else
             mooringCopies[path], NP.moorSince[path], NP.anchorIn[path] = nil, nil, nil
         end

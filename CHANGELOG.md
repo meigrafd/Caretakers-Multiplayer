@@ -51,6 +51,8 @@ Network protocol 0.5.10-mp8: all players need this build.
 - Buoy crates the host's game makes during a session are there for the guests too (after Bemno, 0.3.00-n6).
 - The anchors of a boat another player sails no longer drop because this player is far from it (found by Bemno, 0.3.00-n10).
 - What a teddy wears and carries is the same for everyone; what another player put into it was lost before (after Bemno, 0.3.00-n10).
+- Human pods, canisters and batteries knocked loose on a boat another player steers go back where they stood; they were left behind in the sea in that game.
+- A whale in tow of a guest's boat is drawn along by the guest's own line too.
 - Loose things on an elevator hopped and fell over for a guest: they ride fixed to its floor and are loose again when it stops (report 20270101-213553).
 - A machine another player built on the boat could shove it, up to throwing it into the air: only its main part was joined to the hull. Its other solid parts are joined too.
 - A large crate that fell through the hull of a sailing boat was lost under the sea: it is put back where it last lay.

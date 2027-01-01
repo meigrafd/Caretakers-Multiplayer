@@ -42,9 +42,15 @@ function native.release(h) if h then released = released + 1 end end
 '''
 
 
-def test_a_module_that_came_off_is_not_queued(game):
+def test_a_built_in_module_that_came_off_is_not_queued(game):
     game.run(HOOK)
-    game.run('comesOff(thing("Recycler", true)) lookups = {} clock = clock + 0.05 pcall(props.tick)')
+    game.run("""
+        find = StaticFindObject
+        StaticFindObject = function(path) return path:find("^/Script/") and { path = path, IsValid = function() return true end } or find(path) end
+        recycler = thing("Recycler", true)
+        function recycler:GetComponentByClass(c) if c.path:find("VoyageModuleComponent", 1, true) then return { IsValid = function() return true end } end end
+    """)
+    game.run('comesOff(recycler) lookups = {} clock = clock + 0.05 pcall(props.tick)')
     assert game.eval('gone("/Game/L.L:Recycler")') == 0
     assert game.eval('gone("/Game/L.L:Boat.VehicleMesh")') == 0
 

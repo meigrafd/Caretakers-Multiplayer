@@ -349,3 +349,52 @@ def test_on_land_its_parts_keep_their_collision(game):
     assert game.eval("ok") is True, game.eval("tostring(err)")
     assert game.eval("a.RootComponent.parent == hull") is True       # fastened all the same
     assert list(game.eval("withParts").values()) == []
+
+
+# A pod a player can carry, standing on the followed boat at 1 2 3 of it.
+POD = '''
+MINE, clock = false, 50
+SPEED, PLAYER = 0, 5000
+require("boat").speedOf = function() return { X = SPEED, Y = 0, Z = 0 } end
+later = {}
+ExecuteInGameThreadWithDelay = function(_, fn) later[#later + 1] = fn end
+function pod(id)
+    local a = chip(id)
+    a.builtIn = false
+    a.ActorHasTag = function(_, t) return t == a.tag end
+    a.SetActorEnableCollision = function() end
+    a.K2_GetActorLocation = function() return { X = 0, Y = 0, Z = 0 } end
+    return a
+end
+PAWN = { IsValid = function() return true end, K2_GetActorLocation = function() return { X = PLAYER, Y = 0, Z = 0 } end,
+    GetComponentByClass = function() end }
+'''
+
+
+def _pod(game, setup=""):
+    game.run(SETUP + POD)
+    game.run('FName = function(n) return n end P = pod(7) ' + setup)
+    game.run('props.init(net, function(...) end, function() return { Pawn = PAWN } end, function() return clock end)')
+    game.run('comesOff(P) clock = clock + 0.05 props.followedTick(nil)')
+    return list(game.eval('P.RootComponent.puts').values())
+
+
+def test_a_pod_knocked_off_a_followed_boat_goes_back_where_it_stood(game):
+    """Left loose, two pods stayed in the sea at the host while the guest sailed on."""
+    assert _pod(game) == ["1001 1002 1003 yaw 90"]
+    assert game.eval('P.RootComponent.parent == hull')
+
+
+def test_next_to_the_player_it_goes_back_at_once_under_way_else_after_the_grace(game):
+    assert _pod(game, 'PLAYER, SPEED = 0, 900') == ["1001 1002 1003 yaw 90"]
+    assert game.eval('P.RootComponent.parent == hull and #later == 0')
+
+
+def test_next_to_the_player_at_rest_it_waits_for_the_grace(game):
+    assert _pod(game, 'PLAYER = 0') == []
+    game.run('later[1]()')
+    assert list(game.eval('P.RootComponent.puts').values()) == ["1001 1002 1003 yaw 90"]
+
+
+def test_one_being_picked_up_is_left_to_the_game(game):
+    assert _pod(game, 'PLAYER, SPEED, P.tag = 0, 900, "Collecting"') == []

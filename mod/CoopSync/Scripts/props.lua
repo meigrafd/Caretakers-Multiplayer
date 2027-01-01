@@ -1659,13 +1659,17 @@ function M.arm()
                 was = okW and was or nil
                 if mine or was then
                     IX.moved[#IX.moved + 1] = { h = native.keep(c), at = now(), tell = mine, was = was, ph = was and native.keep(p) or nil }
+                    return
                 end
-                return
+                -- One a player can carry goes back on as a crate does: two human pods
+                -- knocked loose at the host while a guest sailed were left behind in
+                -- the sea there, and stood on deck at the guest (user 2027-01-01).
+                if IX.fixedPiece(c) then return end
             end
             if mine then return end
             IX.taken[#IX.taken + 1] = { piece = native.hold(c), boat = native.hold(p:GetOwner()) }
             detached[#detached + 1] = { child = c:GetFullName():match("%S+%s+(%S+)"), parent = p:GetFullName():match("%S+%s+(%S+)"),
-                ch = native.keep(c), ph = native.keep(p) }
+                ch = native.keep(c), ph = native.keep(p), was = select(2, pcall(IX.relTo, c, p)) }
         end)
     end)
     if okD then log.debug("unload hook: %s", "ok") else log.error("unload hook: %s", tostring(errD)) end
@@ -2532,6 +2536,9 @@ end
 -- carry.
 function IX.placeOn(a, part)
     if not IX.fixedPiece(a) then return nil end
+    return IX.relTo(a, part)
+end
+function IX.relTo(a, part)
     local kml = IX.kml()
     local rel = kml:MakeRelativeTransform(a.RootComponent:K2_GetComponentToWorld(), part:K2_GetComponentToWorld())
     local l, r = rel.Translation, kml:Quat_Rotator(rel.Rotation)
@@ -2547,11 +2554,14 @@ function IX.partsToo(a)
     end)
     if not ok then log.error("parts of %s not fastened: %s", a:GetFName():ToString(), tostring(err)) end
 end
-function IX.putBack(a, root, part, was)
+function IX.placeBack(root, part, was)
     local kml = IX.kml()
     pcall(M.still.off, root)
     root:K2_SetWorldLocationAndRotation(kml:TransformLocation(part:K2_GetComponentToWorld(), { X = was.X, Y = was.Y, Z = was.Z }),
         kml:ComposeRotators(Rot(was.Pitch, was.Yaw, was.Roll), part:K2_GetComponentRotation()), false, {}, true)
+end
+function IX.putBack(a, root, part, was)
+    IX.placeBack(root, part, was)
     local attached, welded = weldInto(root, part)
     IX.partsToo(a)
     log("built-in module %s came off the boat with nobody taking it down: put back (attached %s, welded %s)",
@@ -3410,13 +3420,17 @@ local lastReweld = {}   -- id -> time
 CFG.REWELD_GAP = 5
 
 CFG.PICKUP_GRACE_MS = 4000
+-- By the boat's own account: a followed hull is placed and has no speed for the game.
+function IX.sailing(hull)
+    local v = require("boat").speedOf(hull:GetOwner())
+    return math.sqrt(v.X * v.X + v.Y * v.Y) > M.underwaySpeed
+end
 local function reweld(d, grabbedNow)
     local actor, parent = IX.detachedObjects(d)
     if not (alive.of(actor) and alive.of(parent)) then return end
-    -- A module the game detaches is being dismantled or moved; welded back,
-    -- the recycler being dismantled shook the guest's boat (2026-11-16).
-    local mod = actor:GetComponentByClass(StaticFindObject("/Script/Voyage.VoyageModuleComponent"))
-    if alive.of(mod) then return end
+    -- A built-in module the game detaches is being dismantled or moved; welded
+    -- back, the recycler being dismantled shook the guest's boat (2026-11-16).
+    if IX.fixedPiece(actor) then return end
     local root = actor.RootComponent
     if not alive.of(root) then return end
     if actor:ActorHasTag(FName(CFG.COLLECTING)) then return end     -- IX.pullTaken
@@ -3427,6 +3441,8 @@ local function reweld(d, grabbedNow)
     if not id or remote[wire(id)] then return end
     local pa = root:GetAttachParent()
     if alive.of(pa) then return end
+    -- Where it stood: the boat has sailed on since, without it.
+    local was = type(d.was) == "table" and d.was or nil
     -- Welded into the hull right where the guest stood picking it up, a
     -- material threw the guest hundreds of metres (2026-11-15). Things next
     -- to the own player are left loose.
@@ -3439,6 +3455,14 @@ local function reweld(d, grabbedNow)
     -- stalled until the game gave up and took it anyway, 3.2 s after each
     -- press on the guest (2026-11-20). A piece still here and loose after
     -- PICKUP_GRACE was knocked loose, not picked up.
+    -- Under way it would be far astern after the grace: back at once. One being
+    -- picked up wears the game's own tag (above).
+    if near and was and IX.sailing(parent) then
+        IX.placeBack(root, parent, was)
+        fastenWithoutWeld(root, parent)
+        log.debug("crate %s was knocked loose next to me under way, fastened where it stood", id)
+        return
+    end
     if near then
         -- Looked at again after the grace: by handle where the DLL keeps
         -- one (a piece picked up is gone by then, the usual case, and a path
@@ -3451,6 +3475,9 @@ local function reweld(d, grabbedNow)
                 if not (alive.of(r) and alive.of(pa2)) then return end
                 local cur = r:GetAttachParent()
                 if cur and cur:IsValid() then return end
+                -- Taken into the hand, or let go by it, since.
+                if IX.inMyHands(wire(id)) or remote[wire(id)] or watching[wire(id)] then return end
+                if was then IX.placeBack(r, pa2, was) end
                 fastenWithoutWeld(r, pa2)
                 log.debug("crate %s was knocked loose next to me, attached without welding", id)
             end)
@@ -3459,6 +3486,7 @@ local function reweld(d, grabbedNow)
     end
     -- Knocked loose again right after a weld: something overlaps it, and each
     -- weld shoved the boat (five in a second, 2026-11-16).
+    if was then IX.placeBack(root, parent, was) end
     if lastReweld[id] and now() - lastReweld[id] < CFG.REWELD_GAP then
         fastenWithoutWeld(root, parent)
         log.debug("crate %s was knocked loose again within %d s, attached without welding", id, CFG.REWELD_GAP)
@@ -3492,6 +3520,7 @@ end
 local function inMyHands(id)
     return (heldId ~= nil and wire(heldId) == id) or onBack[id] ~= nil
 end
+IX.inMyHands = inMyHands
 
 -- forkload.lua: this player's fork moves the piece. Streamed as a load until
 -- LOAD_HOLD s after the last call (the fork is looked at four times a second; a
@@ -4402,6 +4431,7 @@ function IX.movedTick(held)
     IX.moved = keep
 end
 M.movedTick = IX.movedTick
+M.followedTick = function(comp) return IX.followedTick(comp) end     -- tests
 M.pollBox = function(e) return IX.pollBox(e) end     -- tests
 M.toldThere = IX.toldThere
 
