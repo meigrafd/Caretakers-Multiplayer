@@ -1056,7 +1056,7 @@ local function examine(entry)
     elseif b and props.ownsPhysicsAt(loc) and not machine then
         props.watch(id, actor.RootComponent, true)
     else
-        following[#following + 1] = followEntry({ comp = actor.RootComponent, id = id, untilT = now() + FOLLOW_SECONDS, still = 0 })
+        M.follow(id, actor.RootComponent)
     end
     if log.debugOn then
         log.debug("dropped %s (id %s = %s, %.0f cm from me, count %d%s)", pathOf(item), rawId, id, d, countOf(actor, item),
@@ -1516,6 +1516,7 @@ function M.tick()
     end
 end
 
+function M.follow(id, comp) following[#following + 1] = followEntry({ comp = comp, id = id, untilT = now() + FOLLOW_SECONDS, still = 0 }) end
 -- The own drops whose landing is streamed (M.tick).
 function M.followTick()
     -- With more than one other player every pose is passed on by the host to
@@ -1526,7 +1527,10 @@ function M.followTick()
     for i = #following, 1, -1 do
         local f = following[i]
         local comp = f.comp
-        if not comp then
+        -- Picked up before it had come to rest, it was followed on, up to 15 s: poses and a
+        -- rest went out after the weld of a seed put into its pod, and the others' copy
+        -- of the seed was taken out of the socket again (report 20270101-225339).
+        if not comp or props.taken(f.id) then
             table.remove(following, i)
         else
             -- Relative to the boat with its key: in world coordinates the

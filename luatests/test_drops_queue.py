@@ -26,7 +26,7 @@ objects["/Script/Voyage.Default__VoyageInventoryUtils"] = utils
 pawnAt = { X = 0, Y = 0, Z = 0 }
 pawn = { IsValid = function() return true end, K2_GetActorLocation = function() return pawnAt end }
 gone = {}
-fakeProps = { goneSince = function(id) return gone[id] end, claimedPaths = {} }
+fakeProps = { goneSince = function(id) return gone[id] end, claimedPaths = {}, taken = function() return false end }
 drops = require("drops")
 drops.init({ send = function() end }, function(fmt, ...) logs[#logs + 1] = string.format(fmt, ...) end,
     function() return { Pawn = pawn, GetWorld = function() return {} end } end, function() return clock end, fakeProps)
@@ -141,3 +141,31 @@ def test_a_built_decoration_whose_drop_line_waits_is_made_once(game):
     assert game.eval('how') == "by their drop line waiting here"
     assert [x for _, x in _spawned(game)] == [700]
     game.run('package.loaded.build = nil')
+
+
+def test_a_landing_is_no_longer_told_once_someone_takes_the_thing(game):
+    """A seed dropped, picked up and put into a pod within seconds was still followed:
+    its poses and its rest came after the weld and took the others' copy out of the
+    pod's socket (report 20270101-225339). Here the real props.lua says who has it."""
+    game.run(SETUP)
+    game.run('''
+        sent = {}
+        net = { send = function(k, id) sent[#sent + 1] = k .. " " .. id end, me = 1, HOST = 1 }
+        package.loaded.props = nil
+        props = require("props")
+        fakeProps.taken = props.taken
+        fakeProps.sendProp = function(id) sent[#sent + 1] = "prop " .. id end
+        drops.init(net, function() end, function() return {} end, function() return clock end, fakeProps)
+        props.init(net, function() end, function() return {} end, function() return clock end)
+        seed = { IsValid = function() return true end, GetFullName = function() return "C /Seed" end,
+                 GetAddress = function() return 7 end, K2_GetComponentLocation = function() return { X = 0, Y = 0, Z = 0 } end }
+        require("alive").of = function(o) return o end
+        function ticks(n) for _ = 1, n do clock = clock + 0.05 drops.followTick() end end
+        drops.follow("h-1", seed) drops.follow("h-2", seed)
+        ticks(2)
+    ''')
+    assert game.eval('#sent') == 4
+    game.run('sent = {} props.watch("h-1", seed, true) ticks(20)')
+    got = [game.eval(f'sent[{i}]') for i in range(1, game.eval('#sent') + 1)]
+    assert "prop h-1" not in got and "rest h-1" not in got
+    assert got[-1] == "rest h-2"                     # one that nobody takes still tells its rest

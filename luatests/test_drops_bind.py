@@ -82,6 +82,7 @@ for _, k in ipairs({ "claimed", "noteBegin", "registerOwn", "markOwn", "suppress
     props[k] = function() end
 end
 function props.onBoat() return false end
+function props.taken() return false end
 function props.ownsPhysicsAt() return false end
 function props.deckBoat() return nil end
 function props.goneSince() return nil end

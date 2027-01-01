@@ -3190,6 +3190,9 @@ M.watchTick = function(id) if watching[id] then return watchTick(id, watching[id
 M.awaiting = function(id) return awaiting[id] ~= nil end            -- tests
 M.watching = function(id) return watching[id] ~= nil end            -- tests
 M.remoteOf = function(id) return remote[id] ~= nil end              -- piecekeep.lua, drops.lua, tests
+-- In a hand, let go and watched here, or moved by another player: its poses, its weld and
+-- its rest go out from here or come in.
+function M.taken(id) return IX.inMyHands(id) or watching[id] ~= nil or remote[id] ~= nil end
 
 -- Has one of the game's snap sockets taken this piece in here (the piece
 -- hangs on a part of another actor that holds a snap socket)? Returns that
