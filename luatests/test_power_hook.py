@@ -310,3 +310,31 @@ def test_a_line_whose_bollard_is_not_here_was_not_unplugged_by_anyone(game):
     game.run(MOORED)
     game.run('at(0) NP.absentSocket = function() return "i2#Post" end moored.socks.B = nil step()')
     assert game.eval('suppressed["301"]') is True
+
+
+def test_a_mooring_copy_gets_segments_and_no_line_pulls_a_boat_another_moves(game):
+    # A line of 20 m laid by another was a copy of four segments here: it pulled
+    # the boat about at 2.4 m/s, and was never at rest for a follower (2027-01-01).
+    game.run(SETUP)
+    game.run('''
+    boat = package.loaded.boat
+    copy, own = hookLine("copy", 301), hookLine("own", 302)
+    for _, c in ipairs({ copy, own }) do
+        c.socks.B = gs
+        c.CableStrengthMax, c.CableSegmentLength = 1000, 20
+        c.Cable.Particles, c.Cable.NumSegments = { 1, 2, 3, 4, 5 }, 4
+        function c:AddSegments(_, n) self.added = (self.added or 0) + n end
+    end
+    NP.copies["301"] = 2
+    NP.setLength(copy, 2000, 2020)
+    boat.list = function() return { id5 = BOAT } end
+    boat.linesOf = function() return { copy.path, own.path } end
+    function look(theirs) boat.peerControls = function() return theirs end clock = clock + 1 NP.keepMooringCopies() end
+    length = copy.Cable.CableLength
+    look(true)
+    ''')
+    assert game.eval("copy.added") == 2020 / 20 - 4
+    assert game.eval("copy.CableStrengthMax") == 0 and game.eval("own.CableStrengthMax") == 0
+    assert game.eval("copy.Cable.CableLength == length") is True        # the game's to set
+    game.run("look(false)")
+    assert game.eval("copy.CableStrengthMax") == 1000 and game.eval("own.CableStrengthMax") == 1000

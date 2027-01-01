@@ -985,21 +985,16 @@ local function sendCable(key, c, a, b, to)
     end
 end
 
--- A copy of a mooring line in the game that only follows the boat pulled
--- that game's boat, and the mod put the boat back every frame: the boat
--- bounced at the quay for whoever had not moored (14-28 cm per frame,
--- 2026-11-16). There the copy hangs slack; in the game that moves the boat it
--- has the owner's length.
--- Set every frame (NP.taut, M.frame) after the boat and the creature are
--- placed, so 20 cm is enough to never pull. Set every 0.5 s with 1 m of
--- slack, the line to the moving whale was over-stretched and then given
--- metres of slack in one jump, and it whipped about in the follower's game
--- while it was taut in the owner's (2026-12-17).
-CFG.MOORING_SLACK = 20
-NP.taut = {}                -- cable path -> { c = copy, len } plugged at both ends here
--- .c is a hold (native.heldFields): read every frame, and a copy freed between
--- two frames (removed, streamed out) answers nil instead of IsValid in freed memory.
-NP.tautEntry = native.heldFields("c")
+-- A mooring line pulls with the way between its points less 20 cm for each of
+-- its segments; the length written into CableLength is not asked (read in the
+-- game's code, 2027-01-01). A copy has few segments and was given only that
+-- length: it lay in long straight pieces and pulled with all it had. The boat
+-- of a player was jerked about at 2.4 m/s by the line another had just laid,
+-- and lay restless for the one who only follows it, put back every frame
+-- (user 2027-01-01). So a copy gets the owner's segments as any cable does
+-- (setLength), and in a game that only follows the boat no line pulls it, its
+-- own neither (NP.pulls): the boat is where its mover's lines hold it.
+CFG.MOORING_STRENGTH = 1000     -- AModulesConnectCable's own CableStrengthMax
 local mooringCopies = {}    -- cable path -> the owner's length
 local mooringPlugged = {}   -- cable path -> true once seen in at both ends here
 -- When the mod removes a mooring line, the boat brings back its own built-in
@@ -1025,11 +1020,8 @@ local function weMoveBoat()
     return isHost
 end
 
-local function mooringLength(c, len)
-    if weMoveBoat() then c.Cable.CableLength = len return end
-    local a, b = c.SphereA:K2_GetComponentLocation(), c.SphereB:K2_GetComponentLocation()
-    local span = math.sqrt((a.X - b.X) ^ 2 + (a.Y - b.Y) ^ 2 + (a.Z - b.Z) ^ 2)
-    c.Cable.CableLength = math.max(len, span + CFG.MOORING_SLACK)
+function NP.pulls(c, pulls)
+    if (c.CableStrengthMax == 0) == pulls then c.CableStrengthMax = pulls and CFG.MOORING_STRENGTH or 0 end
 end
 
 CFG.SEGMENT_CM = 20  -- where a cable does not name its own
@@ -1063,17 +1055,15 @@ local function setLength(c, maxLen, len)
             len = CFG.MAX_CABLE_CM
         end
         if c.bMooringCable then
-            mooringCopies[c:GetFullName():match("%S+%s+(%S+)")] = len
-            mooringLength(c, len)
-        else
-            -- The game saves the segments, not CableLength: copies given only
-            -- the length came back 96 cm long after loading (2026-11-17).
-            -- A negative count removes.
-            local steps = NP.lacks(c, len)
-            if steps ~= 0 then
-                c:AddSegments(0, steps)
-                if steps > 0 then NP.longer[pathOf(c)] = true end
-            end
+            mooringCopies[pathOf(c)] = len
+        end
+        -- The game saves the segments, not CableLength: copies given only
+        -- the length came back 96 cm long after loading (2026-11-17).
+        -- A negative count removes.
+        local steps = NP.lacks(c, len)
+        if steps ~= 0 then
+            c:AddSegments(0, steps)
+            if steps > 0 then NP.longer[pathOf(c)] = true end
         end
     end)
     if not ok then log.error("cable length: %s", tostring(err)) end
@@ -1122,6 +1112,14 @@ local lastMooringCheck = 0
 local function keepMooringCopies()
     if now() - lastMooringCheck < 0.5 then return end
     lastMooringCheck = now()
+    -- The lines that moor a boat, a copy or this game's own: path -> may it pull.
+    local pull = {}
+    pcall(function()
+        local boat = require("boat")
+        for key in pairs(boat.list()) do
+            for _, path in ipairs(boat.linesOf(key)) do pull[path] = not boat.peerControls(key) end
+        end
+    end)
     for path, len in pairs(mooringCopies) do
         local c = StaticFindObject(path)
         local okP, a, b = false, nil, nil
@@ -1150,7 +1148,6 @@ local function keepMooringCopies()
         NP.moorSince[path] = since
         if anchorLine then
             NP.anchorIn[path] = a ~= "-" and a or b
-            pcall(function() c.Cable.CableLength = math.min(len, CFG.MAX_CABLE_CM) end)
         elseif okP and a == "-" and b == "-" and NP.anchorIn[path] and NP.takenHere(c, NP.anchorIn[path]) then
             -- Taken off the gyro by this player. It was removed here as a line
             -- that never got in, and nobody was told: in the other games it
@@ -1179,11 +1176,14 @@ local function keepMooringCopies()
             require("persist").destroy(c)
             log.debug("mooring %s: %s, copy removed", path:match("[^.]+$"), okK and again and "what it was in was unloaded" or "unplugged here")
         elseif c and c:IsValid() then
-            pcall(mooringLength, c, len)
-            NP.taut[path] = (okP and a ~= "-" and b ~= "-" and not weMoveBoat()) and NP.tautEntry({ c = c, len = len }) or nil
+            if pull[path] == nil then pull[path] = weMoveBoat() end
         else
             mooringCopies[path], NP.moorSince[path], NP.anchorIn[path] = nil, nil, nil
         end
+    end
+    for path, may in pairs(pull) do
+        local c = StaticFindObject(path)
+        if c and c:IsValid() then pcall(NP.pulls, c, may) end
     end
 end
 
@@ -6938,11 +6938,6 @@ end
 function M.frame()
     FZ.followAt = now()
     FZ.followEnds()
-    for path, t in pairs(NP.taut) do
-        local c = t.c
-        if mooringCopies[path] ~= t.len or not c then NP.taut[path] = nil
-        else pcall(mooringLength, c, t.len) end
-    end
 end
 
 function M.tick()
@@ -7178,7 +7173,7 @@ function M.reset()
     spawnLog, skippedMooring, blockedEnds, deferred, limited, missingSince = {}, {}, {}, {}, {}, {}
     lastShapeRound, shapeQueue, shapeSent, shapeWanted, shapeLast, shapeLogged, shapeBuilt, shapeSkip = -100, {}, {}, {}, {}, {}, {}, {}
     snapshotWanted, worldSince, readySent = {}, nil, false
-    dirWaiting, heldSent, NP.plugsSent, NP.taut, NP.ver = {}, {}, {}, {}, {}
+    dirWaiting, heldSent, NP.plugsSent, NP.ver = {}, {}, {}, {}
     NP.wanted, NP.notFollowed, NP.outHere = {}, {}, {}
     pass, chargeSlice = nil, nil
     NP.CH.resume, NP.objs = nil, {}
