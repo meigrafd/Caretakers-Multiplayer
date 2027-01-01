@@ -205,14 +205,16 @@ lamp.tick()
 '''
 
 
-def test_the_lamp_hangs_on_the_body_mesh_with_its_offsets(game):
+def test_the_lamp_hangs_at_the_head_where_the_game_has_it(game):
+    """A fixed place over the feet was behind a head bent forward, which shaded the light."""
     _world(game, True)
     game.run(LAMP)
     assert game.eval('#LIGHTS') == 1
     assert game.eval('LIGHTS[1].parent == puppet.mesh')
-    assert _vec(game, 'LIGHTS[1].rel') == (0.0, 20.0, 160.0)
+    assert game.eval('LIGHTS[1].socket') == "headSocket"
+    assert _vec(game, 'LIGHTS[1].rel') == (-20.0, 2.0, -20.0)
     r = game.eval('LIGHTS[1].relRot')
-    assert (r.Pitch, r.Yaw, r.Roll) == (-10, 90, 0)
+    assert (r.Pitch, r.Yaw, r.Roll) == (0, 90, 0)
 
 
 def test_the_backpack_box_hangs_on_the_body_mesh_with_its_offset():

@@ -14,7 +14,11 @@ local POLL_EVERY = 0.25
 -- times a second; a lamp found is now only checked (still there, still on the
 -- own pawn) and a new search made at most this often (2026-11-21).
 local FIND_EVERY = 1
-local HEAD_UP, HEAD_AHEAD, PITCH = 160, 20, -10
+-- Where the game itself has the light: every head light actor hangs at this socket of
+-- the body, its light at this place beside the head, a spot light along the look (read
+-- from the head lights' own files and in the game, 2027-01-01). A fixed place over the
+-- feet was behind a head bent forward, which then shaded the light.
+local HEAD, HEAD_AT = "headSocket", { X = -20, Y = 2, Z = -20 }
 
 local log = require("log")
 local anim = require("anim")
@@ -202,14 +206,8 @@ local function makeLight(puppet, point, inHand)
     local l = puppet:AddComponentByClass(cls, true, IDENTITY, false)
     if not (l and l:IsValid()) then error("AddComponentByClass gave no light", 0) end
     pcall(function() l:SetMobility(2) end)
-    if inHand then
-        l:K2_AttachToComponent(anim.mesh(puppet), FName(HAND), 2, 2, 2, false)
-        return l
-    end
-    -- On the body mesh (anim.mesh): its origin is at the feet and the
-    -- character looks along its right vector, with either kind of puppet.
-    l:K2_AttachToComponent(anim.mesh(puppet), FName("None"), 0, 0, 0, false)
-    l:K2_SetRelativeLocationAndRotation({ X = 0, Y = HEAD_AHEAD, Z = HEAD_UP }, Rot(PITCH, 90, 0), false, {}, true)
+    l:K2_AttachToComponent(anim.mesh(puppet), FName(inHand and HAND or HEAD), 2, 2, 2, false)
+    if not inHand then l:K2_SetRelativeLocationAndRotation(HEAD_AT, Rot(0, 90, 0), false, {}, true) end
     return l
 end
 
