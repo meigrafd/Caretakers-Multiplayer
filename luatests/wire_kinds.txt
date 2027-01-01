@@ -171,6 +171,7 @@ recv sockst
 recv steam
 recv stick
 recv sum
+recv svault
 recv swa
 recv swd
 recv swe
@@ -362,6 +363,7 @@ send sockst
 send steam
 send stick
 send sum
+send svault
 send swa
 send swd
 send swe

@@ -804,7 +804,7 @@ local function handle(msg, inWorld)
         return
     end
     if doors.handle(msg) or ladders.handle(msg) or quests.handle(msg) or swarms.handle(msg) or props.handle(msg) or drops.handle(msg) or paint.handle(msg) or gear.handle(msg) or shots.handle(msg) or zap.handle(msg) or drone.handle(msg) or power.handle(msg) or mods.handle(msg) or prog.handle(msg) or build.handle(msg) or boat.handle(msg) or weather.handle(msg) or npc.handle(msg) or boxes.handle(msg) or machines.handle(msg) or repair.handle(msg) or vehicles.handle(msg) or lamp.handle(msg) or phone.handle(msg) or terminals.handle(msg) or rocket.handle(msg) or npcfx.handle(msg) or peerinv.handle(msg) or peerpower.handle(msg) or anim.handle(msg) or ocean.handle(msg) or require("zone").handle(msg)
-        or require("hoop").handle(msg) or require("cdoors").handle(msg) or require("pingmark").handle(msg) or require("placed").handle(msg) or require("mounted").handle(msg) or require("layview").handle(msg) or require("sigsync").handle(msg) or require("scans").handle(msg) or require("questlogic").handle(msg) or require("uplink").handle(msg) or require("mapicons").handle(msg) or require("mapmarks").handle(msg) or require("codelocks").handle(msg) or require("portals").handle(msg) or require("worldlogic").handle(msg) or require("committee").handle(msg) or require("growth").handle(msg) or require("thrown").handle(msg) then return end
+        or require("hoop").handle(msg) or require("cdoors").handle(msg) or require("pingmark").handle(msg) or require("placed").handle(msg) or require("mounted").handle(msg) or require("layview").handle(msg) or require("sigsync").handle(msg) or require("scans").handle(msg) or require("questlogic").handle(msg) or require("uplink").handle(msg) or require("mapicons").handle(msg) or require("mapmarks").handle(msg) or require("codelocks").handle(msg) or require("portals").handle(msg) or require("worldlogic").handle(msg) or require("committee").handle(msg) or require("growth").handle(msg) or require("thrown").handle(msg) or require("seedvaults").handle(msg) then return end
 end
 
 local sectionCost, sectionAt = {}, os.time()
@@ -1025,7 +1025,7 @@ local function tick()
             -- nothing of the old world carries over into the next one.
             inbox.worldLeft()
             net.worldLeft()
-            props.reset() power.reset() cableload.reset() drops.reset() doors.reset() ladders.reset() prog.reset() quests.reset() require("scans").reset() require("questlogic").reset() require("questskills").reset() require("questopen").reset() require("gameev").reset() require("uplink").reset() require("gone").reset() require("mapicons").reset() require("mapmarks").reset() require("codelocks").reset() require("portals").reset() require("worldlogic").reset() require("committee").reset() require("growth").reset() require("thrown").reset()
+            props.reset() power.reset() cableload.reset() drops.reset() doors.reset() ladders.reset() prog.reset() quests.reset() require("scans").reset() require("questlogic").reset() require("questskills").reset() require("questopen").reset() require("gameev").reset() require("uplink").reset() require("gone").reset() require("mapicons").reset() require("mapmarks").reset() require("codelocks").reset() require("portals").reset() require("worldlogic").reset() require("committee").reset() require("growth").reset() require("thrown").reset() require("seedvaults").reset()
             faults.reset() drift.worldLeft() hostset.worldLeft() slots.reset()
         end
         settledAt, calmSince, lastTickAt, lastHitchAt = nil, nil, nil, nil
@@ -1091,6 +1091,7 @@ local function tick()
     timed("mapicons", require("mapicons").tick, realTime())
     timed("mapmarks", require("mapmarks").tick, realTime())
     timed("codelocks", require("codelocks").tick, realTime())
+    timed("seedvaults", require("seedvaults").tick, realTime())
     timed("portals", require("portals").tick, realTime())
     timed("questopen", require("questopen").tick, realTime())
     timed("worldlogic", require("worldlogic").tick, realTime())
@@ -1206,6 +1207,7 @@ require("pingmark").init(net, lobby, log, localPC, realTime, function(id) return
 require("worldchat").init(net, log)
 require("chat").init(net, lobby, log, localPC, realTime, function(id) return lobby.players[id] end)
 require("codelocks").init(net, lobby, log)
+require("seedvaults").init(net, lobby, log)
 require("portals").init(net, lobby, log)
 require("worldlogic").init(net, lobby, log)
 require("committee").init(net, lobby, log, localPC)
