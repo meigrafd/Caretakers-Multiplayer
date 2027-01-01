@@ -42,3 +42,62 @@ def test_the_host_sends_a_moved_buoy_and_a_far_copy_is_put_there():
     guest.run("moved = nil setAt(450)")
     g.boxes.handle(t)
     assert guest.lua.eval("moved") is None
+
+
+NEW = BUOY + '''
+function owner:GetClass()
+    return { GetFName = function() return { ToString = function() return "BP_Inventory_Container_Buoy_Small_C" end } end,
+        GetFullName = function() return "BlueprintGeneratedClass /Game/B.Buoy_C" end }
+end
+zone = ""
+function owner:GetFullName() return "Buoy_C /Game/L.L:PersistentLevel.Buoy_C-7" end
+function owner:GetComponentByClass()
+    return { IsValid = function() return true end, PersistentUniqueId = -7,
+        LastStoredZoneId = { ToString = function() return zone end } }
+end
+function props.markOwn(id) marked = id end
+function props.wire(id) return (marked == id and "h" or "") .. id end
+function props.missUnsure() return false end
+function props.alias(w, id) alias = w .. "=" .. id end
+package.loaded.ocean = { follow = function(w) followed = w end }
+package.loaded.persist = { keepOut = function() kept = true end }
+package.loaded.assets = { want = function() return { IsValid = function() return true end } end }
+made = 0
+hull = { GetCollisionEnabled = function() return 3 end, SetCollisionEnabled = function(_, v) collision = v end }
+copy = { IsValid = function() return true end, RootComponent = { SetSimulatePhysics = function(_, v) physics = v end } }
+copy.GetComponentByClass = function() return { IsValid = function() return true end, PersistentUniqueId = -9 } end
+copy.K2_GetComponentsByClass = function() return { hull } end
+require("native").first = function() return { IsValid = function() return true end, GetOuter = function() end,
+    SpawnRuntimeActorFromClass = function(_, _, _, _, tf) made = made + 1 at = tf.Translation.X return copy end } end
+'''
+
+
+def test_a_buoy_the_hosts_game_made_is_made_at_a_guest_near_it():
+    host, guest = (Player(s, {}, {}, 100) for s in (1, 2))
+    for p in (host, guest):
+        p.run(NEW)
+    host.run("setAt(500)")
+    for _ in range(3):
+        host.tick()
+    sent = positions(host)
+    assert sent[0][0] == "h-7" and sent[0][7] == "/Game/B.Buoy_C"
+    assert host.lua.eval("followed") == "h-7"
+    guest.handle(1, "boxpos", sent[0])
+    assert guest.lua.eval("made") == 0                  # may only not be listed yet
+    guest.run("clock = clock + 10")
+    guest.handle(2, "boxpos", sent[0])                  # the host's word only
+    assert guest.lua.eval("made") == 0
+    guest.handle(1, "boxpos", sent[0])
+    assert guest.lua.eval("made") == 1 and guest.lua.eval("at") == 500
+    assert guest.lua.eval("alias") == "h-7=-9" and guest.lua.eval("kept") is True
+    assert guest.lua.eval("physics") is False and guest.lua.eval("collision") == 1
+    far = list(sent[0])
+    far[1] = "900000"
+    guest.handle(1, "boxpos", far)
+    assert guest.lua.eval("made") == 1                  # the sea there is not loaded
+    # One of the save goes out as before, with no class: no guest makes it.
+    saved = Player(1, {}, {}, 100)
+    saved.run(NEW + 'zone = "Z1"')
+    for _ in range(3):
+        saved.tick()
+    assert positions(saved)[0][7] == "" and saved.lua.eval("followed") is None

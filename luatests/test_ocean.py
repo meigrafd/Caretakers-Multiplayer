@@ -48,8 +48,10 @@ copies, byId = {}, {}
 props = { sentDrops = {}, claimedPaths = {} }
 function props.isCopy(id) return copies[tonumber(id)] == true end
 function props.suppressGone() end
-function props.markOwn() end
-function props.wire(id) return "w" .. id end
+-- A name of its own once marked, as props.lua gives it.
+marked = {}
+function props.markOwn(id) marked[tostring(id)] = true end
+function props.wire(id) return (marked[tostring(id)] and "w" or "") .. id end
 function props.findById(id) return byId[id] end
 net = { HOST = 1 }
 function net.send(...) sent[#sent + 1] = table.concat({ ... }, "|") end
@@ -114,6 +116,14 @@ def test_the_host_sends_new_loot_once_it_stayed_unlinked(game):
     game.run('run(10)')
     assert game.eval('#sent') == 1
     assert table(game.eval('gone')) == []             # the host removes nothing
+
+
+def test_new_loot_is_named_as_its_end_will_be(game):
+    # Named before it was marked: its end came as another thing's, and the
+    # others kept what had been taken (2026-12-21 to 2027-01-01).
+    _start(game, True)
+    game.run('run(61) loot(2) run(20)')
+    assert game.eval('sent[1]').split("|")[1] == game.eval('props.wire("2")') == "w2"
 
 
 def test_loot_from_the_save_streaming_in_later_is_not_new(game):

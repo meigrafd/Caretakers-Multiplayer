@@ -377,8 +377,11 @@ local function hostScan(baseline)
                 pcall(function() require("persist").destroy(x.actor) end)
             elseif not old and (tree or not nearOwnPawn(x.actor)) and ownsHere(x.actor) then
                 local l, r = x.actor:K2_GetActorLocation(), x.actor:K2_GetActorRotation()
-                local wire, path = props.wire(x.id), x.item:GetFullName():match("%S+%s+(%S+)")
+                -- Marked first: its name is another from then on, and its end goes
+                -- out under that one. Named before, what one player took stayed for
+                -- the others (since 2026-12-21, seen in the logs of 2027-01-01).
                 props.markOwn(x.id)
+                local wire, path = props.wire(x.id), x.item:GetFullName():match("%S+%s+(%S+)")
                 if props.worldIds then props.worldIds[x.id] = true end
                 if x.sack then
                     sentSacks[wire] = { path = x.actor:GetFullName():match("%S+%s+(%S+)"), h = native.keep(x.actor) }
@@ -467,6 +470,11 @@ local function guestScan(baseline)
     end
 end
 
+-- A buoy this game made (boxes.lua, FL): the copies follow it as they do a sack.
+function M.follow(wire, a)
+    if isHost and not sentSacks[wire] then sentSacks[wire] = { path = a:GetFullName():match("%S+%s+(%S+)"), h = native.keep(a) } end
+end
+
 local function sendSacks()
     if now() - lastSacks < SACK_SECONDS then return end
     lastSacks = now()
@@ -504,7 +512,7 @@ local function receiveSacks(msg)
                 root:SetSimulatePhysics(false)
                 root:K2_SetWorldLocation(to, false, {}, true)
                 sackFollow[id] = followEntry({ comp = root, from = to, to = to, t0 = now(), span = SACK_SECONDS })
-                log.debug("egg sac %s follows host", id)
+                log.debug("ocean: %s follows the host's", id)
                 return
             end
             local t = now()

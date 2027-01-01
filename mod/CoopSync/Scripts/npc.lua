@@ -330,7 +330,7 @@ end
 -- Whether a creature is a companion is asked once per key.
 M.isCompanion = {}           -- key -> bool
 M.GAIT_STEP = 10             -- cm/s: a change of speed below that is no news
-function M.gaitOf(key, a)
+function M.companion(key, a)
     local is = M.isCompanion[key]
     if is == nil then
         local ok, v = pcall(function()
@@ -340,7 +340,20 @@ function M.gaitOf(key, a)
         is = ok and v == true
         M.isCompanion[key] = is
     end
-    if not is then return nil end
+    return is
+end
+-- Every companion here, for compbag.lua: fn(key, actor, does this game run it).
+function M.eachCompanion(fn)
+    local keys = {}
+    for key in pairs(npcs) do keys[key] = true end
+    for key in pairs(copies) do keys[key] = true end
+    for key in pairs(keys) do
+        local a = M.copyFor(key)
+        if a and a:IsValid() and M.companion(key, a) then fn(key, a, iOwn(key)) end
+    end
+end
+function M.gaitOf(key, a)
+    if not M.companion(key, a) then return nil end
     local ok, g = pcall(function()
         local v = a.LocomotionVelocity
         -- Standing, it reads a few mm/s (-0.1 0.1 0 at the host): that is still.

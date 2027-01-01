@@ -789,7 +789,7 @@ function M.reset()
     M.PB.at, M.PB.left, M.PB.loggedAt = 1, 0, -100
     absentLogged, acked = {}, {}
     OW.ids, OW.n, OW.version, OW.pass = {}, 0, nil, nil
-    M.FL.sent, M.FL.unknown, M.FL.at = {}, {}, -100
+    M.FL.sent, M.FL.unknown, M.FL.new, M.FL.at = {}, {}, {}, -100
     M.EV.done, M.EV.tryAt, M.EV.left, M.EV.byOwner, M.EV.heard = {}, -100, nil, {}, {}
 end
 
@@ -905,8 +905,53 @@ end
 -- after a relog it was. The host's place is the place: it sends where its
 -- buoys are (boxpos) when one moved, and all of them now and then; a guest
 -- puts its own copy there when that lies POS_OFF cm or more away.
-local FL = { EVERY = 2, AGAIN = 10, MOVED = 30, OFF = 300, sent = {}, unknown = {}, at = -100 }
+-- A buoy the host's game made this session is in no other game: the trash
+-- areas that make them stand still there (ocean.lua). Its line carries its
+-- class, and a guest near it makes a copy (idea and the three findings: Bemno,
+-- CoopSync 0.3.00-n6, ocean.lua): a copy sinks whatever its buoyancy says, so
+-- it has no physics and follows the host's as an egg sack does (ocean.follow);
+-- without physics nothing can push it, so nothing bumps into it, a boat would
+-- stop dead; and an empty one sinks by itself, which a copy is until its
+-- contents are here. It goes with the host's (props' "gone").
+-- WAIT: s a buoy must stay unknown, one from the save is in the index by then.
+-- NEAR: cm from this player; farther off the game has the sea unloaded.
+local FL = { EVERY = 2, AGAIN = 10, MOVED = 30, OFF = 300, WAIT = 5, NEAR = 20000, sent = {}, unknown = {}, new = {}, at = -100 }
 M.FL = FL
+FL.PERSIST = "/Script/Voyage.VoyagePersistentActorComponent"
+-- The class path of a buoy made this session, "" for one of the save or the
+-- level (stored ones carry their zone, as loose items do: ocean.lua). Kept in
+-- FL.new: one the host's save takes meanwhile is still in no guest's world.
+function FL.newClass(id, owner)
+    if not id:find("^%-?%d+$") then return "" end
+    local pc = owner:GetComponentByClass(StaticFindObject(FL.PERSIST))
+    local zone = pc.LastStoredZoneId:ToString()
+    return (zone == "" or zone == "None") and pathOf(owner:GetClass()) or ""
+end
+function FL.make(msg)
+    local path, x, y, z = msg[10], tonumber(msg[4]), tonumber(msg[5]), tonumber(msg[6])
+    local me = localPC().Pawn:K2_GetActorLocation()
+    if not (x and y and z) or (me.X - x) ^ 2 + (me.Y - y) ^ 2 + (me.Z - z) ^ 2 > FL.NEAR ^ 2 then return end
+    local cls = require("assets").want(path)
+    local ps = native.first("VoyagePersistentSubsystem")
+    if not (cls and cls:IsValid() and ps and ps:IsValid()) then return end
+    local yaw = math.rad((tonumber(msg[8]) or 0) / 2)
+    local a = ps:SpawnRuntimeActorFromClass(ps:GetOuter(), cls, nil, { Rotation = { X = 0, Y = 0, Z = math.sin(yaw), W = math.cos(yaw) },
+        Translation = { X = x, Y = y, Z = z }, Scale3D = { X = 1, Y = 1, Z = 1 } }, { Value = 0 }, nil, {})
+    if not (a and a:IsValid()) then return end
+    local pc = a:GetComponentByClass(StaticFindObject(FL.PERSIST))
+    local id = pc and pc:IsValid() and pc.PersistentUniqueId
+    if not id or id == 0 then a:K2_DestroyActor() return end
+    props.alias(msg[3], tostring(id), pc)
+    a.InitialLootSpawned = msg[11] == "1"
+    pcall(function() a.CanSink = false end)      -- not every kind has it
+    a.RootComponent:SetSimulatePhysics(false)
+    for _, e in ipairs(a:K2_GetComponentsByClass(StaticFindObject("/Script/Engine.PrimitiveComponent")) or {}) do
+        local c = e.get and e:get() or e
+        if c:GetCollisionEnabled() == 3 then c:SetCollisionEnabled(1) end
+    end
+    require("persist").keepOut(a)
+    log.debug("boxes: buoy %s of the host made here as %s", msg[3], tostring(id))
+end
 local function isFloater(owner)
     return owner:GetClass():GetFName():ToString():find("Buoy", 1, true) ~= nil
 end
@@ -927,6 +972,12 @@ local function floatPoll()
             local o = FL.sent[cand.id]
             local d = o and math.sqrt((l.X - o.X) ^ 2 + (l.Y - o.Y) ^ 2 + (l.Z - o.Z) ^ 2) or math.huge
             if d < FL.MOVED and t - o.t < FL.AGAIN then return end
+            local cls = FL.new[cand.id] or FL.newClass(cand.id, owner)
+            FL.new[cand.id] = cls
+            if cls ~= "" then
+                props.markOwn(cand.id)
+                require("ocean").follow(props.wire(cand.id), owner)
+            end
             if not FL.sent[cand.id] then
                 local okN, name = pcall(function() return owner:GetFName():ToString() end)
                 log.debug("boxes: buoy %s (%s) sent first at %.0f %.0f %.0f", tostring(cand.id),
@@ -935,7 +986,7 @@ local function floatPoll()
             FL.sent[cand.id] = { X = l.X, Y = l.Y, Z = l.Z, t = t }
             net.send("boxpos", props.wire(cand.id), string.format("%.0f", l.X), string.format("%.0f", l.Y),
                 string.format("%.0f", l.Z), string.format("%.1f", r.Pitch), string.format("%.1f", r.Yaw),
-                string.format("%.1f", r.Roll))
+                string.format("%.1f", r.Roll), cls, owner.InitialLootSpawned and 1 or 0)
         end)
     end
 end
@@ -1001,9 +1052,12 @@ function M.handle(msg)
             -- A buoy at the host this game does not know by that id: a buoy
             -- the others stood on was not there at the host (2026-12-14), and
             -- nothing said whether the host's places ever arrived.
-            FL.unknown[id] = true
+            FL.unknown[id] = now()
             log.debug("boxes: buoy %s of the host not known here (at %s %s %s)", tostring(id),
                 tostring(msg[4]), tostring(msg[5]), tostring(msg[6]))
+        elseif (msg[10] or "") ~= "" and now() - FL.unknown[id] >= FL.WAIT and not props.missUnsure(id) then
+            local ok, err = pcall(FL.make, msg)
+            if not ok then log.error("boxes: buoy %s: %s", tostring(id), tostring(err)) end
         end
         return true
     end

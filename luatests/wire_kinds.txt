@@ -23,6 +23,7 @@ recv bplook
 recv bugreport
 recv built
 recv cable
+recv cbag
 recv cdir
 recv cdoor
 recv cflow
@@ -224,6 +225,7 @@ send bplook
 send bugreport
 send built
 send cable
+send cbag
 send cdir
 send cdoor
 send cflow

@@ -62,6 +62,7 @@ local store = require("store")
 -- fruit hanging on a tree (fields 21 and 22: its size and its tree), and hung,
 -- its size as it grows (ocean.lua); thrown and boom, a grenade (thrown.lua);
 -- svault, a seed storage open or shut (seedvaults.lua);
+-- cbag, what a companion wears and carries (compbag.lua);
 -- chat, what a player writes (chat.lua); hset ends with solid, whether the
 -- players block each other (hostset.lua).
 -- Raise it once per release that changes the wire, in the smallest step (user
@@ -76,7 +77,7 @@ local store = require("store")
 M.VERSION = "0.5.10-mp8"
 -- Hash of the kinds sent and handled (luatests/wire_kinds.txt). Only the test
 -- reads it: a reminder to raise VERSION, not something compared on the wire.
-M.WIRE_SIG = "d1fa3415d149586e"
+M.WIRE_SIG = "dee18dbe6dfdc541"
 -- Which build of the mod this is (package.py: the version and every script).
 -- Two builds with the same message kinds still act differently, and played
 -- together that showed as bugs nobody could explain (analysis 2026-12-14; on

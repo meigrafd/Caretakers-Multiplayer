@@ -70,7 +70,7 @@ def test_the_leaders_fruit_goes_out_as_hanging_however_near_the_leader_stands(ga
     _start(game, True)
     game.run('t = tree(900, 60) fruit(2, 100, t, 0.1) loot(3, 120) run(6)')     # both at the leader's feet
     assert table(game.eval('drops_of()')) == [
-        "drop|w2|/Game/Items/DA_Tyre.DA_Tyre|100.0|0.0|0.0|0.0|0.0|0.0|1|t||40.0|0.0|0.0|||||0.10|w900"]
+        "drop|w2|/Game/Items/DA_Tyre.DA_Tyre|100.0|0.0|0.0|0.0|0.0|0.0|1|t||40.0|0.0|0.0|||||0.10|900"]
     assert game.eval('props.worldIds["2"]') is True
 
 

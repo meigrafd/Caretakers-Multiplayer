@@ -3530,6 +3530,22 @@ function own.engineDiag()
     if #rows > 0 then log.debug("boat engines: %s", table.concat(rows, "; ")) end
 end
 
+-- The game drops a boat's anchors when no player's character is within 40 m of
+-- it (bKillSwitch, MaxPlayerPawnDistance). In a game whose player is elsewhere
+-- they fell again after every lift while another sailed it, and a boat taken
+-- over had them down with metres of cable out (found by Bemno, CoopSync
+-- 0.3.00-n10). Off while another game moves the boat; its mover keeps the rule.
+M.killSwitch = {}           -- key -> true while this game's is off
+function M.dropWhenLeft(key, actor, follows)
+    if follows and actor.bKillSwitch then
+        actor.bKillSwitch = false
+        M.killSwitch[key] = true
+    elseif not follows and M.killSwitch[key] then
+        actor.bKillSwitch = true
+        M.killSwitch[key] = nil
+    end
+end
+
 function M.tick()
     scan()
     pcall(orderTicks)
@@ -3548,7 +3564,9 @@ function M.tick()
     -- Only saved boats count; the level also holds an empty placeholder barge.
     for key in pairs(boats) do
         if key:sub(1, 2) == "id" then
-            if M.peerControls(key) then anyPeer = true else anyOwn = true end
+            local follows = M.peerControls(key) == true
+            if follows then anyPeer = true else anyOwn = true end
+            pcall(M.dropWhenLeft, key, boats[key], follows)
         end
     end
     -- Lever values are sent only by a game that moves a saved boat: a guest
@@ -3892,6 +3910,7 @@ function M.reset()
     -- world. Kept, the old world's mooring held a boat no line holds and made a
     -- take-over count as no load (LH.taken).
     M.moored, M.mooringLines, M.mooringCables = false, "", {}
+    M.killSwitch = {}
 end
 
 return M

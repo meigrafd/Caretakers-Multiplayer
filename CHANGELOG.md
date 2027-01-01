@@ -47,6 +47,10 @@ Network protocol 0.5.10-mp8: all players need this build.
 - The seed of a pod on a player's back hung in the air for the others: it is hidden with the pod.
 - A seed storage opened or shut by one player stayed as it was for the others: its lid is now the same for everyone, also for who comes later (reports 20270101-213059, -213207).
 - A moored boat twitched for the other player, jerked when they laid the line, and the line lay differently: a mooring line now has its real length for everyone, and pulls the boat only in the game that moves it (report 20270101-212621).
+- Loot from the sea and egg sacks one player had taken stayed there for the others: their end was told under another name than they were (since 2026-12-21, never released).
+- Buoy crates the host's game makes during a session are there for the guests too (after Bemno, 0.3.00-n6).
+- The anchors of a boat another player sails no longer drop because this player is far from it (found by Bemno, 0.3.00-n10).
+- What a teddy wears and carries is the same for everyone; what another player put into it was lost before (after Bemno, 0.3.00-n10).
 - Loose things on an elevator hopped and fell over for a guest: they ride fixed to its floor and are loose again when it stops (report 20270101-213553).
 - A machine another player built on the boat could shove it, up to throwing it into the air: only its main part was joined to the hull. Its other solid parts are joined too.
 - A large crate that fell through the hull of a sailing boat was lost under the sea: it is put back where it last lay.

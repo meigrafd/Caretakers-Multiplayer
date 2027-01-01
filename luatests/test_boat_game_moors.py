@@ -133,3 +133,13 @@ def test_the_old_mooring_holds_a_boat_taken_over(b):
         boat.claim("mooring")
     ''')
     assert b.eval('find("hold")[K]') is not None
+
+
+def test_the_games_rule_for_a_left_boat_is_off_while_another_moves_it(b):
+    # The anchors fell again in a game whose player was elsewhere (Bemno, 0.3.00-n10).
+    b.run('ACTOR.bKillSwitch = true boat.dropWhenLeft(K, ACTOR, true)')
+    assert b.eval('ACTOR.bKillSwitch') is False
+    b.run('boat.dropWhenLeft(K, ACTOR, false)')
+    assert b.eval('ACTOR.bKillSwitch') is True
+    b.run('ACTOR.bKillSwitch = false boat.dropWhenLeft(K, ACTOR, true) boat.dropWhenLeft(K, ACTOR, false)')
+    assert b.eval('ACTOR.bKillSwitch') is False          # a boat that never had the rule

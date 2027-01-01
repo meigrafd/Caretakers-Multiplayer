@@ -327,6 +327,13 @@ local function runLateWrites()
     end
 end
 
+-- For compbag.lua. inv: a function that finds the inventory when it is time.
+M.fingerprint, M.slotStates, M.writeStates, M.slotKeys = fingerprint, slotStates, writeStates, slotKeys
+M.encodeStates, M.decodeStates = encodeStates, decodeStates
+function M.writeLater(states, inv)
+    if next(states) then lateWrites[#lateWrites + 1] = { inv = inv, states = states, at = now() + LATE_WRITE } end
+end
+
 -- Entries in now that are not in before (both lists per name): what was put in.
 local function addedStates(before, now_)
     local out = {}
