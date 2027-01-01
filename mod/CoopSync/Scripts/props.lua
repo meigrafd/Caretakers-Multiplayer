@@ -1765,6 +1765,8 @@ local function sendWeld(comp, id)
     -- (user 2026-12-13).
     local okS, selfWeld = pcall(function() return owner:GetAddress() == comp:GetOwner():GetAddress() end)
     if okS and selfWeld then return end
+    -- To an elevator's floor for the ride, by this game alone (liftload.lua).
+    if require("liftload").rides(comp) then return end
     local ppc = owner and owner:IsValid() and owner:GetComponentByClass(StaticFindObject(CFG.PERSIST_CLASS))
     local pid = ppc and ppc:IsValid() and idOf(ppc)
     -- Loose loot this game spawned by itself has no save id yet, and its name
@@ -2700,6 +2702,18 @@ function IX.takeOff(comp)
 end
 M.takeOff = IX.takeOff
 
+-- Hidden or shown with what hangs on it: the seed of a pod on a player's back stood in
+-- the air where the pod had been (user 2027-01-01).
+function IX.hide(owner, on)
+    owner:SetActorHiddenInGame(on)
+    local list = {}
+    owner:GetAttachedActors(list, true, true)
+    for _, e in ipairs(list) do
+        local a = e.get and e:get() or e
+        if alive.of(a) then a:SetActorHiddenInGame(on) end
+    end
+end
+
 -- Off the boat again, full collision, ready for physics.
 function M.unfasten(comp)
     pcall(IX.takeOff, comp)
@@ -3257,6 +3271,9 @@ function M.takeOver(id, asOwner)
     -- Shown a little late (rt.lua); physics takes over from the newest pose.
     if rem.to then pcall(function() rem.buf, rem.prev, rem.placed = nil, nil, nil place(rem, now(), true) end) end
     pcall(collideWithBoats, rem.comp)
+    -- Before loosen: a component's collision set while its actor's is off makes the
+    -- engine drop the body, and what is welded into it.
+    pcall(function() owner:SetActorEnableCollision(true) end)
     if asOwner then
         -- A moored hull has no physics and the mooring pull teleports it: a
         -- 200 kg crate set down on it with physics fell through the deck to
@@ -3287,7 +3304,6 @@ function M.takeOver(id, asOwner)
             return
         end
         loosen(rem.comp)
-        pcall(function() rem.comp:GetOwner():SetActorEnableCollision(true) end)
         pcall(stack.quiet, owner, false)
         pcall(function() rem.comp:SetSimulatePhysics(true) end)
         pcall(function() rem.comp:WakeAllRigidBodies() end)
@@ -3302,7 +3318,6 @@ function M.takeOver(id, asOwner)
     -- copy ended, fixed to the hull; on land it gets physics back.
     local b = rem.boatKey and require("boat").find(rem.boatKey)
     local hull = b and hullOf(b)
-    pcall(function() rem.comp:GetOwner():SetActorEnableCollision(true) end)
     pcall(stack.quiet, owner, false)
     if hull then
         local attached, welded = weldInto(rem.comp, stack.under(rem.comp, CFG.SUPPORT_DEPTH) or hull)
@@ -3571,7 +3586,7 @@ local function dropInherited()
     local ok, err = pcall(function() grab:DropStowed() end)
     pcall(function() M.still.off(owner.RootComponent) end)
     pcall(function() owner:SetActorEnableCollision(false) end)
-    pcall(function() owner:SetActorHiddenInGame(true) end)
+    pcall(IX.hide, owner, true)
     if id then
         hiddenOnBack[wire(id)] = net.HOST
         IX.inherited = { id = wire(id), k = native.hold(owner) }
@@ -3679,6 +3694,8 @@ local function boxBusy(root)
     return false
 end
 
+M.boxBusy = boxBusy      -- liftload.lua
+
 -- For npc.lua, which hands a dead creature to the game whose player carries
 -- its body (see M.decideTowed there). The addresses of the actors this game
 -- moves by hand: the one in the player's hand and those watched here to their
@@ -3744,7 +3761,7 @@ local function resendMoved()
     for id, e in pairs(rs.list) do
         if now() > e.untilT or not stillHere(e.comp, e.path) then
             rs.list[id] = nil
-        else
+        elseif not require("liftload").rides(e.comp) then       -- told where it is once the ride is over
             local okP, key, p = pcall(boxPlace, e.comp)
             if not okP or key ~= 0 then
                 rs.list[id] = nil
@@ -3787,7 +3804,7 @@ M.resendMoved = function() return resendMoved() end   -- tests
 function IX.pollBox(e)
     local root = e.root
     -- A crate root that went null: nothing to compare (0.2.44).
-    if not alive.of(root) then return end
+    if not alive.of(root) or require("liftload").rides(root) then return end
     local pa = root:GetAttachParent()
     local key = alive.of(pa) and pa:GetAddress() or 0
     local rl = key ~= 0 and root.RelativeLocation or nil
@@ -4876,6 +4893,7 @@ local function handleWeld(msg)
     local okSelf, onSelf = pcall(function() return powner:GetAddress() == root:GetOwner():GetAddress() end)
     if okSelf and onSelf then log.debug("weld %s onto itself, ignored", id) return end
     -- A watch still running here would see the weld and send it once more.
+    local frozen = remote[id] ~= nil
     remote[id], watching[id], awaiting[id] = nil, nil, nil
     local kml = IX.kml()
     local loc = { X = tonumber(msg[6]), Y = tonumber(msg[7]), Z = tonumber(msg[8]) }
@@ -4884,6 +4902,13 @@ local function handleWeld(msg)
     -- welded them into the hull once more, and the boat leaned to starboard at
     -- half its speed until the next load (user 2026-12-10, 17 instead of 32 km/h).
     if IX.alreadyOn(root, parent, kml:TransformLocation(parent:K2_GetComponentToWorld(), loc)) then
+        -- Let go here and frozen for the other game's answer, which this is: left so, it
+        -- had no collision and nobody here could lift it (a pod on the boat, user 2027-01-01).
+        if frozen and not owner:GetActorEnableCollision() then
+            if IX.heldBySocket(root) then owner:SetActorEnableCollision(true) else weldInto(root, parent) end
+            log.debug("weld %s: already fastened to %s here, its collision back on", id, compName)
+            return
+        end
         log.debug("weld %s: already fastened to %s here, left as it is", id, compName)
         return
     end
@@ -5237,7 +5262,7 @@ local function offLeaversBack(id)
     local owner = pc and pc:GetOwner()
     local root = owner and owner:IsValid() and owner.RootComponent
     if not (root and root:IsValid()) then return end
-    owner:SetActorHiddenInGame(false)
+    pcall(IX.hide, owner, false)
     local key
     pcall(function()
         local b = boatAt(root:K2_GetComponentLocation())
@@ -5415,7 +5440,7 @@ function M.handle(msg)
             remote[id], watching[id], awaiting[id] = nil, nil, nil
             pcall(function() M.still.off(owner.RootComponent) end)
             pcall(function() owner:SetActorEnableCollision(false) end)
-            pcall(function() owner:SetActorHiddenInGame(true) end)
+            pcall(IX.hide, owner, true)
             hiddenOnBack[id] = who or true
             log.debug("crate %s on the back of player %s, copy hidden", id, tostring(who))
         end
@@ -5449,7 +5474,7 @@ function M.handle(msg)
         if alive.of(owner) then
             hiddenOnBack[id] = nil
             if inh and inh.id == id then IX.inherited = nil end
-            owner:SetActorHiddenInGame(false)
+            pcall(IX.hide, owner, false)
             log.debug("crate %s off the back of player %s, copy visible again", id, tostring(carrier))
         end
     end

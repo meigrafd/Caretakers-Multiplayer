@@ -15,14 +15,33 @@
 -- SkipSimulatingBones, the engine's default, moves the bodies along while
 -- physics is off and leaves them alone while it is on. It is not set back:
 -- the piece may be fastened to a boat next, which has to carry the bodies too.
+local alive = require("alive")
 local M = {}
 
 M.SKIP_SIMULATING, M.SKIP_ALL = 0, 1   -- EKinematicBonesUpdateToPhysics
+
+-- What sits inside the piece (the seed in a human pod: the game's tag NoGrab, no
+-- collision) is welded into its body, with physics of its own switched on. Whenever the
+-- engine makes the pod's body anew (its collision switched off or to query only) that
+-- weld is gone, and it is not made again for a body without collision. The seed then
+-- fell for itself, still fastened to the pod: two pods on the boat were empty at the
+-- host, their seeds 241 km down and 200 km away (user 2027-01-01, read in the running
+-- game). Without physics of its own it stays where it is fastened.
+M.INSIDE = "NoGrab"
+function M.inside(root)
+    local list = {}
+    root:GetOwner():GetAttachedActors(list, true, true)
+    for _, e in ipairs(list) do
+        local a = e.get and e:get() or e
+        if alive.of(a) and a:ActorHasTag(FName(M.INSIDE)) and alive.of(a.RootComponent) then a.RootComponent:SetSimulatePhysics(false) end
+    end
+end
 
 -- Physics off for root; its bodies follow it from its next move on.
 function M.off(root)
     -- Other components have no such property; what is read then is no number.
     if root.KinematicBonesUpdateType == M.SKIP_ALL then root.KinematicBonesUpdateType = M.SKIP_SIMULATING end
+    pcall(M.inside, root)
     root:SetSimulatePhysics(false)
 end
 

@@ -228,6 +228,7 @@ end
 -- (audit #56; before, only the host sent, only for elevators it had loaded,
 -- and a height for one not loaded here was dropped).
 local lifts, liftScan, liftAt = {}, -100, 0
+local cargo = require("liftload")
 -- Actor address -> path of the elevators in `lifts`, made anew at each scan:
 -- M.liftKey is asked every tick with what the player stands on.
 local liftByAddr = {}
@@ -284,6 +285,7 @@ local function liftTick(t)
                 -- A height not put there yet waits for the elevator to load again.
                 if l.want then liftWant[path] = { d = l.want, from = l.wantFrom } end
                 lifts[path] = nil
+                cargo.stop(path)
             end
         end
         liftByAddr = {}
@@ -293,11 +295,15 @@ local function liftTick(t)
     end
     for path, l in pairs(lifts) do
         local ok, err = pcall(function()
-            if not l.a then lifts[path] = nil return end
+            if not l.a then lifts[path] = nil cargo.stop(path) return end
             local d = l.a.PlatformDistance
             local moving = l.d ~= nil and math.abs(d - l.d) > 0.5
             -- A new ride: what was said about the last stop is over.
-            if moving and not l.moving then liftOwn[path], l.want, l.wantFrom = nil, nil, nil end
+            if moving and not l.moving then
+                liftOwn[path], l.want, l.wantFrom = nil, nil, nil
+                local okC, errC = pcall(cargo.start, path, l.a, l.a.Platform)
+                if not okC then log.error("elevator cargo: %s", tostring(errC)) end
+            elseif l.moving and not moving then cargo.stop(path) end
             -- This game's own stop: sent, unless a lower slot's stop came
             -- first (its height is put here below). A height put here by
             -- liftPlace is no stop: l.d follows it, nothing moves.
@@ -535,6 +541,7 @@ function M.reset()
     lifts, liftScan, liftAt, liftOwn, liftWant, liftByAddr = {}, -100, 0, {}, {}, {}
     lastState, driver, ownSentAt, wanted = {}, {}, {}, {}
     stateAt = {}
+    cargo.reset()
 end
 
 -- The doors' states as this game knows them and when each was last set. Read

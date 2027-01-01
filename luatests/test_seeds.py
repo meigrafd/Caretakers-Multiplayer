@@ -75,3 +75,20 @@ def test_the_props_tick_looks_at_the_seeds_and_a_new_world_starts_over(game):
     ''')
     assert game.eval('looked') == 1 and game.eval('again') == 2
     assert game.eval('hasTag(s, "NoGrab")') is True
+
+
+@pytest.mark.parametrize("welded,z,back", [(False, -34850307.4, True), (False, 80, False), (True, 300, False)])
+def test_a_seed_that_fell_out_of_its_pod_is_put_back(game, welded, z, back):
+    """Two seeds 241 km under their pods (user 2027-01-01)."""
+    game.run(SEEDS + f"""
+        StaticFindObject = function() return {{ IsPrimitiveWelded = function() return {str(welded).lower()} end }} end
+        pod.GetFName = function() return {{ ToString = function() return "Pod" end }} end
+        pod.GetClass = function() return {{ GetFName = function() return {{ ToString = function() return "BP_Module_Human_Pod_C" end }} end }} end
+        s = seed("A") s.parent = pod s.RootComponent.RelativeLocation = {{ X = 0, Y = 0, Z = {z} }}
+        function s.RootComponent:SetSimulatePhysics(on) self.sim = on end
+        function s.RootComponent:K2_SetRelativeLocationAndRotation(l, r) PUT = l.Z .. " " .. r.Yaw end
+        seeds.sweep(0)
+    """)
+    assert game.eval("PUT") == ("80 90" if back else None)
+    assert game.eval("s.RootComponent.sim") is (not back)
+    assert game.eval('hasTag(s, "NoGrab")') is True
