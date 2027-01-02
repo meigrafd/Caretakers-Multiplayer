@@ -3643,8 +3643,9 @@ end
 -- The game drops a boat's anchors when no player's character is within 40 m of
 -- it (bKillSwitch, MaxPlayerPawnDistance). In a game whose player is elsewhere
 -- they fell again after every lift while another sailed it, and a boat taken
--- over had them down with metres of cable out (found by Bemno, CoopSync
--- 0.3.00-n10). Off while another game moves the boat; its mover keeps the rule.
+-- over had them down with metres of cable out (found and written by AgentKush,
+-- upstream pull request 32). Off while another game moves the boat; its mover
+-- keeps the rule.
 M.killSwitch = {}           -- key -> true while this game's is off
 function M.dropWhenLeft(key, actor, follows)
     if follows and actor.bKillSwitch then

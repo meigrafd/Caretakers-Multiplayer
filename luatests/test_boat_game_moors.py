@@ -136,7 +136,7 @@ def test_the_old_mooring_holds_a_boat_taken_over(b):
 
 
 def test_the_games_rule_for_a_left_boat_is_off_while_another_moves_it(b):
-    # The anchors fell again in a game whose player was elsewhere (Bemno, 0.3.00-n10).
+    # The anchors fell again in a game whose player was elsewhere (AgentKush, upstream pull request 32).
     b.run('ACTOR.bKillSwitch = true boat.dropWhenLeft(K, ACTOR, true)')
     assert b.eval('ACTOR.bKillSwitch') is False
     b.run('boat.dropWhenLeft(K, ACTOR, false)')

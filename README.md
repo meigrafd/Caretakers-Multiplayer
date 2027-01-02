@@ -325,7 +325,7 @@ Special thanks to:
 - **[Bemno](https://github.com/Bemno/Caretakers-Multiplayer)** – Original multiplayer project and foundation this project builds upon.
 - **[Vxlancity](https://github.com/Vxlancity)** – Earlier performance and synchronization improvements (0.2.43 to 0.2.46).
 - **[WeslieDE](https://github.com/WeslieDE)** – [Linux AppImage installer](installer-linux/README.md).
-- **[AgentKush](https://github.com/AgentKush)** – Text chat and world chat, and fixes for saves, lost items and crashes (0.3.37).
+- **[AgentKush](https://github.com/AgentKush)** – Text chat and world chat, and fixes for saves, lost items, anchors, cables, crashes and the Linux AppImage (0.3.37).
 
 Thanks to everyone contributing feedback, testing and bug reports.
 

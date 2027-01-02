@@ -248,3 +248,26 @@ def test_a_new_world_forgets_them(world):
     assert world.eval('next(power.NP.LOST.wait) ~= nil') is True
     world.run('power.reset()')
     assert world.eval('next(power.NP.LOST.wait) == nil and next(power.NP.LOST.had) == nil') is True
+
+
+def test_the_dlls_list_is_walked_again_only_when_it_has_changed(world):
+    world.run('''T = { walks = 0, version = 7, id = 99, nat = upval(power.NP.LOST.look, "native") }
+    s2.SocketId = nil
+    setmetatable(s2, { __index = function(_, k) if k == "SocketId" then T.walks = T.walks + 1 return T.id end end })
+    T.all = T.nat.all
+    T.nat.all = function(cls, ...)
+        if cls == "ModuleSocketComponent" then return sockets, T.version end
+        return T.all(cls, ...)
+    end
+    run(120)''')
+    assert world.eval('T.walks') == 2                             # not once every 5 s, and not given up
+    world.run('T.id, T.version = 12, 8 run(10)')
+    assert _in(world)
+
+
+@pytest.mark.parametrize("line", ['c1.bMooringCable = true', 'require("vehicles").anchorOf = function() return "v1" end'])
+def test_a_line_known_as_an_anchors_only_later_stays_out(world, line):
+    world.run('was = require("vehicles").anchorOf')
+    world.run(f'run(6) {line} run(60)')
+    world.run('require("vehicles").anchorOf = was')
+    assert world.eval('plugs') == 0 and world.eval('paid') == 0

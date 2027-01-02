@@ -49,7 +49,7 @@ Network protocol 0.5.10-mp8: all players need this build.
 - A moored boat twitched for the other player, jerked when they laid the line, and the line lay differently: a mooring line now has its real length for everyone, and pulls the boat only in the game that moves it (report 20270101-212621).
 - Loot from the sea and egg sacks one player had taken stayed there for the others: their end was told under another name than they were (since 2026-12-21, never released).
 - Buoy crates the host's game makes during a session are there for the guests too (after Bemno, 0.3.00-n6).
-- The anchors of a boat another player sails no longer drop because this player is far from it (found by Bemno, 0.3.00-n10).
+- The anchors of a boat another player sails no longer drop because this player is far from it (by AgentKush).
 - What a teddy wears and carries is the same for everyone; what another player put into it was lost before (after Bemno, 0.3.00-n10).
 - Human pods, canisters and batteries knocked loose on a boat another player steers go back where they stood; they were left behind in the sea in that game.
 - A line to a whale draws it only in the game that runs the whale: a guest towing one had his boat tugged and tilted by his copy of it (found by Bemno), and a whale on the guest's own line stayed where it was.
@@ -123,7 +123,7 @@ Network protocol 0.5.10-mp8: all players need this build.
 
 - Soil a guest threw into a plant bed stayed in his game: the others read "soil volume 0 %". The game's call that fills the bed is now heard through the DLL and the new level goes to the host at once (report 20261221-204105).
 - The direction of a mounted cable (balance, in, out) a player set with F stayed in his own game. It is now shared, and a player who joins gets it (report 20261221-235503).
-- A cable plugged in at both ends in the save could load with one end loose, and the machine behind it had no power. The host now plugs such an end in again where it can; an end a player pulled out stays out (not tried in the game yet).
+- A cable plugged in at both ends in the save could load with one end loose, and the machine behind it had no power. The host now plugs such an end in again where it can; an end a player pulled out stays out, and so do mooring and anchor lines.
 - A tree's fruit was missing for the others, fell off the branch in their games, or went into another player's backpack when lifted: every game grew its own fruit and shared it as a loose item. A tree now bears in one game only, and its fruit hangs on the others' trees at the size it has grown to (reports 20261221-212837, -213026).
 
 - A fabricator in another player's game could stop in the middle of a job: its short pauses between two pieces are no longer shared, only on and off.

@@ -5059,16 +5059,17 @@ function NP.gamePlugs(key, c, a, b)
 end
 
 -- An end the save has in a socket and the game left out when it loaded: its
--- socket came later than the cable, or stood farther off than the cable is long.
--- The game tries once, so the end lay loose after every load and the machine
--- behind it had no power (upstream 0.2.99). One the game leaves out because it
+-- socket came later than the cable, or is no longer where it was when saved. The
+-- game goes on waiting, but looks for the socket only at the saved place, so the
+-- end lay loose after every load and the machine behind it had no power (upstream
+-- 0.2.99). Here it is found by its module and number. One the game leaves out because it
 -- does not fit stays out (an electric cable the save has on a steam turbine's
 -- steam outlet, 2026-12-30). The host plugs it in, when the game is done with its own,
 -- and tells everybody; with each game doing it, up to eight would.
 -- Never an end a player pulled out: it keeps the socket's number until the
 -- world is saved. So only a cable never seen with both ends in, whose end that
 -- is in has stayed in, and whose plugs nobody has changed (NP.ver).
--- EVERY: s between two looks for the sockets (a walk over all of them), TRIES:
+-- EVERY: s between two looks for the sockets (a walk over the DLL's list), TRIES:
 -- looks with a player within REACH cm of the cable. One is plugged in at a
 -- time, PLUG_GAP s apart.
 -- wait: cable path -> { key, side = the end that is out, id, module = its socket
@@ -5088,8 +5089,7 @@ function NP.LOST.see(path, key, c, a, b)
     L.had[path] = { a = a ~= "-", b = b ~= "-" }
     if a == b or L.wait[path] or key:sub(1, 1) ~= "i" or NP.levelKey(key) or NP.gameDone[path] then return end
     local side = a == "-" and "A" or "B"
-    -- Noted now: a save before the end is in (a guest who joins at once) writes
-    -- it down as loose, with the number 0.
+    -- Noted now: the cable may have lost the number (0) by the time its end goes in.
     local id, module = c["SocketID" .. side] or 0, c["ModuleID" .. side]
     if id == 0 or c.bMooringCable == true
         or not require("cableload").owes(c) or NP.isCopy(c) then return end
@@ -5112,7 +5112,9 @@ function NP.LOST.ready(path, e)
     local a, b = plugsOf(c)
     local v = NP.ver[key]
     if (a == "-") == (b == "-") or (a == "-") ~= (e.side == "A") or (v and v.n > 0) or select(2, pcall(NP.grabbing, c)) == true
-        or follow[key] or (looseInfo[key] and looseInfo[key].held) then
+        or follow[key] or (looseInfo[key] and looseInfo[key].held)
+        -- Never a boat's mooring line nor a vehicle's anchor, whose hook lies loose by design.
+        or c.bMooringCable == true or require("vehicles").anchorOf(a, b) then
         L.wait[path], L.had[path] = nil, true
         return nil
     end
@@ -5131,14 +5133,20 @@ end
 -- One look: the sockets of all that wait, found by the numbers the save has.
 function NP.LOST.look()
     local L, need, any = NP.LOST, {}, false
+    -- The DLL's list and its version: looked through twice as it is (a module
+    -- gets its number a moment after its sockets), then not before it changes.
+    local socks, version
     for path, e in pairs(L.wait) do
         local ok, c = pcall(L.ready, path, e)
         if not ok and not e.failed then
             e.failed = true
             log.error("cable %s: the end left out when it loaded: %s", e.key, tostring(c))
         end
-        if ok and c then
+        if ok and c and not socks then socks, version = native.all("ModuleSocketComponent", 0x30) end
+        local same = version ~= nil and e.version == version
+        if ok and c and (e.sock or not (same and e.again)) then
             e.n, e.sock, e.why = e.n + 1, nil, "its socket is not here"
+            e.version, e.again = version, same
             need[e.id] = need[e.id] or {}
             table.insert(need[e.id], e)
             L.queue[#L.queue + 1], any = path, true
@@ -5154,7 +5162,7 @@ function NP.LOST.look()
             if not e.sock and e.module == module then e.sock = M.socketKeyOf(s) end
         end
     end
-    for _, s in ipairs(native.all("ModuleSocketComponent", 0x30)) do pcall(visit, s) end
+    for _, s in ipairs(socks) do pcall(visit, s) end
 end
 
 -- Is the cable long enough for the way, or can it be made so? By hand the game
@@ -5229,7 +5237,7 @@ function NP.LOST.step()
         end
         if e and L.wait[path] == e and e.n >= L.TRIES and (tried or not e.sock) then
             L.wait[path], L.had[path] = nil, true
-            log("cable %s: the end the game left out when it loaded stays out: %s", e.key, e.why)
+            log("cable %s: its loose end has a socket in the save, but stays out: %s", e.key, e.why)
         end
         if tried then L.plugAt = t return end
     end

@@ -57,7 +57,7 @@ jobs:
           docker run --rm --network none -v "$PWD/app:/app" bare sh -c 'Xvfb :99 & sleep 2; DISPLAY=:99 timeout 15 /app/*.AppImage --appimage-extract-and-run; s=$?; echo "exit $s"; [ $s = 124 ]'
 
   build:
-    needs: appimage
+    needs: [appimage, appimage-test]
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
