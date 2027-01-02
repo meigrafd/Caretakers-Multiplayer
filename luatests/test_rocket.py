@@ -493,3 +493,113 @@ def test_guest_takes_its_own_reward_out_when_the_hosts_word_comes_after_its_own_
         _tick(game)
     assert game.eval('called("remove RocketReward-1256-507")') == 1
     assert game.eval('next(ACTIONS)') is None
+
+
+# --- The reward platform: a guest never saw the host's (report 20270102-010517) ---
+
+REWARD = '''
+local function named(n) return { ToString = function() return n end } end
+function crate(name)
+    return { IsValid = function() return true end, GetFName = function() return named(name) end }
+end
+function platform(id)
+    local a = { PersistentComponent = { IsValid = function() return true end, PersistentUniqueId = id }, SpawnedItems = false,
+        SinkTimer = 600, RewardBoxes = {}, at = { X = 100, Y = 200, Z = 5 }, yaw = 0, wet = true, put = {}, physics = true, moves = 0 }
+    a.Items = { ForEach = function(_, fn) for _, n in ipairs({ "iron", "gold" }) do
+        fn({ get = function() return { IsValid = function() return true end, n = n } end }) end end }
+    a.BP_BuoyancyComponent = { IsInWaterBody = function() return a.wet end }
+    a.RootComponent = { SetSimulatePhysics = function(_, v) a.physics = v end }
+    function a:IsValid() return not self.gone end
+    function a:K2_GetActorLocation() return self.at end
+    function a:K2_GetActorRotation() return { Pitch = 0, Yaw = self.yaw, Roll = 0 } end
+    function a:K2_SetActorLocationAndRotation(l, r, _, _, teleport) self.at, self.yaw, self.tp, self.moves = l, r.Yaw, teleport, self.moves + 1 end
+    function a:GetClass() return { GetFName = function() return named("BP_Rocket_Reward_Base_C") end } end
+    function a:SpawnBoxes() self.RewardBoxes = { crate("c1"), crate("c2") } end
+    function a:SpawnItemType(i) self.put[#self.put + 1] = i.n end
+    return a
+end
+local all = package.loaded.native.all
+package.loaded.native.all = function(cls, ...)
+    if cls == "BP_Rocket_Reward_Base_C" then return { P } end
+    return all(cls, ...)
+end
+TAKEN, SAVED, DOLL = {}, false, { X = 1e6, Y = 0, Z = 0 }
+package.loaded.placed = { fromSave = function() return SAVED end, take = function(a) TAKEN[#TAKEN + 1] = a return true end }
+package.loaded.peers = { each = function(fn) fn(2, { K2_GetActorLocation = function() return DOLL end }) end }
+package.loaded.props = { wire = function(id) return "w" .. id end,
+    findById = function(id) return id == "w7" and P and { IsValid = function() return true end, GetOwner = function() return P end } or nil end }
+function pos(...)
+    local m = { "rkpos", 0, "w7", ... }
+    m.from = 1
+    rocket.handle(m)
+end
+'''
+
+
+def test_the_host_gives_its_reward_platform_and_its_crates_to_the_others_once(game):
+    _setup(game)
+    game.run(REWARD + "P = platform(7)")
+    _tick(game)
+    assert game.eval("#TAKEN == 1 and TAKEN[1] == P")
+    assert game.eval('SENT[#SENT]') == "*|rkpos|w7|100.0|200.0|5.0|0.00|0.00|0.00"
+    game.run("P.SpawnedItems = true P:SpawnBoxes()")        # the host stood at it: its own game's doing
+    for _ in range(20):
+        _tick(game)
+    assert game.eval("#TAKEN == 3 and TAKEN[2] == P.RewardBoxes[1] and TAKEN[3] == P.RewardBoxes[2]")
+    assert game.eval("#P.put") == 0
+
+
+def test_a_platform_of_the_save_is_only_told_where_it_is(game):
+    _setup(game)
+    game.run(REWARD + "SAVED = true P = platform(7)")
+    _tick(game)
+    assert game.eval("#TAKEN") == 0 and game.eval('sent("*|rkpos|w7")') == 1
+
+
+def test_a_guest_at_the_platform_gets_its_crates_without_the_host(game):
+    _setup(game)
+    game.run(REWARD + "P = platform(7) P.wet = false DOLL = { X = 1500, Y = 200, Z = 0 }")
+    _tick(game)
+    assert game.eval("P.SpawnedItems") is False             # still coming down
+    game.run("P.wet = true")
+    _tick(game, 5.1)
+    assert game.eval("P.SpawnedItems") is True and game.eval("#P.put") == 0
+    for _ in range(12):
+        _tick(game, 5.1)
+    assert game.eval("table.concat(P.put, ',')") == "iron,gold"
+    assert game.eval("#TAKEN") == 3
+
+
+def test_an_unmoved_platform_is_told_now_and_then_a_moved_one_at_once(game):
+    _setup(game)
+    game.run(REWARD + "SAVED = true P = platform(7)")
+    _tick(game)
+    _tick(game)
+    assert game.eval('sent("*|rkpos")') == 1
+    game.run("P.at = { X = 130, Y = 200, Z = 5 }")
+    _tick(game)
+    assert game.eval('sent("*|rkpos")') == 2
+    _tick(game, 5.1)
+    assert game.eval('sent("*|rkpos")') == 3
+
+
+def test_a_guests_platform_follows_the_hosts(game):
+    _setup(game, me=2)
+    game.run(REWARD + 'P = platform(7) pos("100", "200", "5", "0", "170", "0")')
+    # No crates and no sinking of its own, and no physics that drifts.
+    assert game.eval("P.SpawnedItems and P.SinkTimer > 1e8 and not P.physics")
+    game.run('rocket.frame() pos("200", "200", "5", "0", "-170", "0")')
+    game.clock += 0.25
+    game.run("rocket.frame()")
+    assert abs(game.eval("P.at.X") - 150) < 0.01 and abs(game.eval("P.yaw") - 180) < 0.01      # the short way round
+    assert game.eval("P.tp") is False                       # who stands on it is carried
+    game.clock += 1
+    game.run("rocket.frame() n = P.moves rocket.frame() rocket.frame()")
+    assert game.eval("P.at.X") == 200 and game.eval("P.moves == n")
+    game.run('P.gone = true P = nil pos("1", "2", "3", "0", "0", "0") rocket.frame()')
+
+
+def test_only_the_host_says_where_the_platform_is(game):
+    _setup(game, me=2)
+    game.run(REWARD + 'P = platform(7) rocket.handle({ "rkpos", 0, "w7", "1", "2", "3", "0", "0", "0", from = 3 })')
+    assert game.eval("P.physics") is True

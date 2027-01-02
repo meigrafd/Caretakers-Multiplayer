@@ -891,8 +891,9 @@ local function pumpNet(fromFrame)
 end
 
 -- Guest: the boat is placed by the mod every frame, and in high waves the
--- guest bounced on the deck and died (2026-11-15). Fall damage while the
--- guest stands on a boat is cancelled (impact velocity set to zero) and logged.
+-- guest bounced on the deck and died (2026-11-15). So on a boat the impact is no
+-- harder than the height fallen gives (boat.fallHeight). It was set to zero, and a
+-- jump from the mast cost a guest nothing (user 2027-01-02).
 local FALL_HOOK = "/Script/Voyage.VoyageCombatBlueprintFunctionLibrary:ApplyCharacterFalldamage"
 local fallGuarded = false
 local function armFallGuard()
@@ -903,10 +904,15 @@ local function armFallGuard()
             local c = character:get()
             local p = localPC().Pawn
             if not (c and c:IsValid() and p and p:IsValid() and c:GetAddress() == p:GetAddress()) then return end
-            local v = velocity:get()
-            local onBoat = props.onBoat(c:K2_GetActorLocation())
-            if onBoat then velocity:set({ X = 0, Y = 0, Z = 0 }) end
-            log.debug("fall damage: speed %.0f %.0f %.0f, on boat %s%s", v.X or 0, v.Y or 0, v.Z or 0, tostring(onBoat), onBoat and ", set to zero" or "")
+            local v, l = velocity:get(), c:K2_GetActorLocation()
+            local x, y, z, said = v.X, v.Y, v.Z, ""
+            if props.onBoat(l) then
+                local h = boat.fallHeight(l.Z)
+                local most = math.sqrt(2 * math.abs(c.CharacterMovement:GetGravityZ()) * h)
+                velocity:set({ X = x, Y = y, Z = math.max(-most, math.min(most, z)) })
+                said = string.format(", on a boat after %.0f cm: at most %.0f down", h, most)
+            end
+            log.debug("fall damage: speed %.0f %.0f %.0f%s", x, y, z, said)
         end)
     end)
     if ok then log.debug("fall protection on boat: %s", "ok") else log.error("fall protection on boat: %s", tostring(err)) end
@@ -1238,7 +1244,7 @@ local function setRole(r)
         -- cost shows apart from the puppets'.
         local okDf, errDf = pcall(drone.frame)
         if not okDf then faults.fold("drone", "drone error", errDf) end
-    end) boat.addFrame(npc.frame) boat.addFrame(props.frame) boat.addFrame(vehicles.frame) boat.addFrame(power.frame) end
+    end) boat.addFrame(npc.frame) boat.addFrame(props.frame) boat.addFrame(vehicles.frame) boat.addFrame(power.frame) boat.addFrame(rocket.frame) end
     weather.init(net, log, localPC, realTime, props, console, r == "host")
     ocean.init(net, log, localPC, realTime, props, r == "host")
     swarms.init(net, log, localPC, realTime, r == "host", anyPuppet)

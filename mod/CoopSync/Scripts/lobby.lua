@@ -64,7 +64,8 @@ local store = require("store")
 -- svault, a seed storage open or shut (seedvaults.lua);
 -- cbag, what a companion wears and carries (compbag.lua);
 -- chat, what a player writes (chat.lua); hset ends with solid, whether the
--- players block each other (hostset.lua).
+-- players block each other (hostset.lua); rkpos, where the reward platform of a
+-- rocket drifts (rocket.lua).
 -- Raise it once per release that changes the wire, in the smallest step (user
 -- 2026-12-06: after 0.5.2-mp8 came 0.5.3-mp8, never a jump like 0.6),
 -- not again for further changes before that release: a kind added, removed
@@ -77,7 +78,7 @@ local store = require("store")
 M.VERSION = "0.5.10-mp8"
 -- Hash of the kinds sent and handled (luatests/wire_kinds.txt). Only the test
 -- reads it: a reminder to raise VERSION, not something compared on the wire.
-M.WIRE_SIG = "dee18dbe6dfdc541"
+M.WIRE_SIG = "a05085d73c784f9a"
 -- Which build of the mod this is (package.py: the version and every script).
 -- Two builds with the same message kinds still act differently, and played
 -- together that showed as bugs nobody could explain (analysis 2026-12-14; on

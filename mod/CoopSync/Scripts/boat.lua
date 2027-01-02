@@ -2561,6 +2561,7 @@ function own.watchJump(pawn)
     local p, t = lastPawn.l, now()
     lastPawn.t = t
     local x, y, z = l.X, l.Y, l.Z
+    if not own.inAir then own.stoodZ, own.stoodBoatZ = z, carry.key and carry.loc.Z or nil end
     if not p then lastPawn.l = { X = x, Y = y, Z = z } return end
     local px, py, pz = p.X, p.Y, p.Z
     p.X, p.Y, p.Z = x, y, z
@@ -2570,6 +2571,14 @@ function own.watchJump(pawn)
     local okB, b, bkey = pcall(boatUnder, pawn)
     log("player: moved %.0f cm in %.2f s (%.0f %.0f %.0f -> %.0f %.0f %.0f), movement mode %s, boat below %s, by the mod: %s",
         d, t - (lastPawn.prevT or t), px, py, pz, x, y, z, okM and tostring(mode) or "?", okB and b and bkey or "none", movedBy or "no")
+end
+
+-- How far the own player fell from where it last stood to z, cm; on a boat measured
+-- against the boat, which heaves. For a deck that only bounced the player it is 0.
+function M.fallHeight(z)
+    if not own.stoodZ then return 0 end
+    local boatRose = own.stoodBoatZ and carry.key and carry.loc.Z - own.stoodBoatZ or 0
+    return math.max(0, own.stoodZ + boatRose - z)
 end
 
 -- On the stairs of a boat another player drives (see M.followKinematic for why he was
@@ -2640,7 +2649,7 @@ end
 -- for this frame yet (the frame callbacks that fill it run after this), so
 -- asking it here would cost five calls where these are two.
 local function carryAirborne()
-    own.framePawn, own.deckStep = nil, nil
+    own.framePawn, own.deckStep, own.inAir = nil, nil, false
     local pawn = localPC().Pawn
     if not (pawn and pawn:IsValid()) then endCarry() return end
     own.framePawn = pawn
@@ -2653,6 +2662,7 @@ local function carryAirborne()
         info.cm = cm
     end
     local mode = cm.MovementMode
+    own.inAir = mode == CFG.MOVE_FALLING
     if own.carryPaused(pawn, mode) then return end
     if mode == CFG.MOVE_WALKING then
         local b, bkey = boatUnder(pawn)

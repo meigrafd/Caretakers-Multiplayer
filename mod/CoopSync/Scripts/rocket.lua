@@ -43,10 +43,12 @@
 -- times that evening) and kept a guest from following the host's countdown,
 -- so no guest saw the host's rocket leave.
 --
--- Not shared yet: the reward platform the host's launch brings
--- (BP_Rocket_Reward_Base_C, a floating module actor). A guest's own is taken
--- out, so that no second one lies elsewhere; the host's reaches a guest with
--- the host's save.
+-- The reward platform the launch brings (BP_Rocket_Reward_Base_C, a floating module
+-- actor) is the host's. A guest's own is taken out, so that no second one lies
+-- elsewhere. That was done on 2026-12-20 and the host's came with the host's save
+-- only: no guest saw any platform (user 2027-01-02, report 20270102-010517). Now it
+-- and its crates go to the others as things placed by the host (placed.lua), and the
+-- host says where it drifts (rkpos).
 --
 -- Rockets are matched by object path (a level actor, the same in every game).
 local M = {}
@@ -100,11 +102,12 @@ local REWARD_TRIES = 4
 local function trunc(v) return v >= 0 and math.floor(v) or math.ceil(v) end
 local ROUNDS = { trunc, math.floor, function(v) return trunc(v + (v >= 0 and 0.5 or -0.5)) end }
 
--- The reward platform a launch brings, s until its record is read once more,
--- and how much of a record goes into the log.
-local REWARD_CLASS = "BP_Rocket_Reward_Base_C"
-local REWARD_AGAIN = 30
-local REWARD_BYTES = 4096
+-- The reward platform. AGAIN: s after which the host says its place unmoved too;
+-- MOVED, TURNED: cm and degrees worth telling; NEAR: cm, the game's own (IsCameraNear);
+-- NEVER: s on a copy's sink timer, the host's is the one that sinks.
+-- own: host, save id -> entry; follow: guest, shared name -> entry.
+local RW = { CLASS = "BP_Rocket_Reward_Base_C", AGAIN = 5, MOVED = 1, TURNED = 0.05, NEAR = 2000, NEVER = 1e9, own = {}, follow = {} }
+local rewardEntry = native.heldFields("a")
 
 local CFG = {
     -- Guest: take its own queued reward platform out when the host's rocket
@@ -135,7 +138,6 @@ local known = {}        -- path -> { [i] = bool }: the hatches as last sent or r
 local wanted = {}       -- path -> { [i] = bool }: received while the rocket was not here
 local hostSt = {}       -- guest: path -> { ls, cnt, at }: the host's console state
 local hostLast = {}     -- host: path -> { ls, cnt }: what it last said
-local rewards = {}      -- path -> { at, bytes, again }: reward platforms noted in the log
 local scanAt, pollAt = -100, -100
 
 local function pathOf(o) return o:GetFullName():match("%S+%s+(%S+)") end
@@ -401,45 +403,142 @@ local function pollGuestConsole(r, t)
     call(r, fn, t, why, onActor)
 end
 
--- The reward platforms loaded here, for the reports: what a platform is made
--- of in the save (its record), once when it is first seen and once more
--- REWARD_AGAIN s later when the record is another by then. From that it is
--- decided how the host's platform is made in a guest's game; nothing is sent.
-local function noteRewards(t)
-    local ok, found = pcall(native.all, REWARD_CLASS, 0x30)
-    for _, a in ipairs((ok and found) or {}) do
-        pcall(function()
-            if not a:IsValid() then return end
-            local path = pathOf(a)
-            local seen = rewards[path]
-            if seen and (seen.again or t - seen.at < REWARD_AGAIN) then return end
-            local bytes
-            local ps = native.first("VoyagePersistentSubsystem")
-            local pc = a.PersistentComponent
-            if native.persistOn and ps and ps:IsValid() and pc and pc:IsValid() then bytes = native.saveBytes(ps, pc, true) end
-            local hex = bytes and (bytes:sub(1, REWARD_BYTES):gsub(".", function(ch) return string.format("%02x", ch:byte()) end)) or "-"
-            if not seen then
-                rewards[path] = { at = t, bytes = bytes }
+-- The reward platform (the top of this file). Its crates: the game makes them when
+-- this player's camera is within NEAR of it in the water, so at the host alone. With
+-- another player that near they are made here by the game's own functions.
+-- shortcut: a platform so far from the host that its game unloaded it gives no crates
+-- until the host comes nearer.
+local function otherNear(a)
+    local l, hit = a:K2_GetActorLocation(), false
+    require("peers").each(function(_, doll)
+        local p = doll:K2_GetActorLocation()
+        if (p.X - l.X) ^ 2 + (p.Y - l.Y) ^ 2 < RW.NEAR ^ 2 then hit = true end
+    end)
+    return hit
+end
+
+local function rewardCrates(e, a)
+    if e.fill then
+        -- A moment after the crates, as the game does (SpawnItemType puts them in).
+        e.fill = nil
+        local items = {}
+        a.Items:ForEach(function(k) items[#items + 1] = k:get() end)
+        for _, item in ipairs(items) do if item:IsValid() then a:SpawnItemType(item) end end
+    elseif not a.SpawnedItems then
+        if a.BP_BuoyancyComponent:IsInWaterBody() and otherNear(a) then
+            a.SpawnedItems, e.fill = true, true
+            a:SpawnBoxes()
+            log("rocket reward platform %s: another player is at it, %d crate(s) made", e.id, #a.RewardBoxes)
+        end
+        return
+    end
+    local placed = require("placed")
+    for i = 1, #a.RewardBoxes do
+        local b = a.RewardBoxes[i]
+        if b and b:IsValid() then
+            local name = b:GetFName():ToString()
+            if not e.crates[name] and placed.fromSave(b) == false then e.crates[name] = placed.take(b) end
+        end
+    end
+end
+
+-- Host: the platforms loaded here. One made this session goes to the others with its
+-- record (placed.lua), like a thing a player placed; one of the save they have.
+local function findRewards()
+    for _, a in ipairs(native.all(RW.CLASS, 0x30) or {}) do
+        local pc = a:IsValid() and a.PersistentComponent
+        local id = pc and pc:IsValid() and tostring(pc.PersistentUniqueId)
+        if id and id ~= "0" then
+            local e = RW.own[id]
+            if not e then
+                e = rewardEntry({ id = id, crates = {}, at = -100 })
+                RW.own[id] = e
                 local l = a:K2_GetActorLocation()
-                log("rocket reward platform here: %s at %.0f %.0f %.0f, %d level(s), built %s, boxes spawned %s (%d), record %d bytes: %s",
-                    path, l.X, l.Y, l.Z, #a.Levels, tostring(a.CreatedInstances), tostring(a.SpawnedItems), #a.RewardBoxes, bytes and #bytes or 0, hex)
-            else
-                seen.again = true
-                if bytes ~= seen.bytes then
-                    log("rocket reward platform %s: its record is another %d s later, %d bytes: %s", path, REWARD_AGAIN, bytes and #bytes or 0, hex)
-                else
-                    log("rocket reward platform %s: its record is the same %d s later", path, REWARD_AGAIN)
-                end
-                seen.bytes = nil
+                log("rocket reward platform %s here at %.0f %.0f %.0f", id, l.X, l.Y, l.Z)
             end
-        end)
+            e.a = a
+            local placed = require("placed")
+            if not e.taken and placed.fromSave(a) == false then e.taken = placed.take(a) end
+            rewardCrates(e, a)
+        end
+    end
+end
+
+-- Host: where they are, when one moved, and now and then for who has come.
+local function sendRewards(t)
+    for id, e in pairs(RW.own) do
+        local a = e.a
+        if a then
+            local l, r = a:K2_GetActorLocation(), a:K2_GetActorRotation()
+            local w = e.sent
+            if not w or t - e.at >= RW.AGAIN or math.abs(l.X - w[1]) + math.abs(l.Y - w[2]) + math.abs(l.Z - w[3]) > RW.MOVED
+                or math.abs(r.Pitch - w[4]) + math.abs(r.Yaw - w[5]) + math.abs(r.Roll - w[6]) > RW.TURNED then
+                e.sent, e.at = { l.X, l.Y, l.Z, r.Pitch, r.Yaw, r.Roll }, t
+                net.send("rkpos", require("props").wire(id), string.format("%.1f", l.X), string.format("%.1f", l.Y),
+                    string.format("%.1f", l.Z), string.format("%.2f", r.Pitch), string.format("%.2f", r.Yaw), string.format("%.2f", r.Roll))
+            end
+        end
+    end
+end
+
+-- Where a followed platform is drawn at t: the way from one word of the host to the next.
+local function rewardAt(f, t)
+    local k = math.min(1, (t - f.t0) / POLL_EVERY)
+    local out = {}
+    for i = 1, 6 do
+        local d = f.to[i] - f.from[i]
+        if i > 3 then d = (d + 180) % 360 - 180 end
+        out[i] = f.from[i] + d * k
+    end
+    return out, k
+end
+
+-- Guest: its own platform (the copy, or the save's) follows the host's without physics:
+-- two games let it drift apart. The crates and the sinking are the host's to make.
+local function handleReward(msg)
+    if isHost or msg.from ~= net.HOST then return end
+    local wire, to = msg[3], {}
+    for i = 1, 6 do to[i] = tonumber(msg[3 + i]) end
+    if not wire or #to ~= 6 then return end
+    local t, f = now(), RW.follow[wire]
+    if f and f.a then
+        f.from, f.to, f.t0, f.still = rewardAt(f, t), to, t, nil
+        return
+    end
+    RW.follow[wire] = nil
+    local pc = require("props").findById(wire)
+    local a = pc and pc:IsValid() and pc:GetOwner()
+    if not (a and a:IsValid() and a:GetClass():GetFName():ToString() == RW.CLASS) then return end
+    a.SpawnedItems, a.SinkTimer = true, RW.NEVER
+    a.RootComponent:SetSimulatePhysics(false)
+    RW.follow[wire] = rewardEntry({ a = a, from = to, to = to, t0 = t })
+    log("rocket reward platform %s follows the host's", wire)
+end
+
+-- Every frame (main.lua), not with the tick: a player stands on it.
+function M.frame()
+    if next(RW.follow) == nil then return end
+    local t = now()
+    for wire, f in pairs(RW.follow) do
+        local a = not f.still and f.a
+        if a then
+            local p, k = rewardAt(f, t)
+            f.still = k >= 1
+            -- Not as a teleport: what stands on it is carried along.
+            a:K2_SetActorLocationAndRotation({ X = p[1], Y = p[2], Z = p[3] }, { Pitch = p[4], Yaw = p[5], Roll = p[6] }, false, {}, false)
+        elseif not f.still then
+            RW.follow[wire] = nil
+        end
     end
 end
 
 local function rescan(t)
     scanAt = t
     if not slots.take("rocket") then scanAt = t - SCAN_EVERY + 0.1 return end
-    noteRewards(t)
+    if isHost then
+        local okR, errR = pcall(findRewards)
+        if not okR then require("faults").fold("rocket-reward", "rocket reward error", errR) end
+    end
     local ok, found = pcall(native.all, CLASS, 0x30)
     local seen = {}
     for _, a in ipairs((ok and found) or {}) do
@@ -476,6 +575,10 @@ function M.tick()
             if isHost then pollHostConsole(r) else pollGuestConsole(r, t) end
         end)
         if not ok then rockets[path] = nil log.error("rocket error %s: %s", path, tostring(err)) end
+    end
+    if isHost then
+        local okR, errR = pcall(sendRewards, t)
+        if not okR then require("faults").fold("rocket-reward", "rocket reward error", errR) end
     end
 end
 
@@ -609,6 +712,7 @@ function M.handle(msg)
     if kind == "rkhatch" then handleHatch(msg) return true end
     if kind == "rkst" then handleState(msg) return true end
     if kind == "rkact" then handleAct(msg) return true end
+    if kind == "rkpos" then handleReward(msg) return true end
     if kind == "ready" then
         -- A guest's world has settled (power.lua answers it; not consumed here).
         if isHost and msg.from and msg.from ~= net.HOST then
@@ -625,7 +729,7 @@ end
 function M.soon() pollAt = -100 end
 
 function M.reset()
-    rockets, known, wanted, hostSt, hostLast, rewards = {}, {}, {}, {}, {}, {}
+    rockets, known, wanted, hostSt, hostLast, RW.own, RW.follow = {}, {}, {}, {}, {}, {}, {}
     scanAt, pollAt = -100, -100
 end
 

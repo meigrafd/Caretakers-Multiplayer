@@ -154,6 +154,7 @@ recv rest
 recv ring
 recv rkact
 recv rkhatch
+recv rkpos
 recv rkst
 recv roster
 recv rotate
@@ -348,6 +349,7 @@ send report
 send rest
 send rkact
 send rkhatch
+send rkpos
 send rkst
 send roster
 send sackp
