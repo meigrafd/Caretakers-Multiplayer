@@ -31,13 +31,13 @@ def _close(*links):
 def test_guest_sees_host_and_traffic_flows():
     host, guest = _pair()
     try:
-        host.host("testvard", "Bemno", "0.3")
+        host.host("testworld", "Bemno", "0.3")
         host.players = (3, 8)
         seen = []
         assert _until(lambda: seen.extend(guest.take_events()) or any("lanserver|" in s for s in seen), [host, guest])
         line = next(s for s in seen if "lanserver|" in s)
         _, _, _, addr, world, name, version, players, most = line.split("|")
-        assert (world, name, version, players, most) == ("testvard", "Bemno", "0.3", "3", "8")
+        assert (world, name, version, players, most) == ("testworld", "Bemno", "0.3", "3", "8")
         assert addr.endswith(":47220")
         to_host = guest.join(addr)
         assert to_host == ("127.0.0.1", 47220)
@@ -57,10 +57,10 @@ def test_guest_sees_host_and_traffic_flows():
 def test_two_player_announcement_is_listed_with_its_version():
     host, guest = _pair()
     try:
-        guest.disc.sendto(b"TLCLAN|gammal|Bemno|0.4|47020", ("127.0.0.1", 47232))
+        guest.disc.sendto(b"TLCLAN|old|Bemno|0.4|47020", ("127.0.0.1", 47232))
         seen = []
         assert _until(lambda: seen.extend(guest.take_events()) or seen, [guest])
-        assert seen[0].endswith("|gammal|Bemno|0.4||")
+        assert seen[0].endswith("|old|Bemno|0.4||")
     finally:
         _close(host, guest)
 
@@ -122,8 +122,8 @@ def test_session_over_lan_lets_several_guests_in():
                 s.flush()
             return False
 
-        s1.from_lua(b"hello|1|0.3||Ett")
-        s2.from_lua(b"hello|1|0.3||Tva")
+        s1.from_lua(b"hello|1|0.3||One")
+        s2.from_lua(b"hello|1|0.3||Two")
         assert _until(lambda: pump() or len(sh.peers) == 2, [host, g1, g2, stranger])
         # Not in the session: nothing a stranger sends reaches the mod.
         stranger.send_to(stranger.join("127.0.0.1:47220"), b"*0door|1|x")

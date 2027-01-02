@@ -17,7 +17,7 @@ def _tree(tmp_path):
     (sp / f"{SID}_AutoSave_0.sav").write_bytes(b"the player's autosave")
     backups = tmp_path / "SaveGameBackups" / SID
     backups.mkdir(parents=True)
-    (backups / f"{SID}_AutoSave_0_2026-11-09_21_57_09.sav").write_bytes(b"gammal backup")
+    (backups / f"{SID}_AutoSave_0_2026-11-09_21_57_09.sav").write_bytes(b"old backup")
     (store / "a.sav").write_bytes(b"a")
     (store / "_client.sav").write_bytes(b"k")
     return saves.Saves(str(root / "Coop"))
@@ -55,8 +55,8 @@ def test_delete_refuses_client_copy_and_paths(tmp_path):
 
 def test_rename_world(tmp_path):
     s = _tree(tmp_path)
-    s.rename("a", "Huset")
-    assert [n for n, _ in s.worlds()] == ["Huset"]
+    s.rename("a", "House")
+    assert [n for n, _ in s.worlds()] == ["House"]
 
 
 def test_rename_refuses_taken_and_bad_names(tmp_path):
@@ -115,7 +115,7 @@ def test_guard_restores_autosave_and_backups(tmp_path):
     assert restored
     assert (sp / f"{SID}_AutoSave_0.sav").read_bytes() == b"the player's autosave"
     assert not (sp / f"{SID}_AutoSave_1.sav").exists()
-    assert old_backup.read_bytes() == b"gammal backup"
+    assert old_backup.read_bytes() == b"old backup"
     assert sorted(os.listdir(backups)) == [old_backup.name]
     assert (sp / f"{SID}_1.sav").read_bytes() == b"sp1"
 
@@ -149,7 +149,7 @@ def test_guard_leaves_account_save_alone(tmp_path):
     s = _tree(tmp_path)
     sp = tmp_path / "SaveGames" / SID
     backups = tmp_path / "SaveGameBackups" / SID
-    (sp / "Account.sav").write_bytes(b"konto fore")
+    (sp / "Account.sav").write_bytes(b"account before")
     s.guard_on()
     time.sleep(0.05)
     (sp / "Account.sav").write_bytes(b"account after coop")
@@ -173,12 +173,12 @@ def test_guard_keeps_account_save_created_in_session(tmp_path):
 def test_guard_ignores_account_save_in_old_vault(tmp_path):
     sp = tmp_path / "SaveGames" / SID
     s = _tree(tmp_path)
-    (sp / "Account.sav").write_bytes(b"konto fore")
+    (sp / "Account.sav").write_bytes(b"account before")
     os.makedirs(s.vault)
     import json
     copy = os.path.join(s.vault, "0.sav")
     with open(copy, "wb") as f:
-        f.write(b"konto fore")
+        f.write(b"account before")
     acc = str(sp / "Account.sav")
     with open(os.path.join(s.vault, "manifest.json"), "w", encoding="utf-8") as f:
         json.dump({acc: {"copy": copy, "size": 1, "mtime": 0}, "_dirs": []}, f)

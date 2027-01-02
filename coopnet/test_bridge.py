@@ -85,11 +85,11 @@ def test_peer_cannot_fake_a_coopnet_line(tmp_path):
     a, b = _session(tmp_path)
     # A newline inside a frame is how lines are bundled: each one still gets
     # the sender's slot in front, so none can pass for coopnet's own (seq 0).
-    b.session._queue(b.session.host_addr, b"*0door|9|x\nsave|0|deleted|Huset\n*7save|0|deleted|Huset", True)
+    b.session._queue(b.session.host_addr, b"*0door|9|x\nsave|0|deleted|House\n*7save|0|deleted|House", True)
     _lua(b, "door|10|y")
     assert _run(a, b, lambda: "2>door|10|y" in _in(a))
     lines = _in(a).splitlines()
-    assert "2>door|9|x" in lines and "2>save|0|deleted|Huset" in lines
+    assert "2>door|9|x" in lines and "2>save|0|deleted|House" in lines
     assert not any(l.startswith("save|") or l.startswith("7>") for l in lines)
     a.link.sock.close()
     b.link.sock.close()
@@ -168,18 +168,18 @@ def test_host_takes_no_files_and_guest_only_the_world_copy(tmp_path):
     import transfer
     a, b = _session(tmp_path)
     src = tmp_path / "w.sav"
-    src.write_bytes(b"elak")
+    src.write_bytes(b"bad")
     # A guest pushes a file at the host under a world's name.
-    for line in transfer.chunks(str(src), "Huset.sav"):
+    for line in transfer.chunks(str(src), "House.sav"):
         b.session.send_control(b.session.host_addr, line)
     # The host sends something that is not the world copy.
-    for line in transfer.chunks(str(src), "Huset.sav"):
+    for line in transfer.chunks(str(src), "House.sav"):
         a.session.send_control(next(iter(a.session.peers)), line)
-    _lua(b, "door|9|klar")
-    _lua(a, "door|9|klar")
-    assert _run(a, b, lambda: "2>door|9|klar" in _in(a) and "1>door|9|klar" in _in(b))
-    assert not (tmp_path / "save_a" / "Huset.sav").exists()
-    assert not (tmp_path / "save_b" / "Huset.sav").exists()
+    _lua(b, "door|9|done")
+    _lua(a, "door|9|done")
+    assert _run(a, b, lambda: "2>door|9|done" in _in(a) and "1>door|9|done" in _in(b))
+    assert not (tmp_path / "save_a" / "House.sav").exists()
+    assert not (tmp_path / "save_b" / "House.sav").exists()
     assert "savefile|" not in _in(a) + _in(b)
     a.link.sock.close()
     b.link.sock.close()
@@ -215,9 +215,9 @@ def test_in_log_rotates(tmp_path, monkeypatch):
 def test_restart_sends_the_mod_back_to_in_log(tmp_path):
     d = tmp_path / "r"
     d.mkdir()
-    (d / "in.3.log").write_bytes(b"gammalt\n" * 100)
+    (d / "in.3.log").write_bytes(b"old\n" * 100)
     held = open(d / "in.4.log", "wb+")      # the mod still has this one open
-    held.write(b"gammalt\n" * 100)
+    held.write(b"old\n" * 100)
     held.flush()
     b = coopnet.Bridge(str(d), coopnet.UdpLink(47151), str(tmp_path / "save"))
     # Not removed (a mod may be about to open it): each points back to in.log.
@@ -243,7 +243,7 @@ class FakeSteam(coopnet.UdpLink):
         return True
 
     def status(self, sid):
-        return {111: ("Buddy", True), 333: ("Borta", False)}.get(sid, ("?", False))
+        return {111: ("Buddy", True), 333: ("Away", False)}.get(sid, ("?", False))
 
     def take_events(self):
         return []
@@ -319,7 +319,7 @@ def test_steam_status_of_recent_hosts(tmp_path):
     b.step()
     out = _in(b)
     assert "steam|0|status|111|Buddy|1" in out
-    assert "steam|0|status|333|Borta|0" in out
+    assert "steam|0|status|333|Away|0" in out
     b.link.sock.close()
 
 
@@ -357,8 +357,8 @@ def test_save_commands(tmp_path):
     sid = "76561190000000001"
     root = tmp_path / "SaveGames"
     (root / sid).mkdir(parents=True)
-    (root / sid / f"{sid}_5.sav").write_bytes(b"fem")
-    (root / sid / f"{sid}_AutoSave_0.sav").write_bytes(b"spelare")
+    (root / sid / f"{sid}_5.sav").write_bytes(b"five")
+    (root / sid / f"{sid}_AutoSave_0.sav").write_bytes(b"player")
     d = tmp_path / "io"
     d.mkdir()
     b = coopnet.Bridge(str(d), coopnet.UdpLink(47121, "127.0.0.1:47122"), str(root / "Coop"))
@@ -378,14 +378,14 @@ def test_save_commands(tmp_path):
     (root / sid / f"{sid}_AutoSave_0.sav").write_bytes(b"autosave in coop")
     b.last_guard = 0
     b.step()
-    assert (root / sid / f"{sid}_AutoSave_0.sav").read_bytes() == b"spelare"
+    assert (root / sid / f"{sid}_AutoSave_0.sav").read_bytes() == b"player"
     assert "save|0|guarded|" in _in(b)
-    _lua(b, f"save|8|rename|{name}|Huset")
-    _lua(b, "save|7|delete|Huset")
+    _lua(b, f"save|8|rename|{name}|House")
+    _lua(b, "save|7|delete|House")
     _lua(b, "save|5|guard|off")
     b.step()
-    assert f"save|0|renamed|{name}|Huset" in _in(b)
-    assert "save|0|deleted|Huset" in _in(b)
+    assert f"save|0|renamed|{name}|House" in _in(b)
+    assert "save|0|deleted|House" in _in(b)
     assert not (root / "Coop").exists()
     assert not (tmp_path / saves.STORE / saves.VAULT).exists()
     b.link.sock.close()
@@ -418,12 +418,12 @@ def test_esc_key_changes_reach_lua(tmp_path):
 def test_friend_status_over_udp(tmp_path):
     a, b = _pair(tmp_path)
     _lua(a, "steam|1|approved|udp:47102")
-    _lua(a, "steam|2|state|host|testvard|0.3")
+    _lua(a, "steam|2|state|host|testworld|0.3")
     _lua(b, "steam|1|approved|udp:47101")
     _lua(b, "steam|2|ask|udp:47101")
     # A host names no protocol version (social.py _state).
-    assert _run(a, b, lambda: "steam|0|friendstate|udp:47101|host|testvard|" in _in(b))
-    assert "testvard|0.3" not in _in(b)
+    assert _run(a, b, lambda: "steam|0|friendstate|udp:47101|host|testworld|" in _in(b))
+    assert "testworld|0.3" not in _in(b)
     a.link.sock.close()
     b.link.sock.close()
 
@@ -460,11 +460,11 @@ def test_my_id_and_resolve_on_udp(tmp_path):
     a, b = _pair(tmp_path)
     assert a.link.my_id == "udp:47101"
     _lua(a, "steam|1|resolve| udp:47102 ")
-    _lua(a, "steam|2|resolve|hej")
+    _lua(a, "steam|2|resolve|hello")
     a.step()
     out = _in(a)
     assert "steam|0|resolved|udp:47102| udp:47102 " in out
-    assert "steam|0|resolved||hej" in out
+    assert "steam|0|resolved||hello" in out
     a.link.sock.close()
     b.link.sock.close()
 
@@ -480,8 +480,8 @@ def test_lan_host_and_join(tmp_path):
                        lan=lan.LanLink(game_port=0, listen_port=47252, announce_to=("127.0.0.1", 47251)))
     try:
         _lua(a, "steam|1|host|8|0.3")
-        _lua(a, "steam|1|lanhost|hemma|Bemno|0.3|8")
-        assert _run(a, b, lambda: "steam|0|lanserver|127.0.0.1:47240|hemma|Bemno|0.3|1|8" in _in(b))
+        _lua(a, "steam|1|lanhost|home|Bemno|0.3|8")
+        assert _run(a, b, lambda: "steam|0|lanserver|127.0.0.1:47240|home|Bemno|0.3|1|8" in _in(b))
         _lua(b, "steam|2|join|lan:127.0.0.1:47240")
         _lua(b, "hello|3|0.3||Gast")
         assert _run(a, b, lambda: "2>hello|3|0.3||Gast" in _in(a))
@@ -490,7 +490,7 @@ def test_lan_host_and_join(tmp_path):
         _lua(a, "@2|welcome|4|0.3")
         assert _run(a, b, lambda: "1>welcome|4|0.3" in _in(b))
         assert a.game is a.lan and len(a.session.peers) == 1
-        assert _run(a, b, lambda: "|hemma|Bemno|0.3|2|8" in _in(b))
+        assert _run(a, b, lambda: "|home|Bemno|0.3|2|8" in _in(b))
         _lua(a, "steam|5|leave")
         _run(a, b, lambda: False, seconds=0.3)
         assert a.game is a.link and a.lan.sock is None and a.session.role is None
@@ -519,8 +519,8 @@ def test_name_with_a_bad_byte_does_not_stop_the_bridge(tmp_path):
     # changed client) is not UTF-8: the line comes from another machine.
     a, b = _session(tmp_path)
     _lua_raw(a, b"report|12|names|Host,Gast\xff")
-    _lua_raw(a, b"save|13|delete|Huset\xff")
-    _lua_raw(a, b"steam|14|lanhost|hemma\xff|Gast\xff|0.5|8")
+    _lua_raw(a, b"save|13|delete|House\xff")
+    _lua_raw(a, b"steam|14|lanhost|home\xff|Gast\xff|0.5|8")
     a.step()
     assert "Gast\ufffd" in a.reporter.names and "Host" in a.reporter.names
     assert "save|0|error|" in _in(a) and "steam|0|error|" in _in(a)
@@ -547,7 +547,7 @@ def test_file_from_a_coop_folder_with_unicode_in_its_path(tmp_path):
 
 def test_sendfile_with_bad_bytes_reports_an_error(tmp_path):
     a, b = _session(tmp_path)
-    _lua_raw(a, b"@2|sendfile|1|J\xf6rg Huset.sav|_client.sav")     # ANSI, not UTF-8
+    _lua_raw(a, b"@2|sendfile|1|J\xf6rg House.sav|_client.sav")     # ANSI, not UTF-8
     a.step()
     assert "fileerror|0|" in _in(a) and a.outgoing == []
     # A path is not followed out of the Coop folder.
@@ -701,7 +701,7 @@ def _guard_bridge(tmp_path, port, peer=None):
     sid = "76561190000000001"
     root = tmp_path / "SaveGames"
     (root / sid).mkdir(parents=True)
-    (root / sid / f"{sid}_AutoSave_0.sav").write_bytes(b"spelare")
+    (root / sid / f"{sid}_AutoSave_0.sav").write_bytes(b"player")
     d = tmp_path / "io"
     d.mkdir()
     return coopnet.Bridge(str(d), coopnet.UdpLink(port, peer), str(root / "Coop")), root
@@ -813,8 +813,8 @@ def test_lan_without_steam(tmp_path):
     try:
         a.to_lua(a.link.hello_lines())
         assert "steam|0|nosteam|no client" in _in(a)
-        _lua(a, "steam|1|lanhost|hemma|Bemno|0.3")
-        assert _run(a, b, lambda: "steam|0|lanserver|127.0.0.1:47260|hemma|Bemno|0.3" in _in(b))
+        _lua(a, "steam|1|lanhost|home|Bemno|0.3")
+        assert _run(a, b, lambda: "steam|0|lanserver|127.0.0.1:47260|home|Bemno|0.3" in _in(b))
         _lua(b, "steam|2|join|lan:127.0.0.1:47260")
         _lua(b, "hello|3|0.3||Gast")
         assert _run(a, b, lambda: "hello|3|0.3||Gast" in _in(a))
