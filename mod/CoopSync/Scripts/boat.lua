@@ -176,12 +176,34 @@ local function findAnchors(key, actor)
                 elseif c:GetClass():GetFName():ToString() == "VoyageCableComponent" then part.cable = c:GetFullName():match("%S+%s+(%S+)") end
             end
             part.module = o:GetFullName():match("%S+%s+(%S+)")
-            if part.anchor and part.root then list[#list + 1] = part end
+            if part.anchor and part.root then
+                list[#list + 1] = part
+                list.h = list.h or native.hold(o)
+            end
         end)
     end
-    anchorParts[key] = list
+    anchorParts[key], list.at, list.boat = list, now(), actor:GetAddress()
     log.debug("boat %s: %d anchors", key, #list)
     return list
+end
+-- The anchors of the boat as it is here now. Away from a boat for a while the game unloads it,
+-- and what is loaded again lies under another path (..._LevelInstance_<n>): the kept ones were
+-- found no more, an anchor was not told or followed from then on, and each miss is a search of
+-- 25 to 60 ms. The unloaded ones also stay in memory for up to a minute and read as they last
+-- were: both players away from the anchored boat and back, then the anchors wound up, the host
+-- went on telling the old ones' "down", and the guest's game let its own fall again.
+own.ANCHORS_AGAIN = 5       -- s until a boat without any is looked at again (it may be loading)
+function own.anchorList(key, actor)
+    local list = anchorParts[key]
+    if list and (list.boat ~= actor:GetAddress() or list.h and not native.held(list.h)
+        or #list == 0 and now() - (list.at or 0) >= own.ANCHORS_AGAIN) then
+        if list.h then
+            native.unhold(list.h)
+            own.modCache[key] = nil
+        end
+        list = nil
+    end
+    return list or findAnchors(key, actor)
 end
 
 -- And whether it could be read: while the boat is being loaded its modules are
@@ -204,7 +226,7 @@ end
 -- only the host's game knew of (player report 29/11).
 local function moduleAnchors(key, actor)
     local out = {}
-    for _, part in ipairs(anchorParts[key] or findAnchors(key, actor)) do
+    for _, part in ipairs(own.anchorList(key, actor)) do
         if part.module then
             local down, known = anchorDown(part)
             if known then out[#out + 1] = part.module:match("[^%.]+$") .. "=" .. (down and 1 or 0) end
@@ -237,7 +259,7 @@ end
 -- 0.2.6's boat.lua with the rest of the mod moved it).
 local function stowRaisedAnchors(key, actor, moored)
     local kml = StaticFindObject("/Script/Engine.Default__KismetMathLibrary")
-    for _, part in ipairs(anchorParts[key] or findAnchors(key, actor)) do
+    for _, part in ipairs(own.anchorList(key, actor)) do
         if not part.held and part.module and not anchorDown(part) then
             local a, r = StaticFindObject(part.anchor), StaticFindObject(part.root)
             if a and a:IsValid() and r and r:IsValid() then
@@ -333,7 +355,7 @@ function own.resetCable(c) c:Reset() end
 
 -- moved: the hull was placed this frame.
 local function holdAnchors(key, actor, moved)
-    local list = anchorParts[key] or findAnchors(key, actor)
+    local list = own.anchorList(key, actor)
     local t = now()
     local at = own.anchorsAt[key]
     local check = not at or t - at >= CFG.ANCHOR_CHECK or t < at or t < (own.anchorsHot[key] or 0)
@@ -912,6 +934,9 @@ local function sendState(key, actor, driving, force)
         own.thinned = own.thinned + 1
         return
     end
+    local helm = own.helmNow(key)       -- another player at the wheel of the boat this game runs (own.HR)
+    driving = driving or helm ~= nil
+    if tickMyKey == key then helm = nil end
     local root = body(actor) or actor.RootComponent
     local l = root:K2_GetComponentLocation()
     local r = root:K2_GetComponentRotation()
@@ -965,7 +990,10 @@ local function sendState(key, actor, driving, force)
         z(string.format("%.3f", control(actor, "GetSteeringActual"))), h and 1 or 0, modulesOrEmpty(key, actor),
         -- 21: the round this game owns the boat in; 22: taken from an owner that
         -- went away, so the throttle sent is not a driver's.
-        epochOf(key), own.forced[key] and 1 or 0)
+        epochOf(key), own.forced[key] and 1 or 0,
+        -- 23: the slot of who is at the wheel (0: nobody); 24: the host's game runs this
+        -- boat whoever steers (own.HR).
+        driving and (helm and helm.slot or me()) or 0, own.runs[key] and 1 or 0)
     -- Everything but the stamp (14th here, field 16 on the wire).
     local c = g.cur
     local k = table.concat(c, "|", 1, 13) .. "|" .. table.concat(c, "|", 15, c.n)
@@ -1022,7 +1050,7 @@ local function followModuleAnchors(key, actor, list)
     m.readAt = t
     if due then m.dueAt = nil end
     local byName = {}
-    for _, part in ipairs(anchorParts[key] or findAnchors(key, actor)) do
+    for _, part in ipairs(own.anchorList(key, actor)) do
         if part.module then byName[part.module:match("[^%.]+$")] = part end
     end
     for _, name in ipairs(m.cur) do
@@ -1032,11 +1060,16 @@ local function followModuleAnchors(key, actor, list)
         -- Winding up takes about 12 s and the anchor reads as down meanwhile: called
         -- on every frame it lifted 606 times in 12 s (player report 30/11).
         -- Kept ANCHOR_STEADY: the same sum as dueAt, so the pass at dueAt sees it.
-        if part and t >= h.since + CFG.ANCHOR_STEADY and (not h.cmdAt or t - h.cmdAt >= CFG.MODULE_ANCHOR_RETRY)
+        -- Wound by this player's hand, it goes to the host's game, which runs the boat.
+        if part and own.anchorByHand(key, actor, name, h, own.anchorSays(part), want) then
+            log.debug("boat %s: anchor %s is worked here, told player %d", key, name:match("Anchor[%w_]*") or name, ownerId(key))
+        elseif part and t >= h.since + CFG.ANCHOR_STEADY and (not h.cmdAt or t - h.cmdAt >= CFG.MODULE_ANCHOR_RETRY)
             and anchorDown(part) ~= want then
             h.cmdAt = t
             local comp = StaticFindObject(part.module).VoyageAnchor
             if want then comp:DropAnchor() else comp:LiftAnchor() end
+            -- The boat's own flag goes along with them: that is no player's hand either.
+            if anchorHeld[key] then anchorHeld[key].agreed = nil end
             log.debug("boat %s: anchor %s %s as on player %d", key, name:match("Anchor[%w_]*") or name, want and "down" or "up", ownerId(key))
         end
     end
@@ -1745,7 +1778,9 @@ local function follow(key, actor, s)
     if now() - h.since >= CFG.ANCHOR_STEADY and (s.anchors ~= s.anchorsSeen or now() - (s.anchorsAt or 0) > 0.5) then
         s.anchorsSeen, s.anchorsAt = s.anchors, now()
         local okA, anch = pcall(function() return actor.AnchorsDropped end)
-        if okA and anch ~= s.anchors then
+        if okA and own.anchorByHand(key, actor, "*", h, anch, s.anchors) then
+            log.debug("boat %s: the anchors are worked here, told player %d", key, ownerId(key))
+        elseif okA and anch ~= s.anchors then
             if s.anchorsLogged ~= s.anchors then log.debug("boat %s: anchor %s", key, s.anchors and "down" or "up") end
             s.anchorsLogged = s.anchors
             if s.anchors then actor:DropAnchors() else actor:LiftAnchors() end
@@ -2108,7 +2143,7 @@ local function keepAnchorsUp(key, actor, why)
         lifted = lifted + 1
         what[#what + 1] = "the boat"
     end
-    for i, part in ipairs(anchorParts[key] or findAnchors(key, actor)) do
+    for i, part in ipairs(own.anchorList(key, actor)) do
         pcall(function()
             local m = part.module and StaticFindObject(part.module)
             local comp = m and m:IsValid() and m.VoyageAnchor
@@ -2151,7 +2186,7 @@ local LH = { DECIDE = 60, first = {}, hold = {}, taken = {} }
 function LH.anyDown(key, actor)
     local ok, down = pcall(function() return actor.AnchorsDropped end)
     if ok and down then return true end
-    for _, part in ipairs(anchorParts[key] or findAnchors(key, actor)) do
+    for _, part in ipairs(own.anchorList(key, actor)) do
         if part.module and anchorDown(part) then return true end
     end
     return false
@@ -2342,6 +2377,14 @@ own.UNSTUCK = { up = 200, back = 500, RELOCATE = 1500, TRIES = 12, MOVED = 50 }
 function M.unstuck()
     local okD, key, a = pcall(drivenKey)
     if not (okD and key and a) then return "nodrive" end
+    -- At the wheel of the boat the host's game runs: that game frees it.
+    if own.steering and own.steering.key == key then
+        net.send("helm", key, own.nextHelm(), "free")
+        return "ok"
+    end
+    return own.unstick(key, a)
+end
+function own.unstick(key, a)
     local okG, moved = pcall(function()
         local U = own.UNSTUCK
         local l0 = a.RootComponent:K2_GetComponentLocation()
@@ -3202,7 +3245,8 @@ end
 -- child actor components of BP_Throttle / BP_Steering. Whoever controls the
 -- boat sends their values; the follower sets them, so the levers move along
 -- and are already right when the follower takes the helm.
-CFG.CONTROL_CLASSES = { "BP_Throttle_C", "BP_Steering_C" }
+-- (The Surface Runner's wheel is a class of its own.)
+CFG.CONTROL_CLASSES = { "BP_Throttle_C", "BP_Steering_C", "BP_SteeringTruck_C" }
 local lastControls, lastControlSend = {}, 0
 
 local leverLogged = false
@@ -3269,6 +3313,9 @@ local function applyControls()
     if not next(wantControls) then return end
     for _, c in ipairs(controlLevers()) do
         local want = wantControls[c.key]
+        -- The levers in this player's own hands (own.steering) are not led by the host, which
+        -- hears of them a moment later.
+        if want and own.steering and (c.boat == nil or c.boat == own.steering.key) then want = nil end
         if want and math.abs(c.lever.Value - want) > 0.001 then
             local ok, err = pcall(function() c.lever:SetValue(want, false) end)
             if not ok then log.error("boat: lever %s: %s", c.key, tostring(err)) end
@@ -3290,6 +3337,7 @@ local function adopt(key, id, epoch)
     if epoch == curEpoch and id == curId then return true end
     owner[key] = { id = id, epoch = epoch }
     if id == curId then return true end
+    own.changed[key], own.said[key] = now(), id == net.HOST and own.hostOn() or nil       -- (own.HR)
     -- This game's gate kept its line from before (gate.lua): a stale pose and
     -- round as pre-roll when it takes the boat again.
     own.quiet[key], own.forced[key], own.gates[key] = 0, nil, nil
@@ -3309,6 +3357,7 @@ end
 -- state it sends next carries the round, a bclaim does where no state follows.
 local function take(key)
     owner[key] = { id = me(), epoch = epochOf(key) + 1 }
+    own.changed[key], own.said[key] = now(), nil       -- (own.HR)
     own.quiet[key], own.forced[key], own.gates[key] = nil, nil, nil
     -- A take-over is no load (anchorRules): `== true` so nil never turns it back into one.
     LH.hold[key], LH.taken[key] = nil, #M.linesOf(key) > 0
@@ -3798,6 +3847,12 @@ function M.peerLeft(slot)
         if k:match("/(%d+)$") == tostring(slot) then own.corrected[k] = nil end
     end
     if not isHost then return end
+    for key, h in pairs(own.helm) do        -- at the wheel of a boat this game runs
+        if h.slot == slot then
+            own.helm[key] = nil
+            if boats[key] and not M.peerControls(key) then own.helmLost(key, boats[key], slot) end
+        end
+    end
     for key, o in pairs(owner) do
         if o.id == slot then
             local actor = boats[key]
@@ -3859,13 +3914,20 @@ end
 -- they fell again after every lift while another sailed it, and a boat taken
 -- over had them down with metres of cable out (found and written by AgentKush,
 -- upstream pull request 32). Off while another game moves the boat; its mover
--- keeps the rule.
+-- keeps the rule, but the others' figures are nobody to it: while one of them is that near
+-- the boat is not left (the host's game runs it up to own.HR.FAR away from the host).
+function own.friendNear(key)
+    local was = lastSent[key]
+    return own.runs[key] == true and was ~= nil and M.peers ~= nil and M.peers.nearest2 ~= nil
+        and own.tiers.near(M.peers.nearest2(was.l.X, was.l.Y, was.l.Z))
+end
 M.killSwitch = {}           -- key -> true while this game's is off
 function M.dropWhenLeft(key, actor, follows)
-    if follows and actor.bKillSwitch then
+    local off = follows or own.friendNear(key)
+    if off and actor.bKillSwitch then
         actor.bKillSwitch = false
         M.killSwitch[key] = true
-    elseif not follows and M.killSwitch[key] then
+    elseif not off and M.killSwitch[key] then
         actor.bKillSwitch = true
         M.killSwitch[key] = nil
     end
@@ -3901,7 +3963,12 @@ function M.tick()
     -- others with nothing in the log (audit #70).
     do
         local okC, errC = true, nil
-        if anyPeer then okC, errC = pcall(applyControls) elseif anyOwn then okC, errC = pcall(sendControls) end
+        if anyPeer then okC, errC = pcall(applyControls)
+        elseif anyOwn then
+            if own.wantHelm then okC, errC = pcall(own.applyHelm) end
+            local okS, errS = pcall(sendControls)
+            if not okS then okC, errC = okS, errS end
+        end
         if not okC then require("faults").fold("boat-lever", "boat lever error", errC) end
     end
     -- Seconds of this game's own time: after a hitch here the owner's states
@@ -3913,21 +3980,28 @@ function M.tick()
     -- drives steps straight out again. remote holds only the owner's states,
     -- so of two who sit down at once the one who lost the boat (adopt) is the
     -- one who steps out.
-    if myKey and not iOwn(myKey) then
-        local r = remote[myKey]
-        if r and r.driving and now() - r.t < 1.0 then
+    if myKey then
+        local who = own.atWheel(myKey)
+        if who then
             local ok = pcall(function() myBoat:OnExitVehicle() end)
-            log("boat %s: player %s is already driving, getting out (%s)", myKey, tostring(r.from), ok and "ok" or "error")
+            log("boat %s: player %s is already driving, getting out (%s)", myKey, tostring(who), ok and "ok" or "error")
             -- Said on screen too: got out without a word, the player took it
             -- for steering not being blocked (user 2026-12-17).
-            pcall(function() require("notice").steers(require("lobby").nameOf(r.from) or ("Player " .. tostring(r.from))) end)
+            pcall(function() require("notice").steers(require("lobby").nameOf(who) or ("Player " .. tostring(who))) end)
             myKey, myBoat = nil, nil
         end
+    end
+    -- The host's game runs the boat this player is at the wheel of: it is told of the
+    -- levers, and the boat is followed here like any other the host moves.
+    if own.helmTick(myKey, myBoat) then
+        if not boats[myKey] then boats[myKey] = myBoat end
+        myKey, myBoat = nil, nil
     end
     tickMyKey = myKey
     if myKey and not boats[myKey] then boats[myKey] = myBoat end
     for key, actor in pairs(boats) do
         if actor:IsValid() then
+            if isHost then own.runsTick(key, actor) end
             if key == myKey then
                 if not iOwn(key) then
                     -- A moored boat stays held (hull physics off) when someone takes the wheel.
@@ -3992,7 +4066,7 @@ function M.tick()
                 end
                 if not (hold[key] and hold[key].x) then setHullPhysics(key, actor, true) end
                 if usable(key, actor) then
-                    local okH, errH = pcall(updateHold, key, actor, false)
+                    local okH, errH = pcall(updateHold, key, actor, own.helmNow(key) ~= nil)
                     if not okH then log.error("boat mooring error: %s", tostring(errH)) end
                 end
                 sendState(key, actor, false)
@@ -4015,7 +4089,7 @@ function M.tick()
                         local okT, errT = pcall(own.forcedTake, key, actor, string.format("player %d is silent", ownerId(key)))
                         if not okT then log.error("boat %s: takeover: %s", key, tostring(errT)) end
                     elseif isHost then
-                        local okB, errB = pcall(own.handBack, key, actor, tickDt)
+                        local okB, errB = pcall(own.runs[key] and own.takeToRun or own.handBack, key, actor, tickDt)
                         if not okB then log.error("boat %s: taking back: %s", key, tostring(errB)) end
                     end
                 end
@@ -4036,14 +4110,18 @@ end
 -- A guest 2.3 km away took the parked boat for a line its game had only
 -- unloaded (2026-12-16, 23:23). Unknown places (no player yet) decide nothing.
 CFG.CLAIM_REACH = 5200
-function own.claimFar(actor)
+function own.playerFrom(actor)
     local ok, d = pcall(function()
         local pawn = localPC().Pawn
         if not (pawn and pawn:IsValid()) then return nil end
         local p, b = pawn:K2_GetActorLocation(), actor:K2_GetActorLocation()
         return math.sqrt((p.X - b.X) ^ 2 + (p.Y - b.Y) ^ 2 + (p.Z - b.Z) ^ 2)
     end)
-    if ok and d and d > CFG.CLAIM_REACH then return d end
+    return ok and d or nil
+end
+function own.claimFar(actor)
+    local d = own.playerFrom(actor)
+    if d and d > CFG.CLAIM_REACH then return d end
 end
 
 -- Why this game may not take the boat now, or nil.
@@ -4058,7 +4136,8 @@ end
 
 function M.claim(why)
     for key, actor in pairs(boats) do
-        if key:sub(1, 2) == "id" and actor:IsValid() and M.peerControls(key) then
+        -- (The host's game runs it: that holds it by the lines of all.)
+        if key:sub(1, 2) == "id" and actor:IsValid() and M.peerControls(key) and not own.hostRunsIt(key) then
             local not_ = own.cannotTake(actor, remote[key])
             if not_ then
                 log("boat %s: %s, %s, not taking over", key, why, not_)
@@ -4117,14 +4196,201 @@ function own.takeNow(key, actor, why)
     log("boat %s: %s, I steer now", key, why)
 end
 
+-- The host's game runs the boat, whoever steers (host setting "hostboat", off by default).
+-- Else the boat is run by the game of whoever is at the wheel, and with every change of
+-- driver its place, its speed and what counts on deck move from one game to another.
+-- A friend at the wheel has the levers in their own hands at once; the host's game is told
+-- where they stand ("helm": key, number, "1", lever=value,...), moves its own levers there
+-- and the boat with them, and the friend sees the boat as the host has it, a moment later.
+-- Only while the host is near the boat (NEAR cm, until FAR): farther off its game has not
+-- got the rocks and quays there, and the driver's game runs the boat as without the setting.
+-- The state says which of the two it is (field 24) and who is at the wheel (23).
+--   EVERY: the levers are told again after that long without a change. HELM: a friend not
+--   heard for so long is not at the wheel. GONE: and after this long the throttle goes to
+--   0, nobody has it in hand. WAIT: a friend at the wheel takes the boat over when the host
+--   has been silent so long. SETTLE: a boat that has just changed hands is left alone.
+own.HR = { NEAR = 15000, FAR = 22000, EVERY = 0.25, HELM = 1, GONE = 4, WAIT = 3, SETTLE = 2 }
+own.runs = {}               -- host: key -> true while it runs the boat
+own.helm = {}               -- host: key -> { slot, n, t }: the friend at the wheel
+own.said = {}               -- guest: key -> true while the host says that it runs the boat
+own.changed = {}            -- key -> when the boat last changed hands
+own.steering = nil          -- guest: { key, s, at }: at the wheel of a boat the host runs
+own.helmNo = 0
+function own.nextHelm() own.helmNo = own.helmNo + 1 return own.helmNo end
+function own.hostOn()
+    local ok, on = pcall(function() return require("hostset").get("hostboat") end)
+    return ok and on == true
+end
+
+-- Host: does it run this boat now?
+function own.runsTick(key, actor)
+    local runs = false
+    if usable(key, actor) and own.hostOn() then
+        local d = own.playerFrom(actor)
+        -- No body for a moment (getting into something): as it was.
+        if d then runs = d <= (own.runs[key] and own.HR.FAR or own.HR.NEAR) else runs = own.runs[key] == true end
+    end
+    if runs ~= (own.runs[key] == true) then
+        own.runs[key] = runs or nil
+        log("boat %s: %s", key, runs and "my game runs it, whoever steers" or "whoever steers runs it (I am too far away, or the setting is off)")
+    end
+    local h = own.helm[key]
+    if h and (now() - h.t > own.HR.GONE or M.peerControls(key)) then
+        own.helm[key] = nil
+        if not M.peerControls(key) then own.helmLost(key, actor, h.slot) end
+    end
+end
+-- Nobody has the throttle in hand any more: back to 0, as with an owner that is gone.
+function own.helmLost(key, actor, slot)
+    local ok, n = pcall(own.zeroThrottle, actor)
+    log("boat %s: player %s at the wheel is gone, throttle put to 0 on %s lever(s)", key, tostring(slot), ok and tostring(n) or "?")
+end
+function own.helmNow(key)
+    local h = own.helm[key]
+    if h and now() - h.t < own.HR.HELM then return h end
+end
+-- Host: the boat is a guest's and this game is to run it.
+function own.takeToRun(key, actor)
+    local r = remote[key]
+    if not (r and now() - r.t < 0.5) or now() - (own.changed[key] or -100) < own.HR.SETTLE then return end
+    if r.driving then own.helm[key] = { slot = r.driver or r.from, n = 0, t = now() } end
+    own.takeNow(key, actor, "the host's game runs the boat")
+end
+
+-- Guest: the host runs this boat (and has not fallen silent).
+function own.hostRunsIt(key)
+    return not isHost and own.said[key] == true and ownerId(key) == net.HOST and (own.quiet[key] or 0) < own.HR.WAIT
+end
+-- Another player at the wheel of the boat this one has just sat down in, or nil.
+function own.atWheel(key)
+    if not M.peerControls(key) then
+        local h = own.helmNow(key)
+        return h and tickMyKey ~= key and h.slot or nil
+    end
+    local r = remote[key]
+    if not (r and r.driving and now() - r.t < 1.0) then return nil end
+    local who = r.driver or r.from
+    if who ~= me() then return who end
+end
+-- Guest, every tick: at the wheel (key) of a boat the host runs? Then the host is told.
+function own.helmTick(key, actor)
+    local S = own.steering
+    if not (key and own.hostRunsIt(key)) then
+        if S then
+            own.steering = nil
+            net.send("helm", S.key, own.nextHelm(), "0")
+            log("boat %s: no longer at the wheel%s", S.key, key and ", the host does not run it any more" or "")
+        end
+        return false
+    end
+    if not S or S.key ~= key then
+        S = { key = key, at = -100 }
+        own.steering, catchup[key] = S, nil
+        log("boat %s: I steer, the host's game runs it", key)
+    end
+    local t = {}
+    for _, c in ipairs(controlLevers()) do
+        if c.boat == nil or c.boat == key then t[#t + 1] = c.key .. "=" .. string.format("%.3f", c.lever.Value) end
+    end
+    local s = table.concat(t, ",")
+    if s ~= S.s or now() - S.at >= own.HR.EVERY then
+        S.s, S.at = s, now()
+        net.send("helm", key, own.nextHelm(), "1", s)
+    end
+    return true
+end
+-- Host: what a friend at the wheel says.
+function own.helmSays(from, key, n, what, levers)
+    local actor = key and boats[key]
+    if not (isHost and n and actor and actor:IsValid()) or M.peerControls(key) then return end
+    local h = own.helm[key]
+    local mine = h and h.slot == from
+    if mine and n <= h.n then return end
+    if what == "free" then
+        if mine then h.n = n log("boat %s: player %d frees it: %s", key, from, own.unstick(key, actor)) end
+        return
+    end
+    if what == "0" then
+        if mine then own.helm[key] = nil end
+        return
+    end
+    -- One at the wheel: this player, or the friend who was there first (they get out
+    -- when the state says who has it, own.atWheel).
+    if tickMyKey == key or (not mine and own.helmNow(key)) then return end
+    if not mine then log("boat %s: player %d steers, my game runs it", key, from) end
+    own.helm[key], own.forced[key] = { slot = from, n = n, t = now() }, nil
+    own.wantHelm = own.wantHelm or {}
+    for k, v in (levers or ""):gmatch("([^,]+)=(%-?[%d%.]+)") do own.wantHelm[k] = tonumber(v) end
+end
+function own.applyHelm()
+    local want = own.wantHelm
+    own.wantHelm = nil
+    for _, c in ipairs(controlLevers()) do
+        local v = want[c.key]
+        if v and math.abs(c.lever.Value - v) > 0.001 then c.lever:SetValue(v, false) end
+    end
+end
+
+-- An anchor worked by hand in a game that does not move the boat (at the wheel, the button
+-- or the winch itself): followed, it went back to how the other game has it, and nobody but
+-- the one who moved the boat could work them. h: what is kept of the followed anchor; it
+-- was as the other game has it (h.agreed) and is not any more, and a player of this game is
+-- there: the other game is told and does it, and the anchor here is left alone meanwhile.
+own.HAND = { NEAR = 3500, WAIT = 4 }
+function own.anchorSays(part)
+    local m = part.module and StaticFindObject(part.module)
+    local ok, down = pcall(function() return m.VoyageAnchor.AnchorDropped end)
+    if ok and type(down) == "boolean" then return down end
+end
+function own.anchorByHand(key, actor, name, h, is, want)
+    if h.told and now() - h.told < own.HAND.WAIT and is ~= want then return true end
+    if is == nil or is == want then h.agreed = is ~= nil or nil return false end
+    if not h.agreed then return false end
+    h.agreed = nil
+    local d = own.playerFrom(actor)
+    if not d or d > own.HAND.NEAR then return false end
+    h.told = now()
+    -- One anchor dropped at its winch and the boat says "dropped" too: told as the boat's,
+    -- the other game dropped them all. The boat's own is all of them.
+    if name ~= "*" or own.anchorsAll(key, actor, is) then net.send("banch", key, name, is and 1 or 0) end
+    return true
+end
+function own.anchorsAll(key, actor, is)
+    for _, part in ipairs(own.anchorList(key, actor)) do
+        if part.module and own.anchorSays(part) == not is then return false end
+    end
+    return true
+end
+function own.anchorAsked(from, key, name, down)
+    local actor = key and boats[key]
+    if not (actor and actor:IsValid()) or M.peerControls(key) or not usable(key, actor) then return end
+    own.modCache[key] = nil
+    if name == "*" then
+        if actor.AnchorsDropped ~= down then
+            log("boat %s: player %d has the anchors %s", key, from, down and "dropped" or "lifted")
+            if down then actor:DropAnchors() else actor:LiftAnchors() end
+        end
+        return
+    end
+    for _, part in ipairs(own.anchorList(key, actor)) do
+        if part.module and part.module:match("[^%.]+$") == name and own.anchorSays(part) ~= down then
+            log("boat %s: player %d has anchor %s %s", key, from, name:match("Anchor[%w_]*") or name, down and "dropped" or "lifted")
+            local comp = StaticFindObject(part.module).VoyageAnchor
+            if down then comp:DropAnchor() else comp:LiftAnchor() end
+        end
+    end
+end
+
 -- Every kind here goes to every player (net.send), so a guest also gets what
 -- another guest sent: msg.from says whose it is, and only the boat's owner is
 -- listened to.
 function M.handle(msg)
     local kind = msg[1]
-    if kind ~= "boat" and kind ~= "bctl" and kind ~= "bhp" and kind ~= "bclaim" then return false end
+    if kind ~= "boat" and kind ~= "bctl" and kind ~= "bhp" and kind ~= "bclaim" and kind ~= "helm" and kind ~= "banch" then return false end
     local from = msg.from
     if not from then return true end
+    if kind == "helm" then own.helmSays(from, msg[3], tonumber(msg[4]), msg[5], msg[6]) return true end
+    if kind == "banch" then own.anchorAsked(from, msg[3], msg[4], msg[5] == "1") return true end
     if kind == "bctl" then
         -- Only from a player that moves a saved boat, as far as this game knows
         -- (the lever's key is not the boat's): a stale value is sent again
@@ -4177,6 +4443,7 @@ function M.handle(msg)
         return true
     end
     own.quiet[key] = 0
+    if from == net.HOST then own.said[key] = msg[24] == "1" or nil end       -- (own.HR)
     -- One stream per sender: after another owner what was kept is not continued.
     local prev = remote[key]
     if prev and prev.from ~= from then prev = nil end
@@ -4196,7 +4463,7 @@ function M.handle(msg)
     remote[key] = {
         from = from, seq = msg.seq, run = msg.run, st = st, t = now(), buf = buf, throttle = tonumber(msg[17]), steer = tonumber(msg[18]),
         v = (n[10] and n[11] and n[12]) and { X = n[10], Y = n[11], Z = n[12], W = n[13] or 0 } or nil,
-        anchors = msg[14] == "1", driving = msg[15] == "1",
+        anchors = msg[14] == "1", driving = msg[15] == "1", driver = msg[15] == "1" and tonumber(msg[23]) or nil,
         -- Kept across messages: reset with each one, the follower lifted the
         -- anchors 20 times a second (2026-11-18).
         held = msg[19] == "1",
@@ -4227,6 +4494,7 @@ function M.reset()
     own.gates, own.modCache, own.seenAt, own.settling, own.grid = {}, {}, {}, {}, {}
     anchorParts, soft, throttleLow, anchorLiftAt, lastSet, trapLast, restartAnchors = {}, {}, {}, {}, {}, {}, {}
     LH.first, LH.hold, LH.taken = {}, {}, {}
+    own.runs, own.helm, own.said, own.changed, own.steering, own.wantHelm = {}, {}, {}, {}, nil, nil
     liftTimes, anchorRestUntil, anchorHeld, moduleHeld = {}, {}, {}, {}
     wantControls, lastControls, lastControlSend, orderedPawn, lastRel = {}, {}, 0, nil, nil
     M.standing = nil

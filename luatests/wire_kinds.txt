@@ -3,6 +3,7 @@
 # version 0.5.10-mp8
 recv amon
 recv anim
+recv banch
 recv bclaim
 recv bctl
 recv bhp
@@ -61,6 +62,7 @@ recv growask
 recv heal
 recv healset
 recv hello
+recv helm
 recv hoop
 recv hostbye
 recv hostmove
@@ -207,6 +209,7 @@ recv wvols
 recv zap
 recv zone
 send amon
+send banch
 send bclaim
 send bctl
 send bhp
@@ -261,6 +264,7 @@ send growask
 send heal
 send healset
 send hello
+send helm
 send hoop
 send hostbye
 send hostmove

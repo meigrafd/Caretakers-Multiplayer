@@ -713,6 +713,7 @@ local SETTINGS = {
     { key = "friendspawn", label = "mp_friendspawn", d = "mp_d_friendspawn", toggle = true, indent = true },
     { key = "solid", label = "mp_solid", d = "mp_d_solid", toggle = true },
     { key = "boatsafe", label = "mp_boatsafe", d = "mp_d_boatsafe", toggle = true },
+    { key = "hostboat", label = "mp_hostboat", d = "mp_d_hostboat", toggle = true },
     { sec = "mp_sec_save" },
     { key = "autosave", label = "mp_autosave", d = "mp_d_autosave" },
     { key = "savenote", label = "mp_savenote", d = "mp_d_savenote", toggle = true, indent = true },

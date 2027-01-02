@@ -160,7 +160,8 @@ def test_an_anchor_that_cannot_be_read_is_not_told_as_wound_up(game):
     moduleAnchors = find("moduleAnchors")
     local _, f, i = find("anchorParts")
     local parts = debug.getupvalue and select(2, debug.getupvalue(f, i))
-    parts.id5 = { { module = "/Game/B.B:L.Anchor_1" }, { module = "/Game/B.B:L.Anchor_2" } }
+    parts.id5 = { { module = "/Game/B.B:L.Anchor_1" }, { module = "/Game/B.B:L.Anchor_2" }, boat = 1 }
+    actor = { GetAddress = function() return 1 end }
     StaticFindObject = function(p)
         if p:find("Anchor_1", 1, true) then
             return { VoyageAnchor = { AnchorDropped = true }, IsValid = function() return true end }
@@ -179,7 +180,8 @@ def test_a_module_not_given_out_is_asked_nothing(game):
     moduleAnchors = find("moduleAnchors")
     local _, f, i = find("anchorParts")
     local parts = select(2, debug.getupvalue(f, i))
-    parts.id5 = { { module = "/Game/B.B:L.Anchor_1" }, { module = "/Game/B.B:L.Anchor_2" }, { module = "/Game/B.B:L.Anchor_3" } }
+    parts.id5 = { { module = "/Game/B.B:L.Anchor_1" }, { module = "/Game/B.B:L.Anchor_2" }, { module = "/Game/B.B:L.Anchor_3" }, boat = 1 }
+    actor = { GetAddress = function() return 1 end }
     -- UE4SS gives a null value for every field of a dead object, and calling one fails.
     local null = setmetatable({}, { __index = function(_, k)
         if k == "IsValid" then return function() return false end end
