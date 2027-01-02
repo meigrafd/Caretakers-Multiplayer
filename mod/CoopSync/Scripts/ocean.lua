@@ -92,12 +92,13 @@ local function loot()
                         local placed = a:GetFName():ToString():find("_UAID_", 1, true) ~= nil
                         c = itemEntry { untilT = t + RECHECK + math.random() * RECHECK_SPREAD, id = tostring(id), item = it, a = a,
                             sack = a:GetClass():GetFName():ToString():find("Eggsack", 1, true) ~= nil,
+                            mine = a:GetClass():GetFName():ToString() == "BP_SeaMine_C",
                             saved = placed or (okZ and zone ~= "None" and zone ~= "") }
                     end
                 end
             end
             cache[addr] = c
-            if not c.none then list[#list + 1] = { actor = a, id = c.id, item = c.item, sack = c.sack, saved = c.saved } end
+            if not c.none then list[#list + 1] = { actor = a, id = c.id, item = c.item, sack = c.sack, mine = c.mine, saved = c.saved } end
         end)
     end
     itemCache = cache
@@ -354,15 +355,20 @@ local function hostScan(baseline)
     for _, x in ipairs(loot()) do
         if x.saved and not known[x.id] then known[x.id] = true suspects[x.id] = nil end
         -- What the save has not stored and hangs on a tree was made just now,
-        -- also in the first minute of a world: never the save's.
+        -- also in the first minute of a world: never the save's. Nor is a sea mine: the sea
+        -- lays them out anew in every game. Each kept its own, nine and nine, up to 7 m apart.
         local base = baseline
-        if base and not known[x.id] and TREE.of(x.actor) then base = false end
+        if base and not known[x.id] and (x.mine or TREE.of(x.actor)) then base = false end
         -- Sent by this game before it followed and led again: not a second time.
         local old = base or isLinked(x.id) or props.sentDrops[x.id] or (props.worldIds and props.worldIds[x.id]) or false
         if not known[x.id] and not old then
             suspects[x.id] = suspects[x.id] or now()
         end
-        if not known[x.id] and (old or now() - suspects[x.id] >= HOST_GRACE) then
+        if x.mine and not known[x.id] and not old and now() - suspects[x.id] >= HOST_GRACE and not ownsHere(x.actor) then
+            -- Another's to tell now, perhaps this game's later: coming to a friend's place the
+            -- host never told its own mines there.
+            suspects[x.id] = now() + 8 + math.random() * 8
+        elseif not known[x.id] and (old or now() - suspects[x.id] >= HOST_GRACE) then
             known[x.id] = true
             suspects[x.id] = nil
             -- A fruit on its tree is nobody's drop, however near the player stands.
@@ -452,7 +458,7 @@ local function guestScan(baseline)
             -- in the first minute and is still not the leader's: only the save's,
             -- a copy, or one this game sent while it led (worldIds) stays.
             if x.saved or isLinked(x.id) or props.sentDrops[x.id] or (props.worldIds and props.worldIds[x.id])
-                or ((baseline or nearOwnPawn(x.actor)) and not TREE.of(x.actor)) then
+                or ((baseline and not x.mine or nearOwnPawn(x.actor)) and not TREE.of(x.actor)) then
                 known[x.id] = true
             else
                 suspects[x.id] = suspects[x.id] or now()

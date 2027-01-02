@@ -40,7 +40,7 @@ Network protocol 0.5.10-mp8: all players need this build.
 - Every game had waves of its own, and the boat rides those of the game that moves it: on a friend's screen it went under water or hung metres above it in a storm, and with each change of who steers it came into another sea and was thrown up or down by 3 m within a second. The sea runs by the host's clock in every game now, and its waves come from the same side.
 - The clouds and the fog are the same for everyone; each game had another formation.
 - Lightning struck at other places in every game. It strikes where the host's does, at the same moment.
-- Sea mines drifted apart: who steered clear of the one on their screen could run the host's boat onto it. They float at the same place for everybody.
+- Sea mines drifted apart, and those the sea laid out in the first minute of a world were other ones in every game: who steered clear of the one on their screen could run the host's boat onto it. They are the same ones for everybody now and float at the same place.
 - A piece of weather could stay over one player for good after it had ended at the host: clear sky over the friends and overcast over the host.
 
 #### Boat and vehicles
