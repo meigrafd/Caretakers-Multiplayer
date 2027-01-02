@@ -130,10 +130,11 @@ def test_another_players_crate_is_welded_to_the_pallet_it_stands_on(game):
     assert "|-77|MeshComponent|" in next(s for s in game.eval('sent').values() if s.startswith("weld|"))
 
 
-def test_on_the_bare_deck_it_goes_into_the_hull_as_before(game):
+def test_on_the_bare_deck_it_is_fastened_to_the_hull_and_not_welded(game):
     game.run(PALLET)
     game.run('below = deck c = crate() props.watch("g2x1_5", c) rested("g2x1_5")')
-    assert game.eval('#attached') == 0 and game.eval('welds') == 1
+    assert game.eval('welds') == 0
+    assert game.eval('#attached') == 1 and game.eval('attached[1] == hull') is True
 
 
 def _look(game, step, n=1):

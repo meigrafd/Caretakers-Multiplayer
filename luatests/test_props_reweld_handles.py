@@ -179,12 +179,15 @@ def _welds(game):
         function boatActor:K2_GetComponentsByClass() return { HULL } end
         battery = { IsValid = function() return true end, GetVelocity = function() return { X = 0, Y = 0 } end }
         PART = comp("Root", battery, HULL)
-        port = { IsValid = function() return true end, SetActorEnableCollision = function() end }
+        module = true       -- a built-in module: it has the module's part and not the loose piece's
+        port = { IsValid = function() return true end, SetActorEnableCollision = function() end, Tags = { ForEach = function() end },
+            GetComponentByClass = function(_, cls) if module and cls.path:find("VoyageModuleComponent", 1, true) then return PART end end }
         ROOT = comp("PortRoot", port, PART)
         into = {}
         local misc = { IsValid = function() return true end, IsPrimitiveWelded = function() return true end,
             WeldPrimitive = function(_, p, c) into[#into + 1] = p.name c.parent = p return true end }
-        StaticFindObject = function(path) if path:find("MiscBlueprint", 1, true) then return misc end end
+        StaticFindObject = function(path) if path:find("MiscBlueprint", 1, true) then return misc end
+            return { path = path, IsValid = function() return true end, GetAddress = function() return path end } end
         FName = function(n) return n end
         owned = {}
         local i = 1
@@ -215,3 +218,16 @@ def test_what_hangs_on_the_boat_itself_is_joined_to_its_hull(game):
     _welds(game)
     game.run('props.weldOnBoat(ROOT, { X = 0, Y = 0, Z = 0 }, boatActor)')
     assert list(game.eval("into").values()) == ["VehicleMesh"]
+
+
+def test_a_loose_piece_on_a_boat_is_fastened_and_not_welded(game):
+    """Let go of inside a machine and welded there, solid, it pushed the hull over for ever: 61 to 92 degrees."""
+    _welds(game)
+    game.run("""module = false shapes = {}
+        function ROOT:SetCollisionEnabled(v) shapes[#shapes + 1] = v end
+        function ROOT:K2_AttachToComponent(p) self.parent = p end""")
+    game.run('ok = props.weldOnBoat(ROOT, { X = 0, Y = 0, Z = 0 }, boatActor)')
+    assert list(game.eval("into").values()) == []
+    assert game.eval("ROOT.parent == HULL") is True
+    shapes = list(game.eval("shapes").values())
+    assert shapes and shapes[-1] == 1                    # to be aimed at, not solid

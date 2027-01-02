@@ -2487,6 +2487,17 @@ function IX.gameWeld(comp, parent)
     return ok and on == true
 end
 
+-- A loose piece on a boat is fastened and never welded, at rest as under way. In the game of a
+-- player who rides along, what he carries goes through the boat's machines, and he may let go of it
+-- inside one. Welded there, solid, it pushed the hull away from within for ever: a cylinder let go of
+-- in the engine, a box of ammunition in the fabricator, and the boat at anchor turned over (61 to 92
+-- degrees). Let fall there instead it is pushed out first, and is the game's own affair.
+-- A built-in module stays solid: it is a part of the boat.
+function IX.looseOnBoat(comp, carrier, boat)
+    if IX.fixedPiece(comp:GetOwner()) then return false end
+    return boat ~= nil or require("boat").isBoat(carrier) or require("build").boatAbove(carrier) ~= nil
+end
+
 -- boat: given when parent is a part of a module standing on that boat.
 local function weldInto(comp, parent, boat)
     pcall(function() comp:GetOwner():SetActorEnableCollision(true) end)
@@ -2506,9 +2517,10 @@ local function weldInto(comp, parent, boat)
         local pa = comp:GetAttachParent()
         return pa ~= nil and pa:IsValid() and pa:GetAddress() == parent:GetAddress(), false
     end
-    if okU and moving and not (okO and foreign) then
+    local okL, loose = pcall(IX.looseOnBoat, comp, carrier, boat)
+    if not onPallet and okL and loose or okU and moving and not (okO and foreign) then
         fastenWithoutWeld(comp, parent)
-        log.debug("boat is underway: attached without welding")
+        if log.debugOn then log.debug("%s: attached without welding", okU and moving and "boat is underway" or "loose on a boat") end
         local pa = comp:GetAttachParent()
         return alive.of(pa) and pa:GetAddress() == parent:GetAddress(), false
     end
