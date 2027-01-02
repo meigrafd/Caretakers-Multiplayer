@@ -52,6 +52,9 @@ def build_coopnet():
                     str(ROOT / "coopnet" / "coopnet.py")], check=True)
     shutil.rmtree(COOPNET, ignore_errors=True)
     shutil.copytree(work / "coopnet.dist", COOPNET)
+    # The joining guest's picture (loading.lua). In this folder: the update from the host takes
+    # only .lua files for Scripts, in the builds that are out as well (hostupdate.ALLOWED).
+    shutil.copy2(ROOT / "coopnet" / "loading.jpg", COOPNET)
     # CI passes the bug report webhook as a secret; it is never in the repo.
     if os.environ.get("REPORT_WEBHOOK"):
         (COOPNET / "webhook.txt").write_text(os.environ["REPORT_WEBHOOK"].strip(), encoding="utf-8")

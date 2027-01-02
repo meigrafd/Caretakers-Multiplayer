@@ -1357,7 +1357,7 @@ end
 build.init(net, log, realTime, props, console, localPC)
 npc.peer = anyPuppet
 npc.boats = boat.list
-loading.init(log, localPC, console)
+loading.init(log, localPC)
 peerinv.init(net, log, localPC, realTime, boxes, console, anyPuppet)
 boxes.skip = peerinv.isPuppetBox
 peerpower.init(net, log, localPC, realTime, anyPuppet, peerinv, text, console)
