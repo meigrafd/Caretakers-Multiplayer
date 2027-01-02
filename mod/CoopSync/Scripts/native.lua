@@ -914,6 +914,13 @@ function M.saveHas(sub, id)
     if not M.persistOn or type(CoopNativeSaveHas) ~= "function" then return nil end
     return (CoopNativeSaveHas(sub:GetAddress(), id))
 end
+--   M.savePlace(subsystem, id) -> where the world's save has this id: the game loads it
+--       there, however far from here. nil where it has none, or without the DLL.
+function M.savePlace(sub, id)
+    if not M.persistOn or type(CoopNativeSavePlace) ~= "function" then return nil end
+    local x, y, z = CoopNativeSavePlace(sub:GetAddress(), id)
+    return x and { X = x, Y = y, Z = z } or nil
+end
 --   M.saveNames(subsystem, component) -> how many names of save components the DLL knows
 --       now. It tells a thing that is not loaded by them and learns them from
 --       what is. First asked while the player was away from everything, it

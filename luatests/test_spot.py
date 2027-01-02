@@ -18,7 +18,7 @@ KML = {}
 function KML:InverseTransformLocation(t, l) return { X = l.X - t.X, Y = l.Y - t.Y, Z = l.Z - t.Z } end
 function KML:TransformLocation(t, l) return { X = l.X + t.X, Y = l.Y + t.Y, Z = l.Z + t.Z } end
 KSL = {}
-function KSL:LineTraceSingle(_, from, to, _, _, _, _, out) out.OutHit = { Location = { X = from.X, Y = from.Y, Z = DECK_Z } } return true end
+function KSL:LineTraceSingle(_, from, to, _, _, _, _, out) if not GROUND then return false end out.OutHit = { Location = { X = from.X, Y = from.Y, Z = DECK_Z } } return true end
 DECK_Z = 400
 function makeBoat(x, y, z, yaw)
     local b = { X = x, Y = y, Z = z, yaw = yaw }
@@ -29,7 +29,7 @@ function makeBoat(x, y, z, yaw)
 end
 BOATS = {}
 package.loaded.boat = { list = function() return BOATS end, find = function(k) return BOATS[k] end,
-    keyOf = function(b) for k, v in pairs(BOATS) do if v == b then return k end end end }
+    rescan = function() end, keyOf = function(b) for k, v in pairs(BOATS) do if v == b then return k end end end }
 Rot = function(p, y, r) return { Pitch = p, Yaw = y, Roll = r } end
 DEAD = false
 AT = { X = 0, Y = 0, Z = 100 }
@@ -46,6 +46,12 @@ function PAWN:K2_TeleportTo(l, r)
     AT = { X = l.X, Y = l.Y, Z = l.Z }
 end
 PC = { Pawn = PAWN }
+-- The world's save: where it has a boat that is not loaded.
+SAVED = {}
+native = require("native")
+native.first = function(c) return c == "VoyagePersistentSubsystem" and {} or nil end
+native.savePlace = function(_, id) return SAVED[id] end
+GROUND = true
 ROLE, KEY, NAMEKEY = "guest", "k1", "n1"
 lobby = { role = function() return ROLE end, guestKey = function() return KEY end,
     guestNameKey = function() return NAMEKEY end }
@@ -152,8 +158,67 @@ def test_a_boat_not_loaded_where_the_guest_starts_is_gone_to_and_boarded(game):
     game.run('writef("plats_k1.txt", "boat id5 100 0 300 0 334700 67100 490\\n") tick() tick(5) tick(6)')
     assert (game.eval('AT.X'), game.eval('AT.Y')) == (334700, 67100)
     assert game.eval('place("k1")') == "boat id5 100 0 300 0 334700 67100 490\n"   # not overwritten meanwhile
+    assert game.eval('spot.ready()') is False           # the loading view stays
     game.run('BOATS.id5 = makeBoat(334600, 67100, 100, 0) tick()')
     assert (game.eval('AT.X'), game.eval('AT.Y'), game.eval('AT.Z')) == (334700, 67100, 450)
+
+
+def test_a_boat_sailed_off_since_is_gone_to_where_the_save_has_it(game):
+    # User 2027-01-02: the host sailed away and went ashore far from the boat; the guest was
+    # put where the boat had lain, fell into the sea three times and came back at the host's.
+    _setup(game)
+    line = "boat id9223372035538369076 100 0 300 0 334700 67100 490\\n"
+    game.run(f'writef("plats_k1.txt", "{line}") SAVED[9223372035538369076] = {{ X = 900000, Y = -50000, Z = 100 }} tick()')
+    assert (game.eval('AT.X'), game.eval('AT.Y'), game.eval('AT.Z')) == (900000, -50000, 550)
+    for _ in range(6):                                  # nothing under it yet: held, not sent home
+        game.run('PAWN.CharacterMovement.MovementMode = 3 AT.Z = -700 tick(1)')
+        assert game.eval('AT.Z') == 550 and game.eval('spot.ready()') is False
+    game.run('BOATS.id9223372035538369076 = makeBoat(900010, -50000, 100, 0) tick()')
+    assert (game.eval('AT.X'), game.eval('AT.Z'), game.eval('spot.ready()')) == (900110, 450, True)
+
+
+def test_a_boat_that_does_not_come_leaves_the_guest_at_the_host_not_in_the_sea(game):
+    _setup(game)
+    game.run('AT = { X = 70, Y = 80, Z = 100 } SAVED[5] = { X = 900000, Y = 0, Z = 0 }')
+    game.run('writef("plats_k1.txt", "boat id5 0 0 300 0 1 1 1\\n") tick() tick(31)')
+    assert (game.eval('AT.X'), game.eval('AT.Y'), game.eval('spot.ready()')) == (70, 80, True)
+
+
+def test_a_place_on_land_is_gone_back_to_wherever_the_host_and_the_boat_are(game):
+    # User 2027-01-02: logged out at one complex, the host sailed on to another.
+    _setup(game)
+    game.run('BOATS.id7 = makeBoat(9000, 0, 0, 0) tick() AT = { X = -4000000, Y = 2000, Z = 300 } tick(5)')
+    game.run('spot.reset() BOATS.id7.X = 800000 AT = { X = 800000, Y = 0, Z = 100 } tick()')
+    assert (game.eval('AT.X'), game.eval('AT.Y')) == (-4000000, 2000)
+
+
+def test_where_it_swims_is_kept_and_the_sea_is_no_missing_ground(game):
+    # Report 20261218-045556: left 120 m under water, started on the boat 3.3 km away.
+    _setup(game)
+    game.run('tick() PAWN.CharacterMovement.MovementMode = 4 AT = { X = 7000, Y = 0, Z = -11900 } tick(5)')
+    assert game.state()["guestPositions"]["k1"] == {"x": 7000, "y": 0, "z": -11900, "yaw": 90, "swim": True}
+    game.run('spot.reset() AT = { X = 0, Y = 0, Z = 100 } tick() teleports = {} tick() AT.Z = -13000 tick()')
+    assert game.eval('#teleports') == 0                 # dives on, by itself
+
+
+def test_a_seated_player_is_kept_where_it_sits(game):
+    # Walked up to the runner and drove it off: started again where it had got in.
+    _setup(game)
+    game.run('tick() AT = { X = 7000, Y = 0, Z = 100 } tick(5) SEAT = { IsValid = function() return true end, IsA = function() return false end }')
+    game.run('PC.Pawn = SEAT BOATS.id4 = makeBoat(50000, 0, 0, 0) BOAT = BOATS.id4 AT = { X = 50100, Y = 0, Z = 300 } tick(5)')
+    assert game.eval('place("k1")') == "boat id4 100 0 300 90 50100 0 300\n"
+    # A gyro: on the ground, then in the air, where the last place stays.
+    game.run('BOAT = false AT = { X = 60000, Y = 0, Z = 300 } tick(5)')
+    assert game.eval('place("k1")') == "60000 0 300 90\n"
+    game.run('GROUND = false AT = { X = 70000, Y = 0, Z = 30000 } tick(5)')
+    assert game.eval('place("k1")') == "60000 0 300 90\n"
+
+
+def test_the_place_by_the_hosts_name_wins_over_an_older_one_by_another_way_in(game):
+    game.write_state({"guestPositions": {"k1": {"x": 1000, "y": 0, "z": 100, "yaw": 0}, "n1": {"x": 9000, "y": 0, "z": 100, "yaw": 0}}})
+    _setup(game)
+    game.run('tick()')
+    assert game.eval('AT.X') == 9000
 
 
 def test_an_older_boat_line_goes_on_the_deck_of_the_only_boat(game):
@@ -165,11 +230,10 @@ def test_an_older_boat_line_goes_on_the_deck_of_the_only_boat(game):
     assert game.eval('#teleports') == 0
 
 
-def test_not_kept_while_falling_swimming_dead_or_in_a_vehicle(game):
+def test_not_kept_while_falling_dead_or_without_a_body(game):
     _setup(game)
     game.run('writef("plats_k1.txt", "100 0 100 0\\n") tick()')
-    for change in ('PAWN.CharacterMovement.MovementMode = 3', 'PAWN.CharacterMovement.MovementMode = 4',
-                   'DEAD = true', 'function PAWN:IsA() return false end'):
+    for change in ('PAWN.CharacterMovement.MovementMode = 3', 'DEAD = true', 'PC.Pawn = { IsValid = function() return false end }'):
         game.run(change + ' AT = { X = 7000, Y = 0, Z = 100 } tick(5)')
         assert game.eval('place("k1")') == "100 0 100 0\n", change
 
@@ -243,9 +307,9 @@ def test_the_place_is_kept_in_state_json_with_english_names(game):
     _setup(game)
     game.run('tick() AT = { X = 5000, Y = -2000, Z = 300 } YAW = 45 tick(5)')
     assert game.state()["guestPositions"]["k1"] == {"x": 5000, "y": -2000, "z": 300, "yaw": 45}
-    game.run('writef("plats_k1.txt", "boat id7 200 50 300 10 9200 50 300\\n") spot.reset() tick()')
-    assert not (game.root / "ue4ss/Mods/CoopSync/io/main/plats_k1.txt").exists()
-    assert game.state()["guestPositions"]["k1"] == {"boat": "id7", "x": 200, "y": 50, "z": 300, "yaw": 10,
+    game.run('KEY, NAMEKEY = "k2", "n2" writef("plats_k2.txt", "boat id7 200 50 300 10 9200 50 300\\n") spot.reset() tick()')
+    assert not (game.root / "ue4ss/Mods/CoopSync/io/main/plats_k2.txt").exists()
+    assert game.state()["guestPositions"]["k2"] == {"boat": "id7", "x": 200, "y": 50, "z": 300, "yaw": 10,
                                                     "world": {"x": 9200, "y": 50, "z": 300}}
 
 

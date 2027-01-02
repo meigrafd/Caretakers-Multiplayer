@@ -25,6 +25,10 @@ Network protocol 0.5.10-mp8: all players need this build.
 
 #### Saves and worlds
 
+- A guest who left on the boat or the rover and came back after it had moved landed in the sea or beside the host. It now starts on that boat, wherever it is, also when it left at the helm.
+- Coming back to life at the rover left the player where it had died: the rover stood in the way. The nearest free place on it is taken now.
+- A guest who left while swimming or diving started at an older place. It now comes back where it was.
+- While joining, a guest looked at the world's origin, where lost things float. It now sees a picture of the Lazarus complex until everything is loaded.
 - Quitting or loading another world lost what was played since the last save: the host's world is now saved first. A slot with a newer autosave asks which of the two to load.
 - A new world in a used slot could get things of the world before it (the host's backup copy, removals still waiting, autosaves). Each is now kept by the world itself, not by the slot.
 - A full disk could leave an empty file where the only copy of a player's things was: files are now written whole, or the old one stays.

@@ -15,9 +15,13 @@
 -- host's feet (report 20261219-215742, "kept place 365 cm away, staying").
 -- The boat may come in a little after the world has settled: it is looked
 -- for up to BOAT_WAIT s. A boat far from the host is not loaded at all where
--- the guest starts: the guest then goes to where the boat lay when the place
--- was kept (the line has that too), the boat loads around it, and the guest
--- is set on its deck once it is there (up to BOAT_AFTER s).
+-- the guest starts: the guest goes to where the boat lies in the save this
+-- world was loaded from (native.savePlace), is held there until the boat has
+-- loaded around it (up to BOAT_AFTER s), and is set on its deck, all under the
+-- loading view. Until 2027-01-02 it went to where the boat had lain when the
+-- place was kept: a boat the others had sailed off with since was not there,
+-- the guest fell into the sea three times, came back beside the host, and that
+-- place was kept instead (rig). That old place is for a game without the DLL.
 -- The ground at the place may stream in after the move: a guest that falls
 -- more than FALL cm below it within WATCH s is put back (TRIES times).
 -- On a boat that sails the place sails too: the game holds a character that
@@ -30,6 +34,11 @@
 -- cm beside it is carried along (its own height kept, so it still comes
 -- down). DRIFT: less than a step, more than what a turn of the boat moves a
 -- standing player in a tick.
+-- Kept too: where the player swims (a guest who left 120 m under water started
+-- on the boat 3.3 km away, its last place on foot, report 20261218-045556), and
+-- where it sits at a wheel or in a seat (who walked up to the runner and drove
+-- it off started where it had got in). In the air, in a seat as well, the last
+-- place before it stays.
 local M = {}
 local log = require("log")
 local store = require("store")
@@ -39,21 +48,23 @@ local SAME = 50
 local LIFT = 50
 local WATCH, FALL, TRIES = 15, 600, 3
 local DRIFT = 50
-local MOVE_WALKING, MOVE_NAVWALKING = 1, 2
+local MOVE_WALKING, MOVE_NAVWALKING, MOVE_SWIMMING = 1, 2, 4
+local ABOVE, GROUND = 400, 300      -- cm over the boat's place while it loads; under a seat, to count as the ground
 local BOAT_WAIT, BOAT_AFTER = 10, 30
 local KML = "/Script/Engine.Default__KismetMathLibrary"
 
 local localPC, lobby, props
-local S = { done = false, lastSave = -100, watch = nil, last = nil, since = nil, after = nil }
+local S = { done = false, lastSave = -100, watch = nil, last = nil, since = nil, after = nil, away = nil, body = nil }
 
--- The keys of this host world: by its id and by its name (lobby.lua), the
--- place is kept under both.
+-- The keys of this host world: by the host's name and by the way in (lobby.lua),
+-- the place is kept under both. The name's is read first: every way in writes it,
+-- the other one is as old as the last time the player came that way.
 local function keys()
     local out = {}
-    local k = lobby.guestKey()
-    if k then out[#out + 1] = k end
     local n = lobby.guestNameKey and lobby.guestNameKey()
     if n then out[#out + 1] = n end
+    local k = lobby.guestKey()
+    if k then out[#out + 1] = k end
     return out
 end
 
@@ -77,10 +88,10 @@ end
 
 -- In state.json ("guestPositions", store.lua): { x, y, z, yaw } in the world,
 -- or on a boat { boat = key, x, y, z, yaw in the boat's frame, world = { x, y, z } };
--- { boat = true } is the older "boat" line.
+-- { boat = true } is the older "boat" line. swim = true: in the water.
 local function toEntry(at)
     if at.boat == true then return { boat = true } end
-    local e = { x = at.X, y = at.Y, z = at.Z, yaw = at.yaw, boat = at.boat }
+    local e = { x = at.X, y = at.Y, z = at.Z, yaw = at.yaw, boat = at.boat, swim = at.swim }
     if at.world then e.world = { x = at.world.X, y = at.world.Y, z = at.world.Z } end
     return e
 end
@@ -92,7 +103,7 @@ local function fromEntry(e)
     if e.boat == true then return { boat = true } end
     local x, y, z, yaw = num(e.x), num(e.y), num(e.z), num(e.yaw)
     if not (x and y and z and yaw) then return nil end
-    local at = { X = x, Y = y, Z = z, yaw = yaw }
+    local at = { X = x, Y = y, Z = z, yaw = yaw, swim = e.swim == true or nil }
     if type(e.boat) == "string" then
         at.boat = e.boat
         local w = type(e.world) == "table" and e.world
@@ -124,15 +135,20 @@ local function read()
     return nil
 end
 
-local function write(line)
-    if line == S.last then return end
-    local at = fromLine(line)
-    if not at then return end
+local function round(v) return math.floor(v + 0.5) end
+
+local function write(at)
+    for _, t in ipairs({ at, at.world }) do
+        for k, v in pairs(t) do if type(v) == "number" then t[k] = round(v) end end
+    end
+    local l, a, b = S.last, at.world or {}, S.last and S.last.world or {}
+    if l and l.X == at.X and l.Y == at.Y and l.Z == at.Z and l.yaw == at.yaw and l.boat == at.boat and l.swim == at.swim
+        and a.X == b.X and a.Y == b.Y and a.Z == b.Z then return end
     local all = store.get("guestPositions")
     if type(all) ~= "table" then all = {} end
     for _, k in ipairs(keys()) do all[k] = toEntry(at) end
     store.set("guestPositions", all)
-    S.last = line
+    S.last = at
 end
 
 local function pawnOf()
@@ -181,6 +197,14 @@ local function onBoatNow(at)
     return { X = l.X, Y = l.Y, Z = l.Z, yaw = b:K2_GetActorRotation().Yaw + at.yaw }
 end
 
+-- Where the world's save has the boat: there it loads, and nowhere else.
+local function savedPlace(key)
+    local id = type(key) == "string" and math.tointeger(tonumber(key:match("^id(%-?%d+)$")))
+    local native = require("native")
+    local sub = id and native.first("VoyagePersistentSubsystem")
+    return sub and native.savePlace(sub, id)
+end
+
 -- true when done (moved or left), false to try again on a later tick.
 local function restore(p, now)
     local at = read()
@@ -188,18 +212,31 @@ local function restore(p, now)
     -- Where the game put us, beside the host: the way back when the kept place
     -- has no ground (see watchTick).
     local start = p:K2_GetActorLocation()
-    S.home = { X = start.X, Y = start.Y, Z = start.Z, yaw = p:K2_GetActorRotation().Yaw }
+    S.home = S.home or { X = start.X, Y = start.Y, Z = start.Z, yaw = p:K2_GetActorRotation().Yaw }
     if at.boat then
         local place = onBoatNow(at)
-        if place == nil and now - S.since < BOAT_WAIT then return false end
-        if place == nil and at.world then
-            moveTo(p, at.world)
-            S.watch = { at = at.world, ["until"] = now + WATCH, tries = 0 }
-            S.after = { at = at, ["until"] = now + BOAT_AFTER }
-            log("place: the boat is not loaded here, going to its place %.0f %.0f %.0f", at.world.X, at.world.Y, at.world.Z)
+        local away = S.away
+        if place == nil and away and now <= away["until"] then
+            if start.Z < away.at.Z - FALL then moveTo(p, away.at) end
+            require("boat").rescan()
+            return false
+        end
+        if place == nil and not away then
+            local l = savedPlace(at.boat)
+            if not l and now - S.since < BOAT_WAIT then return false end
+            l = l and { X = l.X, Y = l.Y, Z = l.Z + ABOVE, yaw = 0 } or at.world
+            if l then
+                S.away = { at = l, ["until"] = now + BOAT_AFTER }
+                moveTo(p, l)
+                log("place: the boat is not loaded here, going to its place %.0f %.0f %.0f", l.X, l.Y, l.Z)
+                return false
+            end
+        end
+        if not place then
+            if away then moveTo(p, S.home) end
+            log.warn("place: last on a boat that is not here, starting at the host")
             return true
         end
-        if not place then log.warn("place: last on a boat that is not here, starting at the host") return true end
         moveTo(p, place)
         S.watch = { at = place, ["until"] = now + WATCH, tries = 0, boat = at }
         log("place: back on the boat at %.0f %.0f %.0f", place.X, place.Y, place.Z)
@@ -209,7 +246,7 @@ local function restore(p, now)
     local d = math.sqrt((l.X - at.X) ^ 2 + (l.Y - at.Y) ^ 2 + (l.Z - at.Z) ^ 2)
     if d < SAME then log.debug("place: standing on the kept place (%.0f cm away), staying", d) return true end
     moveTo(p, at)
-    S.watch = { at = at, ["until"] = now + WATCH, tries = 0 }
+    S.watch = { at = at, ["until"] = now + WATCH, tries = 0, swim = at.swim }
     log("place: back to %.0f %.0f %.0f (%.0f m from the host's place)", at.X, at.Y, at.Z, d / 100)
     return true
 end
@@ -228,7 +265,7 @@ local function watchTick(p, now)
         -- is the player's own. A guest who jumped down from its place soon
         -- after it was put there was put back twice (user 2026-12-08).
         local okM, mode = pcall(function() return p.CharacterMovement.MovementMode end)
-        if okM and (mode == MOVE_WALKING or mode == MOVE_NAVWALKING) then
+        if okM and (mode == MOVE_WALKING or mode == MOVE_NAVWALKING or w.swim and mode == MOVE_SWIMMING) then
             S.watch = nil
             if w.carried then
                 log("place: standing on the boat, carried along with the boat %d times, %.0f cm in all", w.carried, w.far)
@@ -254,7 +291,7 @@ local function watchTick(p, now)
         if home then
             moveTo(p, home)
             S.last = nil
-            write(string.format("%.0f %.0f %.0f %.0f", home.X, home.Y, home.Z, home.yaw or 0))
+            write({ X = home.X, Y = home.Y, Z = home.Z, yaw = home.yaw or 0 })
             log("place: fell through %d times, back beside the host at %.0f %.0f %.0f", w.tries, home.X, home.Y, home.Z)
         else
             log.warn("place: fell through %d times, giving up", w.tries)
@@ -267,31 +304,43 @@ local function watchTick(p, now)
     log("place: fell to %.0f below the place, moved back (%d)", l.Z, w.tries)
 end
 
--- The place now: the line to keep, or nil when nothing should be written.
-local function current(p)
+-- Is there something to stand on right under a seat?
+local function grounded(p, l)
+    local col = { R = 0, G = 0, B = 0, A = 0 }
+    return StaticFindObject("/Script/Engine.Default__KismetSystemLibrary"):LineTraceSingle(p, { X = l.X, Y = l.Y, Z = l.Z },
+        { X = l.X, Y = l.Y, Z = l.Z - GROUND }, 0, false, { localPC().Pawn }, 0, {}, true, col, col, 0) == true
+end
+
+-- The place now, or nil when nothing should be written. seated: p is the body
+-- of a player whose pawn is the boat or vehicle it sits in.
+local function current(p, seated)
     local okD, dead = pcall(function()
         return p:GetComponentByClass(StaticFindObject("/Script/Voyage.VoyageSurvivalComponent")):IsDead()
     end)
     if okD and dead then return nil end
     local mode = p.CharacterMovement.MovementMode
-    if mode ~= MOVE_WALKING and mode ~= MOVE_NAVWALKING then return nil end
+    local swim = mode == MOVE_SWIMMING or nil
+    if not (seated or swim or mode == MOVE_WALKING or mode == MOVE_NAVWALKING) then return nil end
     local l = p:K2_GetActorLocation()
     local b = props.boatAt(l)
     if b then
         M.lastBoat = require("boat").keyOf(b)
         local r = StaticFindObject(KML):InverseTransformLocation(b:GetTransform(), l)
-        return string.format("boat %s %.0f %.0f %.0f %.0f %.0f %.0f %.0f", require("boat").keyOf(b), r.X, r.Y, r.Z,
-            p:K2_GetActorRotation().Yaw - b:K2_GetActorRotation().Yaw, l.X, l.Y, l.Z)
+        return { boat = M.lastBoat, X = r.X, Y = r.Y, Z = r.Z, yaw = p:K2_GetActorRotation().Yaw - b:K2_GetActorRotation().Yaw,
+            world = { X = l.X, Y = l.Y, Z = l.Z } }
     end
-    return string.format("%.0f %.0f %.0f %.0f", l.X, l.Y, l.Z, p:K2_GetActorRotation().Yaw)
+    if seated and not grounded(p, l) then return nil end
+    return { X = l.X, Y = l.Y, Z = l.Z, yaw = p:K2_GetActorRotation().Yaw, swim = swim }
 end
 
 local function save()
+    local native = require("native")
     local p = pawnOf()
-    if not p then return false end
-    local line = current(p)
-    if not line then return false end
-    write(line)
+    local seated = not p
+    if p then S.body = native.hold(p) else p = native.held(S.body) end
+    local at = p and current(p, seated)
+    if not at then return false end
+    write(at)
     return true
 end
 
@@ -305,15 +354,16 @@ function M.tick(now)
     local g = guest()
     if not (g or S.after or S.watch) then return end
     local p = pawnOf()
-    if not p then return end
     if g and not S.done then
+        if not p then return end
         S.since = S.since or now
         local ok, res = pcall(restore, p, now)
         if not ok then log.error("place error: %s", tostring(res)) end
         if not ok or res then S.done, S.lastSave = true, now end
         return
     end
-    -- Sent to where the boat lay: on its deck once it has loaded.
+    if (S.after or S.watch) and not p then return end
+    -- Sent aboard (M.board): on its deck once it has loaded.
     if S.after then
         local a = S.after
         a["until"] = a["until"] or now + BOAT_AFTER
@@ -367,7 +417,7 @@ end
 -- resync.lua, right before it fetches the world: the guest starts on the deck
 -- of this boat, which lies at world.
 function M.startOn(key, world)
-    write(string.format("boat %s 0 0 350 0 %.0f %.0f %.0f", key, world.X, world.Y, world.Z + 350))
+    write({ boat = key, X = 0, Y = 0, Z = 350, yaw = 0, world = { X = world.X, Y = world.Y, Z = world.Z + 350 } })
     -- Not overwritten by the flush on the way out.
     S.done, S.since, S.watch, S.after = false, nil, nil, nil
 end
@@ -381,7 +431,7 @@ function M.flush(why)
 end
 
 function M.reset()
-    S.done, S.lastSave, S.watch, S.last, S.since, S.after, S.home = false, -100, nil, nil, nil, nil, nil
+    S.done, S.lastSave, S.watch, S.last, S.since, S.after, S.home, S.away, S.body = false, -100, nil, nil, nil, nil, nil, nil, nil
 end
 
 return M

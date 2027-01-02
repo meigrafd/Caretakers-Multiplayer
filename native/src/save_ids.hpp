@@ -59,6 +59,16 @@ namespace coopsync::persist
         }
 
         void component(const std::wstring_view name) { comps_.push_back(hash(name)); }
+        // The ids of things built into the levels are spread over 60 bits: a record
+        // this near is the thing's. Those made in play are counted up from 2^63,
+        // and some levels' are small: by name. So is the barge's, 1.3e9 below
+        // 2^63: another thing's record was taken for it (2027-01-02).
+        static constexpr bool alone(uint64_t unique)
+        {
+            constexpr uint64_t reach = 1ull << 33;
+            return unique >= reach && unique < (1ull << 63) - reach;
+        }
+
         bool ready() const { return !comps_.empty(); }
 
         // Is a record the one of this unique id? name: the thing's, from the record.

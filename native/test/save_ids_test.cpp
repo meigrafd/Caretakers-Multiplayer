@@ -27,6 +27,9 @@ int main()
     ids.component(L"VoyagePersistentActor");
     ids.component(L"PersistentActorComponent");
     expect(ids.ready(), "ready with names");
+    expect(SaveIds::alone(1152921504606846976u), "a level's id stands alone");
+    expect(!SaveIds::alone(9223372035538369076u), "the barge's lies among those made in play");
+    expect(!SaveIds::alone(9223372041480233829u) && !SaveIds::alone(77), "made in play, and small ones");
     expect(ids.same(9223372041480233829u, 9223372044860246179u, L"WeatherVolumeActor_C-584464221"), "a thing");
     expect(ids.same(9223372041480233829u, 9223372044860246179u, L"WEATHERVOLUMEACTOR_c-584464221"), "in any case of letters");
     expect(ids.same(9223372050713941219u, 9223372052843943398u, L"BP_MountedCable_Electric_Thin_C-1190701594"), "a mounted cable");

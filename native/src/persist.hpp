@@ -36,6 +36,11 @@
 //     into a level that is not the main one, with an id below 2^33 (a lamp, a
 //     door); nobody can take those away.
 //
+//   CoopNativeSavePlace(subsystem, id)              -> x, y, z, or nil and a reason
+//     Where that record has the thing: where the world loads it, however far
+//     from here. Read in the game 2027-01-02, the barge's before
+//     and after it was unloaded.
+//
 //   CoopNativeSaveNames(subsystem, component)       -> how many, or nil and a reason
 //     Learns what SaveHas tells an unloaded thing by from those loaded now (the
 //     names of their save components), and from one just being unloaded (or 0). Asked first while the player was away
@@ -64,6 +69,7 @@
 #pragma once
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
@@ -114,7 +120,7 @@ namespace coopsync::persist
     struct State
     {
         coopsync::objects::Weak sub, record;
-        int recordSize = 0, idAt = -1, nameAt = -1;
+        int recordSize = 0, idAt = -1, nameAt = -1, placeAt = -1;
         SaveIds ids;
         std::vector<uint64_t> compNames; // the component names ids has (FName as it lies)
         Fn get, toBytes, props, restore, serialize;
@@ -187,6 +193,8 @@ namespace coopsync::persist
             if (off < 0 || off + size > s.recordSize) continue;
             if (fd->GetName() == L"persistentId" && size == 8) s.idAt = off;
             if (fd->GetName() == L"ActorName" && size == 8) s.nameAt = off;
+            // FVoyagePackedTransform: the location first, as three doubles.
+            if (fd->GetName() == L"Transform" && size == 0x28) s.placeAt = off;
         }
         read(sub, L"GetPersistentData", s.get, {{L"InComponent", 8}, {L"OutPersistentData", 0}, {L"ReturnValue", 1}});
         read(sub, L"GetPersistentDataAsByteArray", s.toBytes, {{L"PersistentData", 0}, {L"OutArray", 16}, {L"ReturnValue", 1}});
@@ -472,17 +480,22 @@ namespace coopsync::persist
     }
 
     // zone name -> runtime id -> record. The stride of an element: key, value,
-    // and the two numbers the set keeps with each. -1: not as expected.
-    inline int records_have(const RawMap& outer, uint64_t id)
+    // and the two numbers the set keeps with each. ok false: not as expected.
+    inline const unsigned char* record_of(const RawMap& outer, uint64_t id, bool& ok)
     {
         const auto& s = state();
+        ok = true;
         constexpr size_t zone = 8 + MAP_SIZE + 8;
         const size_t item = static_cast<size_t>((8 + s.recordSize + 8 + 7) & ~7);
         for (int32_t z = 0; z < outer.num; ++z)
         {
             if (!outer.used(z)) continue;
             const auto& inner = *reinterpret_cast<const RawMap*>(outer.data + static_cast<size_t>(z) * zone + 8);
-            if (!inner.sane()) return -1;
+            if (!inner.sane())
+            {
+                ok = false;
+                return nullptr;
+            }
             for (int32_t i = 0; i < inner.num; ++i)
             {
                 if (!inner.used(i)) continue;
@@ -490,15 +503,12 @@ namespace coopsync::persist
                 uint64_t runtime = 0;
                 std::memcpy(&runtime, at, 8);
                 if ((runtime - id) >> 32) continue;
-                // The ids of things built into the levels are spread over 60
-                // bits: one this near is the thing's. Those made in play are
-                // counted up from 2^63, and some levels' are small: by name.
-                if (id >= (1ull << 33) && !(id >> 63)) return 1;
+                if (SaveIds::alone(id)) return at + 8;
                 auto* name = reinterpret_cast<FName*>(const_cast<unsigned char*>(at + 8 + s.nameAt));
-                if (s.ids.same(id, runtime, name->ToString())) return 1;
+                if (s.ids.same(id, runtime, name->ToString())) return at + 8;
             }
         }
-        return 0;
+        return nullptr;
     }
 
     // What is loaded now: the world's name and its components'. Null when known.
@@ -529,22 +539,48 @@ namespace coopsync::persist
         return 1;
     }
 
+    // The record of the id Lua asks for, null without one; why: no answer.
+    inline const unsigned char* asked_record(const RC::Lua& lua, const char*& why)
+    {
+        UObject* sub = object(lua.is_integer() ? lua.get_integer() : 0);
+        const int64_t id = lua.is_integer() ? lua.get_integer() : 0;
+        why = "an object is gone";
+        if (!sub) return nullptr;
+        why = "no save id";
+        if (id == 0) return nullptr;
+        if ((why = layouts(sub)) != nullptr) return nullptr;
+        const RawMap* records = map_at(sub, L"PersistentActors");
+        why = "the game's records are not as expected";
+        if (!records || state().nameAt < 0) return nullptr;
+        if ((why = learn(sub)) != nullptr) return nullptr;
+        bool ok = false;
+        const unsigned char* record = record_of(*records, static_cast<uint64_t>(id), ok);
+        if (!ok) why = "the game's records are not as expected";
+        return record;
+    }
+
     inline int save_has(const RC::Lua& lua)
     {
-        const int64_t a = lua.is_integer() ? lua.get_integer() : 0;
-        const int64_t id = lua.is_integer() ? lua.get_integer() : 0;
-        UObject* sub = object(a);
-        if (!sub) return fail(lua, "an object is gone");
-        if (id == 0) return fail(lua, "no save id");
-        if (const char* why = layouts(sub)) return fail(lua, why);
-        auto& s = state();
-        const RawMap* records = map_at(sub, L"PersistentActors");
-        if (!records || s.nameAt < 0) return fail(lua, "the game's records are not as expected");
-        if (const char* why = learn(sub)) return fail(lua, why);
-        const int found = records_have(*records, static_cast<uint64_t>(id));
-        if (found < 0) return fail(lua, "the game's records are not as expected");
-        lua.set_bool(found == 1);
+        const char* why = nullptr;
+        const unsigned char* record = asked_record(lua, why);
+        if (why) return fail(lua, why);
+        lua.set_bool(record != nullptr);
         return 1;
+    }
+
+    inline int save_place(const RC::Lua& lua)
+    {
+        const char* why = nullptr;
+        const unsigned char* record = asked_record(lua, why);
+        if (why) return fail(lua, why);
+        if (!record) return fail(lua, "not in this world's save");
+        double at[3];
+        if (state().placeAt < 0) return fail(lua, "the record's place is not as expected");
+        std::memcpy(at, record + state().placeAt, sizeof at);
+        for (const double v : at)
+            if (!(std::abs(v) < 1e9)) return fail(lua, "the record's place is not as expected");
+        for (const double v : at) lua.set_number(v);
+        return 3;
     }
 
     inline void reset()
@@ -558,6 +594,7 @@ namespace coopsync::persist
         lua.register_function("CoopNativeApplyProps", &apply_props);
         lua.register_function("CoopNativeRestore", &restore);
         lua.register_function("CoopNativeSaveHas", &save_has);
+        lua.register_function("CoopNativeSavePlace", &save_place);
         lua.register_function("CoopNativeSaveNames", &save_names);
     }
 } // namespace coopsync::persist
