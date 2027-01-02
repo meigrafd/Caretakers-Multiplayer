@@ -8,9 +8,9 @@ clock = 100
 logs = {}
 FName = function(s) return s end
 RotP = function(r) return r.Pitch end
-FindObjects = function() return {} end
+FindObjects = function() return {} end FindAllOf = FindObjects
 package.loaded.boat = { list = function() return {} end, find = function() return nil end }
-pawn = { IsValid = function() return true end, GetAddress = function() return 1 end }
+pawn = { IsValid = function() return true end, GetAddress = function() return 1 end, K2_GetActorLocation = function() return { X = 0, Y = 0, Z = 0 } end }
 local pc = { PersistentUniqueId = -9223372031210930756 }
 function pc:IsValid() return true end
 crate = { hidden = false, collision = true }
@@ -114,6 +114,16 @@ def test_after_the_drop_it_is_never_taken_for_the_guests_own(game):
         game.run('pcall(props.tick) clock = clock + 1')
     assert game.eval('nSent("onback")') == 0
     assert game.eval('crate.hidden') is True and game.eval('drops') == 1
+
+
+def test_the_hosts_onback_for_it_is_not_ignored_afterwards(game):
+    """Not swallowed as in the guest's own hands: the copy is hidden again."""
+    _guest(game)
+    game.run('pcall(props.tick)')
+    assert game.eval('HIDES') == 1
+    game.run('pc = crate:GetComponentByClass() pc.GetAddress = function() return 8 end props.indexNow(pc)')
+    game.run('crate.hidden = false props.handle({ "onback", "1", "-9223372031210930756", from = 1 })')
+    assert game.eval('HIDES') == 2 and game.eval('crate.hidden') is True
 
 
 POSE = 'props.handle({ "prop", "1", "-9223372031210930756", "0", "0", "0", "0", "0", "0", "", "100.000", "1", from = 1 })'
