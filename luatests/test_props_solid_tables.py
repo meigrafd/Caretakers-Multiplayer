@@ -31,6 +31,8 @@ debug.setupvalue(props.solidTick, i, function() return HAND end)
 props.boatAt, props.ownsBoat = function() return {} end, function() return MINE end
 pawn = { IsValid = function() return true end, K2_GetActorLocation = function() return { X = 0, Y = 0, Z = 0 } end }
 props.init({ send = function() end, sendSure = function() end }, function() end, function() return { Pawn = pawn } end, function() return clock end)
+OUTLETS = {}
+package.loaded.machines = { outlets = function() return OUTLETS end }
 StaticFindObject = function() return { IsValid = function() return true end, IsPrimitiveWelded = function(_, c) return c == WELDED end } end
 function tick(seconds) clock = clock + (seconds or 0.25) props.solidTick() return near.col, far.col, near.BodyInstance.bAutoWeld end
 '''
@@ -46,9 +48,20 @@ def test_only_the_table_beside_the_carried_thing_is_solid_and_only_for_a_while(g
     assert game.eval("near.col") == 1 and game.eval("near.BodyInstance.bAutoWeld") is True
 
 
-def test_not_on_the_own_boat(game):
+def test_on_the_own_boat_too(game):
+    """Nothing loose is welded there either: a box set on a guest's table fell through it."""
     game.run(TABLES + "MINE = true tick()")
+    assert game.eval("near.col") == 3 and game.eval("far.col") == 1
+    game.run("HAND = nil tick(2) tick(2)")
     assert game.eval("near.col") == 1
+
+
+def test_what_lies_in_an_outlet_is_solid_while_the_machine_has_something_to_hand_out(game):
+    """The game asks for solid things there: a recycler never found its outlet full."""
+    game.run(TABLES + "HAND = nil OUTLETS = { { X = 870, Y = 20, Z = 30 } } tick()")
+    assert game.eval("far.col") == 3 and game.eval("near.col") == 1
+    game.run("OUTLETS = { { X = 830, Y = 0, Z = 0 } } tick(2)")      # 70 cm off: not in its way
+    assert game.eval("far.col") == 1
 
 
 @pytest.mark.parametrize("meanwhile", ["near.parent = nil", "WELDED = near", "HAND = near"])

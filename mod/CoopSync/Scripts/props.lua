@@ -2862,12 +2862,16 @@ local awaiting = {}
 -- Query only lets a carried thing through as well: a monitor set on a table of the
 -- followed boat sank into it, and the boat's owner, where the table is solid, threw it
 -- out again. So what is fastened is solid while something is carried or comes to rest
--- within NEAR, LINGER seconds longer, and only on a boat this game follows: its hull is
--- placed every frame, a hull of its own would be shoved (see fastenWithoutWeld).
+-- within NEAR, LINGER seconds longer. On the own boat as well: no loose piece is welded there
+-- (IX.looseOnBoat), and what is fastened does not answer the hull and its parts
+-- (CFG.WELD_IGNORE), so solid it shoves neither.
+-- And at a machine's outlet, within OUTLET of it, while the machine has something to hand out:
+-- the game asks there whether something solid is in the way, and a recycler in the game that
+-- does not move the boat never found its outlet full.
 -- bAutoWeld off meanwhile, or the engine welds the table into the hull as its collision
 -- comes on. Found and tried out by Bemno (upstream 2026-12-26).
 IX.fastened = native.heldMap()      -- address -> component fastened without a weld
-IX.SOLID = { NEAR = 350, LINGER = 1, EVERY = 0.2, at = -100, on = {} }      -- on: address -> solid until
+IX.SOLID = { NEAR = 350, OUTLET = 60, LINGER = 1, EVERY = 0.2, at = -100, on = {} }      -- on: address -> solid until
 function IX.setSolid(c, on)
     c.BodyInstance.bAutoWeld = not on
     c:SetCollisionEnabled(on and 3 or 1)
@@ -2880,15 +2884,19 @@ function M.solidTick()
     local places, busy = {}, {}
     local pawn = localPC().Pawn
     local b = pawn and pawn:IsValid() and M.boatAt(pawn:K2_GetActorLocation())
-    if b and not M.ownsBoat(b) then
+    if b then
         local function add(c)
             if not alive.of(c) then return end
             busy[c:GetAddress()] = true
-            places[#places + 1] = c:K2_GetComponentLocation()
+            local l = c:K2_GetComponentLocation()
+            places[#places + 1] = { X = l.X, Y = l.Y, Z = l.Z, near = G.NEAR }
         end
         pcall(add, heldNow())
         for _, w in pairs(watching) do pcall(add, w.comp) end
         for _, w in pairs(awaiting) do pcall(add, w.comp) end
+    end
+    if native.any(IX.fastened) then
+        for _, l in ipairs(require("machines").outlets()) do places[#places + 1] = { X = l.X, Y = l.Y, Z = l.Z, near = G.OUTLET } end
     end
     if #places == 0 and not next(G.on) then return end
     for addr, c in pairs(IX.fastened) do
@@ -2900,7 +2908,7 @@ function M.solidTick()
         else
             local l = c:K2_GetComponentLocation()
             for _, p in ipairs(places) do
-                if (l.X - p.X) ^ 2 + (l.Y - p.Y) ^ 2 + (l.Z - p.Z) ^ 2 < G.NEAR ^ 2 then
+                if (l.X - p.X) ^ 2 + (l.Y - p.Y) ^ 2 + (l.Z - p.Z) ^ 2 < p.near ^ 2 then
                     -- Said again too: fastened anew meanwhile it is query only again.
                     if not untilT or c:GetCollisionEnabled() == 1 then IX.setSolid(c, true) end
                     untilT = t + G.LINGER

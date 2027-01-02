@@ -482,6 +482,21 @@ function M.nearMachine(loc, radius)
     end
 end
 
+-- Where a machine that runs here has something to hand out (props.lua, solidTick).
+function M.outlets()
+    local at = {}
+    for _, m in ipairs(machines) do
+        if m.out and runsJobAt(m.actor) then
+            local out = StaticFindObject(m.out)
+            if out and out:IsValid() and out:GetTotalNumItems() > 0 then
+                local c = StaticFindObject(m.actor).BP_Physical_Inventory_Output
+                if c and c:IsValid() then at[#at + 1] = c:K2_GetComponentLocation() end
+            end
+        end
+    end
+    return at
+end
+
 -- A machine whose job runs in another game never hands anything out here.
 local function emptyOutputs()
     refresh()
