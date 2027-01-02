@@ -21,6 +21,8 @@ local CURVE_TOLERANCE = 10        -- s
 -- the shadows jump (~7 degrees); small gaps are now closed half at a time.
 local TIME_SNAP = 60              -- s, larger gaps (load, sleep) jump at once
 local TIME_NUDGE = 0.5            -- s
+-- A volume of the host's this near its end gets no new copy here.
+local ENDING = 15                 -- s
 
 local net, localPC, now, props, console, isHost
 local lastSend, lastProbe, lastMirror = 0, -100, -100
@@ -286,7 +288,8 @@ local function adoptSummon()
             pcall(function() v.Dynamic = true end)
             log.debug("weather: copy of %s created: %s", p.key, pathOf(v))
             local s = hostVolumes[p.key]
-            if s then pcall(apply, v, s) end
+            -- Over at the host by now (sweep, below).
+            if s then pcall(apply, v, s) else mirrors[p.key] = nil pcall(destroy, v, "over at the host before it was there") end
             return
         end
     end
@@ -296,10 +299,27 @@ local function adoptSummon()
     end
 end
 
+-- A guest's volume ends by itself, up to CURVE_TOLERANCE s before the host's does. Then a copy
+-- was summoned for the little that was left, and when the host's was over before that one stood,
+-- it never got its strength, place and end: a piece of the default weather over the player for
+-- good, clear sky over the friends and overcast over the host. With no length it counts as run
+-- out, so the look over the dynamic volumes in mirror() never saw it. Copies whose volume is gone
+-- at the host are taken away by their names.
+local function sweep()
+    for key, path in pairs(mirrors) do
+        if not hostVolumes[key] and not hostListed[key] then
+            mirrors[key] = nil
+            local a = StaticFindObject(path)
+            if a and a:IsValid() then pcall(destroy, a, "over at the host") end
+        end
+    end
+end
+
 local function mirror()
     stopSpawners()
     adoptSummon()
     if not hostListAt then return end
+    sweep()
     local vols = dynamicVolumes()
     local wanted = {}
     for key, s in pairs(hostVolumes) do
@@ -308,7 +328,7 @@ local function mirror()
             wanted[v:GetAddress()] = true
             local ok, err = pcall(apply, v, s)
             if not ok then log.error("weather error %s: %s", key, tostring(err)) end
-        elseif not pendingSummon then
+        elseif not pendingSummon and not (s.len > 0 and s.time > s.len - ENDING) then
             local className = s.class:match("%.([^%.]+)$") or s.class
             local before = {}
             for _, a in ipairs(find(className)) do before[a:GetAddress()] = true end

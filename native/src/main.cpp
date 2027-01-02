@@ -28,6 +28,7 @@
 //                          objects, a float that falls with an actor
 //   CoopNativeTubeRead / TubeDraw -> tube.hpp: the laying preview of a
 //                          mounted cable, read in one game, drawn in another
+//   CoopNativeSeaClock(seconds) -> sea.hpp: the clock the sea runs by
 // It starts no thread; the dump only reads; objects.hpp calls the game only
 // inside a Lua call, on Lua's thread. Nothing here may throw:
 // UE4SS turns an exception into a Lua error.
@@ -50,6 +51,7 @@
 #include "tube.hpp"
 #include "ring.hpp"
 #include "savedump.hpp"
+#include "sea.hpp"
 #include "settings.hpp"
 #include "spawn.hpp"
 #include "ue4ss_abi.hpp"
@@ -298,8 +300,14 @@ namespace
             coopsync::gate::stop();
             coopsync::created::stop();
             coopsync::live::stop();
+            coopsync::sea::own_clock();
             std::lock_guard lock{g_mutex};
             close();
+        }
+
+        auto on_update() -> void override
+        {
+            coopsync::sea::guard();
         }
 
         using CppUserModBase::on_lua_start;
@@ -337,6 +345,8 @@ namespace
             coopsync::tube::register_all(lua);
             coopsync::gate::reset();
             coopsync::gate::register_all(lua);
+            coopsync::sea::own_clock();
+            coopsync::sea::register_all(lua);
         }
 
       private:

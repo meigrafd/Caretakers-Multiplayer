@@ -139,3 +139,40 @@ def test_a_volume_the_host_has_and_this_game_lacks_is_summoned_once(game):
     assert game.eval("#summons") == 1
     assert game.eval("summons[1]") == "summon WeatherVolumeActor_C"
     assert game.eval("destroyed") is False
+
+
+# What is left of a copy when the host's volume is over.
+COPIES = SETUP + '''
+gone, SPAWNED = {}, nil
+local base = volume
+FindObjects = function(_, cls) if cls == "WeatherVolumeActor_C" and SPAWNED and not gone.copy then return { SPAWNED } end return {} end
+function copy(len) SPAWNED = setmetatable({ CurrentTime = 0, CurveLengthSeconds = len, CurveMultiplier = 1 }, { __index = base })
+    function SPAWNED:GetAddress() return 77 end
+    function SPAWNED:GetFullName() return "WeatherVolumeActor_C /Game/W.W:Copy1" end
+    function SPAWNED:K2_DestroyActor() gone.copy = true end end
+local find = StaticFindObject
+StaticFindObject = function(p) if p == "/Game/W.W:Copy1" then return SPAWNED and not gone.copy and SPAWNED or nil end return find(p) end
+function line(key, time) weather.handle({ "wvol", "1", key, "/Game/W.WeatherVolumeActor_C", "5000", "2000", "0", "0",
+    tostring(time), "500", "1.000", "-", "-", "1", "1", "1", "1.000", "0", "1.000", from = 1 }) end
+'''
+
+
+def test_a_volume_nearly_over_at_the_host_gets_no_copy(game):
+    game.run(COPIES)
+    game.run('line("9", 490) wvols("9") tick(1.5) tick(1.5)')
+    assert game.eval("#summons") == 0
+    game.run('line("9", 300) tick(1.5)')
+    assert game.eval("#summons") == 1
+
+
+def test_a_copy_that_comes_when_the_hosts_is_over_goes_at_once(game):
+    game.run(COPIES)
+    game.run('line("9", 300) wvols("9") tick(1.5) copy(0) wvols("") tick(1.5)')
+    assert game.eval("#summons") == 1 and game.eval("gone.copy") is True
+
+
+def test_a_copy_that_has_run_out_goes_with_the_hosts(game):
+    game.run(COPIES)
+    game.run('line("9", 300) wvols("9") tick(1.5) copy(0) tick(1.5) K = gone.copy wvols("9") tick(1.5) L = gone.copy SPAWNED.CurveLengthSeconds, SPAWNED.CurrentTime = 0, 0 wvols("") tick(1.5)')
+    assert game.eval("K") is None and game.eval("L") is None     # the host still has it
+    assert game.eval("gone.copy") is True

@@ -936,6 +936,20 @@ static int fake_reinstall(const Lua& lua)
     return 1;
 }
 
+// FakeSea() -> the float of the host's r.Water.OverrideWavesTime (host.cpp)
+static int fake_sea(const Lua& lua)
+{
+    lua.set_number(*reinterpret_cast<volatile float*>(GetProcAddress(GetModuleHandleW(nullptr), "g_sea")));
+    return 1;
+}
+
+// FakeUpdate(): UE4SS' update of the mod
+static int fake_update(const Lua&)
+{
+    g_mod->on_update();
+    return 0;
+}
+
 extern "C" __declspec(dllexport) int run_host(const wchar_t* dll, const char* script)
 {
     g_dll = dll;
@@ -983,6 +997,8 @@ extern "C" __declspec(dllexport) int run_host(const wchar_t* dll, const char* sc
         main.register_function("FakeClassOf", &fake_class_of);
         main.register_function("FakeSpawned", &fake_spawned);
         main.register_function("FakeRead", &fake_read);
+        main.register_function("FakeSea", &fake_sea);
+        main.register_function("FakeUpdate", &fake_update);
         mod->on_update();
         mod->on_unreal_init();
         mod->on_lua_start(L"SomeOtherMod", lua, main, async, &hook);

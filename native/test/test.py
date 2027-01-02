@@ -187,6 +187,13 @@ def check_gate():
     print("ok  gate: held for the object only, put back, taken out; the end not heard stops it; the float falls with its actor")
 
 
+def check_sea():
+    """sea.hpp: the switch of the sea's clock found by its name in the host's own program."""
+    text = host(HERE / "sea.lua").communicate()[0]
+    assert text.rstrip().endswith("done"), text
+    print("ok  sea: found by its name, set, the game's own clock again when told and after a silence")
+
+
 def check_spawn():
     """spawn.hpp: the deferred spawn, settings before the actor is finished."""
     text = host(HERE / "spawn.lua").communicate()[0]
@@ -275,6 +282,7 @@ if __name__ == "__main__":
     check_hooks()
     check_reinstall()
     check_gate()
+    check_sea()
     check_spawn()
     check_persist()
     check_persist_rec()
