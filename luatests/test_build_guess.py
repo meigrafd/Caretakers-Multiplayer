@@ -3,6 +3,7 @@ another module, whose origin build.lua knows, stood up within 4 m of it after
 the blueprint was first seen. Such modules (hook children of other
 blueprints, guessed ones, modules made for other players' builds, ghosts,
 copies of others' drops, the hidden puppet batteries) are never the guess."""
+import pytest
 
 WORLD = '''
 clock = 100
@@ -360,3 +361,16 @@ def test_what_the_own_blueprint_became_counts_as_sent(game):
     actors[L .. "Blue"].alive = false tick()""")
     assert "built 9 501" in game.eval("took()")
     assert game.eval('props.sentDrops["501"]') is True
+
+
+@pytest.mark.parametrize("told, attached, fastened", [(False, True, ["504"]), (True, True, []), (False, False, [])])
+def test_a_built_item_tells_what_it_hangs_on_unless_it_went_out_as_a_drop(game, told, attached, fastened):
+    """A couch a guest built on a sailing boat was made loose at the host, at a place in the world."""
+    start(game)
+    game.run("""told = {} function props.sendFastened(id) told[#told + 1] = tostring(id) end
+        package.loaded.drops = { builtOn = function() return %s end } build.plainPiece = function() return true end
+        blueprint(L .. "FabCouch", 0, "104") tick() took() props.sentDrops["504"] = %s
+        module(L .. "Couch", 0, "504") hook(L .. "FabCouch", L .. "Couch") actors[L .. "FabCouch"].alive = false tick()
+    """ % (str(attached).lower(), "true" if told else "nil"))
+    assert game.eval('took()') == "built 104 504"
+    assert list(game.eval('told').values()) == fastened

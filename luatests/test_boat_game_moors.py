@@ -143,3 +143,18 @@ def test_the_games_rule_for_a_left_boat_is_off_while_another_moves_it(b):
     assert b.eval('ACTOR.bKillSwitch') is True
     b.run('ACTOR.bKillSwitch = false boat.dropWhenLeft(K, ACTOR, true) boat.dropWhenLeft(K, ACTOR, false)')
     assert b.eval('ACTOR.bKillSwitch') is False          # a boat that never had the rule
+
+
+@pytest.mark.parametrize("metres, off", [(10, True), (60, False)])
+def test_a_boat_run_here_is_not_left_while_another_player_is_near_it(b, metres, off):
+    """The host's game runs the boat up to 220 m away from the host; the others' figures are
+    nobody to the game's rule, and it dropped the anchors under the friend who sailed."""
+    b.run(f"""
+        ACTOR.bKillSwitch = true
+        find("lastSent")[K] = {{ l = {{ X = 1000, Y = 0, Z = 0 }}, t = 99.9 }}
+        boat.peers = {{ nearest2 = function(x) return (x - 1000 + {metres} * 100) ^ 2 end }}
+        boat.dropWhenLeft(K, ACTOR, false)
+    """)
+    assert b.eval("ACTOR.bKillSwitch") is (not off)
+    b.run("boat.peers = { nearest2 = function() return math.huge end } boat.dropWhenLeft(K, ACTOR, false)")
+    assert b.eval("ACTOR.bKillSwitch") is True

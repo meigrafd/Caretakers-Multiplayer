@@ -930,11 +930,16 @@ local function sendBuilt(f, a, id)
     -- here, so ocean.lua must not take it for one this game made by itself. At a
     -- guest more than 5 m from its blueprint it was removed 5 s later, and
     -- only the builder did not see the statue (three players, 2026-12-19).
+    local told = props.sentDrops[tostring(id)]
     props.sentDrops[tostring(id)] = true
     net.send("built", f.key, cls, string.format("%.1f", v.X), string.format("%.1f", v.Y), string.format("%.1f", v.Z),
         string.format("%.2f", RotP(r) or 0), string.format("%.2f", r.Yaw or 0), string.format("%.2f", r.Roll or 0),
         props.wire(id), f.item or "", mountOf(a))
     log.debug("build: my blueprint %s built into %s (id %s)", f.key, cls, id)
+    -- And what it hangs on, as drops.lua tells of one it hears of first. The others make such an item
+    -- loose, at a place in the world: a couch a guest built on a boat under way lay 29 m behind it
+    -- there, or slid off the deck, and the guest's own went after it.
+    if not told and M.plainPiece(a) and require("drops").builtOn(a) then props.sendFastened(id, a.RootComponent) end
 end
 
 -- A portable module (petrol generator, 2026-11-20) is not attached to

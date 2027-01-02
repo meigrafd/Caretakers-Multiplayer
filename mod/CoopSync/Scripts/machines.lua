@@ -387,6 +387,11 @@ local function arm()
         local hidden = owner.HiddenPhysicalRecycleInventory
         if hidden and hidden:IsValid() and hidden:GetAddress() == inv:GetAddress() then inv:ClearItems(true) end
     end }
+    -- The backpack puts out by such an outlet as well; its speed on a boat (drops.lua).
+    hooks[#hooks + 1] = { OUTPUT .. ":UpdateOutputVelocity", function(ctx)
+        local d = package.loaded.drops
+        if d and d.TOSS then d.TOSS.steady(ctx:get()) end
+    end }
     hooks[#hooks + 1] = { OUTPUT .. ":DropItem", function(ctx)
         local owner = ctx:get():GetOwner()
         if not isMachine(owner) or runsJobAt(pathOf(owner)) then return end
@@ -480,6 +485,21 @@ function M.nearMachine(loc, radius)
             end
         end
     end
+end
+
+-- Where a machine that runs here has something to hand out (props.lua, solidTick).
+function M.outlets()
+    local at = {}
+    for _, m in ipairs(machines) do
+        if m.out and runsJobAt(m.actor) then
+            local out = StaticFindObject(m.out)
+            if out and out:IsValid() and out:GetTotalNumItems() > 0 then
+                local c = StaticFindObject(m.actor).BP_Physical_Inventory_Output
+                if c and c:IsValid() then at[#at + 1] = c:K2_GetComponentLocation() end
+            end
+        end
+    end
+    return at
 end
 
 -- A machine whose job runs in another game never hands anything out here.

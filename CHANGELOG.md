@@ -10,6 +10,7 @@ Network protocol 0.5.10-mp8: all players need this build.
 - World chat, off until you join it: a second tab (Tab key) for everyone who plays with this mod, also while playing alone. It is public and not moderated, others see your Steam name and profile; a click on a name mutes that player.
 - Players are called by their current Steam name; before, the first name the mod had saved stayed for good.
 - Host setting *Player collision*, on as before: off, players walk through each other instead of pushing each other aside.
+- The host's game moves the boat now, whoever is at the wheel: its place, its speed and what counts on deck no longer go from one game to another with every change of driver. Another player at the wheel has the levers in their own hands at once, the boat answers a moment later. Farther than 220 m from the boat the host's game leaves it to the one who steers. With the host setting *Host runs the boat* (on by default) turned off, the game of whoever steers moves it, as before.
 
 ### Fixed
 
@@ -69,7 +70,30 @@ Network protocol 0.5.10-mp8: all players need this build.
 - Loose things on an elevator hopped and fell over for a guest: they ride fixed to its floor and are loose again when it stops (report 20270101-213553).
 - A machine another player built on the boat could shove it, up to throwing it into the air: only its main part was joined to the hull. Its other solid parts are joined too.
 - A large crate that fell through the hull of a sailing boat was lost under the sea: it is put back where it last lay.
-- On a boat another player steers, a player was pushed down its stairs or stuck on them: on stairs the mod now carries the player along with the boat (after Bemno; not seen in the game yet).
+- A boat another player steers had no speed in this game: it was put in a new place every frame. Thrown to the bow at 50 km/h a thing fell before the hand, to the stern it flew twice as fast, to the sides it was swept astern; what was dropped in the run lost the run's speed, a wall met in a jump threw the player aside, and the stairs pushed them down. The boat now gets the speed that takes it to its place, and the game's physics moves it as it does for the one who steers.
+- When the game of the player who sails a boat hung for more than a second, the boat went astern in the others' games, towards where it had last lain at anchor, and could turn over: the winch of a raised anchor no longer pulls a boat another game moves.
+- A thing a guest carried into one of the boat's machines and let go of there turned the boat over at anchor, to 61 and 76 degrees here: the host welded it into the hull where it lay, solid, and it pushed the hull away from within for ever. The mod now fastens a loose piece on a boat without welding it, at rest as it did under way. What falls on the deck is welded by the game itself, as before, so boxes still stand on boxes and a machine still sees its full outlet.
+- In a jump on a boat under way a held thing hung up to 1.4 m astern of the hand, and one let go of or thrown lacked the boat's speed: thrown to the bow at 50 km/h it came back at the thrower. It now stays before the hand, and leaves it with the boat's speed.
+- A piece a guest built on a boat under way from its item (a couch, a table) lay up to 29 m behind the boat, or fell in the host's game and slid along the deck, and the guest's own went after it. It is now told as built and fastened, like the host's, and stands where it was built in every game.
+- What a guest drops on a boat under way no longer starts behind it when its save id comes late: its place is kept as seen from the boat.
+- Running into a couch on the own boat took it off, and the others still saw it in its place. A built piece knocked off goes back where it stood, as on a boat another player steers; lifted by hand, picked up or moved it comes off as before.
+- What is fastened on a boat is solid while something is set down beside it, now on the own boat as well: a box put on a guest's table would have fallen through it. And at a machine's outlet while it has something to hand out: with a guest at the wheel a recycler in the host's game never found its outlet full and went on.
+- The anchors of a boat that had been unloaded are found anew. Both players away from the anchored boat and back, then the anchors wound up: the guest's game let its own fall again. An anchor worked by hand in a game that does not move the boat goes to the one that does, instead of going back.
+- The anchors of a boat fall by themselves only when no player at all is within 40 m of it. The game whose player moves it counted that player alone: 40 m away, the anchors fell under the others on board.
+- A dropped anchor was held beside its winch in the games that follow the boat, and whoever took the boat over lay at an anchor in the air. It falls to the bottom in every game now, and lies there for who takes over.
+- Coming back to a boat another player stands on could crash the game: as the boat's level comes up the game takes the buoyancy part off every figure on it.
+- While the boat was loading at the host, guests beside it could fetch the whole world again: a boat is told to the others only under its save id.
+- The pause menu no longer touches a character on a boat. It was pinned without collision, fell inwardly all the while, and was out of the hull's dry volume: wading in the hold, or held at its ceiling.
+- A crate or machine knocked off the own boat, or whose support was taken away, stood in its old place for the others. They see it fall and lie now.
+- What a player carries on the back stays there for the others while that player steers; it was told as put down where the boat had got to.
+- Out of the backpack after a stutter under way things flew up to 12 m towards the bow; a cylinder pulled out of an engine under way stayed behind; what a machine put out with its player a few steps off was now and then only in one game.
+- A boat no longer jumps when it runs into a living creature another player's game runs.
+- A gyrocopter a guest landed on the deck turned the host's boat right over (121 and 147 degrees here): the copy is put where its driver has it, a little deep in the deck. A copy another player drives and the boats no longer push each other.
+- Vehicles on a boat under way: where one is goes out as seen from the boat as well (a guest in the gyro hung 4 to 5 m astern of it at the host); whoever moves the boat has those parked on it; one built there is known by its shared name at once; the host says again now and then where one nobody has driven rests.
+- A gyrocopter's anchor line lay loose beside it for the others, and on the landing pad it stayed behind as the boat moved on.
+- An engine's cylinder, a coil or a pod another player pulled out stayed "plugged in" here however far it was carried: let go of on a boat under way it went overboard for the host, and a pod set down on deck could stop the boat from within. It is unplugged here too, and one told into a socket gets the boat's speed and some tries.
+- Torn and glowing hull plates went on glowing for the others after a repair.
+- A mooring line taken out in the first minute after a load is seen at once.
 - A boat another player steers jumped up to 3 m when this game or the driver's had long frames: lost time is made good in the same frame, and a late place is reached gradually (after Bemno; not seen in the game yet).
 - The boat's place was sent as the middle of the map for a moment when its owner came back from far away. Such a jump is now held back.
 - A boat another player steered more than 500 m away was unloaded in the other games and came back with cables and parts missing. It stays loaded at any distance now.
@@ -114,7 +138,7 @@ Network protocol 0.5.10-mp8: all players need this build.
 - What a guest dropped on a boat under way stayed hanging in the air: it now falls onto the deck.
 - What one player dropped could not be grabbed by the others, only put into the backpack.
 - A guest picking something up on a boat under way waited up to 3 seconds while it dragged along the deck behind them: it is now given the speed the deck lacks for the game's physics and comes as it does for the host (not seen in the game yet).
-- Something heavy held in the hands lagged behind and fell out of them on a fast boat another player steers; it gets the same speed (after Bemno; not seen in the game yet).
+- Something held in the hands lagged behind and could fall out of them on a fast boat another player steers: the boat has its speed there too (see Boat and vehicles).
 - A thing set down on a table of a boat another player steers sank into it and was thrown out again by the owner's game: what is fastened is now solid while something is carried beside it (after Bemno; not seen in the game yet).
 - A crate's name, colour and icons changed by one player were seen by the others only after joining again (after Bemno; not seen in the game yet).
 - A charged battery or fuelled backpack came out of a shared box empty (not seen in the game yet).

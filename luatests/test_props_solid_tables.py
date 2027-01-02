@@ -31,6 +31,8 @@ debug.setupvalue(props.solidTick, i, function() return HAND end)
 props.boatAt, props.ownsBoat = function() return {} end, function() return MINE end
 pawn = { IsValid = function() return true end, K2_GetActorLocation = function() return { X = 0, Y = 0, Z = 0 } end }
 props.init({ send = function() end, sendSure = function() end }, function() end, function() return { Pawn = pawn } end, function() return clock end)
+OUTLETS = {}
+package.loaded.machines = { outlets = function() return OUTLETS end }
 StaticFindObject = function() return { IsValid = function() return true end, IsPrimitiveWelded = function(_, c) return c == WELDED end } end
 function tick(seconds) clock = clock + (seconds or 0.25) props.solidTick() return near.col, far.col, near.BodyInstance.bAutoWeld end
 '''
@@ -46,9 +48,46 @@ def test_only_the_table_beside_the_carried_thing_is_solid_and_only_for_a_while(g
     assert game.eval("near.col") == 1 and game.eval("near.BodyInstance.bAutoWeld") is True
 
 
-def test_not_on_the_own_boat(game):
+def test_on_the_own_boat_too(game):
+    """Nothing loose is welded there either: a box set on a guest's table fell through it."""
     game.run(TABLES + "MINE = true tick()")
+    assert game.eval("near.col") == 3 and game.eval("far.col") == 1
+    game.run("HAND = nil tick(2) tick(2)")
     assert game.eval("near.col") == 1
+
+
+def test_what_lies_in_an_outlet_is_solid_while_the_machine_has_something_to_hand_out(game):
+    """The game asks for solid things there: a recycler never found its outlet full."""
+    game.run(TABLES + "HAND = nil OUTLETS = { { X = 870, Y = 20, Z = 30 } } tick()")
+    assert game.eval("far.col") == 3 and game.eval("near.col") == 1
+    game.run("OUTLETS = { { X = 830, Y = 0, Z = 0 } } tick(2)")      # 70 cm off: not in its way
+    assert game.eval("far.col") == 1
+
+
+@pytest.mark.parametrize("list_", ["watching", "awaiting"])
+def test_for_what_comes_to_rest_wherever_the_own_player_is(game, list_):
+    """A guest's box on a guest's table: it falls in the game that moves the boat, whose player may be ashore."""
+    game.run(TABLES + f'''HAND, MINE = nil, true
+        props.boatAt = function() return nil end
+        up("{list_}")["g2-9"] = {{ comp = inHand }}
+        tick()''')
+    assert game.eval("near.col") == 3 and game.eval("far.col") == 1
+
+
+def test_a_box_let_go_finds_the_table_solid_at_the_next_tick(game):
+    """Looked five times a second, half the boxes let go of 3 cm above a table were 5 cm in it by then."""
+    game.run(TABLES + "HAND = nil tick() tick(0.01) pathOf = nil props.watch('g2-9', inHand)")
+    game.run("clock = clock + 0.01 props.solidTick()")
+    assert game.eval("near.col") == 3
+
+
+def test_a_full_outlet_costs_one_look_a_second_and_what_lies_in_it_stays_solid(game):
+    game.run(TABLES + """HAND = nil
+        LOOKS, OUTLETS = 0, { { X = 870, Y = 20, Z = 30 } }
+        package.loaded.machines.outlets = function() LOOKS = LOOKS + 1 return OUTLETS end
+        tick() LOOKS, SOFT = 0, 0
+        for _ = 1, 200 do clock = clock + 0.05 props.solidTick() if far.col ~= 3 then SOFT = SOFT + 1 end end""")
+    assert game.eval("LOOKS") <= 10 and game.eval("SOFT") == 0
 
 
 @pytest.mark.parametrize("meanwhile", ["near.parent = nil", "WELDED = near", "HAND = near"])

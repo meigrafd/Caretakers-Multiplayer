@@ -187,6 +187,34 @@ local function verdictOf(actor)
     return v
 end
 
+-- What this player puts out of the backpack gets the speed of the player's own body from the
+-- game, as its physics has it in that very frame. Of a body carried by a boat under way that
+-- number jumps with each uneven frame: at 1340 cm/s the canisters got 1338, 961, 674 and, after
+-- a short standstill, 4740, and that one flew 12 m towards the bow. What the hull does there and
+-- how the player walks over the deck are known exactly: that instead.
+-- comp: the outlet of the backpack, just asked for its speed (machines.lua has the hook).
+-- Only for who stands on that boat or jumps from its deck. Who stands on a pier as a boat goes
+-- by is in its bounds as well.
+M.TOSS = { MOST = 900, FALLING = 3, WITH = 150 }        -- cm/s; EMovementMode; cm/s
+function M.TOSS.steady(comp)
+    local pawn, owner = localPC().Pawn, comp:GetOwner()
+    if not (pawn and pawn:IsValid() and owner and owner:IsValid()) or owner:GetAddress() ~= pawn:GetAddress() then return false end
+    local l = comp:K2_GetComponentLocation()
+    local key = package.loaded.boat and package.loaded.boat.deckKey()
+    local _, at = props.boatAt(l)
+    if not key or at ~= key then return false end
+    local h = props.hullSpeedAt(l)
+    local cm = h and pawn.CharacterMovement
+    if not (cm and cm:IsValid()) then return false end
+    local u = cm.Velocity
+    -- The walk is against the deck, and so is a jump off it (boat.lua, setImpart). But who jumps
+    -- at a wall has the wall's own speed for a moment (own.offWall there): that is nobody's walk.
+    local x, y = u.X, u.Y
+    if x * x + y * y > M.TOSS.MOST ^ 2 or cm.MovementMode == M.TOSS.FALLING and (x - h.X) ^ 2 + (y - h.Y) ^ 2 < M.TOSS.WITH ^ 2 then x, y = 0, 0 end
+    comp.SpawnSettings.LinearVelocity = { X = h.X + x, Y = h.Y + y, Z = h.Z + u.Z }
+    return true
+end
+
 -- A drop on a boat this game only follows (moved by the mod every frame)
 -- was flung metres away within one tick and lost. It is frozen where it
 -- appeared; the copy in the game that moves the boat falls on its steady
@@ -197,6 +225,19 @@ end
 -- the boats first; then the own player's distance; the machines only where
 -- the answer depends on them. They used to be asked first, for every piece:
 -- some five game calls per machine, and a full scan when their list was due.
+-- Its place is kept as seen from the boat (frozenAt): it may wait two seconds for its save id, and
+-- put back then where it had appeared in the world it lay 29 m behind a boat at 50 km/h.
+local function frozenAt(f)
+    local ok, l, r = pcall(function()
+        local b = f.key and require("boat").find(f.key)
+        if not b then return nil end
+        local tf, kml = b:GetTransform(), const(KML)
+        return kml:TransformLocation(tf, f.on), kml:TransformRotation(tf, f.turn)
+    end)
+    if ok and l and r then return { X = l.X, Y = l.Y, Z = l.Z }, Rot(RotP(r) or 0, r.Yaw or 0, r.Roll or 0) end
+    return f.loc, f.rot
+end
+
 local function freezeOnFollowedBoat(actor, entry)
     local l = actor:K2_GetActorLocation()
     if not props.onBoat(l) then return end
@@ -210,7 +251,8 @@ local function freezeOnFollowedBoat(actor, entry)
         machine, asked = M.machines and M.machines.nearMachine(l, MACHINE_RADIUS), true
         if not machine then return end
     end
-    if not props.deckBoat(l, actor) or props.ownsPhysicsAt(l) then return end
+    local b = props.deckBoat(l, actor)
+    if not b or props.ownsPhysicsAt(l) then return end
     if not asked then machine = M.machines and M.machines.nearMachine(l, MACHINE_RADIUS) end
     if machine and M.machines.runsJob(machine) then
         entry.hide = true
@@ -223,7 +265,14 @@ local function freezeOnFollowedBoat(actor, entry)
         local okF, floor = pcall(onFloor, actor, l)
         if okF and floor and floor.Z < l.Z then l = floor end
     end
-    entry.frozen = { loc = { X = l.X, Y = l.Y, Z = l.Z }, rot = Rot(RotP(r) or 0, r.Yaw or 0, r.Roll or 0) }
+    local f = { loc = { X = l.X, Y = l.Y, Z = l.Z }, rot = Rot(RotP(r) or 0, r.Yaw or 0, r.Roll or 0) }
+    entry.frozen = f
+    pcall(function()
+        local tf, kml = b:GetTransform(), const(KML)
+        local on, turn = kml:InverseTransformLocation(tf, f.loc), kml:InverseTransformRotation(tf, f.rot)
+        f.on, f.turn = { X = on.X, Y = on.Y, Z = on.Z }, Rot(RotP(turn) or 0, turn.Yaw or 0, turn.Roll or 0)
+        f.key = require("boat").keyOf(b)
+    end)
 end
 
 -- A copy spawned on a boat must not push anything until claimForPeer decides,
@@ -710,6 +759,10 @@ local function claimForPeer(actor, item, loc, bound)
                 free()
                 actor.bSimulatePhysics = false      -- it hangs, also when the game builds its mesh anew
                 M.HUNG.hang(actor, root, p, tree)
+            elseif props.weldWaits(p.peerId) then
+                -- Built and fastened over there, and the line that says so is here already
+                -- (props.claimed, below, puts it there): it neither falls nor waits for a rest.
+                free()
             elseif p.world then
                 free()
                 pcall(function() root:SetSimulatePhysics(true) end)
@@ -781,6 +834,7 @@ end
 -- when no drop from the other player is due, and the queue has a budget.
 local EXAMINE_BUDGET = 0.004
 local machineSpots, machineSpotsAt = {}, -100
+local MACHINE_FASTEST, MACHINE_FRESH = 3000, 0.1      -- cm/s, s
 
 -- How far the actor is from the player: to its origin, and for a big one whose
 -- origin is past DROP_RADIUS to the nearest point of its bounds. A shipping
@@ -819,14 +873,26 @@ local function farFromEverything(loc, actor)
     if not (pawn and pawn:IsValid()) then return false end
     if fromPlayer(actor, loc, pawn:K2_GetActorLocation()) <= DROP_RADIUS or spentDecoy(loc) then return false end
     if M.machines then
-        if now() - machineSpotsAt > 1 then
+        local function look()
             machineSpotsAt = now()
             local ok, spots = pcall(M.machines.positions)
             machineSpots = ok and spots or {}
         end
-        for _, m in ipairs(machineSpots) do
-            if dist(loc, m) < MACHINE_RADIUS then return false end
+        local function nearest()
+            local best = math.huge
+            for _, m in ipairs(machineSpots) do best = math.min(best, dist(loc, m)) end
+            return best
         end
+        if now() - machineSpotsAt > 1 then look() end
+        -- The machines of a boat under way are up to a second's way from where they were looked up
+        -- (9 m/s: past the radius; what the fabricator put out with its player a few steps off was
+        -- taken for the world's and not told): one that may have come here is looked up again.
+        local d, age = nearest(), now() - machineSpotsAt
+        if age > MACHINE_FRESH and d < MACHINE_RADIUS + age * MACHINE_FASTEST then
+            look()
+            d = nearest()
+        end
+        if d < MACHINE_RADIUS then return false end
     end
     return true
 end
@@ -872,7 +938,7 @@ local function examine(entry)
     if not (actor and actor:IsValid() and (entry.other or isDynamic(actor))) then return end
     -- What a player takes apart flies to them (the game's own pull, 3 s at most). Frozen
     -- on a boat another game moves it stayed beside the guest who did it (2027-01-02).
-    if entry.frozen and props.flies(actor, entry.frozen.loc) then
+    if entry.frozen and props.flies(actor, (frozenAt(entry.frozen))) then
         if entry.hide then
             actor:SetActorEnableCollision(true)
             props.revealOutput(actor, "taken apart")
@@ -916,10 +982,13 @@ local function examine(entry)
         end
         return
     end
-    if entry.frozen then
+    -- (What was built hangs on the boat already, in its place.)
+    local okO, standing = pcall(M.builtOn, actor)
+    if entry.frozen and not (okO and standing) then
         pcall(function()
             still.off(actor.RootComponent)
-            actor:K2_SetActorLocationAndRotation(entry.frozen.loc, entry.frozen.rot, false, {}, true)
+            local at, turned = frozenAt(entry.frozen)
+            actor:K2_SetActorLocationAndRotation(at, turned, false, {}, true)
         end)
     end
     local loc = actor:K2_GetActorLocation()
@@ -1026,17 +1095,20 @@ local function examine(entry)
         bkey = require("boat").keyOf(b)
         rel = const(KML):InverseTransformLocation(b:GetTransform(), loc)
     end
+    local okB, built = pcall(M.builtOn, actor)
+    -- Also where it was frozen at its first moment, on a boat this game only follows (told as a
+    -- drop, a guest's couch fell and slid off the deck in the host's game, and the guest's own went
+    -- after it), and beside a machine that runs here: only a blueprint gives that tag.
+    built = okB and built and not entry.adopted
     -- "m": frozen output of this game's machine. The game that moves the boat lets
     -- its copy fall and streams it back (claimForPeer); welded at the outlet in both
     -- games, grinder output hung in the air there (2026-11-19).
-    local kind = entry.frozen and (mine and "m" or "f") or ""
+    local kind = entry.frozen and (mine and not built and "m" or "f") or ""
     -- Grabbed loose loot (adopt): the others link their own piece at the place.
     if entry.adopted then kind = "a" end
     props.sentDrops[id] = true
     pcall(props.registerOwn, id, ownPc)
     local rawId = id
-    local okB, built = pcall(M.builtOn, actor)
-    built = okB and built and not mine and not entry.frozen and not entry.adopted
     id = props.wire(id)
     local okS, hex, flags = pcall(stateOf, actor)
     if not okS then log.error("drop: could not read item state: %s", tostring(hex)) hex, flags = "", "" end
@@ -1058,6 +1130,7 @@ local function examine(entry)
         -- game only follows (its physics off): the piece hung in the air as the boat
         -- moved on (2026-11-19). Fastened to the hull by the mod instead.
         if b and not props.ownsPhysicsAt(loc) then props.weldOnBoat(actor.RootComponent, loc) end
+        if built then props.sendFastened(rawId, actor.RootComponent) end
         if entry.hide and kind == "m" then
             pcall(function() actor:SetActorEnableCollision(false) end)
         elseif entry.hide then

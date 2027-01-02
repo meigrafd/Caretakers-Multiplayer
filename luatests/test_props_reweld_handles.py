@@ -86,11 +86,13 @@ def test_a_piece_taken_off_a_followed_boat_gets_the_speed_the_deck_lacks(game):
         FName = function(n) return n end
         native.hold, native.held = function(o) return o end, function(k) return not k.gone and k or nil end
         require("boat").speedOf = function() return { X = 1000, Y = 0, Z = 5 } end
+        require("boat").body = function() return { GetPhysicsLinearVelocity = function() return { X = HULL or 0, Y = 0, Z = 0 } end } end
         props.frameNow, props.prevFrameNow = function() return STEP end, function() return 0 end
         function take(tag)
             STEP, added = 0.02, {}
             box = thing("Box", false)
             box.RootComponent = { IsValid = function() return true end,
+                GetPhysicsLinearVelocity = function() return { X = OWN or 0, Y = 0, Z = 0 } end,
                 SetPhysicsLinearVelocity = function(_, v, add) assert(add and v.Z == 0) added[#added + 1] = v.X end }
             function box:IsActorBeingDestroyed() return false end
             function box:ActorHasTag(t) return t == tag end
@@ -119,41 +121,11 @@ def test_a_piece_taken_off_a_followed_boat_gets_the_speed_the_deck_lacks(game):
     assert [round(v) for v in game.eval("added").values()] == [1240, 240]
     game.run('box.gone = true CARRIER = {} take("Collecting")')
     assert game.eval("#added") == 0
-
-
-def test_a_held_thing_gets_the_speed_the_deck_lacks(game):
-    """It hung behind the hand and was torn out of it on a boat another steers."""
-    game.run(HOOK + HANDLES)
-    game.run("""
-        FName = function(n) return n end
-        require("boat").speedOf = function() return { X = SPEED, Y = 0, Z = 0 } end
-        props.frameNow, props.prevFrameNow = function() return 0.02 end, function() return 0 end
-        MINE, SPEED, MASS, OWN = false, 1000, 50, 0
-        props.boatAt, props.ownsBoat = function() return {} end, function() return MINE end
-        comp = { IsValid = function() return true end, GetAddress = function() return 5 end,
-            IsSimulatingPhysics = function() return true end, GetAttachParent = function() end,
-            GetPhysicsLinearVelocity = function() return { X = OWN, Y = 0, Z = 0 } end, GetMass = function() return MASS end,
-            SetPhysicsLinearVelocity = function(_, v, add) assert(add) added = v.X end }
-        HAND = comp
-        grab = { IsValid = function() return true end, MassGrabStrength = 50, GrabbedComponent = { Get = function() return HAND end } }
-        pawn = { IsValid = function() return true end, K2_GetActorLocation = function() return { X = 0, Y = 0, Z = 0 } end,
-            GetComponentByClass = function() return grab end }
-        props.init(net, function() end, function() return { Pawn = pawn } end, function() return clock end)
-        StaticFindObject = function() return { IsValid = function() return true end, IsPrimitiveWelded = function() return WELDED == true end } end
-        function frame() added = nil props.gripOnDeck(comp) return added and math.floor(added + 0.5) end
-    """)
-    assert game.eval("frame()") == 1000                     # just grabbed: all of it
-    game.run("OWN = 1000")
-    assert game.eval("frame()") == 47                       # 2350 x 50 / 50 x 0.02: half the grip's force
-    game.run("SPEED, OWN = 100, 100")
-    assert game.eval("frame()") == 30                       # the brake alone: 15 x 100 x 0.02
-    game.run("OWN = 400")
-    assert game.eval("frame()") == 0                        # well ahead of the boat
-    game.run("SPEED, OWN, MASS = 1000, 900, 80")
-    assert game.eval("frame()") == 20                       # too heavy to lift: drawn along
-    for off in ("MINE = true", "MINE, WELDED = false, true", "WELDED, SPEED = false, 10", "SPEED, HAND = 1000, nil"):
-        game.run(off)
-        assert game.eval("frame()") is None, off
+    # A hull that has its speed (boat.lua, M.DRIVE) lends it by itself: only what stood still gets it, once.
+    game.run('box.gone = true CARRIER = boatActor HULL = 1000 take("Collecting")')
+    assert [round(v) for v in game.eval("added").values()] == [1000]
+    game.run('box.gone = true OWN = 900 take("Collecting")')
+    assert game.eval("#added") == 0
 
 
 def test_a_new_piece_drawn_to_the_player_gets_its_physics_and_the_boats_speed(game):
@@ -164,12 +136,14 @@ def test_a_new_piece_drawn_to_the_player_gets_its_physics_and_the_boats_speed(ga
         FName = function(n) return n end
         native.hold, native.held = function(o) return o end, function(k) return k end
         require("boat").speedOf = function() return { X = 1000, Y = 0, Z = 5 } end
+        require("boat").body = function() return { GetPhysicsLinearVelocity = function() return { X = HULL or 0, Y = 0, Z = 0 } end } end
         props.frameNow, props.prevFrameNow = function() return 0.02 end, function() return 0 end
         props.deckBoat = function() return boatActor end
         function new(tag)
             added, physics = {}, nil
             box = thing("Box", false)
             box.RootComponent = { IsValid = function() return true end, SetSimulatePhysics = function(_, on) physics = on end,
+                GetPhysicsLinearVelocity = function() return { X = 0, Y = 0, Z = 0 } end,
                 SetPhysicsLinearVelocity = function(_, v) added[#added + 1] = v.X end }
             function box:IsActorBeingDestroyed() return false end
             function box:ActorHasTag(t) return t == tag end
@@ -205,12 +179,15 @@ def _welds(game):
         function boatActor:K2_GetComponentsByClass() return { HULL } end
         battery = { IsValid = function() return true end, GetVelocity = function() return { X = 0, Y = 0 } end }
         PART = comp("Root", battery, HULL)
-        port = { IsValid = function() return true end, SetActorEnableCollision = function() end }
+        module = true       -- a built-in module: it has the module's part and not the loose piece's
+        port = { IsValid = function() return true end, SetActorEnableCollision = function() end, Tags = { ForEach = function() end },
+            GetComponentByClass = function(_, cls) if module and cls.path:find("VoyageModuleComponent", 1, true) then return PART end end }
         ROOT = comp("PortRoot", port, PART)
         into = {}
         local misc = { IsValid = function() return true end, IsPrimitiveWelded = function() return true end,
             WeldPrimitive = function(_, p, c) into[#into + 1] = p.name c.parent = p return true end }
-        StaticFindObject = function(path) if path:find("MiscBlueprint", 1, true) then return misc end end
+        StaticFindObject = function(path) if path:find("MiscBlueprint", 1, true) then return misc end
+            return { path = path, IsValid = function() return true end, GetAddress = function() return path end } end
         FName = function(n) return n end
         owned = {}
         local i = 1
@@ -241,3 +218,16 @@ def test_what_hangs_on_the_boat_itself_is_joined_to_its_hull(game):
     _welds(game)
     game.run('props.weldOnBoat(ROOT, { X = 0, Y = 0, Z = 0 }, boatActor)')
     assert list(game.eval("into").values()) == ["VehicleMesh"]
+
+
+def test_a_loose_piece_on_a_boat_is_fastened_and_not_welded(game):
+    """Let go of inside a machine and welded there, solid, it pushed the hull over for ever: 61 to 92 degrees."""
+    _welds(game)
+    game.run("""module = false shapes = {}
+        function ROOT:SetCollisionEnabled(v) shapes[#shapes + 1] = v end
+        function ROOT:K2_AttachToComponent(p) self.parent = p end""")
+    game.run('ok = props.weldOnBoat(ROOT, { X = 0, Y = 0, Z = 0 }, boatActor)')
+    assert list(game.eval("into").values()) == []
+    assert game.eval("ROOT.parent == HULL") is True
+    shapes = list(game.eval("shapes").values())
+    assert shapes and shapes[-1] == 1                    # to be aimed at, not solid

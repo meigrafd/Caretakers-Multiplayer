@@ -115,7 +115,7 @@ follow = find("follow")
 KEY = "id5"
 require("rt").heard(2, clock, clock)
 state = { from = 2, anchors = false, anchorMods = "", buf = { { st = clock, x = 0, y = 0, z = 0, pitch = 0, yaw = 0, roll = 0 } } }
-function anchors() find("anchorParts")[KEY] = { { anchor = "A", root = "R", cable = "C", module = "Lvl.BP_Anchor_C_1" } } end
+function anchors() find("anchorParts")[KEY] = { { anchor = "A", root = "R", cable = "C", module = "Lvl.BP_Anchor_C_1" }, boat = ACTOR:GetAddress() } end
 -- One rendered frame with the sender's boat at this pose.
 function frame(x, roll)
     clock = clock + 0.016
@@ -261,18 +261,19 @@ def test_a_module_anchor_is_followed_once_its_state_was_kept(game):
     game.run("state.anchorMods = 'BP_Anchor_C_1=1' reads = 0")
     game.run("for _ = 1, 60 do frame(0) end")       # 0.96 s: not yet kept a second
     assert game.eval("drops") is None
-    assert game.eval("reads") == 0                  # and the module here was not asked
+    # Asked twice a second, for one worked by hand here, and ten times a second whether it is dropped.
+    assert game.eval("reads") <= 13
     game.run("for _ = 1, 3 do frame(0) end")        # 0.992 s since the frame the list came on
     assert game.eval("drops") is None
     game.run("frame(0)")
     assert game.eval("drops") == 1                  # on the frame it has been kept 1 s
     game.run("for _ = 1, 120 do frame(0) end")      # 2 s more
     assert game.eval("drops") == 1
-    # Asked once, for the command; not again while the command may be tried again only later.
-    assert game.eval("reads") == 1
+    # Asked for the command and so, not every frame.
+    assert game.eval("reads") <= 9 + 26
     # An anchor that agrees with the sender is asked twice a second, not every frame.
     game.run("find('moduleHeld')[KEY].names['BP_Anchor_C_1'].cmdAt = nil reads = 0 for _ = 1, 120 do frame(0) end")
-    assert 3 <= game.eval("reads") <= 5 and game.eval("drops") == 1
+    assert 3 <= game.eval("reads") <= 10 + 26 and game.eval("drops") == 1
     # Up again at the sender: followed after a second, though the last command is recent
     # (the state changed: a new entry without the retry time).
     game.run("state.anchorMods = 'BP_Anchor_C_1=0' for _ = 1, 66 do frame(0) end")
@@ -374,3 +375,167 @@ def test_a_boat_another_game_moves_stays_loaded_at_any_distance(game):
     # This game moves it: loaded by distance again, as in singleplayer.
     game.run('own.keepLoaded(KEY, ACTOR, false)')
     assert game.eval('PC.RuntimeGrid') == "None"
+
+
+def test_a_held_anchor_does_not_pull_the_boat_to_where_it_once_lay(game):
+    """The winch pulls the hull to the anchor's place by its strength, and that place stays where the
+    boat last lay at anchor: let go by this game for a moment, the boat went astern with up to 61 m/s."""
+    game.run(SETUP)
+    game.run("MODULE.AnchorStrength = 1000 MODULE.AnchorLockLocation = { X = 9, Y = 9, Z = 9 }")
+    game.run("function ANCHOR:K2_GetComponentLocation() return { X = 1, Y = 2, Z = 3 } end anchors() frame(0)")
+    assert game.eval("MODULE.AnchorStrength") == 0
+    # A module built anew has its strength again: taken once more.
+    game.run("MODULE.AnchorStrength = 1000 for _ = 1, 140 do frame(0) end")
+    assert game.eval("MODULE.AnchorStrength") == 0
+    # This game moves the boat now: its strength again, and the place where the anchor is.
+    game.run("release = find('releaseAnchors') release(KEY)")
+    assert game.eval("MODULE.AnchorStrength") == 1000
+    assert [game.eval(f"MODULE.AnchorLockLocation.{k}") for k in "XYZ"] == [1, 2, 3]
+    # The list was made anew in between (nothing in it counts as held): still given back.
+    game.run("anchors() frame(0) anchors() release(KEY)")
+    assert game.eval("MODULE.AnchorStrength") == 1000
+
+
+DROPPED = """
+    MODULE.AnchorStrength, MODULE.CurrentLength = 1000, 100
+    MODULE.AnchorLockLocation = { X = 9, Y = 9, Z = 9 }
+    aat = { X = 0, Y = 0, Z = -80 }
+    function ANCHOR:K2_GetComponentLocation() return aat end
+    function ANCHOR:SetPhysicsLinearVelocity() end
+    function ANCHOR:SetPhysicsAngularVelocityInDegrees() end
+    function SPOOL:K2_GetComponentLocation() return { X = 0, Y = 0, Z = 0 } end
+    function SPOOL:K2_GetComponentToWorld() return { Translation = { X = 4, Y = 5, Z = 6 } } end
+    anchors()
+    part = function() return find('anchorParts')[KEY][1] end
+    secs = function(s) for _ = 1, math.floor(s / 0.016) do frame(0) end end
+    frame(0)
+"""
+
+
+def test_a_dropped_anchor_falls_and_lies_as_the_game_has_it(game):
+    game.run(SETUP)
+    game.run(DROPPED)
+    assert game.eval("part().held") is True and game.eval("MODULE.AnchorStrength") == 0
+    # Dropped: let go within a tenth of a second, and it falls (the game's drop finds it
+    # without physics here).
+    game.run("down = true secs(0.13)")
+    assert game.eval("part().held") is None and game.eval("part().free") is True
+    assert game.eval("ANCHOR.simulating") is True and game.eval("MODULE.AnchorSimulating") is True
+    # From then on neither it nor its chain is touched, and its winch pulls nothing.
+    game.run("aat = { X = 500, Y = 0, Z = -9000 } ANCHOR.simulating = false MODULE.CurrentLength = 9000"
+             " sets, resets = n.anchorSet, n.reset secs(3)")
+    assert _n(game, "anchorSet") == game.eval("sets") and _n(game, "reset") == game.eval("resets")
+    assert game.eval("ANCHOR.simulating") is False and game.eval("MODULE.AnchorStrength") == 0
+    # Wound up: by the game, and held under the spool when it is up.
+    game.run("down = false ANCHOR.simulating = true MODULE.CurrentLength = 5000 secs(3)")
+    assert game.eval("ANCHOR.simulating") is True and _n(game, "anchorSet") == game.eval("sets")
+    game.run("MODULE.CurrentLength = 100 secs(0.13)")
+    assert game.eval("part().held") is True and game.eval("part().free") is None
+    assert game.eval("ANCHOR.simulating") is False and _n(game, "anchorSet") > game.eval("sets")
+
+
+def test_who_takes_the_boat_over_at_anchor_finds_the_anchor_where_it_lies(game):
+    game.run(SETUP)
+    game.run(DROPPED)
+    game.run("down = true secs(0.13) aat = { X = 500, Y = 0, Z = -9000 } ANCHOR.simulating = false"
+             " sets = n.anchorSet find('releaseAnchors')(KEY)")
+    assert _n(game, "anchorSet") == game.eval("sets") and game.eval("ANCHOR.simulating") is False
+    assert game.eval("MODULE.AnchorStrength") == 1000
+    # The hull is held where the winch is now.
+    assert [game.eval(f"MODULE.AnchorLockLocation.{k}") for k in "XYZ"] == [4, 5, 6]
+    # The other game takes it back: not under the spool either.
+    game.run("secs(1)")
+    assert _n(game, "anchorSet") == game.eval("sets") and game.eval("MODULE.AnchorStrength") == 0
+
+
+def test_a_dropped_anchor_that_hangs_beside_its_winch_or_lies_far_off_is_dropped_anew(game):
+    game.run(SETUP)
+    game.run(DROPPED)
+    game.run("down = true secs(0.13) ANCHOR.simulating = false MODULE.AnchorSimulating = false secs(1.1)")
+    assert game.eval("ANCHOR.simulating") is True and game.eval("MODULE.AnchorSimulating") is True
+    # The boat was put elsewhere: 400 m to the side.
+    game.run("aat = { X = 40000, Y = 0, Z = -9000 } ANCHOR.simulating = false sets = n.anchorSet"
+             " secs(1.1)")
+    assert _n(game, "anchorSet") == game.eval("sets") + 1 and game.eval("ANCHOR.simulating") is True
+
+
+def test_an_anchor_that_never_comes_up_is_held_after_a_while(game):
+    game.run(SETUP)
+    game.run(DROPPED)
+    game.run("down = true secs(0.13) aat = { X = 0, Y = 0, Z = -9000 } down, MODULE.CurrentLength = false, 5000 secs(30)")
+    assert game.eval("part().free") is True
+    game.run("secs(31)")
+    assert game.eval("part().held") is True
+
+
+def test_an_anchor_that_follows_the_other_game_is_no_players_hand(game):
+    """Two copies 2027-01-02: the module anchors were let fall as the host said, the boat's own flag went
+    with them, and that was told to the host as anchors dropped by hand."""
+    game.run(SETUP)
+    game.run("anchors() frame(0)")
+    game.run("state.anchorMods = 'BP_Anchor_C_1=0' for _ = 1, 70 do frame(0) end")
+    assert game.eval("find('anchorHeld')[KEY].agreed") is True
+    game.run("state.anchorMods = 'BP_Anchor_C_1=1' for _ = 1, 400 do if (drops or 0) > 0 then break end frame(0) end")
+    assert game.eval("drops") == 1 and game.eval("find('anchorHeld')[KEY].agreed") is None
+
+
+SAIL = '''
+hull = { v = { X = 0, Y = 0, Z = 0 }, put = 0 }
+function HULL:K2_SetWorldLocationAndRotation(l, r) self.at, self.rot = l, r hull.put = hull.put + 1 end
+function HULL:SetPhysicsLinearVelocity(v) hull.v = v end
+function HULL:SetPhysicsAngularVelocityInDegrees() end
+function HULL:GetCenterOfMass() return { X = self.at.X, Y = self.at.Y, Z = self.at.Z } end
+function HULL:SetSimulatePhysics(on) hull.off = not on end
+function HULL:IsSimulatingPhysics() return not hull.off end
+function HULL:GetFullName() return "FastScene Lvl.Hull" end
+PATHS["Lvl.Hull"] = HULL
+HULL.at, HULL.rot, state.buf = { X = 0, Y = 0, Z = 0 }, { Pitch = 0, Yaw = 0, Roll = 0 }, {}
+local function up(f, name) for i = 1, 80 do local k, v = debug.getupvalue(f, i) if k == name then return v end if not k then return end end end
+FCT, OWN = up(follow, "FC"), up(follow, "own")
+t0, ahead, frames, moves = clock, 0, 0, 0
+-- secs of a boat under way at 50 km/h, this game's player OFF cm beside it; mine: this game moves it meanwhile.
+function sail(secs, mine)
+    for _ = 1, secs * 60 do
+        frames = frames + 1
+        clock = clock + 1 / 60
+        while t0 + ahead <= clock - 0.05 do
+            if not mine then
+                require("rt").heard(2, t0 + ahead, clock)
+                require("rt").keep(state.buf, { st = t0 + ahead, x = ahead * 1400, y = 0, z = 0, pitch = 0, yaw = 0, roll = 0 }, 30)
+                state.v = { X = 1400, Y = 0, Z = 0, W = 0 }
+            end
+            ahead = ahead + 0.05
+        end
+        if mine then
+            state.buf, HULL.at = {}, { X = HULL.at.X + 1400 / 60, Y = 0, Z = 0 }
+        elseif #state.buf > 0 then
+            OWN.frameNo, FCT.dt, OWN.lastPawn.l = frames, 1 / 60, { X = HULL.at.X, Y = OFF, Z = 0 }
+            local put = hull.put
+            follow(KEY, ACTOR, state)
+            local driven = OWN.driven and OWN.driven[KEY] ~= nil
+            if driven then HULL.at = { X = HULL.at.X + hull.v.X / 60, Y = 0, Z = 0 } end
+            if driven or hull.put > put then moves = moves + 1 end
+        end
+    end
+end
+function off() return (clock - t0) * 1400 - HULL.at.X end
+'''
+
+
+def test_from_afar_a_followed_boat_is_moved_now_and_then_only(game):
+    """Every move of a hull with 480 parts costs milliseconds; 600 m off nobody stands on it."""
+    lua = game.lua
+    lua.execute(SETUP + SAIL + "OFF = 10000 sail(3) moves = 0 sail(5) NEAR = moves OFF = 60000 sail(1) moves = 0 sail(5)")
+    assert lua.eval("NEAR") == 300 and lua.eval("moves") < 150
+    assert lua.eval("off()") < 600
+
+
+def test_followed_again_after_a_short_change_of_mover_it_is_not_set_back(game):
+    """It was put where it had been followed last: 28 m astern after two seconds."""
+    lua = game.lua
+    lua.execute(SETUP + SAIL + """OFF = 1000 sail(3) LAG = off()
+        local function find(name) for _, f in pairs(boat) do if type(f) == "function" then local v = up and up(f, name) if v then return v end end end end
+        function up(f, name) for i = 1, 120 do local k, v = debug.getupvalue(f, i) if k == name then return v end if not k then return end end end
+        up(OWN.takeNow, "take")(KEY) sail(2, true) WORST = 0
+        for _ = 1, 60 do sail(1 / 60) WORST = math.max(WORST, off()) end""")
+    assert lua.eval("WORST") < lua.eval("LAG") + 150

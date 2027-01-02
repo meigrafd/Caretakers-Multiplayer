@@ -32,7 +32,8 @@ def test_every_second_frame_long_loses_no_time(game):
 
 EASE = SETUP + '''
 FC = find("FC")
-function course(n) local b = {} for i = 1, n do b[i] = { st = i * 0.05, x = i * 40, y = 0 } end return b end   -- 8 m/s
+GAP = 0.2                  -- s the driver's game hung, just now
+function course(n) local b = {} for i = 1, n do b[i] = { st = i * 0.05 + (i > n - 4 and GAP or 0), x = i * 40, y = 0 } end return b end   -- 8 m/s
 function run(places)       -- one per frame of 20 ms
     local e, out = nil, {}
     for i, x in ipairs(places) do
@@ -55,6 +56,38 @@ def test_a_state_behind_the_course_is_reached_gradually(game):
     steps = [game.eval(f"out[{i + 1}] - out[{i}]") for i in range(1, 200)]
     assert min(steps) > 8 and max(steps) < 24                # on along its course all the time
     assert game.eval("out[200] - places[200]") == pytest.approx(0, abs=2)
+
+
+def test_a_boat_that_stops_dead_is_not_run_on(game):
+    """It hit the quay: what its driver told has no gap. Run on, the hull was put 2 m into the quay."""
+    game.run(EASE)
+    game.run('''
+        GAP = 0 places = {}
+        for i = 1, 100 do places[i] = math.min(i, 50) * 16 end
+        out = run(places)
+    ''')
+    assert game.eval("math.max(table.unpack(out))") <= 50 * 16 + 1
+
+
+def test_a_long_frame_here_does_not_carry_the_target_far_ahead(game):
+    """0.2 s at 14 m/s: 2.8 m in one step, more than the driven hull may be off (DRIVE.FAR)."""
+    game.run(EASE)
+    game.run('''
+        GAP = 0
+        b = {} for i = 1, 20 do b[i] = { st = i * 0.05, x = i * 70, y = 0 } end
+        local e, t, x = nil, 1.0, 1400
+        step, over = 0, 0
+        for i = 1, 60 do
+            local dt = i == 30 and 0.2 or 0.02
+            t, x = t + dt, x + 1400 * dt
+            local p = { x = x, y = 0 } local was = last
+            e = FC.eased(e, p, b, t) last = p.x
+            if was then step = math.max(step, p.x - was) over = math.max(over, p.x - x) end
+        end
+        behind = x - last
+    ''')
+    assert game.eval("step") < 150 and game.eval("over") < 1        # (never ahead of the boat)
+    assert game.eval("behind") < 120                                # and caught up gradually
 
 
 def test_a_real_move_and_an_even_course_are_left_alone(game):

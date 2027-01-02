@@ -77,11 +77,12 @@ def test_getting_out_of_a_parked_vehicle_sends_the_exit_reliably(game):
     ''')
     g = game.lua.globals()
     assert g.n0 == 1                                  # the rest line, drv=1
-    assert game.eval('#sure') == 2
+    # The exit, and that it rests: its driver had sat still in it, and nobody was told.
+    assert game.eval('#sure') == 3 and game.eval('sure[3]').startswith("vrest|")
     assert game.eval('sure[2]').split("|")[8] == "0"
     n = game.eval('#sent')
     game.run('for i = 1, 10 do clock = clock + 0.05 vehicles.sendOwned() end')
-    assert game.eval('#sent') == n and game.eval('#sure') == 2
+    assert game.eval('#sent') == n and game.eval('#sure') == 3
 
 
 PARKED = '''
@@ -148,4 +149,5 @@ def test_the_driven_vehicle_is_not_looked_at_for_waking(game):
         vehicles.tick()
         for i = 1, 100 do clock = clock + 0.05 gyro.pos.X = gyro.pos.X + 30 vehicles.sendOwned() end
     ''')
-    assert game.eval('reads') == 100            # one read per line, none besides
+    # One read per line, and one a second for the boat it is on or above (field 17).
+    assert 100 <= game.eval('reads') <= 106

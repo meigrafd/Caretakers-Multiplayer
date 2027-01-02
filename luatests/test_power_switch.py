@@ -144,3 +144,16 @@ def test_engine_pair_press_inside_the_window_goes_out_once(game):
     lines = _lines(game)
     assert len(lines) == 1 and lines[0].endswith("|0")
     assert g.b1.on is False and g.b2.on is False
+
+
+def test_throttle_and_wheel_are_no_switches(game):
+    """boat.lua sends them as levers. The Surface Runner's wheel, a class of its own, went out as a switch too
+    and was turned over in the driver's hands by the other game's answer."""
+    _setup(game)
+    for cls in ("BP_Throttle_C", "BP_Steering_C", "BP_SteeringTruck_C"):
+        game.run(f'''sw = lever("{cls}_0BP_Module_Generic_Switch_CSwitch", 7, false)
+            sw.GetFName = function() return {{ ToString = function() return "{cls}_0BP_Module_Generic_Switch_CSwitch" end }} end
+            press(sw) for _ = 1, 40 do tick() end''')
+        assert _lines(game) == [], cls
+        game.run('toggles = {} msg("switch", "2", "i7", "0") tick()')
+        assert game.eval('#toggles') == 0, cls

@@ -343,6 +343,25 @@ def test_a_mooring_copy_gets_segments_and_no_line_pulls_a_boat_another_moves(gam
     assert game.eval("copy.CableStrengthMax") == 1e9 and game.eval("own.CableStrengthMax") == 1e9
 
 
+def test_an_own_line_that_moors_nothing_any_more_pulls_again(game):
+    """A jet ski tied to the boat with the line that had moored it while another game moved it."""
+    game.run(SETUP)
+    game.run('''
+        own = hookLine("own", 302)
+        own.CableStrengthMax = 1e9
+        function own:GetClass() return { GetCDO = function() return { CableStrengthMax = 1e9 } end } end
+        boat = package.loaded.boat
+        boat.list = function() return { id5 = BOAT } end
+        boat.peerControls = function() return true end
+        boat.mooringCables = { own.path }
+        function look(moors) boat.linesOf = function() return moors and { own.path } or {} end clock = clock + 1 NP.keepMooringCopies() end
+        look(true) MOORED = own.CableStrengthMax
+        NP.tows = function() return nil end
+        look(false)
+    ''')
+    assert game.eval("MOORED") == 0 and game.eval("own.CableStrengthMax") == 1e9
+
+
 def test_a_line_to_a_creature_pulls_only_where_the_creature_is_run(game):
     """A whale in tow: the host runs it, so the line has to draw it there though the
     host only follows the boat, and must not tug the boat of the guest who steers."""

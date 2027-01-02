@@ -144,3 +144,208 @@ def test_a_new_world_rides_nothing(game):
     _guest(game)
     game.run('gyro.loc = { X = 1100, Y = 0, Z = 0 } ownerRests(1, 100, "id5") vehicles.reset()')
     assert game.eval('riding()') is None
+
+
+def test_one_that_gets_its_shared_name_rides_on_under_it(game):
+    _guest(game)
+    game.run('gyro.loc = { X = 1100, Y = 0, Z = 0 } look(2)')
+    assert game.eval('riding() ~= nil')
+    game.run('sail(50) vehicles.frame()')
+    game.run('package.loaded.props.wire = function(id) return id == "9" and "g3-9" or id end clock = clock + 5 look()')
+    assert game.eval('upval(vehicles.reset, "ride").on["v9"]') is None
+    assert game.eval('upval(vehicles.reset, "ride").on["vg3-9"] ~= nil')
+    game.run('for _ = 1, 20 do sail(50) vehicles.frame() end')
+    assert game.eval('gyro.loc.X') == 2150 and game.eval('physics') is False
+
+
+def test_the_hosts_word_once_more_brings_a_lost_copy_back_and_leaves_a_right_one_alone(game):
+    _guest(game)
+    game.run('gyro.loc = { X = 1100, Y = 0, Z = 0 } hostRests = function(x) vehicles.handle({ "vrest", "1", "v9", tostring(x), "0", "0", "0", "0", "0", "", "id5", from = 1 }) end')
+    game.run('hostRests(100) sail(50) vehicles.frame()')
+    assert game.eval('gyro.loc.X') == 1150
+    game.run('n = moved hostRests(104) vehicles.frame()')
+    assert game.eval('moved') == game.eval('n') and game.eval('riding().l.X') == 100       # 4 cm: it stays as it is
+    game.run('upval(vehicles.reset, "ride").on = {} gyro.loc = { X = -9000, Y = 0, Z = 0 } hostRests(100) sail(50) vehicles.frame()')
+    assert game.eval('gyro.loc.X') == 1200
+
+
+def test_the_host_says_again_where_one_nobody_drove_rests(game):
+    from test_gyro_rest import _start
+    _start(game)
+    game.run('for _ = 1, 15 do clock = clock + 1 vehicles.tick() end')
+    assert game.eval('#lines') == 0
+    game.run('for _ = 1, 10 do clock = clock + 1 vehicles.tick() end')
+    assert game.eval('#lines') == 1 and game.eval('lines[1][1]') == "vrest"
+    game.run('for _ = 1, 21 do clock = clock + 1 vehicles.tick() end')
+    assert game.eval('#lines') == 2
+
+
+# Whoever moves the boat has what is parked on it: a friend's gyro on the host's deck was pulled by its line at the
+# host and stood still in the friend's own game until it had come to rest.
+CONTROL = 'mover = 1 fakeBoat.controller = function(k) if k == "id5" then return mover end end function setOwner(o) upval(vehicles.handle, "owner")["v9"] = o end '
+
+
+def test_whoever_moves_the_boat_has_the_vehicle_parked_on_it(game):
+    _guest(game, 1, True)
+    game.run(CONTROL + 'others = false veh(2, true, 1100) clock = clock + 0.1 veh(2, false, 1100) ownerRests(2, 100, "id5")')
+    assert game.eval('owner()') == "me" and game.eval('physics') is True
+    game.run('for _ = 1, 40 do clock = clock + 0.05 vehicles.sendOwned() end n = #lines')
+    assert game.eval('n') == 0                              # it stands where its driver said: no word
+    game.run('gyro.loc.X = 1140 for _ = 1, 8 do clock = clock + 0.05 gyro.loc.X = gyro.loc.X + 10 vehicles.sendOwned() end')
+    assert game.eval('#lines') >= 2                         # pulled by its line: told within a quarter second
+
+
+def test_not_on_a_boat_another_moves(game):
+    _guest(game, 1, True)
+    game.run(CONTROL + 'mover = 3 veh(2, true, 1100) clock = clock + 0.1 veh(2, false, 1100) ownerRests(2, 100, "id5")')
+    assert game.eval('owner()') == 2
+
+
+def test_its_last_driver_follows_the_one_who_moves_the_boat(game):
+    _guest(game)
+    game.run(CONTROL + 'gyro.loc = { X = 1100, Y = 0, Z = 0 } setOwner("me") look(2)')
+    assert game.eval('owner()') == "me" and game.eval('riding() ~= nil')
+    game.run('veh(1, false, 1150)')
+    assert game.eval('owner()') == 1 and game.eval('riding()') is None
+    # Nobody else's, though: a line of one who does not move that boat.
+    game.run('ownerRests(1, 150, "id5") setOwner("me") veh(3, false, 1300)')
+    assert game.eval('owner()') == "me"
+
+
+def test_a_third_player_follows_too(game):
+    _guest(game, 3)
+    game.run(CONTROL + 'veh(2, true, 1100) clock = clock + 0.1 veh(2, false, 1100) ownerRests(2, 100, "id5")')
+    assert game.eval('owner()') == 2
+    game.run('clock = clock + 4 veh(1, false, 1150)')
+    assert game.eval('owner()') == 1
+
+
+def test_the_boats_new_mover_takes_what_is_parked_on_it(game):
+    _guest(game)
+    game.run(CONTROL + 'gyro.loc = { X = 1100, Y = 0, Z = 0 } ownerRests(1, 100, "id5") others, mover = false, 2 look()')
+    assert game.eval('riding()') is None and game.eval('physics') is True and game.eval('owner()') == "me"
+
+
+def test_carried_by_a_boat_under_way_it_rests_and_says_so(game):
+    """Three games, a boat drifting at 2 m/s: the parked gyro stood 44 cm off for one and 89 cm for another."""
+    _guest(game)
+    game.run(CONTROL + """gyro.loc = { X = 1100, Y = 0, Z = 0 } setOwner("me") look(3) said = {}
+        fakeNet.sendSure = function(...) said[#said + 1] = table.concat({ ... }, "|") end
+        for i = 1, 80 do clock = clock + 0.05 sail(10) if i % 3 > 0 then vehicles.frame() end vehicles.sendOwned() end""")
+    assert game.eval('riding() ~= nil')
+    rests = [x for x in game.eval('said').values() if x.startswith("vrest|")]
+    assert len(rests) == 1 and rests[0].split("|")[2] == "100.0" and "id5" in rests[0]     # its place on the boat, not beside it
+
+
+ONBOAT = """
+function vehOn(from, wx, bx, as)      -- wx: its place in the world as its driver has it, bx: on the boat (nil: on none)
+    seq = seq + 1
+    vehicles.handle({ "veh", tostring(seq), "v9", tostring(wx), "0", "0", "0", "0", "0", as or "0", string.format("%.3f", clock), "", "", "", "", "",
+        bx and string.format("id5:%.1f:0.0:0.0:0.0:0.0:0.0", bx) or "", from = from })
+end
+function run(n, wx, bx, as) for _ = 1, n do clock = clock + 0.05 vehOn(1, wx, bx, as) vehicles.frame() end end
+"""
+
+
+def test_a_place_on_the_boat_is_a_place_on_this_games_boat(game):
+    _guest(game)
+    game.run(CONTROL + ONBOAT + 'run(20, 1190, 100)')       # the sender's boat is 90 cm further on its way
+    assert abs(game.eval('gyro.loc.X') - 1100) < 0.5
+    game.run('sail(300) run(4, 1490, 100)')
+    assert abs(game.eval('gyro.loc.X') - 1400) < 0.5
+    assert abs(game.eval('gyro.loc.Z')) < 0.5
+
+
+def test_leaving_the_boat_and_coming_to_it_makes_no_jump(game):
+    _guest(game)
+    game.run(CONTROL + ONBOAT + 'run(20, 1190, 100, "1") at = gyro.loc.X run(1, 1190, nil, "1") first = gyro.loc.X run(20, 1190, nil, "1")')
+    assert abs(game.eval('first - at')) < 20                # 90 cm made up in four tenths of a second
+    assert abs(game.eval('gyro.loc.X') - 1190) < 0.5
+    game.run('run(1, 1190, 100, "1") back = gyro.loc.X run(20, 1190, 100, "1")')
+    assert abs(game.eval('back') - 1190) < 20 and abs(game.eval('gyro.loc.X') - 1100) < 0.5
+
+
+def test_a_line_without_or_with_a_broken_place_on_the_boat_goes_by_the_world(game):
+    _guest(game)
+    assert game.eval('vehicles.parseBoat("")') is None and game.eval('vehicles.parseBoat("id5:1:2")') is None and game.eval('vehicles.parseBoat(nil)') is None
+    d = game.eval('vehicles.parseBoat(vehicles.boatText({ X = 1.25, Y = -2, Z = 3 }, { 4, -5, 6 }, "id5"))')
+    assert d.b == "id5" and d.l.Y == -2 and d.r[2] == -5
+    assert game.eval('vehicles.boatText({ X = 1, Y = 2, Z = 3 }, { 0, 0, 0 }, "")') == ""
+
+
+def test_the_host_gets_into_the_gyro_a_friend_parked_and_everybody_sees_it_fly(game):
+    """Taken without the time its boat was looked for, every line of the flight failed: nobody saw it."""
+    _guest(game, 1, True)
+    game.run(CONTROL + """others = false veh(2, true, 1100) clock = clock + 0.1 veh(2, false, 1100) ownerRests(2, 100, "id5")
+        lines = {} fakeNet.send = function(...) lines[#lines + 1] = { ... } end
+        gyro.IsA = function(_, c) return c == vehicleCls end
+        vehicles.init(fakeNet, function() end, function() return { Pawn = gyro } end, function() return clock end, fakeBoat)
+        vehicles.tick()
+        for i = 1, 40 do clock = clock + 0.05 gyro.loc.X = gyro.loc.X + 30 vehicles.sendOwned() end n = 0
+        for _, l in ipairs(lines) do if l[1] == "veh" and l[9] == "1" then n = n + 1 end end""")
+    assert game.eval('n') >= 38
+
+
+def test_what_was_this_games_rides_once_another_moves_the_boat(game):
+    """Both kept it after the helm had changed hands and stood 25 cm apart for good."""
+    _guest(game, 1, True)
+    game.run(CONTROL + 'others = false veh(2, true, 1100) clock = clock + 0.1 veh(2, false, 1100) ownerRests(2, 100, "id5")')
+    assert game.eval('owner()') == "me"
+    game.run('others, mover = true, 3 look(2)')
+    assert game.eval('owner()') == 3 and game.eval('riding() ~= nil')
+
+
+def test_the_first_time_over_the_boat_makes_no_jump_either(game):
+    _guest(game)
+    game.run(CONTROL + ONBOAT + 'run(20, 1590, nil, "1") at = gyro.loc.X run(1, 1590, 100, "1") first = gyro.loc.X run(20, 1590, 100, "1")')
+    assert abs(game.eval('first - at')) < 130 and abs(game.eval('gyro.loc.X') - 1100) < 0.5
+
+
+def test_the_boats_mover_leaves_and_the_host_takes_the_vehicle_with_the_boat(game):
+    """Begun and stopped again within a second, the host's lines left it 3 m off for the friend who stayed."""
+    _guest(game, 1, True)
+    game.run(CONTROL + 'mover = 2 gyro.loc = { X = 1100, Y = 0, Z = 0 } veh(2, false, 1100) ownerRests(2, 100, "id5")')
+    assert game.eval('owner()') == 2 and game.eval('riding() ~= nil')
+    game.run('leave(2)')
+    assert game.eval('owner()') is None
+    game.run('others, mover = false, 1 look()')
+    assert game.eval('owner()') == "me" and game.eval('riding()') is None and game.eval('physics') is True
+
+
+def test_said_to_rest_on_anothers_boat_it_is_that_players_at_once(game):
+    """Kept until the next look, a wave within that second made it lift off again in the game that had left it."""
+    _guest(game)
+    game.run(CONTROL + """gyro.loc = { X = 1100, Y = 0, Z = 0 } setOwner("me") look(3)
+        for i = 1, 80 do clock = clock + 0.05 vehicles.frame() vehicles.sendOwned() end""")
+    assert game.eval('owner()') == 1 and game.eval('riding() ~= nil')
+
+
+PUSH = """
+apart, asked = {}, 0
+ps = { IsValid = function() return true end, EnableCollisionsBetweenActors = function(_, _, x, on) asked = asked + 1 apart[x:GetAddress()] = not on or nil end }
+FindFirstOf = function(c) if c == "VoyagePersistentSubsystem" then return ps end end
+local function thing(addr) return { IsValid = function() return true end, GetAddress = function() return addr end, IsA = function() return false end } end
+gyro.GetAddress = function() return 4096 end
+barge, pad = thing(77), thing(78)
+barge.K2_GetActorLocation = function() return hostBoat.l end
+barge.GetAttachedActors = function(_, out) out[1] = pad end
+fakeBoat.list = function() return { id5 = barge } end
+package.loaded.boat = fakeBoat
+"""
+
+
+def test_a_copy_put_onto_the_deck_from_far_off_does_not_push_the_boat(game):
+    """It was asked for where the copy stood, 160 m astern: the boat heeled 58 degrees as the friend got in."""
+    _guest(game, 3)
+    game.run(PUSH + 'gyro.loc = { X = -17000, Y = 0, Z = 0 } veh(4, true, 1100)')
+    assert game.eval('apart[77] and apart[78]') is True
+
+
+def test_one_that_flies_in_is_asked_for_in_time_and_not_on_every_line(game):
+    _guest(game, 3)
+    game.run(PUSH + 'gyro.loc = { X = -30000, Y = 0, Z = 0 } FIRST = nil')
+    game.run("""for x = -30000, 1000, 1000 do clock = clock + 0.05 gyro.loc.X = x veh(4, true, x) if apart[77] and not FIRST then FIRST = x end end""")
+    assert game.eval('FIRST') <= -9000                 # 20 lines a second at 200 m/s, and 100 m before the boat at the latest
+    assert game.eval('asked') == 2
+    game.run('clock = clock + 0.05 veh(4, false, 1100) vehicles.handle({ "vrest", "1", "v9", "9000", "0", "0", "0", "0", "0", "", "", from = 4 })')
+    assert game.eval('next(apart)') is None             # pushes again once its driver has left it

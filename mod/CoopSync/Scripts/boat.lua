@@ -54,9 +54,12 @@ end
 -- in (zone.authorityAt), else the host. In a far zone the host's game, which
 -- now loads the world there too, moved the guest's boat from afar and the
 -- guest lagged on it (user 2026-12-08). Asked every frame: kept DEFAULT_EVERY s.
+-- One the host's game runs (own.HR) is the host's whatever the zone: a friend back from
+-- 300 m off still led a zone of their own for a moment, and had the boat under the host.
 own.DEFAULT_EVERY = 1
 own.defaults = {}       -- key -> { id, t }
 function own.defaultOwner(key)
+    if own.runs[key] or own.said[key] and (own.quiet[key] or 0) < own.HR.WAIT then return 1 end
     local d = own.defaults[key]
     local t = os.clock()
     if d and t - d.t < own.DEFAULT_EVERY then return d.id end
@@ -176,12 +179,34 @@ local function findAnchors(key, actor)
                 elseif c:GetClass():GetFName():ToString() == "VoyageCableComponent" then part.cable = c:GetFullName():match("%S+%s+(%S+)") end
             end
             part.module = o:GetFullName():match("%S+%s+(%S+)")
-            if part.anchor and part.root then list[#list + 1] = part end
+            if part.anchor and part.root then
+                list[#list + 1] = part
+                list.h = list.h or native.hold(o)
+            end
         end)
     end
-    anchorParts[key] = list
+    anchorParts[key], list.at, list.boat = list, now(), actor:GetAddress()
     log.debug("boat %s: %d anchors", key, #list)
     return list
+end
+-- The anchors of the boat as it is here now. Away from a boat for a while the game unloads it,
+-- and what is loaded again lies under another path (..._LevelInstance_<n>): the kept ones were
+-- found no more, an anchor was not told or followed from then on, and each miss is a search of
+-- 25 to 60 ms. The unloaded ones also stay in memory for up to a minute and read as they last
+-- were: both players away from the anchored boat and back, then the anchors wound up, the host
+-- went on telling the old ones' "down", and the guest's game let its own fall again.
+own.ANCHORS_AGAIN = 5       -- s until a boat without any is looked at again (it may be loading)
+function own.anchorList(key, actor)
+    local list = anchorParts[key]
+    if list and (list.boat ~= actor:GetAddress() or list.h and not native.held(list.h)
+        or #list == 0 and now() - (list.at or 0) >= own.ANCHORS_AGAIN) then
+        if list.h then
+            native.unhold(list.h)
+            own.modCache[key] = nil
+        end
+        list = nil
+    end
+    return list or findAnchors(key, actor)
 end
 
 -- And whether it could be read: while the boat is being loaded its modules are
@@ -204,7 +229,7 @@ end
 -- only the host's game knew of (player report 29/11).
 local function moduleAnchors(key, actor)
     local out = {}
-    for _, part in ipairs(anchorParts[key] or findAnchors(key, actor)) do
+    for _, part in ipairs(own.anchorList(key, actor)) do
         if part.module then
             local down, known = anchorDown(part)
             if known then out[#out + 1] = part.module:match("[^%.]+$") .. "=" .. (down and 1 or 0) end
@@ -237,7 +262,7 @@ end
 -- 0.2.6's boat.lua with the rest of the mod moved it).
 local function stowRaisedAnchors(key, actor, moored)
     local kml = StaticFindObject("/Script/Engine.Default__KismetMathLibrary")
-    for _, part in ipairs(anchorParts[key] or findAnchors(key, actor)) do
+    for _, part in ipairs(own.anchorList(key, actor)) do
         if not part.held and part.module and not anchorDown(part) then
             local a, r = StaticFindObject(part.anchor), StaticFindObject(part.root)
             if a and a:IsValid() and r and r:IsValid() then
@@ -299,17 +324,94 @@ own.anchorsAt, own.anchorsHot = {}, {}      -- key -> last check; key -> every f
 function own.anchorObjects(part, t)
     if not part.objAt or t - part.objAt >= CFG.ANCHOR_RESOLVE or t < part.objAt then
         part.objAt = t
+        if part.held or part.free then pcall(own.winchOff, part) end     -- also one built anew
         part.ao, part.ro = StaticFindObject(part.anchor), StaticFindObject(part.root)
+        part.mo = part.module and StaticFindObject(part.module) or nil
         part.co = part.cable and StaticFindObject(part.cable) or nil
     end
     return part.ao, part.ro, part.co
 end
 function own.physicsOff(a) a:SetSimulatePhysics(false) end
+-- The winch of a held anchor. The game pulls the hull to where the anchor lies (AnchorLockLocation,
+-- by AnchorStrength and the way to it), also with the anchor up when the anchor is without physics,
+-- as it is here; and that place stays where the boat last lay at anchor. While the hull is moved by
+-- the mod that hardly shows, but when the game that sails the boat hangs for over a second, this one
+-- lets go of the hull, and the winch had it at once: 25 to 61 m/s astern in five hangs of 3 s, the
+-- more the farther it had sailed, leaning up to 42 degrees and once right over. So the winch pulls
+-- nothing while the anchor is held; let go, it has its strength again and the anchor's own place.
+own.strength = {}           -- the anchor module's path -> its own strength
+function own.winchOff(part)
+    local m = part.module and StaticFindObject(part.module)
+    if not (m and m:IsValid()) then return end
+    local s = m.AnchorStrength
+    if type(s) == "number" and s ~= 0 then own.strength[part.module], m.AnchorStrength = s, 0 end
+end
+function own.winchOn(part, l)
+    local s = own.strength[part.module or ""]
+    local m = s and StaticFindObject(part.module)
+    if not (m and m:IsValid()) then return end
+    m.AnchorLockLocation = { X = l.X, Y = l.Y, Z = l.Z }
+    m.AnchorStrength = s
+    own.strength[part.module] = nil
+end
 function own.resetCable(c) c:Reset() end
+function own.underSpool(r)
+    local kml = StaticFindObject("/Script/Engine.Default__KismetMathLibrary")
+    return kml:ComposeTransforms(CFG.ANCHOR_IN_ROOT, r:K2_GetComponentToWorld())
+end
+
+-- A dropped anchor is the game's own in every game, not only in the one that moves the
+-- boat: it falls on its chain, takes hold on the bottom and is wound up by the game, its winch
+-- pulling nothing where the boat is followed. Held under the spool like a raised one, the game
+-- took it for lying there and it had hold in the air beside the winch: nobody but the one who
+-- moved the boat saw the chain go down, and whoever took the boat over lay at an anchor that
+-- stood in the air (also the host
+-- after a stall of 6 s, whose own anchors had lain on the bottom before).
+--   ANCHOR_WOUND: a raised anchor's chain is 100 cm long; longer, the game still winds.
+--   ANCHOR_WIND: held under the spool after that long, wound or not (105 m took 11 s).
+--   ANCHOR_LOOK: how often a dropped one is looked at: standing in the air beside the winch
+--     (within ANCHOR_BESIDE) it is let fall again; more than ANCHOR_AWAY to the side (the boat
+--     was put elsewhere) it is dropped anew where the boat is now.
+CFG.ANCHOR_WOUND, CFG.ANCHOR_WIND, CFG.ANCHOR_LOOK, CFG.ANCHOR_BESIDE, CFG.ANCHOR_AWAY = 105, 60, 1, 300, 30000
+function own.letFall(part, a, r, m, cable)
+    local sim = a:IsSimulatingPhysics(own.none())
+    local p, q = a:K2_GetComponentLocation(), r:K2_GetComponentLocation()
+    local side2 = (p.X - q.X) ^ 2 + (p.Y - q.Y) ^ 2
+    local away = side2 > CFG.ANCHOR_AWAY ^ 2
+    if not away and (sim or side2 + (p.Z - q.Z) ^ 2 > CFG.ANCHOR_BESIDE ^ 2) then return end
+    if away then
+        a:K2_SetWorldTransform(own.underSpool(r), false, {}, true)
+        if cable and cable:IsValid() then pcall(own.resetCable, cable) end
+    end
+    a:SetSimulatePhysics(true)
+    a:SetPhysicsLinearVelocity(CFG.ZERO, false, FName("None"))
+    a:SetPhysicsAngularVelocityInDegrees(CFG.ZERO, false, FName("None"))
+    m.AnchorSimulating = true       -- the game looks for the bottom again
+    log.debug("anchor %s: %s, let fall", tostring(part.module):match("[^%.]+$"), away and "far from the boat" or "in the air beside its winch")
+end
+-- Whether this anchor is the game's own now.
+function own.anchorFree(part, a, r, cable, t)
+    local m = part.mo
+    if not (m and m:IsValid()) then return part.free end
+    local ok, down, too, len = pcall(function() return m.VoyageAnchor.AnchorDropped, m.AnchorDropped, m.CurrentLength end)
+    if not ok or type(down) ~= "boolean" then return part.free end
+    if down or too == true then
+        part.windAt = nil
+        if not part.free or not part.lookAt or t - part.lookAt >= CFG.ANCHOR_LOOK or t < part.lookAt then
+            part.lookAt = t
+            pcall(own.letFall, part, a, r, m, cable)
+        end
+        return true
+    end
+    -- One held already stays held; one the game winds is held when it is up.
+    if part.held or type(len) ~= "number" or len <= CFG.ANCHOR_WOUND then return nil end
+    part.windAt = part.windAt or t
+    return t - part.windAt < CFG.ANCHOR_WIND or nil
+end
 
 -- moved: the hull was placed this frame.
 local function holdAnchors(key, actor, moved)
-    local list = anchorParts[key] or findAnchors(key, actor)
+    local list = own.anchorList(key, actor)
     local t = now()
     local at = own.anchorsAt[key]
     local check = not at or t - at >= CFG.ANCHOR_CHECK or t < at or t < (own.anchorsHot[key] or 0)
@@ -317,26 +419,41 @@ local function holdAnchors(key, actor, moved)
     local kml = (moved or check) and StaticFindObject("/Script/Engine.Default__KismetMathLibrary")
     for _, part in ipairs(list) do
         local a, r, cable = own.anchorObjects(part, t)
-        if moved or check or not part.held then
-            if a and a:IsValid() and r and r:IsValid() then
+        local valid = a and a:IsValid() and r and r:IsValid()
+        if valid and (check or not (part.held or part.free)) then
+            local was = part.free
+            part.free = own.anchorFree(part, a, r, cable, t)
+            if part.free then
+                part.held = nil
+                if not was then pcall(own.winchOff, part) end
+            else
+                part.windAt, part.lookAt = nil, nil
+            end
+        end
+        if not part.free and (moved or check or not part.held) then
+            if valid then
                 -- The game's DropAnchors/LiftAnchors gives the anchor physics again; left on,
                 -- a held anchor fell through the world on its cable (bench 2026-11-30).
                 if not part.held then
                     pcall(own.physicsOff, a)
                     part.held = true
+                    pcall(own.winchOff, part)
                 elseif check and a:IsSimulatingPhysics(own.none()) then
                     pcall(own.physicsOff, a)
                     own.anchorsHot[key] = t + CFG.ANCHOR_HOT
                 end
                 kml = kml or StaticFindObject("/Script/Engine.Default__KismetMathLibrary")
-                a:K2_SetWorldTransform(kml:ComposeTransforms(CFG.ANCHOR_IN_ROOT, r:K2_GetComponentToWorld()), false, {}, true)
+                local at = kml:ComposeTransforms(CFG.ANCHOR_IN_ROOT, r:K2_GetComponentToWorld())
+                local tf = own.drivenTf and own.drivenTf(key)
+                if tf then at = kml:ComposeTransforms(kml:MakeRelativeTransform(at, actor:GetTransform()), tf) end
+                a:K2_SetWorldTransform(at, false, {}, true)
             else
                 anchorParts[key] = nil
             end
         end
         -- The cable's particles live in the world and trailed metres
         -- astern of the placed boat; reset, they run straight to the anchor.
-        if cable and cable:IsValid() then pcall(own.resetCable, cable) end
+        if not part.free and cable and cable:IsValid() then pcall(own.resetCable, cable) end
     end
 end
 
@@ -348,14 +465,20 @@ local function releaseAnchors(key)
     -- Only held anchors: this runs every tick in the game that moves the boat, and
     -- putting every anchor under the spool each tick shoved the hull (2026-11-19).
     for _, part in ipairs(anchorParts[key] or {}) do
-        local a = part.held and StaticFindObject(part.anchor)
-        if a and a:IsValid() then
+        local a = (part.held or part.free or own.strength[part.module or ""]) and StaticFindObject(part.anchor)
+        -- A dropped one lies where this game let it fall to: only its winch holds the
+        -- boat again, there where it is now.
+        local isDown = a and a:IsValid() and not part.held and (part.free or anchorDown(part))
+        if isDown then
+            pcall(function() own.winchOn(part, own.underSpool(StaticFindObject(part.root)).Translation) end)
+        elseif a and a:IsValid() then
             pcall(function()
                 local r = StaticFindObject(part.root)
                 a:K2_SetWorldTransform(kml:ComposeTransforms(CFG.ANCHOR_IN_ROOT, r:K2_GetComponentToWorld()), false, {}, true)
                 local cable = part.cable and StaticFindObject(part.cable)
                 if cable and cable:IsValid() then cable:Reset() end
             end)
+            pcall(function() own.winchOn(part, a:K2_GetComponentLocation()) end)
             -- Only a dropped anchor gets physics: a raised one is kept still under its
             -- spool by the game, and given physics it fell 1.6 km on its cable while the
             -- boat lay moored (bench 2026-11-19, AnchorSimulating true, AnchorDropped false).
@@ -364,10 +487,11 @@ local function releaseAnchors(key)
                     a:SetSimulatePhysics(true)
                     a:SetPhysicsLinearVelocity({ X = 0, Y = 0, Z = 0 }, false, FName("None"))
                     a:SetPhysicsAngularVelocityInDegrees({ X = 0, Y = 0, Z = 0 }, false, FName("None"))
+                    StaticFindObject(part.module).AnchorSimulating = true
                 end)
             end
         end
-        part.held = nil
+        part.held, part.free, part.windAt, part.lookAt = nil, nil, nil, nil
     end
 end
 
@@ -477,6 +601,126 @@ local function stillBody(actor, spinOnly, b)
         if not spinOnly then b:SetPhysicsLinearVelocity(CFG.ZERO, false, own.none()) end
         b:SetPhysicsAngularVelocityInDegrees(CFG.ZERO, false, own.none())
     end)
+end
+
+-- A follower's hull is not put in its place every frame: it is given the speed that takes
+-- it there, and the physics moves it, as in the game that steers. Placed, it said 0 cm/s to
+-- everything that goes by the speed of what it is on, while it went 1400: what was thrown or
+-- let go of lost the boat's speed (thrown to the bow at 50 km/h a box fell 0.3 m before the
+-- hand, to the stern it flew twice as fast), a thing in the hand hung back, a wall met in a
+-- jump threw the player aside, and the stairs pushed him down, for the hull was put 23 cm
+-- further between the character's own walk and the engine's carrying it along.
+--   The speed set in this frame is used by the next one's step. So the hull's place at the end
+-- of this frame is reckoned from where it is and what it was given last (own.ahead): all that
+-- is placed on the boat goes by that (M.poseNow), and what lies between it and the playback is
+-- taken up at the rate K (1/s).
+--   FAR, TURN: cm, degrees off from which it is put there as before. LONGEST: s, no step of the
+-- physics is longer (MaxPhysicsDeltaTime). MOST: cm/s, faster is no sailing. STEP: s over which
+-- the playback's speed is taken. COM: s between two looks at the centre of mass (building moves it).
+M.DRIVE = { ON = true, K = 15, FAR = 150, TURN = 10, LONGEST = 1 / 30, MOST = 4000, STEP = 1 / 60, COM = 5 }
+own.driven = {}             -- key -> { frame, v, w, p = the pose at the end of that frame }
+own.coms = {}               -- key -> { x, y, z, at }: the centre of mass in the hull's axes
+own.frameNo = 0             -- counted by the frame hook
+-- The three axes of a rotation, as the engine's FRotationMatrix has them.
+function own.axes(pitch, yaw, roll)
+    local P, Y, R = math.rad(pitch), math.rad(yaw), math.rad(roll)
+    local sp, cp, sy, cy, sr, cr = math.sin(P), math.cos(P), math.sin(Y), math.cos(Y), math.sin(R), math.cos(R)
+    return { cp * cy, cp * sy, sp, sr * sp * cy - cr * sy, sr * sp * sy + cr * cy, -sr * cp,
+        -(cr * sp * cy + sr * sy), cy * sr - cr * sp * sy, cr * cp }
+end
+function own.anglesOf(a)
+    return math.deg(math.asin(math.max(-1, math.min(1, a[3])))), math.deg(math.atan(a[2], a[1])), math.deg(math.atan(-a[6], a[9]))
+end
+function own.turned(a, w, dt)       -- the axes a turned by w (degrees/s) for dt
+    local x, y, z = math.rad(w.X) * dt, math.rad(w.Y) * dt, math.rad(w.Z) * dt
+    local th = math.sqrt(x * x + y * y + z * z)
+    if th < 1e-9 then return a end
+    local s, c = math.sin(th) / th, (1 - math.cos(th)) / (th * th)
+    local o = {}
+    for i = 1, 7, 3 do
+        local X, Y, Z = a[i], a[i + 1], a[i + 2]
+        local cx, cy, cz = y * Z - z * Y, z * X - x * Z, x * Y - y * X
+        o[i], o[i + 1], o[i + 2] = X + s * cx + c * (y * cz - z * cy), Y + s * cy + c * (z * cx - x * cz), Z + s * cz + c * (x * cy - y * cx)
+    end
+    return o
+end
+-- Half the sum of axis x axis: the turning from the axes a to b, for one as small as a frame's.
+function own.turnTo(a, b)
+    local wx, wy, wz = 0, 0, 0
+    for i = 1, 7, 3 do
+        wx = wx + a[i + 1] * b[i + 2] - a[i + 2] * b[i + 1]
+        wy = wy + a[i + 2] * b[i] - a[i] * b[i + 2]
+        wz = wz + a[i] * b[i + 1] - a[i + 1] * b[i]
+    end
+    return wx, wy, wz
+end
+-- The i-th coordinate of c (in the hull's axes a) seen from the hull's origin.
+function own.along(a, c, i) return a[i] * c[1] + a[i + 3] * c[2] + a[i + 6] * c[3] end
+-- Where a hull at q (its axes a) with the centre of mass c is after dt, moving with v, w.
+function own.ahead(q, a, c, v, w, dt)
+    local e, at = own.turned(a, w, dt), own.along
+    local p = { x = q.x + at(a, c, 1) + v.X * dt - at(e, c, 1), y = q.y + at(a, c, 2) + v.Y * dt - at(e, c, 2),
+        z = q.z + at(a, c, 3) + v.Z * dt - at(e, c, 3) }
+    p.pitch, p.yaw, p.roll = own.anglesOf(e)
+    return p, e
+end
+function own.comOf(key, hull, p)
+    local c = own.coms[key]
+    if c and now() - c.at < M.DRIVE.COM then return c end
+    local w = hull:GetCenterOfMass(own.none())
+    local a = own.axes(p.pitch, p.yaw, p.roll)
+    local x, y, z = w.X - p.x, w.Y - p.y, w.Z - p.z
+    c = { a[1] * x + a[2] * y + a[3] * z, a[4] * x + a[5] * y + a[6] * z, a[7] * x + a[8] * y + a[9] * z, at = now() }
+    own.coms[key] = c
+    return c
+end
+-- v, w: cm/s of the centre of mass, degrees/s. False: that fast no boat is.
+function own.setSpeed(hull, v, w)
+    if v.X * v.X + v.Y * v.Y + v.Z * v.Z > M.DRIVE.MOST * M.DRIVE.MOST then return false end
+    hull:SetPhysicsLinearVelocity(v, false, own.none())
+    hull:SetPhysicsAngularVelocityInDegrees(w, false, own.none())
+    return true
+end
+-- raw: the pose as played at renderT; p: where it is to be shown now; dt: this frame's, as the
+-- physics takes it. False: too far off, it is to be put there.
+function own.drive(key, hull, buf, renderT, raw, p, dt, frame)
+    local D, d = M.DRIVE, own.driven[key]
+    own.driven[key] = nil
+    local l, r = hull:K2_GetComponentLocation(), hull:K2_GetComponentRotation()
+    local q = { x = l.X, y = l.Y, z = l.Z, pitch = RotP(r) or 0, yaw = r.Yaw or 0, roll = r.Roll or 0 }
+    local com, a = own.comOf(key, hull, q), own.axes(q.pitch, q.yaw, q.roll)
+    local n, e = q, a
+    if d and d.frame == frame - 1 then n, e = own.ahead(q, a, com, d.v, d.w, math.min(dt, D.LONGEST)) end
+    local dx, dy, dz = p.x - n.x, p.y - n.y, p.z - n.z
+    local function turn(x, y) return math.abs((x - y + 180) % 360 - 180) end
+    if dx * dx + dy * dy + dz * dz > D.FAR * D.FAR or turn(p.yaw, n.yaw) > D.TURN or turn(p.pitch, n.pitch) > D.TURN
+        or turn(p.roll, n.roll) > D.TURN then return false end
+    local v, w = own.playedSpeed(buf, renderT, raw, com)
+    -- What is off, at the centre of mass, and in the turning.
+    local b, at = own.axes(p.pitch, p.yaw, p.roll), own.along
+    local wx, wy, wz = own.turnTo(e, b)
+    local k = 90 / math.pi * D.K
+    v = { X = v.X + (dx + at(b, com, 1) - at(e, com, 1)) * D.K, Y = v.Y + (dy + at(b, com, 2) - at(e, com, 2)) * D.K,
+        Z = v.Z + (dz + at(b, com, 3) - at(e, com, 3)) * D.K }
+    w = { X = w.X + wx * k, Y = w.Y + wy * k, Z = w.Z + wz * k }
+    if not own.setSpeed(hull, v, w) then return false end
+    own.driven[key] = { frame = frame, v = v, w = w, p = n }
+    return true
+end
+-- The place of a driven hull at the end of this frame, or nil.
+function own.drivenAt(key)
+    local d = own.driven[key]
+    return d and d.frame == own.frameNo and d.p or nil
+end
+function own.drivenTf(key)
+    local p = own.drivenAt(key)
+    return p and UEHelpers.GetKismetMathLibrary():MakeTransform({ X = p.x, Y = p.y, Z = p.z }, Rot(p.pitch, p.yaw, p.roll), { X = 1, Y = 1, Z = 1 }) or nil
+end
+-- A boat's place at the end of this frame, as far as it is known.
+function own.deckPose(b, key)
+    local d = own.drivenAt(key)
+    if d then return { X = d.x, Y = d.y, Z = d.z }, Rot(d.pitch, d.yaw, d.roll) end
+    return b:K2_GetActorLocation(), b:K2_GetActorRotation()
 end
 
 -- How fast boat b sails (cm/s), also one this game only follows: that hull is
@@ -604,7 +848,7 @@ function own.pawnInfo(pawn)
     local c = own.pawn
     local t = now()
     if c.addr ~= addr or t - c.at >= own.PAWN_KEEP or t < c.at then
-        c.addr, c.at, c.key, c.cm, c.named = addr, t, nil, nil, false
+        c.addr, c.at, c.key, c.cm, c.cyl, c.named = addr, t, nil, nil, nil, false
         c.boat = M.isBoat(pawn)
     end
     return c, addr
@@ -755,13 +999,31 @@ function own.jumped(key, prev, l, st)
     return true
 end
 
+-- The boat the local player drives, from the tick: looking it up every frame cost several game
+-- calls. Not the one the host's game runs (own.HR): that is followed at the wheel too.
+local tickMyKey
+
 local function sendState(key, actor, driving, force)
+    -- A boat without its save id goes by a name of this game alone: the level's empty placeholder
+    -- barge, and every boat for the moment it takes to load. No other game has one of that name;
+    -- both guests standing by the boat fetched the whole world again 20 s after the host's game
+    -- had loaded it anew (three games, 2026-12-27: resync.lua).
+    if key:sub(1, 2) ~= "id" then
+        if not own.placeholderLogged[key] then
+            own.placeholderLogged[key] = true
+            log.debug("boat %s: has no save id yet, the others are not told of it", key)
+        end
+        return
+    end
     local was = lastSent[key]
     if was and not force and M.peers and M.peers.nearest2 and now() - was.t < own.FAR_GAP
         and not own.tiers.near(M.peers.nearest2(was.l.X, was.l.Y, was.l.Z)) then
         own.thinned = own.thinned + 1
         return
     end
+    local helm = own.helmNow(key)       -- another player at the wheel of the boat this game runs (own.HR)
+    driving = driving or helm ~= nil
+    if tickMyKey == key then helm = nil end
     local root = body(actor) or actor.RootComponent
     local l = root:K2_GetComponentLocation()
     local r = root:K2_GetComponentRotation()
@@ -815,19 +1077,16 @@ local function sendState(key, actor, driving, force)
         z(string.format("%.3f", control(actor, "GetSteeringActual"))), h and 1 or 0, modulesOrEmpty(key, actor),
         -- 21: the round this game owns the boat in; 22: taken from an owner that
         -- went away, so the throttle sent is not a driver's.
-        epochOf(key), own.forced[key] and 1 or 0)
+        epochOf(key), own.forced[key] and 1 or 0,
+        -- 23: the slot of who is at the wheel (0: nobody); 24: the host's game runs this
+        -- boat whoever steers (own.HR).
+        driving and (helm and helm.slot or me()) or 0, own.runs[key] and 1 or 0)
     -- Everything but the stamp (14th here, field 16 on the wire).
     local c = g.cur
     local k = table.concat(c, "|", 1, 13) .. "|" .. table.concat(c, "|", 15, c.n)
     local changed = k ~= g.k
     g.k = k
     local send, preroll = G.step(g, changed, now(), 0, own.STATE_TRAIL, own.STATE_KEEPALIVE, force)
-    if send and key:sub(1, 2) ~= "id" and not own.placeholderLogged[key] then
-        -- Whether the level's placeholder barge is streamed at all (P16 leaves
-        -- it in until a log shows it).
-        own.placeholderLogged[key] = true
-        log.debug("boat %s: sending state for unsaved boat", key)
-    end
     G.emit(g, net.send, "boat", send, preroll)
 end
 
@@ -872,7 +1131,7 @@ local function followModuleAnchors(key, actor, list)
     m.readAt = t
     if due then m.dueAt = nil end
     local byName = {}
-    for _, part in ipairs(anchorParts[key] or findAnchors(key, actor)) do
+    for _, part in ipairs(own.anchorList(key, actor)) do
         if part.module then byName[part.module:match("[^%.]+$")] = part end
     end
     for _, name in ipairs(m.cur) do
@@ -882,11 +1141,16 @@ local function followModuleAnchors(key, actor, list)
         -- Winding up takes about 12 s and the anchor reads as down meanwhile: called
         -- on every frame it lifted 606 times in 12 s (player report 30/11).
         -- Kept ANCHOR_STEADY: the same sum as dueAt, so the pass at dueAt sees it.
-        if part and t >= h.since + CFG.ANCHOR_STEADY and (not h.cmdAt or t - h.cmdAt >= CFG.MODULE_ANCHOR_RETRY)
+        -- Wound by this player's hand, it goes to the host's game, which runs the boat.
+        if part and own.anchorByHand(key, actor, name, h, own.anchorSays(part), want) then
+            log.debug("boat %s: anchor %s is worked here, told player %d", key, name:match("Anchor[%w_]*") or name, ownerId(key))
+        elseif part and t >= h.since + CFG.ANCHOR_STEADY and (not h.cmdAt or t - h.cmdAt >= CFG.MODULE_ANCHOR_RETRY)
             and anchorDown(part) ~= want then
             h.cmdAt = t
             local comp = StaticFindObject(part.module).VoyageAnchor
             if want then comp:DropAnchor() else comp:LiftAnchor() end
+            -- The boat's own flag goes along with them: that is no player's hand either.
+            if anchorHeld[key] then anchorHeld[key].agreed = nil end
             log.debug("boat %s: anchor %s %s as on player %d", key, name:match("Anchor[%w_]*") or name, want and "down" or "up", ownerId(key))
         end
     end
@@ -905,7 +1169,7 @@ local function lerpAngle(a, b, t) return a + wrap(b - a) * t end
 -- states, so the speed is even from frame to frame; uneven spacing of the
 -- sender's states showed as jerks on everything aboard. Height and tilt,
 -- which follow the waves, are interpolated.
-CFG.FIT_WINDOW = 0.6
+CFG.FIT_WINDOW, CFG.FIT_SPAN = 0.6, 0.15
 local function fitLine(buf, renderT)
     local pts = {}
     for i = #buf, 1, -1 do
@@ -914,6 +1178,8 @@ local function fitLine(buf, renderT)
     end
     if #pts < 3 then return nil end
     local base = pts[#pts]
+    -- A few states close together, read outside their span: a centimetre became metres.
+    if pts[1].st - base.st < CFG.FIT_SPAN or renderT < base.st then return nil end
     local n, st, stt = #pts, 0, 0
     local sx, sy, syaw, stx, sty, styaw = 0, 0, 0, 0, 0, 0
     for _, p in ipairs(pts) do
@@ -928,9 +1194,12 @@ local function fitLine(buf, renderT)
     local function at(s1, s2)
         local slope = (n * s2 - st * s1) / den
         local icpt = (s1 - slope * st) / n
-        return icpt + slope * (renderT - base.st)
+        return icpt + slope * (renderT - base.st), slope
     end
-    return at(sx, stx), at(sy, sty), at(syaw, styaw)
+    local x, vx = at(sx, stx)
+    local y, vy = at(sy, sty)
+    local yaw, vyaw = at(syaw, styaw)
+    return x, y, yaw, vx, vy, vyaw      -- and how fast they change, per second
 end
 
 -- The frame hook runs a different time into each frame, but a frame is drawn
@@ -972,6 +1241,8 @@ function FC.update()
         if target > FC.off then FC.off = FC.off + math.min(target - FC.off, FC.SLEW * (rt - FC.rt)) end
     end
     FC.rt = rt
+    local okD, dt = pcall(function() return FC.gs:GetWorldDeltaSeconds(pc) end)
+    FC.dt = okD and type(dt) == "number" and dt > 0 and dt or nil
     FC.t = rt + FC.off
     FC.prevT, FC.at = last, c
 end
@@ -993,6 +1264,7 @@ end
 
 -- Past the newest state the boat carries on along its last motion this long.
 FC.AHEAD = 0.3
+FC.APART = 0.04     -- s: two states closer than that give no motion to go by
 FC.course = {}      -- boat key -> where its course put it last (FC.eased)
 
 -- Place and course from the fitted line (even to the cm although the sender's
@@ -1002,8 +1274,8 @@ local function sample(buf, renderT)
     -- For the line as well: it ran on for half a second and then fell back.
     renderT = math.min(renderT, buf[#buf].st + FC.AHEAD)
     local p = M.rawSample(buf, renderT)
-    local okF, x, y, yaw = pcall(fitLine, buf, renderT)
-    if okF and x then p.x, p.y, p.yaw = x, y, yaw end
+    local okF, x, y, yaw, vx, vy, vyaw = pcall(fitLine, buf, renderT)
+    if okF and x then p.x, p.y, p.yaw, p.vx, p.vy, p.vyaw = x, y, yaw, vx, vy, vyaw end
     return p
 end
 M.sample = sample     -- tests
@@ -1012,29 +1284,67 @@ M.sample = sample     -- tests
 -- course for AHEAD, and the next state then lies up to 2 m behind: the boat was
 -- thrown back. A place off the course by more than OFF cm is reached gradually
 -- (TAU seconds); further than MAX is a real move. From Bemno (upstream 2026-12-27).
-FC.EASE = { OFF = 10, MAX = 600, TAU = 0.6 }
+-- The course is that of the states since the last gap of more than GAP s; while those are too
+-- few for one (the first 0.15 s after the hitch), the one it had before: without it the boat
+-- was thrown back after all, by 2.7 m, for every hitch over 0.4 s.
+-- Only after such a gap (HUNG s) in what the driver's game told: a boat that stops dead because
+-- it hit something has none, and run on its target went 2 m into the quay. And one frame here
+-- counts for at most FRAME s of course: a longer one put the target past DRIVE.FAR (3 to 7 m at
+-- 50 km/h), and the hull was put forward in steps.
+FC.EASE = { OFF = 10, MAX = 600, TAU = 0.6, GAP = 0.25, HUNG = 0.12, FRAME = 0.06 }
+function FC.gapped(buf)
+    local last = buf[#buf].st
+    for i = #buf, 2, -1 do
+        if buf[i].st - buf[i - 1].st > FC.EASE.HUNG then return true end
+        if buf[i].st < last - CFG.FIT_WINDOW then break end
+    end
+    return false
+end
 function FC.eased(e, p, buf, t)
     local last, first = buf[#buf], buf[#buf]
     for i = #buf - 1, 1, -1 do
-        if buf[i].st < last.st - CFG.FIT_WINDOW then break end
+        if buf[i].st < last.st - CFG.FIT_WINDOW or first.st - buf[i].st > FC.EASE.GAP then break end
         first = buf[i]
     end
     local span = last.st - first.st
     local dt = e and t - e.t
-    -- Too few states for a course: placed as told.
-    if not e or math.abs(dt) > 1 or span <= 0.15 then
+    local vx, vy
+    if span > 0.15 then vx, vy = (last.x - first.x) / span, (last.y - first.y) / span
+    elseif e then vx, vy = e.vx, e.vy end
+    -- No course known: placed as told.
+    if not (e and vx) or math.abs(dt) > 1 then
         e = { ex = 0, ey = 0 }
     else
-        local vx, vy = (last.x - first.x) / span, (last.y - first.y) / span
-        local dx, dy = e.x + vx * dt - p.x, e.y + vy * dt - p.y
+        local on = math.min(dt, FC.EASE.FRAME)
+        local dx, dy = e.x + vx * on - p.x, e.y + vy * on - p.y
         local d = math.sqrt(dx * dx + dy * dy)
         local k = math.exp(-math.max(dt, 0) / FC.EASE.TAU)
         e.ex, e.ey = e.ex * k, e.ey * k
-        if d > FC.EASE.MAX then e.ex, e.ey = 0, 0 elseif d > FC.EASE.OFF then e.ex, e.ey = e.ex + dx, e.ey + dy end
+        if d > FC.EASE.MAX then e.ex, e.ey = 0, 0 elseif d > FC.EASE.OFF and (dt > on or FC.gapped(buf)) then e.ex, e.ey = e.ex + dx, e.ey + dy end
     end
-    e.x, e.y, e.t = p.x, p.y, t
+    e.x, e.y, e.t, e.vx, e.vy = p.x, p.y, t, vx, vy
     p.x, p.y = p.x + e.ex, p.y + e.ey
     return e
+end
+
+-- How the hull moves in this playback. p: the pose shown at renderT, as sample() gave it. com:
+-- the centre of mass from the hull's origin, in the hull's axes. Returns the speed of the centre
+-- of mass (cm/s) and the turning (degrees/s, about the world's axes). Not the speed received: that
+-- is the newest, 0.16 to 0.5 s ahead of what is shown, without pitch and roll, and the origin's.
+function own.playedSpeed(buf, renderT, p, com)
+    local h = M.DRIVE.STEP
+    -- Past what is played on (sample): it stands still there.
+    if renderT + h > buf[#buf].st + FC.AHEAD then return { X = 0, Y = 0, Z = 0 }, { X = 0, Y = 0, Z = 0 } end
+    local q = M.rawSample(buf, renderT + h)
+    -- Along the fitted line, not from one fit to the next: a fit that has lost its oldest
+    -- state in between is a few mm off, tens of cm/s.
+    if p.vx then q.x, q.y, q.yaw = p.x + p.vx * h, p.y + p.vy * h, p.yaw + p.vyaw * h end
+    local a, b, at = own.axes(p.pitch, p.yaw, p.roll), own.axes(q.pitch, q.yaw, q.roll), own.along
+    local v = { X = (q.x - p.x + at(b, com, 1) - at(a, com, 1)) / h, Y = (q.y - p.y + at(b, com, 2) - at(a, com, 2)) / h,
+        Z = (q.z - p.z + at(b, com, 3) - at(a, com, 3)) / h }
+    local wx, wy, wz = own.turnTo(a, b)
+    local k = 90 / math.pi / h
+    return v, { X = wx * k, Y = wy * k, Z = wz * k }
 end
 
 function M.rawSample(buf, renderT)
@@ -1053,7 +1363,11 @@ function M.rawSample(buf, renderT)
     if n >= 2 and renderT > last.st then
         -- Late packets: carry on along the last motion for a moment.
         local prev = buf[n - 1]
-        local t = 1 + math.min(renderT - last.st, FC.AHEAD) / math.max(last.st - prev.st, 0.001)
+        for i = n - 1, 1, -1 do
+            prev = buf[i]
+            if last.st - prev.st >= FC.APART then break end
+        end
+        local t = 1 + math.min(renderT - last.st, FC.AHEAD) / math.max(last.st - prev.st, FC.APART)
         return { x = lerp(prev.x, last.x, t), y = lerp(prev.y, last.y, t), z = lerp(prev.z, last.z, t),
             pitch = last.pitch, yaw = lerpAngle(prev.yaw, last.yaw, t), roll = last.roll }
     end
@@ -1260,6 +1574,11 @@ local placedCount = { placed = 0, skipped = 0, JUMP_CM = 150, jumpAt = 0,
 -- 1920 picture, PIXEL degrees, is the limit, and STEP at most: less than a
 -- jump (placedCount.JUMP_CM).
 CFG.SKIP_FAR = { FROM = 4000, HULL = 2000, OUT = 50000, PIXEL = 0.05, STEP = 100 }
+-- Is the own player farther than OUT from the boat at p?
+function own.fromAfar(p)
+    local l = own.lastPawn.l
+    return l ~= nil and (l.X - p.x) ^ 2 + (l.Y - p.y) ^ 2 + (l.Z - p.z) ^ 2 > CFG.SKIP_FAR.OUT ^ 2
+end
 function own.skipLimits(p)
     local v = own.lastPawn.l
     if not v then return CFG.SKIP_MOVE, CFG.SKIP_ANGLE end
@@ -1395,13 +1714,16 @@ local function follow(key, actor, s)
     -- A boat moored in the other game: the hull's physics off here too. With it on,
     -- this copy drifted between frames and was put back half the frames, and the
     -- moored boat shook for this player (2026-11-19).
-    if s.held or M.followKinematic or M.riding(key) then
+    if s.held or M.followKinematic then
         setHullPhysics(key, actor, false, true)
     elseif hulls[key] then
         setHullPhysics(key, actor, true, nil, true)
     end
     local renderT = FC.now() - lag
     local p = sample(buf, renderT)
+    -- The pose as played, before a late place is reached gradually (FC.eased) and a long step is
+    -- cut below: what the hull's speed is taken from.
+    local raw = { x = p.x, y = p.y, z = p.z, pitch = p.pitch, yaw = p.yaw, roll = p.roll, vx = p.vx, vy = p.vy, vyaw = p.vyaw }
     FC.course[key] = FC.eased(FC.course[key], p, buf, renderT)
     local q0 = placedCount.prevRaw
     if q0 then
@@ -1419,6 +1741,16 @@ local function follow(key, actor, s)
     local hull = body(actor)
     if own.wildJump(key, actor, hull, p, s) then return end
     c0 = own.cost("sample", c0)
+    local driven = false
+    -- From afar it is placed, now and then: nobody here stands on it.
+    local away = own.fromAfar(p)
+    if M.DRIVE.ON and not away and hull and FC.dt and not s.held and not M.followKinematic then
+        local okD, yes = pcall(own.drive, key, hull, buf, renderT, raw, p, FC.dt, own.frameNo)
+        driven = okD and yes
+        if not okD and not s.driveErr then s.driveErr = true log("boat %s: driven to its place: %s", key, tostring(yes)) end
+    else
+        own.driven[key] = nil
+    end
     -- An unchanged pose is only skipped while the boat is still where it was
     -- put: a moored, held boat sends the same pose for minutes, and the
     -- follower's own boat drifted off meanwhile (2026-11-18). Asked only when
@@ -1427,7 +1759,7 @@ local function follow(key, actor, s)
     -- placed frame for nothing.
     local q = lastPlaced[key]
     local limMove, limAngle, far = own.skipLimits(p)
-    local same = samePose(q, p, limMove, limAngle)
+    local same = not driven and samePose(q, p, limMove, limAngle)
     if same then
         local root = hull or actor.RootComponent
         local cl, cr = root:K2_GetComponentLocation(), root:K2_GetComponentRotation()
@@ -1438,7 +1770,10 @@ local function follow(key, actor, s)
             same = false
         end
     end
-    if not same then
+    if driven then
+        lastPlaced[key] = p
+        placedCount.placed = placedCount.placed + 1
+    elseif not same then
         -- Told before the hull moves: the cables on it are dragged along and
         -- whip for a moment otherwise (user 2026-12-07).
         local was = lastPlaced[key]
@@ -1472,11 +1807,16 @@ local function follow(key, actor, s)
             if native.set(hull, "world", loc.X, loc.Y, loc.Z, rot.Pitch, rot.Yaw, rot.Roll, M.teleport) == false then
                 hull:K2_SetWorldLocationAndRotation(loc, rot, false, {}, M.teleport)
             end
-            -- The follower's hull has no motion of its own: something pulling
-            -- it here (a data cable plugged in, 2026-11-18) built up speed
-            -- under the teleports, the boat shook and could fly off once
-            -- this game took over.
-            stillBody(actor, nil, hull)
+            -- The follower's hull has no motion of its own but the playback's:
+            -- something pulling it here (a data cable plugged in, 2026-11-18)
+            -- built up speed under the teleports, the boat shook and could fly
+            -- off once this game took over.
+            local okP, done = false, false
+            if M.DRIVE.ON and FC.dt and not away then
+                okP, done = pcall(function() return own.setSpeed(hull, own.playedSpeed(buf, renderT, raw, own.comOf(key, hull, p))) end)
+                if not okP and not s.playErr then s.playErr = true log("boat %s: speed as played: %s", key, tostring(done)) end
+            end
+            if not (okP and done) then stillBody(actor, nil, hull) end
         else
             M.moveActor(actor, loc, rot)
         end
@@ -1526,7 +1866,9 @@ local function follow(key, actor, s)
     if now() - h.since >= CFG.ANCHOR_STEADY and (s.anchors ~= s.anchorsSeen or now() - (s.anchorsAt or 0) > 0.5) then
         s.anchorsSeen, s.anchorsAt = s.anchors, now()
         local okA, anch = pcall(function() return actor.AnchorsDropped end)
-        if okA and anch ~= s.anchors then
+        if okA and own.anchorByHand(key, actor, "*", h, anch, s.anchors) then
+            log.debug("boat %s: the anchors are worked here, told player %d", key, ownerId(key))
+        elseif okA and anch ~= s.anchors then
             if s.anchorsLogged ~= s.anchors then log.debug("boat %s: anchor %s", key, s.anchors and "down" or "up") end
             s.anchorsLogged = s.anchors
             if s.anchors then actor:DropAnchors() else actor:LiftAnchors() end
@@ -1889,7 +2231,7 @@ local function keepAnchorsUp(key, actor, why)
         lifted = lifted + 1
         what[#what + 1] = "the boat"
     end
-    for i, part in ipairs(anchorParts[key] or findAnchors(key, actor)) do
+    for i, part in ipairs(own.anchorList(key, actor)) do
         pcall(function()
             local m = part.module and StaticFindObject(part.module)
             local comp = m and m:IsValid() and m.VoyageAnchor
@@ -1932,7 +2274,7 @@ local LH = { DECIDE = 60, first = {}, hold = {}, taken = {} }
 function LH.anyDown(key, actor)
     local ok, down = pcall(function() return actor.AnchorsDropped end)
     if ok and down then return true end
-    for _, part in ipairs(anchorParts[key] or findAnchors(key, actor)) do
+    for _, part in ipairs(own.anchorList(key, actor)) do
         if part.module and anchorDown(part) then return true end
     end
     return false
@@ -2123,6 +2465,14 @@ own.UNSTUCK = { up = 200, back = 500, RELOCATE = 1500, TRIES = 12, MOVED = 50 }
 function M.unstuck()
     local okD, key, a = pcall(drivenKey)
     if not (okD and key and a) then return "nodrive" end
+    -- At the wheel of the boat the host's game runs: that game frees it.
+    if own.steering and own.steering.key == key then
+        net.send("helm", key, own.nextHelm(), "free")
+        return "ok"
+    end
+    return own.unstick(key, a)
+end
+function own.unstick(key, a)
     local okG, moved = pcall(function()
         local U = own.UNSTUCK
         local l0 = a.RootComponent:K2_GetComponentLocation()
@@ -2345,12 +2695,6 @@ local function limitTilt()
     end
 end
 
--- The boat the local player drives, from the tick: looking it up every frame
--- cost several game calls.
-local tickMyKey
-
-
-
 -- Following runs about 60 times a second, extrapolating between the 20 Hz
 -- updates, so a kinematic boat glides instead of jumping.
 local function followAll()
@@ -2523,7 +2867,7 @@ local function endCarry()
     if carry.frames > 5 then
         log.debug("airborne on the boat: %d frames, cage %.0f cm", carry.frames, carry.dist)
     end
-    carry.key, carry.frames, carry.dist = nil, 0, 0
+    carry.key, carry.frames, carry.dist, carry.v = nil, 0, 0, nil
 end
 
 -- The boat under the character and its key, kept per base (by address) for
@@ -2561,62 +2905,10 @@ local function setImpart(cm, addr, on)
     cm.bImpartBaseVelocityX, cm.bImpartBaseVelocityY, cm.bImpartBaseVelocityZ = on, on, on
 end
 
--- The pause menu open on a moving boat (user 2026-12-04): the character stood
--- still while the boat sailed off, and was back on deck once the menu closed.
--- The game's own movement does not run then, so the mod carries the character
--- with the boat, but only while it does not move by itself (no double step
--- should the engine carry it after all).
-function own.menuOpen()
-    local pm = package.loaded.pausemenu
-    return pm and pm.isOpen and pm.isOpen() or false
-end
-
--- Carried only while it did not move by itself, the host's character fell behind a
--- boat a guest steered after 3 frames and was in the sea when the menu closed
--- (user 2026-12-10): it had still been walking along when the menu opened. It is now
--- pinned where it stood on the boat when the menu opened, until the menu closes; no
--- step is added to the engine's, the place is set from the boat each frame.
--- Pinned a frame behind the hull, the character's capsule stood in the boat's way:
--- the hull ran into it every frame and the boat stopped at full throttle whenever
--- the host opened the menu (user 2026-12-10, 34 to 0 km/h in 10 s, half its speed
--- lost each frame). The pinned character has no collision until the menu closes.
-function own.unpin()
-    local p = carry.noColl
-    carry.noColl, carry.pin = nil, nil
-    if p then pcall(function() if p:IsValid() then p:SetActorEnableCollision(true) end end) end
-end
-
-function own.carryPaused(pawn, mode)
-    if not (carry.key and carry.loc) or not own.menuOpen() or (mode == CFG.MOVE_FALLING and not carry.pin) then
-        if carry.paused and carry.paused > 0 then
-            log.debug("boat: menu open, character carried with the boat for %d frames", carry.paused)
-        end
-        carry.paused = nil
-        own.unpin()
-        return false
-    end
-    local b = M.find(carry.key)
-    if not b then own.unpin() return false end
-    local kml = UEHelpers.GetKismetMathLibrary()
-    local one = { X = 1, Y = 1, Z = 1 }
-    local l, r = b:K2_GetActorLocation(), b:K2_GetActorRotation()
-    if not carry.pin then
-        local p = pawn:K2_GetActorLocation()
-        local rel = kml:InverseTransformLocation(kml:MakeTransform(carry.loc, carry.rot, one), p)
-        if math.abs(rel.X) > CFG.CARRY_MAX_DIST or math.abs(rel.Y) > CFG.CARRY_MAX_DIST then return false end
-        carry.pin = { X = rel.X, Y = rel.Y, Z = rel.Z }
-        if pcall(function() pawn:SetActorEnableCollision(false) end) then carry.noColl = pawn end
-    end
-    local p = pawn:K2_GetActorLocation()
-    local dest = kml:TransformLocation(kml:MakeTransform(l, r, one), carry.pin)
-    if (dest.X - p.X) ^ 2 + (dest.Y - p.Y) ^ 2 + (dest.Z - p.Z) ^ 2 > 1 then
-        own.movedBy = "menu"
-        pawn:K2_SetActorLocation(dest, false, {}, true)
-        carry.paused = (carry.paused or 0) + 1
-    end
-    carry.loc, carry.rot = l, r
-    return true
-end
+-- (The pause menu does nothing to a character on a boat. It was pinned to its spot while the
+-- menu was open, without collision: with no deck under it the game had it fall for that long,
+-- and out of the hull's dry volume. The world goes on under the menu, and a boat that has its
+-- speed carries whoever stands on it.)
 
 -- A guest standing high on the boat was 17 m away and falling a second later,
 -- with nothing in any log (user 2026-12-10). A jump of the own player of more than
@@ -2659,62 +2951,64 @@ function M.fallHeight(z)
     return math.max(0, own.stoodZ + boatRose - z)
 end
 
--- On the stairs of a boat another player drives (see M.followKinematic for why he was
--- pushed down them): while he is on sloping floor under way the hull is without
--- physics, and the mod carries him with the boat in the frame it is placed and tells
--- the engine that is done (OldBaseLocation/OldBaseQuat). Not all the time on board:
--- taken over without physics the boat leapt 3 m, so LINGER is shorter than the way from
--- the stairs to the wheel. Found and measured by Bemno (upstream 2026-12-27).
-M.ride = { SLOPE = 0.95, SPEED = 100, LINGER = 1, JUMP = 200, AHEAD = 50, EVERY = 0.1, looked = 0, at = -100 }
-function M.riding(key)
-    return M.ride.key == key and now() - M.ride.at < M.ride.LINGER
+-- A character is two bodies: the capsule that walks, and a physical cylinder
+-- (CollisionCylinderPhysical) the game draws after it, and it after the cylinder. In a jump the
+-- game brakes the cylinder to the body's own speed, which is none against the world for a jump on
+-- the spot: at 50 km/h it was up to 3 m astern in every jump, in the walls and things there, and
+-- held the body at them. So in the air over a boat under way (CYL_BOAT cm/s; slower, the game does
+-- it by itself) it gets the boat's speed there, the body's own, and what closes the gap (CYL_CLOSE
+-- a second). Up and down too: set every frame with the speed it had at the take-off, it went on
+-- falling in a jump right after a landing, out of the body's feet, and drove the body up.
+CFG.CYL_CLOSE, CFG.CYL_BOAT = 10, 100
+function own.cylinderOf(pawn, info)         -- kept with the pawn (own.pawnInfo)
+    local c = info.cyl
+    if c and c:IsValid() then return c end
+    local ok, y = pcall(function() return pawn.CollisionCylinderPhysical end)
+    c = ok and y and y.IsValid and y:IsValid() and y or nil
+    info.cyl = c
+    return c
 end
-function M.ride.yaw(q)
-    return math.deg(math.atan(2 * (q.W * q.Z + q.X * q.Y), 1 - 2 * (q.Y * q.Y + q.Z * q.Z)))
+function own.flyCylinder(pawn, cyl, b, l)
+    local hull = body(b)
+    if not hull then return end
+    local q = cyl:K2_GetComponentLocation()
+    local h, u = hull:GetPhysicsLinearVelocityAtPoint(l, own.none()), pawn:GetVelocity()
+    if h.X ^ 2 + h.Y ^ 2 < CFG.CYL_BOAT ^ 2 then return end
+    cyl:SetPhysicsLinearVelocity({ X = h.X + u.X + (l.X - q.X) * CFG.CYL_CLOSE, Y = h.Y + u.Y + (l.Y - q.Y) * CFG.CYL_CLOSE,
+        Z = h.Z + u.Z + (l.Z - q.Z) * CFG.CYL_CLOSE }, false, own.none())
 end
--- A slow walker is held at the foot of the stairs and never gets onto the slope: it is
--- also looked for just ahead of his feet, the way he walks.
-function M.ride.ahead(pawn, cm)
-    local ride, t = M.ride, now()
-    if t - ride.looked < ride.EVERY then return false end
-    ride.looked = t
-    local a = cm:GetCurrentAcceleration()
-    local d = math.sqrt(a.X ^ 2 + a.Y ^ 2)
-    if d < 1 then return false end
-    local l = pawn:K2_GetActorLocation()
-    local x, y = l.X + a.X / d * ride.AHEAD, l.Y + a.Y / d * ride.AHEAD
-    local foot = l.Z - pawn.CapsuleComponent:GetScaledCapsuleHalfHeight()
-    local hit, col = {}, { R = 0, G = 0, B = 0, A = 0 }
-    local found = StaticFindObject(CFG.KSL):LineTraceSingle(pawn, { X = x, Y = y, Z = foot + 60 },
-        { X = x, Y = y, Z = foot - 60 }, 0, false, {}, 0, hit, true, col, col, 0)
-    local n = found and hit.ImpactNormal
-    return n and n.Z > 0.6 and n.Z < ride.SLOPE
-end
-function M.carryOnStairs(pawn, cm, key)
-    local ride, s = M.ride, remote[key]
-    if not (s and s.v and M.peerControls(key)) then ride.key = nil return end
-    if s.v.X ^ 2 + s.v.Y ^ 2 > ride.SPEED ^ 2 and (cm.CurrentFloor.HitResult.ImpactNormal.Z < ride.SLOPE or ride.ahead(pawn, cm)) then
-        ride.key, ride.at = key, now()
-    end
-    if not (M.riding(key) and hulls[key]) then return end
-    local kml = UEHelpers.GetKismetMathLibrary()
-    local tr = pawn.BasedMovement.MovementBase:K2_GetComponentToWorld()
-    local tl, tq, sc, ol, oq = tr.Translation, tr.Rotation, tr.Scale3D, cm.OldBaseLocation, cm.OldBaseQuat
-    if math.abs(tl.X - ol.X) + math.abs(tl.Y - ol.Y) + math.abs(tl.Z - ol.Z) > ride.JUMP then return end
-    local function at(l, q)
-        return { Translation = { X = l.X, Y = l.Y, Z = l.Z }, Rotation = { X = q.X, Y = q.Y, Z = q.Z, W = q.W }, Scale3D = { X = sc.X, Y = sc.Y, Z = sc.Z } }
-    end
-    local old, new = at(ol, oq), at(tl, tq)
-    own.movedBy = "on the stairs"
-    pawn:K2_SetActorLocation(kml:TransformLocation(new, kml:InverseTransformLocation(old, pawn:K2_GetActorLocation())), false, {}, true)
-    local turn = wrap(ride.yaw(new.Rotation) - ride.yaw(old.Rotation))
-    if math.abs(turn) > 0.0001 then
-        local r, pc = pawn:K2_GetActorRotation(), localPC()
-        pawn:K2_SetActorRotation(Rot(RotP(r) or 0, r.Yaw + turn, r.Roll), true)
-        local c = pc:GetControlRotation()
-        pc:SetControlRotation(Rot(RotP(c) or 0, c.Yaw + turn, c.Roll))
-    end
-    cm.OldBaseLocation, cm.OldBaseQuat = new.Translation, new.Rotation
+
+-- A wall met in the air. The game gives the character the wall's own speed there (as far as it
+-- goes through the wall), which is right where a jump has the boat's speed in it, as in
+-- singleplayer. Here the character is carried by its place and its speed is against the deck:
+-- the boat's came on top, and who jumped at a wall facing the stern flew back off it, 7.5 m at
+-- 50 km/h; at one facing the bow he stuck to it. So that part is taken off again. The way
+-- through the wall is the way the speed has just changed: if that is one the boat goes, and the
+-- character now moves that way at most as fast as the boat, it has it from the wall (all of it,
+-- or a part of it where they only grazed). Nor does a wall lift: one that leans with the boat
+-- gave some speed upwards at each touch.
+--   WALL_KICK: cm/s in one frame, more than a player can steer in the air;
+--   WALL_LEAST: cm/s of the boat through the wall below which nothing is done;
+--   WALL_MORE: so much faster than the wall it may have been thrown.
+CFG.WALL_KICK, CFG.WALL_LEAST, CFG.WALL_MORE = 100, 100, 1.3
+function own.offWall(pawn, cm, b, l)
+    local v, u = cm.Velocity, carry.v
+    local x, y, z = v.X, v.Y, v.Z
+    carry.v = { x = x, y = y, z = z }
+    if not u then return end
+    local nx, ny = x - u.x, y - u.y
+    local d = math.sqrt(nx * nx + ny * ny)
+    if d < CFG.WALL_KICK then return end
+    local hull = body(b)
+    if not hull then return end
+    nx, ny = nx / d, ny / d
+    local h = hull:GetPhysicsLinearVelocityAtPoint(l, own.none())
+    local wall, speed = h.X * nx + h.Y * ny, x * nx + y * ny
+    if wall < CFG.WALL_LEAST or speed <= 0 or speed > CFG.WALL_MORE * wall then return end
+    x, y, z = x - speed * nx, y - speed * ny, math.min(z, u.z)
+    cm.Velocity = { X = x, Y = y, Z = z }
+    carry.v = { x = x, y = y, z = z }
+    return true
 end
 
 -- Walking on a boat this was about 28 game calls a frame. Whether the pawn is
@@ -2741,16 +3035,14 @@ local function carryAirborne()
     end
     local mode = cm.MovementMode
     own.inAir = mode == CFG.MOVE_FALLING
-    if own.carryPaused(pawn, mode) then return end
     if mode == CFG.MOVE_WALKING then
         local b, bkey = boatUnder(pawn)
         setImpart(cm, addr, b == nil)
         local was, loc, rot = carry.key, carry.loc, carry.rot
         endCarry()
         if b then
-            carry.key, carry.loc, carry.rot = bkey, b:K2_GetActorLocation(), b:K2_GetActorRotation()
+            carry.key, carry.loc, carry.rot = bkey, own.deckPose(b, bkey)
             if was == bkey and remote[bkey] then own.deckStep = { loc, rot, carry.loc, carry.rot } end
-            pcall(M.carryOnStairs, pawn, cm, bkey)
         end
         return
     end
@@ -2760,7 +3052,7 @@ local function carryAirborne()
     local kml = UEHelpers.GetKismetMathLibrary()
     local one = { X = 1, Y = 1, Z = 1 }
     local old = kml:MakeTransform(carry.loc, carry.rot, one)
-    local l, r = b:K2_GetActorLocation(), b:K2_GetActorRotation()
+    local l, r = own.deckPose(b, carry.key)
     local p = pawn:K2_GetActorLocation()
     local rel = kml:InverseTransformLocation(old, p)
     if math.abs(rel.X) > CFG.CARRY_MAX_DIST or math.abs(rel.Y) > CFG.CARRY_MAX_DIST then endCarry() return end
@@ -2769,6 +3061,10 @@ local function carryAirborne()
     carry.loc, carry.rot = l, r
     own.movedBy = "in the air"
     pawn:K2_SetActorLocation(dest, true, {}, false)
+    local okW, errW = pcall(own.offWall, pawn, cm, b, dest)
+    if not okW and not own.wallSaid then own.wallSaid = true log.warn("boat: a wall met in the air: %s", tostring(errW)) end
+    local cyl = own.cylinderOf(pawn, info)
+    if cyl then pcall(own.flyCylinder, pawn, cyl, b, dest) end
     carry.frames = carry.frames + 1
     carry.dist = carry.dist + math.sqrt((dest.X - p.X) ^ 2 + (dest.Y - p.Y) ^ 2)
 end
@@ -2784,28 +3080,14 @@ function M.asCameraSees(l)
     return kml:TransformLocation(kml:MakeTransform(s[1], s[2], one), kml:InverseTransformLocation(kml:MakeTransform(s[3], s[4], one), l))
 end
 
--- What the player places (a blueprint, a mounted cable's route) the game aims later in this
--- frame, from the camera as the last frame left it, at the deck placed just now: under way
--- the aim jumped over the deck and no cable could be laid straight (user 2027-01-02). While
--- something is being placed the camera's kept place takes the deck's step too; the game
--- sets it anew at the end of every frame.
-function own.aimAlong(pawn)
-    local s = own.deckStep
-    if not (s and pawn) then return end
-    local item = pawn.LocationFabricatorPlacementComponent.CurrentItem
-    if not (item and item:IsValid()) then return end
-    local kml, one = UEHelpers.GetKismetMathLibrary(), { X = 1, Y = 1, Z = 1 }
-    local at = localPC().PlayerCameraManager.CameraCachePrivate.POV.Location
-    local l = kml:TransformLocation(kml:MakeTransform(s[3], s[4], one),
-        kml:InverseTransformLocation(kml:MakeTransform(s[1], s[2], one), { X = at.X, Y = at.Y, Z = at.Z }))
-    at.X, at.Y, at.Z = l.X, l.Y, l.Z
-end
-
 -- Other modules that move things every frame (npc.lua).
 local frameCallbacks = {}
 M.watchJump = function() return own.watchJump() end   -- tests
-M.carryPaused = function(pawn, mode) return own.carryPaused(pawn, mode) end   -- tests
 M.carryState = function() return carry end   -- tests
+M.offWall = function(...) return own.offWall(...) end   -- tests
+-- jumphand.lua: the key of the boat the own player stands on, or is in the air over after standing on it.
+function M.deckKey() return carry.key end
+M.flyCylinder = function(...) return own.flyCylinder(...) end   -- tests
 function M.addFrame(fn) frameCallbacks[#frameCallbacks + 1] = fn end
 
 -- Trap (2026-11-19): the boat this game moves jolted while the guest drove, never
@@ -2904,6 +3186,7 @@ local function onFrame(fromHook)
     end
     -- A new frame for poseNow: the boats are placed below.
     fr.poseFrame = fr.poseFrame + 1
+    own.frameNo = fr.poseFrame
     local named = fr.partNamed
     local ok, err = pcall(followAll)
     if next(hold) then
@@ -2935,8 +3218,7 @@ local function onFrame(fromHook)
     local okA, errA = pcall(carryAirborne)
     own.lastPawn.prevT = own.lastPawn.t
     -- The pawn carryAirborne found valid this frame; nil after an error there.
-    local aimer = okA and own.framePawn or nil
-    pcall(own.watchJump, aimer)
+    pcall(own.watchJump, okA and own.framePawn or nil)
     own.framePawn = nil
     if not okA then
         if not carryFailed then log.error("boat air error: %s", tostring(errA)) end
@@ -2957,9 +3239,6 @@ local function onFrame(fromHook)
         -- Folded per callback (faults.lua): a lasting error was a line every frame.
         if not okF then require("faults").fold("frame:" .. i, "frame error", errF) end
     end
-    -- After the callbacks: marks.lua draws names for the camera as it was.
-    local okG, errG = pcall(own.aimAlong, aimer)
-    if not okG then require("faults").fold("aim", "aim error", errG) end
     if not ok then log.error("boat loop error: %s", tostring(err)) end
     -- What this frame sent (pos, carried crates, the boat) out to coopnet
     -- now, not when the next line or the next frame comes (net.lua buffers).
@@ -2994,7 +3273,8 @@ end
 -- child actor components of BP_Throttle / BP_Steering. Whoever controls the
 -- boat sends their values; the follower sets them, so the levers move along
 -- and are already right when the follower takes the helm.
-CFG.CONTROL_CLASSES = { "BP_Throttle_C", "BP_Steering_C" }
+-- (The Surface Runner's wheel is a class of its own.)
+CFG.CONTROL_CLASSES = { "BP_Throttle_C", "BP_Steering_C", "BP_SteeringTruck_C" }
 local lastControls, lastControlSend = {}, 0
 
 local leverLogged = false
@@ -3030,7 +3310,10 @@ local function controlLevers()
             local pcls = parent:GetClass():GetFName():ToString()
             if pcls:find("Throttle") or pcls:find("Steering") then seen[#seen + 1] = pcls end
             for _, cls in ipairs(CFG.CONTROL_CLASSES) do
-                if pcls == cls then list[#list + 1] = leverEntry({ key = keyOf(parent), lever = sw }) end
+                if pcls == cls then
+                    list[#list + 1] = leverEntry({ key = keyOf(parent), lever = sw })
+                    list[#list].boat = own.boatAbove(parent)
+                end
             end
         end)
         -- Folded (faults.lua): a lever that fails here is one nobody follows (audit #70).
@@ -3044,15 +3327,31 @@ local function controlLevers()
     return list
 end
 
-local function sendControls()
+-- The boat a part hangs on, by its key.
+function own.boatAbove(part)
+    local ok, key = pcall(function()
+        local a = part
+        for _ = 1, 6 do
+            a = a:GetAttachParentActor()
+            if not (a and a:IsValid()) then return nil end
+            if M.isBoat(a) then return keyOf(a) end
+        end
+    end)
+    return ok and key or nil
+end
+
+-- some: another game moves another boat here, so only the levers of this game's own.
+local function sendControls(some)
     if now() - lastControlSend < 0.2 then return end
     lastControlSend = now()
     for _, c in ipairs(controlLevers()) do
+        if some and (not c.boat or M.peerControls(c.boat)) then goto next end
         local v = c.lever.Value
         if lastControls[c.key] == nil or math.abs(lastControls[c.key] - v) > 0.001 or now() % 2 < 0.2 then
             lastControls[c.key] = v
             net.send("bctl", c.key, string.format("%.4f", v))
         end
+        ::next::
     end
 end
 
@@ -3061,6 +3360,9 @@ local function applyControls()
     if not next(wantControls) then return end
     for _, c in ipairs(controlLevers()) do
         local want = wantControls[c.key]
+        -- The levers in this player's own hands (own.steering) are not led by the host, which
+        -- hears of them a moment later.
+        if want and own.steering and (c.boat == nil or c.boat == own.steering.key) then want = nil end
         if want and math.abs(c.lever.Value - want) > 0.001 then
             local ok, err = pcall(function() c.lever:SetValue(want, false) end)
             if not ok then log.error("boat: lever %s: %s", c.key, tostring(err)) end
@@ -3082,6 +3384,7 @@ local function adopt(key, id, epoch)
     if epoch == curEpoch and id == curId then return true end
     owner[key] = { id = id, epoch = epoch }
     if id == curId then return true end
+    own.changed[key], own.said[key] = now(), id == net.HOST and own.hostOn() or nil       -- (own.HR)
     -- This game's gate kept its line from before (gate.lua): a stale pose and
     -- round as pre-roll when it takes the boat again.
     own.quiet[key], own.forced[key], own.gates[key] = 0, nil, nil
@@ -3101,6 +3404,8 @@ end
 -- state it sends next carries the round, a bclaim does where no state follows.
 local function take(key)
     owner[key] = { id = me(), epoch = epochOf(key) + 1 }
+    own.changed[key], own.said[key] = now(), nil       -- (own.HR)
+    lastPlaced[key] = nil       -- where it was followed last: after a short change of mover it was set back there
     own.quiet[key], own.forced[key], own.gates[key] = nil, nil, nil
     -- A take-over is no load (anchorRules): `== true` so nil never turns it back into one.
     LH.hold[key], LH.taken[key] = nil, #M.linesOf(key) > 0
@@ -3228,6 +3533,12 @@ function M.poseNow(key, fresh)
     end
     local tf, rot = b:GetTransform(), b:K2_GetActorRotation()
     local l = tf.Translation
+    -- One that the physics takes to its place in this frame (own.drive): where it will be then.
+    local d = not fresh and own.drivenAt(key)
+    if d then
+        l, rot = { X = d.x, Y = d.y, Z = d.z }, Rot(d.pitch, d.yaw, d.roll)
+        tf = own.drivenTf(key)
+    end
     if not c or c.raw ~= raw then
         c = { stamp = 0 }
         fr.poseCache[key] = c
@@ -3437,6 +3748,13 @@ local function calmHull(key, actor, want)
     end
 end
 
+-- The hull's condition set, and told. What is only set nobody hears of: its marks of damage
+-- stayed as they were, a mended hull was torn and glowing for another player.
+function own.setHealth(d, h)
+    d:OverrideHealth(h)
+    pcall(function() d:TakeDamage(0, true) end)
+end
+
 local function guardHull()
     hookHits()
     local setting = boatSafe()
@@ -3484,7 +3802,7 @@ local function guardHull()
                     end
                     if p then p.amount = left end
                     guardHealth[key] = newKeep
-                    if h < newKeep then d:OverrideHealth(newKeep) end
+                    if h < newKeep then own.setHealth(d, newKeep) end
                 end
             end
         end
@@ -3584,6 +3902,12 @@ function M.peerLeft(slot)
         if k:match("/(%d+)$") == tostring(slot) then own.corrected[k] = nil end
     end
     if not isHost then return end
+    for key, h in pairs(own.helm) do        -- at the wheel of a boat this game runs
+        if h.slot == slot then
+            own.helm[key] = nil
+            if boats[key] and not M.peerControls(key) then own.helmLost(key, boats[key], slot) end
+        end
+    end
     for key, o in pairs(owner) do
         if o.id == slot then
             local actor = boats[key]
@@ -3645,13 +3969,20 @@ end
 -- they fell again after every lift while another sailed it, and a boat taken
 -- over had them down with metres of cable out (found and written by AgentKush,
 -- upstream pull request 32). Off while another game moves the boat; its mover
--- keeps the rule.
+-- keeps the rule, but the others' figures are nobody to it: while one of them is that near
+-- the boat is not left (its mover may be ashore, or 200 m off in a gyro).
+function own.friendNear(key)
+    local was = lastSent[key]
+    return was ~= nil and M.peers ~= nil and M.peers.nearest2 ~= nil
+        and own.tiers.near(M.peers.nearest2(was.l.X, was.l.Y, was.l.Z))
+end
 M.killSwitch = {}           -- key -> true while this game's is off
 function M.dropWhenLeft(key, actor, follows)
-    if follows and actor.bKillSwitch then
+    local off = follows or own.friendNear(key)
+    if off and actor.bKillSwitch then
         actor.bKillSwitch = false
         M.killSwitch[key] = true
-    elseif not follows and M.killSwitch[key] then
+    elseif not off and M.killSwitch[key] then
         actor.bKillSwitch = true
         M.killSwitch[key] = nil
     end
@@ -3687,7 +4018,17 @@ function M.tick()
     -- others with nothing in the log (audit #70).
     do
         local okC, errC = true, nil
-        if anyPeer then okC, errC = pcall(applyControls) elseif anyOwn then okC, errC = pcall(sendControls) end
+        if anyPeer then okC, errC = pcall(applyControls) end
+        if anyOwn then
+            if own.wantHelm then
+                local okW, errW = pcall(own.applyHelm)
+                if not okW then okC, errC = okW, errW end
+            end
+            local okS, errS = pcall(sendControls, anyPeer)
+            if not okS then okC, errC = okS, errS end
+        else
+            own.wantHelm = nil      -- its boat is another game's by now
+        end
         if not okC then require("faults").fold("boat-lever", "boat lever error", errC) end
     end
     -- Seconds of this game's own time: after a hitch here the owner's states
@@ -3699,21 +4040,28 @@ function M.tick()
     -- drives steps straight out again. remote holds only the owner's states,
     -- so of two who sit down at once the one who lost the boat (adopt) is the
     -- one who steps out.
-    if myKey and not iOwn(myKey) then
-        local r = remote[myKey]
-        if r and r.driving and now() - r.t < 1.0 then
+    if myKey then
+        local who = own.atWheel(myKey)
+        if who then
             local ok = pcall(function() myBoat:OnExitVehicle() end)
-            log("boat %s: player %s is already driving, getting out (%s)", myKey, tostring(r.from), ok and "ok" or "error")
+            log("boat %s: player %s is already driving, getting out (%s)", myKey, tostring(who), ok and "ok" or "error")
             -- Said on screen too: got out without a word, the player took it
             -- for steering not being blocked (user 2026-12-17).
-            pcall(function() require("notice").steers(require("lobby").nameOf(r.from) or ("Player " .. tostring(r.from))) end)
+            pcall(function() require("notice").steers(require("lobby").nameOf(who) or ("Player " .. tostring(who))) end)
             myKey, myBoat = nil, nil
         end
+    end
+    -- The host's game runs the boat this player is at the wheel of: it is told of the
+    -- levers, and the boat is followed here like any other the host moves.
+    if own.helmTick(myKey, myBoat) then
+        if not boats[myKey] then boats[myKey] = myBoat end
+        myKey, myBoat = nil, nil
     end
     tickMyKey = myKey
     if myKey and not boats[myKey] then boats[myKey] = myBoat end
     for key, actor in pairs(boats) do
         if actor:IsValid() then
+            if isHost then own.runsTick(key, actor) end
             if key == myKey then
                 if not iOwn(key) then
                     -- A moored boat stays held (hull physics off) when someone takes the wheel.
@@ -3778,14 +4126,14 @@ function M.tick()
                 end
                 if not (hold[key] and hold[key].x) then setHullPhysics(key, actor, true) end
                 if usable(key, actor) then
-                    local okH, errH = pcall(updateHold, key, actor, false)
+                    local okH, errH = pcall(updateHold, key, actor, own.helmNow(key) ~= nil)
                     if not okH then log.error("boat mooring error: %s", tostring(errH)) end
                 end
                 sendState(key, actor, false)
             else
                 if remote[key] and now() - remote[key].t > 1.0 then
                     log("boat %s: no updates, releasing", key)
-                    -- Off for the stairs (M.ride): follow, which turns it on, runs no longer.
+                    -- Off in follow (held there): follow, which turns it on again, runs no longer.
                     if not remote[key].held then setHullPhysics(key, actor, true, nil, true) end
                     remote[key] = nil
                 end
@@ -3801,7 +4149,7 @@ function M.tick()
                         local okT, errT = pcall(own.forcedTake, key, actor, string.format("player %d is silent", ownerId(key)))
                         if not okT then log.error("boat %s: takeover: %s", key, tostring(errT)) end
                     elseif isHost then
-                        local okB, errB = pcall(own.handBack, key, actor, tickDt)
+                        local okB, errB = pcall(own.runs[key] and own.takeToRun or own.handBack, key, actor, tickDt)
                         if not okB then log.error("boat %s: taking back: %s", key, tostring(errB)) end
                     end
                 end
@@ -3822,14 +4170,18 @@ end
 -- A guest 2.3 km away took the parked boat for a line its game had only
 -- unloaded (2026-12-16, 23:23). Unknown places (no player yet) decide nothing.
 CFG.CLAIM_REACH = 5200
-function own.claimFar(actor)
+function own.playerFrom(actor)
     local ok, d = pcall(function()
         local pawn = localPC().Pawn
         if not (pawn and pawn:IsValid()) then return nil end
         local p, b = pawn:K2_GetActorLocation(), actor:K2_GetActorLocation()
         return math.sqrt((p.X - b.X) ^ 2 + (p.Y - b.Y) ^ 2 + (p.Z - b.Z) ^ 2)
     end)
-    if ok and d and d > CFG.CLAIM_REACH then return d end
+    return ok and d or nil
+end
+function own.claimFar(actor)
+    local d = own.playerFrom(actor)
+    if d and d > CFG.CLAIM_REACH then return d end
 end
 
 -- Why this game may not take the boat now, or nil.
@@ -3844,7 +4196,8 @@ end
 
 function M.claim(why)
     for key, actor in pairs(boats) do
-        if key:sub(1, 2) == "id" and actor:IsValid() and M.peerControls(key) then
+        -- (The host's game runs it: that holds it by the lines of all.)
+        if key:sub(1, 2) == "id" and actor:IsValid() and M.peerControls(key) and not own.hostRunsIt(key) then
             local not_ = own.cannotTake(actor, remote[key])
             if not_ then
                 log("boat %s: %s, %s, not taking over", key, why, not_)
@@ -3903,14 +4256,202 @@ function own.takeNow(key, actor, why)
     log("boat %s: %s, I steer now", key, why)
 end
 
+-- The host's game runs the boat, whoever steers (host setting "hostboat", on by default).
+-- Without it the boat is run by the game of whoever is at the wheel, and with every change of
+-- driver its place, its speed and what counts on deck move from one game to another.
+-- A friend at the wheel has the levers in their own hands at once; the host's game is told
+-- where they stand ("helm": key, number, "1", lever=value,...), moves its own levers there
+-- and the boat with them, and the friend sees the boat as the host has it, a moment later.
+-- Only while the host is near the boat (NEAR cm, until FAR): farther off its game has not
+-- got the rocks and quays there, and the driver's game runs the boat as without the setting.
+-- The state says which of the two it is (field 24) and who is at the wheel (23).
+--   EVERY: the levers are told again after that long without a change. HELM: a friend not
+--   heard for so long is not at the wheel. GONE: and after this long the throttle goes to
+--   0, nobody has it in hand. WAIT: a friend at the wheel takes the boat over when the host
+--   has been silent so long. SETTLE: a boat that has just changed hands is left alone.
+own.HR = { NEAR = 15000, FAR = 22000, EVERY = 0.25, HELM = 1, GONE = 4, WAIT = 3, SETTLE = 2 }
+own.runs = {}               -- host: key -> true while it runs the boat
+own.helm = {}               -- host: key -> { slot, n, t }: the friend at the wheel
+own.said = {}               -- guest: key -> true while the host says that it runs the boat
+own.changed = {}            -- key -> when the boat last changed hands
+own.steering = nil          -- guest: { key, s, at }: at the wheel of a boat the host runs
+own.helmNo = 0
+function own.nextHelm() own.helmNo = own.helmNo + 1 return own.helmNo end
+function own.hostOn()
+    local ok, on = pcall(function() return require("hostset").get("hostboat") end)
+    return ok and on == true
+end
+
+-- Host: does it run this boat now?
+function own.runsTick(key, actor)
+    local runs = false
+    if usable(key, actor) and own.hostOn() then
+        local d = own.playerFrom(actor)
+        -- No body for a moment (getting into something): as it was.
+        if d then runs = d <= (own.runs[key] and own.HR.FAR or own.HR.NEAR) else runs = own.runs[key] == true end
+    end
+    if runs ~= (own.runs[key] == true) then
+        own.runs[key] = runs or nil
+        log("boat %s: %s", key, runs and "my game runs it, whoever steers" or "whoever steers runs it (I am too far away, or the setting is off)")
+    end
+    local h = own.helm[key]
+    if h and (now() - h.t > own.HR.GONE or M.peerControls(key)) then
+        own.helm[key] = nil
+        if not M.peerControls(key) then own.helmLost(key, actor, h.slot) end
+    end
+end
+-- Nobody has the throttle in hand any more: back to 0, as with an owner that is gone.
+function own.helmLost(key, actor, slot)
+    own.wantHelm = nil
+    local ok, n = pcall(own.zeroThrottle, actor)
+    log("boat %s: player %s at the wheel is gone, throttle put to 0 on %s lever(s)", key, tostring(slot), ok and tostring(n) or "?")
+end
+function own.helmNow(key)
+    local h = own.helm[key]
+    if h and now() - h.t < own.HR.HELM then return h end
+end
+-- Host: the boat is a guest's and this game is to run it.
+function own.takeToRun(key, actor)
+    local r = remote[key]
+    if not (r and now() - r.t < 0.5) or now() - (own.changed[key] or -100) < own.HR.SETTLE then return end
+    if r.driving then own.helm[key] = { slot = r.driver or r.from, n = 0, t = now() } end
+    own.takeNow(key, actor, "the host's game runs the boat")
+end
+
+-- Guest: the host runs this boat (and has not fallen silent).
+function own.hostRunsIt(key)
+    return not isHost and own.said[key] == true and ownerId(key) == net.HOST and (own.quiet[key] or 0) < own.HR.WAIT
+end
+-- Another player at the wheel of the boat this one has just sat down in, or nil.
+function own.atWheel(key)
+    if not M.peerControls(key) then
+        local h = own.helmNow(key)
+        return h and tickMyKey ~= key and h.slot or nil
+    end
+    local r = remote[key]
+    if not (r and r.driving and now() - r.t < 1.0) then return nil end
+    local who = r.driver or r.from
+    if who ~= me() then return who end
+end
+-- Guest, every tick: at the wheel (key) of a boat the host runs? Then the host is told.
+function own.helmTick(key, actor)
+    local S = own.steering
+    if not (key and own.hostRunsIt(key)) then
+        if S then
+            own.steering = nil
+            net.send("helm", S.key, own.nextHelm(), "0")
+            log("boat %s: no longer at the wheel%s", S.key, key and ", the host does not run it any more" or "")
+        end
+        return false
+    end
+    if not S or S.key ~= key then
+        S = { key = key, at = -100 }
+        own.steering, catchup[key] = S, nil
+        log("boat %s: I steer, the host's game runs it", key)
+    end
+    local t = {}
+    for _, c in ipairs(controlLevers()) do
+        if c.boat == nil or c.boat == key then t[#t + 1] = c.key .. "=" .. string.format("%.3f", c.lever.Value) end
+    end
+    local s = table.concat(t, ",")
+    if s ~= S.s or now() - S.at >= own.HR.EVERY then
+        S.s, S.at = s, now()
+        net.send("helm", key, own.nextHelm(), "1", s)
+    end
+    return true
+end
+-- Host: what a friend at the wheel says.
+function own.helmSays(from, key, n, what, levers)
+    local actor = key and boats[key]
+    if not (isHost and n and actor and actor:IsValid()) or M.peerControls(key) then return end
+    local h = own.helm[key]
+    local mine = h and h.slot == from
+    if mine and n <= h.n then return end
+    if what == "free" then
+        if mine then h.n = n log("boat %s: player %d frees it: %s", key, from, own.unstick(key, actor)) end
+        return
+    end
+    if what == "0" then
+        if mine then own.helm[key] = nil end
+        return
+    end
+    -- One at the wheel: this player, or the friend who was there first (they get out
+    -- when the state says who has it, own.atWheel).
+    if tickMyKey == key or (not mine and own.helmNow(key)) then return end
+    if not mine then log("boat %s: player %d steers, my game runs it", key, from) end
+    own.helm[key], own.forced[key] = { slot = from, n = n, t = now() }, nil
+    own.wantHelm = own.wantHelm or {}
+    for k, v in (levers or ""):gmatch("([^,]+)=(%-?[%d%.]+)") do own.wantHelm[k] = tonumber(v) end
+end
+function own.applyHelm()
+    local want = own.wantHelm
+    own.wantHelm = nil
+    for _, c in ipairs(controlLevers()) do
+        local v = want[c.key]
+        if v and math.abs(c.lever.Value - v) > 0.001 then c.lever:SetValue(v, false) end
+    end
+end
+
+-- An anchor worked by hand in a game that does not move the boat (at the wheel, the button
+-- or the winch itself): followed, it went back to how the other game has it, and nobody but
+-- the one who moved the boat could work them. h: what is kept of the followed anchor; it
+-- was as the other game has it (h.agreed) and is not any more, and a player of this game is
+-- there: the other game is told and does it, and the anchor here is left alone meanwhile.
+own.HAND = { NEAR = 3500, WAIT = 4 }
+function own.anchorSays(part)
+    local m = part.module and StaticFindObject(part.module)
+    local ok, down = pcall(function() return m.VoyageAnchor.AnchorDropped end)
+    if ok and type(down) == "boolean" then return down end
+end
+function own.anchorByHand(key, actor, name, h, is, want)
+    if h.told and now() - h.told < own.HAND.WAIT and is ~= want then return true end
+    if is == nil or is == want then h.agreed = is ~= nil or nil return false end
+    if not h.agreed then return false end
+    h.agreed = nil
+    local d = own.playerFrom(actor)
+    if not d or d > own.HAND.NEAR then return false end
+    h.told = now()
+    -- One anchor dropped at its winch and the boat says "dropped" too: told as the boat's,
+    -- the other game dropped them all. The boat's own is all of them.
+    if name ~= "*" or own.anchorsAll(key, actor, is) then net.send("banch", key, name, is and 1 or 0) end
+    return true
+end
+function own.anchorsAll(key, actor, is)
+    for _, part in ipairs(own.anchorList(key, actor)) do
+        if part.module and own.anchorSays(part) == not is then return false end
+    end
+    return true
+end
+function own.anchorAsked(from, key, name, down)
+    local actor = key and boats[key]
+    if not (actor and actor:IsValid()) or M.peerControls(key) or not usable(key, actor) then return end
+    own.modCache[key] = nil
+    if name == "*" then
+        if actor.AnchorsDropped ~= down then
+            log("boat %s: player %d has the anchors %s", key, from, down and "dropped" or "lifted")
+            if down then actor:DropAnchors() else actor:LiftAnchors() end
+        end
+        return
+    end
+    for _, part in ipairs(own.anchorList(key, actor)) do
+        if part.module and part.module:match("[^%.]+$") == name and own.anchorSays(part) ~= down then
+            log("boat %s: player %d has anchor %s %s", key, from, name:match("Anchor[%w_]*") or name, down and "dropped" or "lifted")
+            local comp = StaticFindObject(part.module).VoyageAnchor
+            if down then comp:DropAnchor() else comp:LiftAnchor() end
+        end
+    end
+end
+
 -- Every kind here goes to every player (net.send), so a guest also gets what
 -- another guest sent: msg.from says whose it is, and only the boat's owner is
 -- listened to.
 function M.handle(msg)
     local kind = msg[1]
-    if kind ~= "boat" and kind ~= "bctl" and kind ~= "bhp" and kind ~= "bclaim" then return false end
+    if kind ~= "boat" and kind ~= "bctl" and kind ~= "bhp" and kind ~= "bclaim" and kind ~= "helm" and kind ~= "banch" then return false end
     local from = msg.from
     if not from then return true end
+    if kind == "helm" then own.helmSays(from, msg[3], tonumber(msg[4]), msg[5], msg[6]) return true end
+    if kind == "banch" then own.anchorAsked(from, msg[3], msg[4], msg[5] == "1") return true end
     if kind == "bctl" then
         -- Only from a player that moves a saved boat, as far as this game knows
         -- (the lever's key is not the boat's): a stale value is sent again
@@ -3937,7 +4478,7 @@ function M.handle(msg)
             pcall(function()
                 local d = actor.DestructibleObjectComponent
                 if math.abs(d.Health - h) >= 1 then
-                    d:OverrideHealth(h)
+                    own.setHealth(d, h)
                     if guardHealth[key] then guardHealth[key] = h end
                 end
             end)
@@ -3963,6 +4504,7 @@ function M.handle(msg)
         return true
     end
     own.quiet[key] = 0
+    if from == net.HOST then own.said[key] = msg[24] == "1" or nil end       -- (own.HR)
     -- One stream per sender: after another owner what was kept is not continued.
     local prev = remote[key]
     if prev and prev.from ~= from then prev = nil end
@@ -3982,7 +4524,7 @@ function M.handle(msg)
     remote[key] = {
         from = from, seq = msg.seq, run = msg.run, st = st, t = now(), buf = buf, throttle = tonumber(msg[17]), steer = tonumber(msg[18]),
         v = (n[10] and n[11] and n[12]) and { X = n[10], Y = n[11], Z = n[12], W = n[13] or 0 } or nil,
-        anchors = msg[14] == "1", driving = msg[15] == "1",
+        anchors = msg[14] == "1", driving = msg[15] == "1", driver = msg[15] == "1" and tonumber(msg[23]) or nil,
         -- Kept across messages: reset with each one, the follower lifted the
         -- anchors 20 times a second (2026-11-18).
         held = msg[19] == "1",
@@ -3998,7 +4540,7 @@ end
 -- world were kept after a reload, and the host's boat tick took 140 ms
 -- from then on (2026-11-21).
 function M.reset()
-    own.defaults, FC.course, M.ride.key = {}, {}, nil
+    own.defaults, FC.course, own.driven, own.coms = {}, {}, {}, {}
     lastPlaced, tickMyKey = {}, nil
     fr.poseCache = {}
     fr.under.addr, fr.under.boat, fr.under.key = nil, false, nil
@@ -4006,13 +4548,14 @@ function M.reset()
     -- old world: the own pawn, the levers, the anchors' checks.
     own.pawn, own.framePawn, own.lastPawn.l = { addr = nil, at = -100 }, nil, nil
     own.levers = { list = nil, n = -1, at = -100 }
-    own.anchorsAt, own.anchorsHot, own.gravityFull = {}, {}, {}
+    own.anchorsAt, own.anchorsHot, own.gravityFull, own.strength = {}, {}, {}, {}
     movementOff, catchup, orderedBoats, hold, rest, hulls = {}, {}, {}, {}, {}, {}
     boats, lastScan, remote, owner, described, lastPawnClass, bodies, bodySearch, lastSent = native.heldMap(), -100, {}, {}, {}, nil, native.heldMap(), {}, {}
     own.forced, own.quiet, own.corrected, own.tickAt, own.idle = {}, {}, {}, nil, {}
     own.gates, own.modCache, own.seenAt, own.settling, own.grid = {}, {}, {}, {}, {}
     anchorParts, soft, throttleLow, anchorLiftAt, lastSet, trapLast, restartAnchors = {}, {}, {}, {}, {}, {}, {}
     LH.first, LH.hold, LH.taken = {}, {}, {}
+    own.runs, own.helm, own.said, own.changed, own.steering, own.wantHelm = {}, {}, {}, {}, nil, nil
     liftTimes, anchorRestUntil, anchorHeld, moduleHeld = {}, {}, {}, {}
     wantControls, lastControls, lastControlSend, orderedPawn, lastRel = {}, {}, 0, nil, nil
     M.standing = nil

@@ -976,6 +976,7 @@ local function tame(a, key)
     -- Nor with physics bodies and vehicles (5, 6, 7): moved into the guest's
     -- boat hull every frame it pushed the boat, which shook while the host's
     -- lay still (shark near the boat, 2026-11-18).
+    pcall(M.pastHulls, a, true)
     for _, c in ipairs({ a.CapsuleComponent, a.Mesh }) do
         pcall(function()
             for _, ch in ipairs({ 0, 1, 5, 6, 7 }) do c:SetCollisionResponseToChannel(ch, 0) end
@@ -994,9 +995,51 @@ local function tame(a, key)
     if log.debugOn then log.debug("npc: %s controlled by host (%s)", key, table.concat(parts, ", ")) end
 end
 
+-- A creature another game runs is moved by the mod and gives way to nothing: a boat
+-- that ran into another player's shark at 50 km/h went 5 m up and lay over by 54 degrees (three
+-- games, 2026-12-25). So no part of it is in
+-- the way of a boat (6 Vehicle, 22 its parts) or of a loose thing (5, 7); what each part
+-- answered comes back once this game runs it.
+M.HULLS, M.pastWas = { 5, 6, 7, 22 }, {}
+function M.pastHulls(a, on)
+    local addr = a:GetAddress()
+    if on then
+        if M.pastWas[addr] then return end
+        local was = {}
+        for _, e in ipairs(a:K2_GetComponentsByClass(StaticFindObject("/Script/Engine.PrimitiveComponent")) or {}) do
+            local c = e
+            pcall(function() c = e:get() end)
+            pcall(function()
+                local r = { path = c:GetFName():ToString() }
+                for _, ch in ipairs(M.HULLS) do
+                    local x = c:GetCollisionResponseToChannel(ch)
+                    if type(x) == "number" and x ~= 0 then r[ch] = x c:SetCollisionResponseToChannel(ch, 0) end
+                end
+                if r[5] or r[6] or r[7] or r[22] then was[#was + 1] = r end
+            end)
+        end
+        M.pastWas[addr] = was
+        return
+    end
+    local was = M.pastWas[addr]
+    M.pastWas[addr] = nil
+    if not was then return end
+    for _, e in ipairs(a:K2_GetComponentsByClass(StaticFindObject("/Script/Engine.PrimitiveComponent")) or {}) do
+        local c = e
+        pcall(function() c = e:get() end)
+        pcall(function()
+            local nm = c:GetFName():ToString()
+            for _, r in ipairs(was) do
+                if r.path == nm then for _, ch in ipairs(M.HULLS) do if r[ch] then c:SetCollisionResponseToChannel(ch, r[ch]) end end end
+            end
+        end)
+    end
+end
+
 untame = function(a, key)
     local addr = a:GetAddress()
     if not tamed[addr] then return end
+    pcall(M.pastHulls, a, false)
     tamed[addr] = nil
     M.SETTLE.at[addr] = nil
     pcall(function()
@@ -1638,6 +1681,7 @@ end
 function M.ownWreck(a, key)
     local addr = a:GetAddress()
     if not tamed[addr] then return end
+    pcall(M.pastHulls, a, false)
     tamed[addr] = nil
     M.SETTLE.at[addr] = nil
     for _, c in ipairs({ a.CapsuleComponent, a.Mesh }) do
@@ -2566,6 +2610,7 @@ function M.reset()
     M.sessionDead = {}
     M.towing, M.towLast = {}, -100
     M.inHand, M.handLast = {}, -100
+    M.pastWas = {}
     M.WRECK.at, M.WRECK.key = {}, {}
 end
 

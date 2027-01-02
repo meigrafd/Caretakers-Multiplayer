@@ -6,7 +6,7 @@ from test_boat_menu_pin import SETUP
 
 LEVERS = SETUP + '''
 classified = 0
-local function module(cls, name)
+function module(cls, name)
     local a = {}
     function a:IsValid() return true end
     function a:GetClass() classified = classified + 1 return { GetFName = function() return { ToString = function() return cls end } end } end
@@ -93,3 +93,26 @@ def test_a_new_world_keeps_no_lever(game):
     game.run(LEVERS)
     game.run("keys() boat.reset() all = { lever('BP_Throttle_C', 'T9', 0), lever('BP_LightSwitch_C', 'L1', 1), lever('BP_Steering_C', 'S9', 0) }")
     assert game.eval("keys()") == "p/Game/World.S9 p/Game/World.T9"
+
+
+def test_a_lever_knows_its_boat_and_only_the_own_boats_are_told_while_another_game_moves_one(game):
+    """With a second boat in the world the barge did not obey the friend at its wheel: the levers
+    had no boat, and one boat moved elsewhere kept the host from setting or sending any."""
+    game.run(LEVERS + '''
+        local function hull(name) local b = module("BP_Boat_C", name) b.isBoat = true return b end
+        MINE, THEIRS = hull("Mine"), hull("Theirs")
+        boat.isBoat = function(a) return a.isBoat == true end
+        all[1].parent.GetAttachParentActor = function() return MINE end
+        all[2] = lever("BP_Throttle_C", "T2", 0.9)
+        all[2].parent.GetAttachParentActor = function() return THEIRS end
+        THEM = find("keyOf")(THEIRS)
+        boat.peerControls = function(k) return k == THEM end
+        of = {} for _, c in ipairs(levers()) do of[c.key] = c.boat or "none" end
+        SENT = {}
+        find("net").send = function(kind, key) if kind == "bctl" then SENT[#SENT + 1] = key end end
+        clock = clock + 1 find("sendControls")(true)
+    ''')
+    assert game.eval('of["p/Game/World.T1"] == find("keyOf")(MINE) and of["p/Game/World.T2"] == THEM and of["p/Game/World.S1"] == "none"') is True
+    assert list(game.eval("SENT").values()) == ["p/Game/World.T1"]
+    game.run('SENT = {} clock = clock + 1 find("sendControls")(false)')
+    assert len(list(game.eval("SENT").values())) == 3
