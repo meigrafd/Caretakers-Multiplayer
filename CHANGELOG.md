@@ -41,6 +41,7 @@ Network protocol 0.5.10-mp8: all players need this build.
 - The clouds and the fog are the same for everyone; each game had another formation.
 - Lightning struck at other places in every game. It strikes where the host's does, at the same moment.
 - Sea mines drifted apart, and those the sea laid out in the first minute of a world were other ones in every game: who steered clear of the one on their screen could run the host's boat onto it. They are the same ones for everybody now and float at the same place.
+- Floating loot and sea mines another player's game told of sank at once and were gone after 7 seconds, sometimes for the others too: a copy made without physics never floats.
 - A piece of weather could stay over one player for good after it had ended at the host: clear sky over the friends and overcast over the host.
 
 #### Boat and vehicles

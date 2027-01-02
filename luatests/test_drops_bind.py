@@ -361,3 +361,16 @@ def test_a_hold_that_failed_at_begin_play_is_made_after_the_spawn(game):
         give("m") tick()''')
     assert table(game.eval('calls')) == ["hold", "collision false"]
     assert _errors(game) == []
+
+
+@pytest.mark.parametrize("mode, floats", [("w", True), ("", False)])
+def test_what_the_world_made_is_born_with_physics_or_it_never_floats(game, mode, floats):
+    """Each copy of a sea mine sank and was gone in 7 s. A player's drop has none until it is claimed."""
+    game.run(SETUP)
+    game.run('''local spawn = utils.SpawnActorsForItems
+        function utils:SpawnActorsForItems(w, t, items, o) BORN = o.bSimulatePhysics return spawn(self, w, t, items) end''')
+    game.run(f'drops.handle({{ "drop", "1", "3:77", IRON, "100", "0", "0", "0", "0", "0", "1", "{mode}", "", "", "", "", "", "", "", from = 3 }}) tick() tick()')
+    assert game.eval("BORN") is floats
+    if floats:
+        assert game.eval("copies[1].physics") is True and game.eval("copies[1].bSimulatePhysics") is False    # still the game's to break
+    assert _errors(game) == []
