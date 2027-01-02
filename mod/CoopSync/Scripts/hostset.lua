@@ -50,10 +50,11 @@
 --   solid    players block each other (peers.lua). On by default, as it was
 --            before the setting; off, each walks through the others (user
 --            2027-01-01). Last in the hset line. File key "playersCollide".
---   hostboat the host's game runs the boat, whoever steers (boat.lua, own.HR). Off by
---            default, as it was before the setting: the game of whoever is at the wheel.
---            Last in the hset line: a host without it sends one field less, and a guest
---            takes the default. File key "hostRunsBoat".
+--   hostboat the host's game runs the boat, whoever steers (boat.lua, own.HR). On by
+--            default; off, as it was before the setting: the game of whoever is at the
+--            wheel. Last in the hset line: a host without it sends one field less, and a
+--            guest takes the default (it goes by what the boat's state says, field 24).
+--            File key "hostRunsBoat".
 --
 -- The host keeps its values in its state.json ("hostSettings", store.lua), like the
 -- player name (lobby.lua). They go to the guests as "hset" when one changes
@@ -90,7 +91,7 @@ M.FRESH = 2
 -- save, a hitch) is not the guest's silence: a 10 s freeze counts as 1 s.
 M.STEP_MAX = 1
 
-M.DEFAULTS = { debuglog = false, hints = true, ping = 0, silence = 0, max = MAX_PLAYERS, skills = true, autosave = 10, savenote = true, zone = 300, autokeep = 5, respawn = 300, boatsafe = true, friendspawn = true, solid = true, hostboat = false }
+M.DEFAULTS = { debuglog = false, hints = true, ping = 0, silence = 0, max = MAX_PLAYERS, skills = true, autosave = 10, savenote = true, zone = 300, autokeep = 5, respawn = 300, boatsafe = true, friendspawn = true, solid = true, hostboat = true }
 -- The order of the hset fields and of the page's rows.
 local KEYS = { "debuglog", "hints", "ping", "silence", "max", "skills", "autosave", "savenote", "zone", "autokeep", "respawn", "boatsafe", "friendspawn", "solid", "hostboat" }
 local function isBool(key)

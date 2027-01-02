@@ -54,9 +54,12 @@ end
 -- in (zone.authorityAt), else the host. In a far zone the host's game, which
 -- now loads the world there too, moved the guest's boat from afar and the
 -- guest lagged on it (user 2026-12-08). Asked every frame: kept DEFAULT_EVERY s.
+-- One the host's game runs (own.HR) is the host's whatever the zone: a friend back from
+-- 300 m off still led a zone of their own for a moment, and had the boat under the host.
 own.DEFAULT_EVERY = 1
 own.defaults = {}       -- key -> { id, t }
 function own.defaultOwner(key)
+    if own.runs[key] or own.said[key] and (own.quiet[key] or 0) < own.HR.WAIT then return 1 end
     local d = own.defaults[key]
     local t = os.clock()
     if d and t - d.t < own.DEFAULT_EVERY then return d.id end
@@ -3967,10 +3970,10 @@ end
 -- over had them down with metres of cable out (found and written by AgentKush,
 -- upstream pull request 32). Off while another game moves the boat; its mover
 -- keeps the rule, but the others' figures are nobody to it: while one of them is that near
--- the boat is not left (the host's game runs it up to own.HR.FAR away from the host).
+-- the boat is not left (its mover may be ashore, or 200 m off in a gyro).
 function own.friendNear(key)
     local was = lastSent[key]
-    return own.runs[key] == true and was ~= nil and M.peers ~= nil and M.peers.nearest2 ~= nil
+    return was ~= nil and M.peers ~= nil and M.peers.nearest2 ~= nil
         and own.tiers.near(M.peers.nearest2(was.l.X, was.l.Y, was.l.Z))
 end
 M.killSwitch = {}           -- key -> true while this game's is off
@@ -4253,8 +4256,8 @@ function own.takeNow(key, actor, why)
     log("boat %s: %s, I steer now", key, why)
 end
 
--- The host's game runs the boat, whoever steers (host setting "hostboat", off by default).
--- Else the boat is run by the game of whoever is at the wheel, and with every change of
+-- The host's game runs the boat, whoever steers (host setting "hostboat", on by default).
+-- Without it the boat is run by the game of whoever is at the wheel, and with every change of
 -- driver its place, its speed and what counts on deck move from one game to another.
 -- A friend at the wheel has the levers in their own hands at once; the host's game is told
 -- where they stand ("helm": key, number, "1", lever=value,...), moves its own levers there

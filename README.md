@@ -180,7 +180,7 @@ Available settings include:
 - Automatic kicking based on excessive ping or missing responses.
 - Player collision: whether players block each other or walk through each other.
 - Boat protection while anchored or moored.
-- Host runs the boat: the host's game moves it, whoever is at the wheel; for another player at the wheel it answers a moment later. Off by default.
+- Host runs the boat: the host's game moves it, whoever is at the wheel; for another player at the wheel it answers a moment later. On by default; off, the game of whoever steers moves it.
 - Debug logging and diagnostic options.
 
 Guests can view the host's settings but cannot change them; the player markers are each player's own setting.

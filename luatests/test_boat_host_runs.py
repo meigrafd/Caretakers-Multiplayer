@@ -219,3 +219,19 @@ def test_a_boat_loaded_again_has_its_anchors_found_again(game):
     # Two copies 2027-01-02: the unloaded anchors are still in memory and say "down" for ever.
     game.run('AT_, n = 2, 6 load_boat(true) new = own.anchorList("idB", ACTOR)[1].module own.anchorList("idB", ACTOR)')
     assert game.eval("new") == "/Game/B_LevelInstance_6.B:P.Anchor_C_1" and game.eval("finds") == 4
+
+
+@pytest.mark.parametrize("who", ["host", "guest"])
+def test_no_zone_takes_a_boat_the_host_runs(g, who):
+    """Nobody has claimed it: the one who leads the zone it lies in had it, a friend back from 300 m off for a moment."""
+    (host if who == "host" else guest)(g)
+    g.run('package.loaded.zone = { authorityAt = function() return 2 end } own.defaults = {} upval(boat.handle, "owner")[K] = nil')
+    assert g.eval('boat.controller(K)') == 1
+    g.run('own.runs, own.said, own.defaults = {}, {}, {}')             # the host is too far away: as before
+    assert g.eval('boat.controller(K)') == 2
+
+
+def test_a_silent_host_does_not_keep_it(g):
+    guest(g)
+    g.run('package.loaded.zone = { authorityAt = function() return 2 end } own.defaults = {} upval(boat.handle, "owner")[K] = nil own.quiet[K] = 3.5')
+    assert g.eval('boat.controller(K)') == 2

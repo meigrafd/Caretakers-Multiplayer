@@ -10,7 +10,7 @@ Network protocol 0.5.10-mp8: all players need this build.
 - World chat, off until you join it: a second tab (Tab key) for everyone who plays with this mod, also while playing alone. It is public and not moderated, others see your Steam name and profile; a click on a name mutes that player.
 - Players are called by their current Steam name; before, the first name the mod had saved stayed for good.
 - Host setting *Player collision*, on as before: off, players walk through each other instead of pushing each other aside.
-- Host setting *Host runs the boat*, off as before: on, the host's game moves the boat whoever is at the wheel, and its place, its speed and what counts on deck no longer go from one game to another with every change of driver. Another player at the wheel has the levers in their own hands at once, the boat answers a moment later. Farther than 220 m from the boat the host's game leaves it to the one who steers.
+- The host's game moves the boat now, whoever is at the wheel: its place, its speed and what counts on deck no longer go from one game to another with every change of driver. Another player at the wheel has the levers in their own hands at once, the boat answers a moment later. Farther than 220 m from the boat the host's game leaves it to the one who steers. With the host setting *Host runs the boat* (on by default) turned off, the game of whoever steers moves it, as before.
 
 ### Fixed
 
@@ -79,6 +79,7 @@ Network protocol 0.5.10-mp8: all players need this build.
 - Running into a couch on the own boat took it off, and the others still saw it in its place. A built piece knocked off goes back where it stood, as on a boat another player steers; lifted by hand, picked up or moved it comes off as before.
 - What is fastened on a boat is solid while something is set down beside it, now on the own boat as well: a box put on a guest's table would have fallen through it. And at a machine's outlet while it has something to hand out: with a guest at the wheel a recycler in the host's game never found its outlet full and went on.
 - The anchors of a boat that had been unloaded are found anew. Both players away from the anchored boat and back, then the anchors wound up: the guest's game let its own fall again. An anchor worked by hand in a game that does not move the boat goes to the one that does, instead of going back.
+- The anchors of a boat fall by themselves only when no player at all is within 40 m of it. The game whose player moves it counted that player alone: 40 m away, the anchors fell under the others on board.
 - A dropped anchor was held beside its winch in the games that follow the boat, and whoever took the boat over lay at an anchor in the air. It falls to the bottom in every game now, and lies there for who takes over.
 - Coming back to a boat another player stands on could crash the game: as the boat's level comes up the game takes the buoyancy part off every figure on it.
 - While the boat was loading at the host, guests beside it could fetch the whole world again: a boat is told to the others only under its save id.

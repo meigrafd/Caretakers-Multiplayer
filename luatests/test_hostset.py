@@ -62,7 +62,7 @@ def test_host_cycles_saves_and_sends(game):
     hs.cycle("debuglog")
     assert game.eval("package.loaded.log.debugOn") is True
     lines = _hset_lines(game)
-    assert lines[-1].split("|")[2:] == ["1", "0", "0", "0", "2", "1", "10", "1", "300", "5", "300", "1", "1", "1", "0"]
+    assert lines[-1].split("|")[2:] == ["1", "0", "0", "0", "2", "1", "10", "1", "300", "5", "300", "1", "1", "1", "1"]
     assert not hs.cycle("nonsense")
     saved = game.state()["hostSettings"]
     assert saved["driftHints"] is False and saved["maxPlayers"] == 2 and saved["debugOutput"] is True
@@ -122,7 +122,7 @@ def test_skills_setting_cycles_and_an_older_host_means_shared(game):
 def test_hello_gets_the_values(game):
     _, hs = _hostset(game, 1)
     hs.hello(3)
-    assert _hset_lines(game) == ["@3|hset|1|0|1|0|0|8|1|10|1|300|5|300|1|1|1|0"]
+    assert _hset_lines(game) == ["@3|hset|1|0|1|0|0|8|1|10|1|300|5|300|1|1|1|1"]
     hs.hello(1)
     hs.hello(9)
     assert len(_hset_lines(game)) == 1
@@ -599,19 +599,19 @@ def test_a_guest_takes_the_hosts_player_collision_and_an_older_host_means_on(gam
         assert hs.get("solid") is want
 
 
-def test_the_host_runs_the_boat_is_a_host_setting_off_by_default(game):
+def test_the_host_runs_the_boat_is_a_host_setting_on_by_default(game):
     """Off, the game of whoever steers runs the boat, as before. Last in the hset line."""
     net, hs = _hostset(game, 1)
-    assert hs.get("hostboat") is False and list(hs.KEYS.values())[-1] == "hostboat"
-    assert hs.cycle("hostboat") and hs.get("hostboat") is True
-    assert game.state()["hostSettings"]["hostRunsBoat"] is True
-    assert _hset_lines(game)[-1].split("|")[-1] == "1" and "runs the boat on" in hs.describe()
+    assert hs.get("hostboat") is True and list(hs.KEYS.values())[-1] == "hostboat"
+    assert hs.cycle("hostboat") and hs.get("hostboat") is False
+    assert game.state()["hostSettings"]["hostRunsBoat"] is False
+    assert _hset_lines(game)[-1].split("|")[-1] == "0" and "runs the boat off" in hs.describe()
 
 
-def test_a_guest_takes_who_runs_the_boat_and_an_older_host_means_off(game):
+def test_a_guest_takes_who_runs_the_boat_and_an_older_host_means_the_default(game):
     net, hs = _hostset(game, 2)
     fields = ["0", "1", "0", "0", "8", "1", "10", "1", "300", "5", "300", "1", "1", "1"]
-    for n, more, want in ((5, ["1"], True), (6, [], False)):
+    for n, more, want in ((5, ["0"], False), (6, [], True)):
         game.write_in("1>hset|%d|%s\n" % (n, "|".join(fields + more)))
         for m in net.receive().values():
             hs.apply(m)
