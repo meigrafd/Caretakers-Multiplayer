@@ -1008,6 +1008,10 @@ M.gate = type(CoopNativeGate) == "function" and {
     told = function() return CoopNativeGateTold() end,
 } or nil
 
+-- The clock the sea runs by, in seconds; below 0: the game's own again (native/src/sea.hpp, waves.lua).
+--   M.seaClock(seconds) -> true; false while it is still looked for; nil and why
+M.seaClock = type(CoopNativeSeaClock) == "function" and CoopNativeSeaClock or nil
+
 -- The laying preview of a mounted cable (native/src/tube.hpp, layview.lua).
 --   M.tubeRead(mesh) -> sides, radius, points (three float32 a point, the
 --                       component's frame); false with no preview; nil and why

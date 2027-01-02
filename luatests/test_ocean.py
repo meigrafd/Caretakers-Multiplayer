@@ -180,3 +180,27 @@ def test_the_host_leaves_new_loot_in_another_zone_to_its_leader(game):
     game.run('package.loaded.zone = { ownsAt = function() return true end } run(10)')
     assert game.eval('area.MaxToSpawnActive') == 5          # its own again
     game.run('package.loaded.zone = nil')
+
+
+MINE = """function mine(id, x) local a = loot(id, x) function a:GetClass() return { GetFName = function() return { ToString = function() return "BP_SeaMine_C" end } end } end return a end
+OURS = true package.loaded.zone = { ownsAt = function() return OURS end, leader = function() return 1 end } """
+
+
+def test_sea_mines_are_the_hosts_from_the_first_minute_on(game):
+    """The sea lays them out anew in every game: taken for the save's, each kept its own."""
+    _start(game, True)
+    game.run(MINE + "mine(7) loot(8) saved = mine(9) saved.zone = '3:4' run(20)")
+    assert [s.split("|")[1] for s in table(game.eval("sent"))] == ["w7"]        # the tyre was there at load: the save's
+    _start(game, False)
+    game.run(MINE + "mine(7) loot(8) saved = mine(9) saved.zone = '3:4' copies[10] = true mine(10) run(20)")
+    assert table(game.eval("gone")) == [7]
+    game.run("package.loaded.zone = nil")
+
+
+def test_mines_at_anothers_place_are_told_once_the_place_is_this_games(game):
+    _start(game, True)
+    game.run(MINE + "run(70) OURS = false mine(7) run(40)")
+    assert game.eval("#sent") == 0
+    game.run("OURS = true run(30)")
+    assert [s.split("|")[1] for s in table(game.eval("sent"))] == ["w7"]
+    game.run("package.loaded.zone = nil")

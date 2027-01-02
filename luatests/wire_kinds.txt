@@ -165,6 +165,8 @@ recv save
 recv savecut
 recv savefile
 recv scan
+recv sea
+recv seam
 recv selfupd
 recv sensv
 recv shot
@@ -193,6 +195,7 @@ recv vault
 recv vdur
 recv veh
 recv vrest
+recv wbolt
 recv welcome
 recv weld
 recv weldask
@@ -359,6 +362,8 @@ send same
 send save
 send savecut
 send scan
+send sea
+send seam
 send selfupd
 send sendfile
 send sensv
@@ -387,6 +392,7 @@ send vault
 send vdur
 send veh
 send vrest
+send wbolt
 send welcome
 send weld
 send weldask

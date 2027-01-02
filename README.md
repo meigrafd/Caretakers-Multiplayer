@@ -62,7 +62,7 @@ Synchronized elements include:
 - Cables, electrical connections and socket states.
 - Machinery, fabricators and recyclers.
 - Machine ownership and operating states.
-- Environmental interactions, weather and time of day.
+- Environmental interactions, weather, time of day, waves, clouds and lightning.
 - Ocean loot and other world objects.
 
 World changes are retained even when players are in different areas. Changes made in areas that are not currently loaded by the host are preserved and applied when those areas become available again.
@@ -222,6 +222,7 @@ It's fair to be careful with a mod that ships an exe and a DLL. Here is everythi
 |---|---|
 | `dwmapi.dll`, `ue4ss\UE4SS.dll` and the rest of `ue4ss\` | [UE4SS](https://github.com/UE4SS-RE/RE-UE4SS) v4.0.0, the standard open source mod loader for Unreal Engine games (MIT). `dwmapi.dll` is how UE4SS loads itself into the game. The files are the official release, unmodified: the build downloads them and checks the SHA-256 (`package.py`). They are not stored in this repo. |
 | `ue4ss\Mods\CoopSync\Scripts\*.lua` | The mod itself, plain Lua you can read: [`mod/CoopSync/Scripts`](mod/CoopSync/Scripts). It runs inside the game through UE4SS and syncs players, the boat, doors, items, power, building and so on. |
+| `ue4ss\Mods\CoopSync\dlls\main.dll` | The mod's own C++ part, for what Lua cannot do or only slowly: [`native/`](native), with a list of what each file does. It talks to coopnet through shared memory, hears the game's own calls for the Lua mod, and sets the clock of the sea, so that everyone has the same waves. The release build compiles it from that source. |
 | `ue4ss\Mods\CoopSync\coopnet\coopnet.exe` (and the files next to it) | The network helper: [`coopnet/`](coopnet), Python compiled to an exe with [Nuitka](https://nuitka.net) so you don't need Python installed. The Lua mod starts it and talks to it through two text files. Details below. |
 | `Caretakers-Multiplayer-Setup-x.y.z.exe` | The installer, made with [Inno Setup](https://jrsoftware.org/isinfo.php) from [`installer/caretakerz.iss`](installer/caretakerz.iss). |
 

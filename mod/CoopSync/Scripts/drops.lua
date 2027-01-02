@@ -712,6 +712,8 @@ local function claimForPeer(actor, item, loc, bound)
                 M.HUNG.hang(actor, root, p, tree)
             elseif p.world then
                 free()
+                -- Born with physics, and still the game's to break with E.
+                pcall(function() actor.bSimulatePhysics = false end)
                 pcall(function() root:SetSimulatePhysics(true) end)
                 pcall(piecekeep.set, root, p.peerId, "fall")
             elseif p.machineOut and boatMoving(p.boat) and props.fastenOnBoat(root, p.boat) then
@@ -1653,8 +1655,12 @@ local function spawnNow(rec)
         -- Without physics until claimForPeer decides: spawned with it inside the
         -- grinder (the drop often arrives seconds late), copies were shot out, bounced
         -- about and hit the hull until the boat rolled over (2026-11-19).
+        -- But for what the world made (floating loot, sea mines): that is let go at the
+        -- claim anyway, and one born without physics never floats, whatever is switched on
+        -- later. Each copy sank like a stone and was gone, 160 m down, in 7 s, and with a
+        -- player near it the end was told: the host's own mine went too.
         const(UTILS):SpawnActorsForItems(localPC():GetWorld(), transform, items,
-            { bSimulatePhysics = false, bAwake = true }, 0)
+            { bSimulatePhysics = pending.world == true, bAwake = true }, 0)
     end)
     spawning = nil
     -- The same call, before the next physics step.

@@ -803,7 +803,7 @@ local function handle(msg, inWorld)
         end
         return
     end
-    if doors.handle(msg) or ladders.handle(msg) or quests.handle(msg) or swarms.handle(msg) or props.handle(msg) or drops.handle(msg) or paint.handle(msg) or gear.handle(msg) or shots.handle(msg) or zap.handle(msg) or drone.handle(msg) or power.handle(msg) or mods.handle(msg) or prog.handle(msg) or build.handle(msg) or boat.handle(msg) or weather.handle(msg) or npc.handle(msg) or boxes.handle(msg) or machines.handle(msg) or repair.handle(msg) or vehicles.handle(msg) or lamp.handle(msg) or phone.handle(msg) or terminals.handle(msg) or rocket.handle(msg) or npcfx.handle(msg) or peerinv.handle(msg) or peerpower.handle(msg) or anim.handle(msg) or ocean.handle(msg) or require("zone").handle(msg)
+    if doors.handle(msg) or ladders.handle(msg) or quests.handle(msg) or swarms.handle(msg) or props.handle(msg) or drops.handle(msg) or paint.handle(msg) or gear.handle(msg) or shots.handle(msg) or zap.handle(msg) or drone.handle(msg) or power.handle(msg) or mods.handle(msg) or prog.handle(msg) or build.handle(msg) or boat.handle(msg) or weather.handle(msg) or npc.handle(msg) or boxes.handle(msg) or machines.handle(msg) or repair.handle(msg) or vehicles.handle(msg) or lamp.handle(msg) or phone.handle(msg) or terminals.handle(msg) or rocket.handle(msg) or npcfx.handle(msg) or peerinv.handle(msg) or peerpower.handle(msg) or anim.handle(msg) or ocean.handle(msg) or require("waves").handle(msg) or require("bolts").handle(msg) or require("seamines").handle(msg) or require("zone").handle(msg)
         or require("hoop").handle(msg) or require("cdoors").handle(msg) or require("pingmark").handle(msg) or require("placed").handle(msg) or require("mounted").handle(msg) or require("layview").handle(msg) or require("sigsync").handle(msg) or require("scans").handle(msg) or require("questlogic").handle(msg) or require("uplink").handle(msg) or require("mapicons").handle(msg) or require("mapmarks").handle(msg) or require("codelocks").handle(msg) or require("portals").handle(msg) or require("worldlogic").handle(msg) or require("committee").handle(msg) or require("growth").handle(msg) or require("thrown").handle(msg) or require("seedvaults").handle(msg) or require("compbag").handle(msg) then return end
 end
 
@@ -928,6 +928,9 @@ local worldModules = {
     { "spot", function(t) return require("spot").tick(t) end, "spot error", true },
     { "build", function() return build.tick() end, "build error" },
     { "weather", function() return weather.tick() end, "weather error" },
+    { "waves", function() return require("waves").tick() end, "waves error" },
+    { "bolts", function() return require("bolts").tick() end, "lightning error" },
+    { "seamines", function() return require("seamines").tick() end, "sea mines error" },
     { "zone", function(t) return require("zone").tick(t) end, "zone error", true },
     { "resync", function() return require("resync").tick(os.clock()) end, "resync error", true },
     { "ocean", function() return ocean.tick() end, "sea error" },
@@ -1038,7 +1041,7 @@ local function tick()
         -- GetRealTimeSeconds starts over with each world: with the old stamps kept, no own
         -- position was sent and the other's new ones were dropped as older (user 2026-11-27).
         lastPosSent = -100 posStep = 1 posGate = gate.newPos() peers.worldLeft() lane.last = -100
-        worldSince = nil posReady = false death.reset() inv.reset() build.reset() boat.reset() weather.reset() ocean.reset() swarms.reset() npc.reset() loading.reset() boxes.reset() machines.reset() repair.reset() vehicles.reset() lamp.reset() phone.reset() paint.reset() gear.reset() shots.reset() zap.reset() assets.reset() drone.reset() terminals.reset() rocket.reset() npcfx.reset() peerinv.reset() peerpower.reset() hostlost.reset() notice.reset() pausemenu.reset() require("spot").reset() require("zone").reset() require("resync").reset() require("native").reset() require("pending").reset() require("hoop").reset() require("cdoors").reset() require("placed").reset() require("mounted").reset() require("layview").reset() require("sigsync").reset() require("tow").reset()
+        worldSince = nil posReady = false death.reset() inv.reset() build.reset() boat.reset() weather.reset() require("waves").reset() require("bolts").reset() require("seamines").reset() ocean.reset() swarms.reset() npc.reset() loading.reset() boxes.reset() machines.reset() repair.reset() vehicles.reset() lamp.reset() phone.reset() paint.reset() gear.reset() shots.reset() zap.reset() assets.reset() drone.reset() terminals.reset() rocket.reset() npcfx.reset() peerinv.reset() peerpower.reset() hostlost.reset() notice.reset() pausemenu.reset() require("spot").reset() require("zone").reset() require("resync").reset() require("native").reset() require("pending").reset() require("hoop").reset() require("cdoors").reset() require("placed").reset() require("mounted").reset() require("layview").reset() require("sigsync").reset() require("tow").reset()
         if leftWorld then heap.clean("world change") end
         return
     end
@@ -1244,8 +1247,11 @@ local function setRole(r)
         -- cost shows apart from the puppets'.
         local okDf, errDf = pcall(drone.frame)
         if not okDf then faults.fold("drone", "drone error", errDf) end
-    end) boat.addFrame(npc.frame) boat.addFrame(props.frame) boat.addFrame(vehicles.frame) boat.addFrame(power.frame) boat.addFrame(rocket.frame) end
+    end) boat.addFrame(npc.frame) boat.addFrame(props.frame) boat.addFrame(vehicles.frame) boat.addFrame(power.frame) boat.addFrame(rocket.frame) boat.addFrame(require("waves").frame) end
     weather.init(net, log, localPC, realTime, props, console, r == "host")
+    require("waves").init(net, realTime, function() return r == "host" end)
+    require("bolts").init(net, localPC, realTime, function() return r == "host" end)
+    require("seamines").init(net, localPC, realTime, props, peers)
     ocean.init(net, log, localPC, realTime, props, r == "host")
     swarms.init(net, log, localPC, realTime, r == "host", anyPuppet)
     npc.init(net, log, localPC, realTime, console, r == "host")

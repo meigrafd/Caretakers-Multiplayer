@@ -20,7 +20,7 @@ M.EARLY_MAX = 20000
 -- streams filled EARLY_MAX and pushed out the one-off events.
 local EARLY_SKIP = {
     pos = true, boat = true, bctl = true, npc = true, npcs = true, dron = true,
-    anim = true, amon = true, swp = true, wvol = true, wvols = true, wtime = true, zap = true, fx = true, wfx = true, wfxv = true,
+    anim = true, amon = true, swp = true, wvol = true, wvols = true, wtime = true, sea = true, seam = true, zap = true, fx = true, wfx = true, wfxv = true,
     ping = true, pong = true, sum = true,
 }
 -- A crate's, vehicle's or door's last pose goes out once, at the end of the
@@ -55,7 +55,7 @@ local FRAME_KINDS = { pos = true, prop = true, boat = true, bctl = true, npc = t
 -- the lines between is crumbed in zap.lua.
 -- pings: the host's round trip table every 2 s, only stored (latency.lua).
 -- sum: the host's ledger digests every 10 s, only compared (drift.lua).
-local COUNTED = { swp = true, cflow = true, charge = true, npcs = true, wvols = true, wtime = true, wvol = true, bctl = true, dron = true, anim = true, pings = true, sum = true }
+local COUNTED = { swp = true, cflow = true, charge = true, npcs = true, wvols = true, wtime = true, wvol = true, sea = true, seam = true, bctl = true, dron = true, anim = true, pings = true, sum = true }
 M.EARLY_SKIP, M.EARLY_ENDS, M.FRAME_KINDS, M.COUNTED = EARLY_SKIP, EARLY_ENDS, FRAME_KINDS, COUNTED
 
 -- Blanked in place (false), never removed: earlyLast holds indices into it.

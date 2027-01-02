@@ -35,6 +35,15 @@ Network protocol 0.5.10-mp8: all players need this build.
 - A guest who had hosted their copy of a world got it overwritten when joining the first host again: the host's world now goes into a second copy.
 - Once another player hosted a copy of the world, a third player did not find their things and skills: the copy now says which world it came from.
 
+#### Sea and sky
+
+- Every game had waves of its own, and the boat rides those of the game that moves it: on a friend's screen it went under water or hung metres above it in a storm, and with each change of who steers it came into another sea and was thrown up or down by 3 m within a second. The sea runs by the host's clock in every game now, and its waves come from the same side.
+- The clouds and the fog are the same for everyone; each game had another formation.
+- Lightning struck at other places in every game. It strikes where the host's does, at the same moment.
+- Sea mines drifted apart, and those the sea laid out in the first minute of a world were other ones in every game: who steered clear of the one on their screen could run the host's boat onto it. They are the same ones for everybody now and float at the same place.
+- Floating loot and sea mines another player's game told of sank at once and were gone after 7 seconds, sometimes for the others too: a copy made without physics never floats.
+- A piece of weather could stay over one player for good after it had ended at the host: clear sky over the friends and overcast over the host.
+
 #### Boat and vehicles
 
 - A parked vehicle pushed later was not seen moving by the others: its owner sends again when it moves (report 20261220-203458).
