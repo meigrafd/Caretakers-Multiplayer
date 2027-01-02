@@ -68,7 +68,8 @@ local store = require("store")
 -- (hostset.lua); rkpos, where the reward platform of a rocket drifts (rocket.lua);
 -- helm, the levers of another player at the wheel of the boat the host's game runs,
 -- and banch, an anchor worked by hand (boat.lua; fields 23 and 24 of boat: who is at
--- the wheel, and that the host's game runs it whoever steers).
+-- the wheel, and that the host's game runs it whoever steers); field 17 of veh, where a
+-- vehicle is on the boat it stands on or is above (vehicles.lua).
 -- Raise it once per release that changes the wire, in the smallest step (user
 -- 2026-12-06: after 0.5.2-mp8 came 0.5.3-mp8, never a jump like 0.6),
 -- not again for further changes before that release: a kind added, removed

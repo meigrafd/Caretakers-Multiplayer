@@ -148,4 +148,5 @@ def test_the_driven_vehicle_is_not_looked_at_for_waking(game):
         vehicles.tick()
         for i = 1, 100 do clock = clock + 0.05 gyro.pos.X = gyro.pos.X + 30 vehicles.sendOwned() end
     ''')
-    assert game.eval('reads') == 100            # one read per line, none besides
+    # One read per line, and one a second for the boat it is on or above (field 17).
+    assert 100 <= game.eval('reads') <= 106

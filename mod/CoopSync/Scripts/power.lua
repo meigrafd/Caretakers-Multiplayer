@@ -894,9 +894,14 @@ end
 -- The boat the piece is fastened to and its key, or nil.
 function NP.pieceBoat(piece)
     local ok, on, key = pcall(function()
-        local on = piece:GetAttachParentActor()
-        local bt = require("boat")
-        if on and on:IsValid() and bt.isBoat(on) then return on, bt.keyOf(on) end
+        local bt, on = require("boat"), piece:GetAttachParentActor()
+        -- Also by way of what stands on that boat: on the landing pad it was taken for a piece in
+        -- the world, and stayed behind in the others' games as the boat moved on.
+        for _ = 1, 8 do
+            if not (on and on:IsValid()) then return end
+            if bt.isBoat(on) then return on, bt.keyOf(on) end
+            on = on:GetAttachParentActor()
+        end
     end)
     if ok and on and key then return on, key end
     return nil
@@ -2035,6 +2040,12 @@ function CS.readCable(c, path, p, last)
                 local okN, near = pcall(nearPlayer, c)
                 ours = okN and near
             end
+            -- In the first minute too, when it is in this player's hand (taken out 50 s after the
+            -- load, the others saw it 6 s later).
+            if not ours then
+                local okG, g = pcall(grabbing, c)
+                ours = okG and g == true
+            end
         elseif not ours and not isCopy then
             local okS, saved = pcall(NP.ofSave, c)
             -- Nor one the level made, new as it looks: every game makes its
@@ -2584,6 +2595,25 @@ end
 -- when the owner's moved, the copy's loose end hung on it. Gone with the
 -- owner's (no field) or the line.
 NP.hookCopies = {}           -- cable key -> { path, cable, at, home }
+-- What an end of a line hangs on, noted as the game notes it (its own way to hang an end, 7a8 of
+-- ModulesConnectCable, is not to be called from here): Origin is the part end A hangs on, Target the
+-- one of end B, bAttachStart/End and bDisconnectedA/B go with it. An end that was only fastened to
+-- its anchor piece was let go by the game in the next frame, twice a second, and the others saw
+-- the line lie loose beside it. part nil: it hangs on nothing.
+function NP.endOn(sphere, part)
+    local T = native.text
+    if not T then return false end
+    local ok, done = pcall(function()
+        local c = sphere:GetOwner()
+        local isB = c.SphereB:GetAddress() == sphere:GetAddress()
+        if part then sphere:SetSimulatePhysics(false) end
+        if not T.set(c, isB and "Target" or "Origin", part and pathOf(part) or "None") then return false end
+        c.Cable[isB and "bAttachEnd" or "bAttachStart"] = part ~= nil
+        c[isB and "bDisconnectedB" or "bDisconnectedA"] = part == nil
+        return true
+    end)
+    return ok and done == true
+end
 function NP.dropHook(key, sphere)
     local e = NP.hookCopies[key]
     NP.hookCopies[key] = nil
@@ -2594,6 +2624,7 @@ function NP.dropHook(key, sphere)
             local home = e and e.home and StaticFindObject(e.home)
             if home and home:IsValid() then sphere:K2_AttachToComponent(home, FName("None"), 1, 1, 1, false) end
         end)
+        NP.endOn(sphere, nil)
     end
     local a = e and StaticFindObject(e.path)
     if a and a:IsValid() then
@@ -2633,6 +2664,7 @@ function NP.hangEnd(e, a, sphere, hk)
     parent = sphere:GetAttachParent()
     local ok = parent ~= nil and parent:IsValid() and parent:GetAddress() == mesh:GetAddress()
     e.hung = ok and hk.at or nil
+    if ok then NP.endOn(sphere, mesh) end
     return ok
 end
 -- True when the copy's end hangs on its piece; false: the caller puts the end
@@ -2723,6 +2755,7 @@ function NP.adoptPiece(key, c, a, b)
     local path = pathOf(best)
     for _, e in pairs(NP.hookCopies) do if e.path == path then return false end end
     sphere:K2_AttachToComponent(best.StaticMesh, FName("None"), 1, 1, 1, false)
+    NP.endOn(sphere, best.StaticMesh)
     NP.hookCopies[key] = { path = path, cable = pathOf(c) }
     log.debug("cable %s: end hung on the anchor piece it lies at", key)
     return true
@@ -4103,8 +4136,9 @@ function NP.plugEnds(cable, sockA, sockB)
     local hereA, hereB = plugsOf(cable)
     if hereA ~= "-" or hereB ~= "-" or (sockA == "-" and sockB == "-") then return false end
     local one = (sockA == "-") ~= (sockB == "-")
-    -- A mooring line with one end in is reeled in by the game.
-    if one and cable.bMooringCable == true then return false end
+    -- A mooring line with one end in is reeled in by the game. Not a vehicle's anchor line, whose
+    -- other end is in a player's hand or on its anchor piece: that stays in the gyro's socket.
+    if one and cable.bMooringCable == true and not require("vehicles").anchorOf(sockA, sockB) then return false end
     local sa, sb = sockA ~= "-" and findSocket(sockA) or nil, sockB ~= "-" and findSocket(sockB) or nil
     if (sockA ~= "-" and not sa) or (sockB ~= "-" and not sb) then return false end
     -- Two sockets that do not fit, or one taken: no end goes in alone.
