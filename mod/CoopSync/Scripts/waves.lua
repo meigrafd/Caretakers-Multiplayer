@@ -29,8 +29,9 @@ M.CFG = {
     SAY = 2,            -- s between two words of the host
     BEHIND = 0.13,      -- s: a guest sees the boat 0.18 s after the host does, the word takes the rest
     KEEP = 3,           -- words the clock is taken from: the soonest one counts
-    JUMP = 2,           -- s: farther off than this it is set at once
-    RATE = 0.1,         -- else it is drawn there, s a second
+    JUMP = 2,           -- s: farther ahead of the host's than this it is set at once (behind it: LATE)
+    LATE = 0.6,         -- s: this far behind, the same: this game hung, and its clock stood still meanwhile
+    RATE = 0.25,        -- else it is drawn there, s a second
     TURN = 10,          -- degrees, the game's own
     OFF = 0.01,         -- of the fade
     LOOK = 30,          -- s the generator is kept
@@ -141,7 +142,7 @@ function M.frame()
     if not (want and setClock) or noClock or isHost() then return end
     local t = ownTime()
     if not t then return end
-    if not off or math.abs(want - off) > CFG.JUMP then
+    if not off or want - off > CFG.LATE or off - want > CFG.JUMP then
         if not off then log("waves: the sea runs by the host's clock, %.1f s from this game's", want) end
         off = want
     else

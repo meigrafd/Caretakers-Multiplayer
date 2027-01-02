@@ -41,7 +41,7 @@ def test_a_guests_sea_runs_by_the_hosts_clock(w):
     w.run("sea(WORLD + 49.7) go(1)")
     assert abs(w.eval("SET[#SET] - WORLD") - 49.87) < 1e-6
     w.run("sea(WORLD + 50.5) A = SET[#SET] - WORLD go(1) B = SET[#SET] - WORLD go(5) C = SET[#SET] - WORLD")
-    assert 0.09 < w.eval("B - A") < 0.11 and abs(w.eval("C") - 50.37) < 1e-6
+    assert 0.24 < w.eval("B - A") < 0.26 and abs(w.eval("C") - 50.37) < 1e-6
     w.run("sea(WORLD + 50.5, nil, nil, nil, nil, 3) sea(20) go(0.1)")     # the host's world came anew: at once
     assert abs(w.eval("SET[#SET]") - 20) < 0.3
     w.run("waves.reset() N = #SET go(2)")
@@ -91,3 +91,44 @@ def test_without_the_dll_the_clouds_and_the_direction_follow_all_the_same(w):
     w.run("""waves.init({ HOST = 1, send = function() end }, function() return clock end, function() return false end)
         g = gen("Ocean", 1, 172, 0, -1) sea(600, "-177.0", "172.0", "1", "1") go(1)""")
     assert w.eval("g.WindAnglePrev") == -177 and w.eval("#SET") == 0
+
+
+LONG = """
+-- hours at 20 frames a second: the host's clock, a guest's that runs slow by a part of it, and the host's word
+-- every 2 s, 30 to 150 ms on its way. Every 20 minutes the guest's game hangs for a while: no frame, its clock
+-- stands still, and the words of that time come all at once. Gives the largest distance from the host's clock
+-- and how long it was more than 0.35 s off after a hang.
+function evening(hours, slow, hang)
+    HOST = false
+    local host, said, due, worst, seed, long, since = 1000, 0, {}, 0, 7, 0, nil
+    for i = 1, hours * 72000 do
+        host, clock = host + 0.05, clock + 0.05
+        local hangs = i > 1000 and i % 24000 < hang * 20
+        if host - said >= 2 then
+            said = host
+            seed = (seed * 16807) % 2147483647
+            due[#due + 1] = { at = host + 0.03 + 0.12 * seed / 2147483647, t = host }
+        end
+        if not hangs then
+            WORLD = WORLD + 0.05 * (1 - slow)
+            while due[1] and host >= due[1].at do sea(table.remove(due, 1).t) end
+            waves.tick() waves.frame()
+            if i > 200 then
+                local d = math.abs(SET[#SET] - host)
+                if d > 0.35 then since = since or host long = math.max(long, host - since + 0.05) else since = nil end
+                if not since then worst = math.max(worst, d) end
+            end
+            SET = { SET[#SET] }
+        end
+    end
+    return worst, long
+end
+"""
+
+
+@pytest.mark.parametrize("slow, hang", [(0, 0), (0.003, 0), (0.003, 0.5), (0.003, 1.5), (0.003, 5)])
+def test_it_does_not_drift_in_a_long_session(w, slow, hang):
+    """Told every 2 s: a clock that loses 11 s an hour stays within a third of a second of the host's (0.13 s of
+    it are meant, BEHIND), and after the game hung the sea is the host's again within three seconds."""
+    w.run(LONG + f"worst, long = evening(1, {slow}, {hang})")
+    assert w.eval("worst") < 0.36 and w.eval("long") <= (3 if hang else 0)
