@@ -83,15 +83,15 @@ def test_off_until_the_player_asks_and_nothing_is_sent(chat):
 
 def test_the_join_is_said_again_every_30_s_and_at_once_to_a_new_coopnet(chat):
     chat.run("world.set(true) world.tick() a = #sent clock = clock + 29 world.tick() b = #sent clock = clock + 2 world.tick() c = #sent")
-    assert (chat.eval("a"), chat.eval("b"), chat.eval("c")) == (1, 1, 2) and chat.eval("sent[2]") == "steam|world|join"
+    assert (chat.eval("a"), chat.eval("b"), chat.eval("c")) == (2, 2, 3) and chat.eval("sent[1]") == chat.eval("sent[3]") == "steam|world|join"
     assert chat.eval('world.handle({ "steam", "0", "me", "123" })') is False     # the others read it too
     chat.run("world.tick()")
-    assert chat.eval("#sent") == 3
+    assert chat.eval("#sent") == 4
 
 
 def test_the_choice_and_the_muted_are_kept(chat):
     chat.run('joined() world.setMuted("76561198000000001", "Bob", true)')
-    assert chat.state()["worldChat"] == {"on": True, "muted": {"76561198000000001": "Bob"}}
+    assert chat.state()["worldChat"] == {"on": True, "filter": "normal", "muted": {"76561198000000001": "Bob"}}
     chat.run("sent = {} world.init(fakeNet, function() end) world.tick()")
     assert chat.eval("sent[1]") == "steam|world|join" and chat.eval('world.isMuted("76561198000000001")')
     chat.run("world.set(false)")
@@ -138,12 +138,12 @@ def test_the_tab_asks_first_and_the_button_joins(chat):
 
 def test_a_join_can_be_called_off(chat):
     chat.run('enter() tab() click(chipOf("Join world chat")) pass(0.6) click(chipOf("Cancel"))')
-    assert chat.eval("world.get()") is False and chat.eval("sent[2]") == "steam|world|leave"
+    assert chat.eval("world.get()") is False and chat.eval("sent[#sent]") == "steam|world|leave"
 
 
 def test_a_double_click_on_join_joins(chat):
     chat.run('enter() tab() hover = chipOf("Join world chat") for i = 1, 3 do chat.mouse({ "mouse", "0", "1" }) pass(0.2) end')
-    assert chat.eval("world.get()") is True and chat.eval("#sent") == 1
+    assert chat.eval("world.get()") is True and chat.eval('table.concat(sent, "; ")') == "steam|world|join; steam|world|muted"
 
 
 def test_enter_on_the_question_joins_nothing(chat):
@@ -387,9 +387,117 @@ def test_a_text_typed_when_the_room_goes_is_kept(chat):
     assert chat.eval("sent[1]") == "steam|world|say|1|long text"
 
 
-def test_own_limit_as_the_crews(chat):
-    chat.run('joined() world.CFG.ANSWER = 999 chat.CFG.BURST_SECONDS = 100 enter() tab() esc() for i = 1, 7 do enter() typed = "m" .. i enter() end')
-    assert chat.eval("#sent") == 6 and chat.eval("chat.isOpen()") and chat.eval("typed") == "m7"
+def test_the_line_waits_for_coopnets_word(chat):
+    chat.run('joined() enter() tab() typed = "one" enter() a = chat.isOpen() clock = clock + 0.3 keys[13]() pass() b = #sent line("sent", "1", "1")')
+    assert chat.eval("a") is True and chat.eval("b") == 1 and not chat.eval("chat.isOpen()")
+    assert chat.eval("mode()") == "game" and chat.eval("rows()") == "[World] Me on Steam:  one"
+
+
+def test_the_line_does_not_wait_for_ever(chat):
+    chat.run('joined() enter() tab() typed = "one" enter() pass(0.5) a = chat.isOpen() pass(0.6)')
+    assert chat.eval("a") is True and not chat.eval("chat.isOpen()")
+    # Coopnet's word comes after all: with the text, which is no longer in the line.
+    chat.run('line("sent", "1", "0", "link") pass()')
+    assert chat.eval("rows()") == "[World] Not sent: one"
+
+
+@pytest.mark.parametrize("why, says", [("link", "links are not allowed"), ("repeat", "you have just said that"), ("rate", "a lot at once")])
+def test_what_others_would_not_see_stays_in_the_line_and_one_note_says_why(chat, why, says):
+    chat.run('joined() enter() tab() typed = "my text" enter() line("sent", "1", "0", "%s") pass(2)' % why)
+    assert chat.eval("chat.isOpen()") and chat.eval("typed") == "my text"
+    assert says in chat.eval("rows()") and "Me on Steam" not in chat.eval("rows()")
+    chat.run('enter() line("sent", "2", "0", "%s") pass()' % why)
+    assert chat.eval("rows()").count(says) == 1
+    chat.run('typed = "better" enter() line("sent", "3", "1") pass()')
+    assert chat.eval("rows()") == "[World] Me on Steam:  better" and not chat.eval("chat.isOpen()")
+
+
+def test_the_crews_own_limit_is_not_the_worlds(chat):
+    """How fast one may write to the world coopnet says; the crew's is as before."""
+    chat.run('joined() enter() tab() for i = 1, 9 do typed = "w" .. i enter() line("sent", tostring(i), "1") enter() end '
+             'click(chipOf("Crew")) esc() n = #sent chat.CFG.BURST_SECONDS = 100 for i = 1, 7 do enter() typed = "m" .. i enter() end')
+    assert chat.eval("n") == 9 and chat.eval("#sent") == 15 and chat.eval("chat.isOpen()") and chat.eval("typed") == "m7"
+
+
+# --- what coopnet takes for spam (its rules: coopnet/test_guard.py)
+
+def test_a_likely_scam_is_folded_until_a_click(chat):
+    chat.run('joined() line("msg", "76561198000000001", "Bob", "free skins", "folded") line("msg", "76561198000000002", "Ann", "hi") pass() a = rows() '
+             'v = row("Possible").kids[2].vis enter() click(row("Possible").kids[2]) pass()')
+    assert chat.eval("a") == "[World] Bob:  Possible scam, click to show; [World] Ann:  hi"
+    assert chat.eval("rows()") == "[World] Bob:  free skins; [World] Ann:  hi"
+    assert chat.eval("v") == 0 and chat.eval('row("free skins").kids[2].vis') == 3 and chat.eval("world.mutedCount()") == 0
+
+
+def test_a_click_on_the_name_of_a_folded_line_mutes(chat):
+    chat.run('joined() line("msg", "76561198000000001", "Bob", "free skins", "folded") enter() click(row("Possible").kids[1])')
+    assert "Bob is muted" in chat.eval("rows()") and "free skins" not in chat.eval("rows()")
+
+
+def test_a_double_click_unfolds_only_one(chat):
+    chat.run("""joined() for i = 1, 2 do line("msg", "7656119800000000" .. i, "Bob", "free skins " .. i, "folded") end enter() tab()
+        hover = row("Possible").kids[2] chat.mouse({ "mouse", "0", "1" }) hover = row("Possible").kids[2] pass(0.2) chat.mouse({ "mouse", "0", "1" })""")
+    assert chat.eval("rows()").count("Possible scam") == 1
+
+
+def test_a_mute_for_spam_is_said_and_undone_by_a_click(chat):
+    chat.run('joined() wmsg(76561198000000001, "Bob", "hi") line("muted", "76561198000000001", "Bob", "600", "1") pass() a, n = rows(), world.mutedCount() '
+             'enter() click(row("for a while").kids[2])')
+    assert chat.eval("a") == "[World] Bob:  hi; [World] Bob was muted for a while: spam. Click here to undo."
+    assert chat.eval("n") == 1 and chat.eval("world.mutedCount()") == 0
+    assert chat.eval("sent[1]") == "steam|world|forgive|76561198000000001" and chat.eval("#sent") == 1
+    assert chat.eval("rows()") == "[World] Bob:  hi; [World] Bob is no longer muted."
+    assert chat.state()["worldChat"]["muted"] in ({}, [])           # never kept
+
+
+def test_a_mute_to_the_end_and_one_that_is_not_said(chat):
+    chat.run('joined() line("muted", "11", "Bob", "0", "1") line("muted", "12", "Cid", "600", "0") pass() n = world.mutedCount() clock = clock + 601')
+    assert chat.eval("n") == 2 and chat.eval("world.mutedCount()") == 1
+    chat.run("enter() tab()")
+    assert chat.eval("rows()") == "[World] Bob was muted until you close the game: spam. Click here to undo."
+
+
+def test_unmute_everyone_undoes_both_kinds(chat):
+    chat.run('joined() world.setMuted("11", "Ann", true) line("muted", "12", "Bob", "0", "1") line("muted", "11", "Ann", "0", "0") sent = {} n = world.unmuteAll() pass()')
+    assert chat.eval("n") == 2 and chat.eval("world.mutedCount()") == 0 and chat.eval("rows()") == ""
+    assert chat.eval('table.concat(sent, "; ")') == "steam|world|mute|; steam|world|forgive"
+    # Also out of the room: coopnet keeps them until the game ends.
+    chat.run('line("muted", "12", "Bob", "0", "1") world.set(false) sent = {} world.unmuteAll()')
+    assert chat.eval('table.concat(sent, "; ")') == "steam|world|forgive"
+
+
+def test_after_a_reload_coopnet_is_asked_who_is_muted_for_spam(chat):
+    """It goes on hiding them, and without this "Unmute everyone" was greyed out."""
+    chat.run('joined() line("muted", "12", "Bob", "0", "1") world.init(fakeNet, function() end) a = world.mutedCount() sent = {} world.tick() '
+             'b = table.concat(sent, "; ") line("muted", "12", "?", "0", "0") pass() n = world.mutedCount() clock = clock + 31 sent = {} world.tick() '
+             'c = table.concat(sent, "; ") sent = {} world.unmuteAll()')
+    assert chat.eval("a") == 0 and chat.eval("b") == "steam|world|join; steam|world|muted" and chat.eval("n") == 1
+    assert chat.eval("c") == "steam|world|join"                     # once is enough
+    assert chat.eval('table.concat(sent, "; ")') == "steam|world|forgive" and "?" not in chat.eval("rows()")
+
+
+@pytest.mark.parametrize("bad", ['line("muted")', 'line("muted", "x", "Bob", "600", "1")', 'line("muted", "11", "Bob", "soon", "1")', 'line("muted", "11", "Bob", "-1", "1")'])
+def test_broken_mutes_are_nothing(chat, bad):
+    chat.run("joined() " + bad + " pass()")
+    assert chat.eval("rows()") == "" and chat.eval("world.mutedCount()") == 0
+
+
+def test_the_scam_filter_is_kept_and_told(chat):
+    chat.run('joined() r = #world.setMany({ scamfilter = "strict" }) a = sent[1] world.init(fakeNet, function() end) sent = {} world.tick()')
+    assert chat.eval("r") == 1 and chat.eval("a") == "steam|world|filter|strict" and chat.state()["worldChat"]["filter"] == "strict"
+    assert chat.eval('table.concat(sent, "; ")') == "steam|world|join; steam|world|filter|strict; steam|world|muted"
+    chat.run('sent = {} world.setMany({ scamfilter = "normal" }) world.setMany({ scamfilter = "odd" })')
+    assert chat.eval('table.concat(sent, "; ")') == "steam|world|filter|normal" and chat.eval('world.get("scamfilter")') == "normal"
+
+
+def test_the_crew_chat_is_never_filtered(chat):
+    """People the player chose: no folding, no mutes, and coopnet's guard sees none of it."""
+    chat.run('joined() from(3, "free skins at example.com, add me now") pass() enter() typed = "see example.com" enter() pass()')
+    assert chat.eval("rows()").startswith("Eve:  free skins at example.com, add me now; ") and chat.eval("rows()").endswith("see example.com")
+    assert chat.eval("sent[#sent]") == "chat|see example.com"
+    users = [p.name for p in (SCRIPTS.parents[2] / "coopnet").glob("*.py")
+             if not p.name.startswith("test_") and re.search(r"^(import|from) guard\b", p.read_text(encoding="utf-8"), re.M)]
+    assert users == ["worldchat.py"]
 
 
 def test_leaving_takes_the_worlds_messages_away(chat):
@@ -399,7 +507,7 @@ def test_leaving_takes_the_worlds_messages_away(chat):
 
 def test_nothing_of_it_is_logged(chat):
     chat.run('joined() wmsg(76561198000000001, "Bobby", "hush-hush") enter() click(row("Bobby").kids[1]) tab() typed = "own-secret" enter() '
-             'line("sent", "1", "0") pass() world.unmuteAll()')
+             'line("sent", "1", "0", "link") line("muted", "76561198000000002", "Bobby2", "0", "1") line("msg", "76561198000000003", "Bobby3", "hush", "folded") pass() world.unmuteAll()')
     text = chat.eval('table.concat(logs, " ") .. chat.describe()')
     assert not re.search("hush|Bobby|7656|own-secret", text)
 
@@ -423,8 +531,9 @@ def test_every_language_has_every_word():
     langs = re.split(r"\n    (?=\w\w = \{\n)", src)[1:]
     assert len(langs) == 13
     keys = set(re.findall(r'"(wc_[a-z_]+)"', (SCRIPTS / "chat.lua").read_text(encoding="utf-8")))
-    keys |= {"mp_sec_worldchat", "mp_worldchat", "mp_d_worldchat", "mp_unmute", "mp_unmute_n", "mp_d_unmute", "mp_unmuted"}
-    assert len(keys) == 20
+    keys |= {"mp_sec_worldchat", "mp_worldchat", "mp_d_worldchat", "mp_unmute", "mp_unmute_n", "mp_d_unmute", "mp_unmuted",
+             "mp_scamfilter", "mp_d_scamfilter", "mp_filter_strict", "mp_filter_normal"}
+    assert len(keys) == 30
     english = {k: re.search(r'\b%s = "((?:[^"\\]|\\.)*)"' % k, langs[0]).group(1) for k in keys}
     for lang in langs:
         for k in keys:
@@ -496,6 +605,17 @@ def test_the_settings_page_has_the_same_switch_for_everyone(game, title):
     assert game.eval("sent[1]") == "steam|world|join" and game.eval("world.get()") is True
     game.run('act(S, "reset") a = world.get() act(S, "apply")')
     assert game.eval("a") is True and game.eval("world.get()") is False and game.eval("sent[#sent]") == "steam|world|leave"
+
+
+@pytest.mark.parametrize("title", ["true", "false"])
+def test_the_settings_page_has_the_scam_filter_for_everyone(game, title):
+    _upvalues(game, title)
+    assert game.eval("S.set.scamfilter.kind") == "choice" and game.eval("S.set.scamfilter.texts") == "strict\nnormal\noff"
+    assert game.eval("S.set.scamfilter.w.i") == 1
+    game.run('S.set.scamfilter.w.i = 2 act(S, "apply")')
+    assert game.eval('world.get("scamfilter")') == "off" and game.eval("world.get()") is False and game.eval("#sent") == 0
+    game.run('act(S, "reset") act(S, "apply")')
+    assert game.eval('world.get("scamfilter")') == "normal"
 
 
 @pytest.mark.parametrize("title", ["true", "false"])

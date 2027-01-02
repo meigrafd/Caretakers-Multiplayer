@@ -28,7 +28,7 @@
 --   slotSince        the host's: slot name -> when another world was put into it (lobby.lua)
 --   puppets          the other players' puppets, for a hot reload (peers.lua)
 --   uplinks          world -> uplink tower -> 2 charged, 3 activated by some player (uplink.lua)
---   worldChat        { on (joined, off until the player asks), muted = { Steam id -> name } } (worldchat.lua)
+--   worldChat        { on (joined, off until the player asks), filter (for likely scams), muted = { Steam id -> name } } (worldchat.lua)
 --   chatView         how the chat looks to this player (chatview.lua)
 --   questOpen        world -> mission steps others did that stay open here (questopen.lua)
 --

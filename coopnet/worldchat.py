@@ -6,9 +6,19 @@ SteamLink.tick and never waits: Steam answers a call later, as a callback.
 
     steam|<seq>|world|join, leave, say|<nonce>|<text>            from the mod
     steam|<seq>|world|mute|<steamid>,<steamid>,...               all whom the player has muted
+    steam|<seq>|world|filter|<strict/normal/off>                 for likely scams
+    steam|<seq>|world|forgive|<steamid>                          undoes a mute of the guard's; without an id all
+    steam|<seq>|world|muted                                   asks whom the guard has muted: answered with
+                                                              "muted" lines, name "?", not to be told again
     steam|0|world|state|<off/joining/on/failed/nosteam>|<members>
-    steam|0|world|msg|<steamid>|<name>|<text>, sent|<nonce>|<1/0>   to the mod
+    steam|0|world|msg|<steamid>|<name>|<text>                    to the mod; "|folded" behind it: a likely scam
+    steam|0|world|muted|<steamid>|<name>|<seconds>|<1/0>         by the guard; 0 seconds: until the game ends. 1: tell the player
+    steam|0|world|sent|<nonce>|<1/0>                             "|link", "|repeat" or "|rate" behind a 0: why not
     ("%" and "|" in a name or a text as %25 and %7C, as chat.lua has them)
+
+Nobody is in charge of the room, so every copy keeps spam out for itself
+(guard.py). In the room itself nothing is different: older versions read ours
+and we read theirs.
 
 What people write, their names and their Steam ids are never logged: the bug
 reports carry coopnet.log. An error is logged by its kind only, since its text
@@ -16,14 +26,17 @@ can hold the message.
 
 Numbers and layouts: Valve's headers (isteammatchmaking.h, isteamfriends.h,
 isteamutils.h, SDK 1.64). Making, finding and talking in a lobby were tried
-against Steam with one account (2026-12-31); entering another player's was not.
+against Steam with one account (2026-12-31); entering another player's was not,
+nor what Steam says about another player's level.
 """
 import collections
 import ctypes
+import math
 import random
 import time
 from ctypes import c_bool, c_char_p, c_int, c_uint8, c_uint32, c_uint64, c_void_p
 
+import guard
 import log
 
 CB_CALL_DONE = 703              # SteamAPICallCompleted_t
@@ -75,9 +88,15 @@ EMPTY_WAIT = 10.0               # a room without even us in it for this long is 
 NAME_WAIT = 3.0                 # a message waits this long for its sender's name
 NAME_LOOK = 0.25
 ERRORS_LOGGED = 20
-# Taken in. A game sends at most 6 in 10 s (chat.lua); a little more, since
-# messages can bunch up on the way.
-SENDER_MOST, TOTAL_MOST, RATE_SECONDS = 8, 20, 10.0
+# Shown of all players together; of one the guard has its own limit. A little
+# more of those who write little, so that a few who write a lot do not silence
+# them. Against a crowd of accounts that each write little it does not help.
+TOTAL_MOST, RATE_SECONDS = 20, 10.0
+TOTAL_FAIR, FAIR_MOST = 25, 2   # for who wrote this much in RATE_SECONDS
+TOTAL_HARD, QUIET_MOST, QUIET_SECONDS = 30, 1, 60.0
+PERSONA_LEVEL = 0x2000          # k_EPersonaChangeSteamLevel
+LEVEL_EVERY = 10.0              # until Steam has said the player's own level
+LEVELS_MOST = 2000
 
 
 class CallDone(ctypes.Structure):
@@ -184,6 +203,10 @@ class Api:
         self._name = self._fn("SteamAPI_ISteamFriends_GetFriendPersonaName", c_char_p, c_void_p, c_uint64)
         self._ask_name = self._fn("SteamAPI_ISteamFriends_RequestUserInformation", c_bool, c_void_p, c_uint64, c_bool)
         self.utils = self._text_filter()
+        try:
+            self._level = self._fn("SteamAPI_ISteamFriends_GetFriendSteamLevel", c_int, c_void_p, c_uint64)
+        except Unavailable:
+            self._level = None
 
     def _fn(self, name, result, *args):
         f = getattr(self.dll, name, None)
@@ -262,6 +285,10 @@ class Api:
         name = (self._name(self.friends, sid) or b"").decode("utf-8", "replace")
         return "" if name == "[unknown]" else clean(name, NAME_CHARS)
 
+    def level(self, sid):
+        """0 also when Steam has yet to ask for it; a persona change tells then."""
+        return self._level(self.friends, sid) if self._level else None
+
     def filtered(self, sid, text):
         if self.utils is None:
             return text
@@ -310,10 +337,16 @@ class WorldChat:
         self.errors = 0
         self.next_at = 0.0          # the next search
         self.searched_at = float("-inf")
-        self.senders = {}           # Steam id -> Rate
+        # Kept as long as coopnet runs: leaving and coming back undoes no mute.
+        self.guard = guard.Guard()      # for what comes in
+        self.own = guard.Guard()        # for what the player sends
         self.total = Rate(TOTAL_MOST)
-        self.waiting = []           # [sender, text, until]: messages waiting for a name
+        self.shown = collections.deque()    # (at, sender), QUIET_SECONDS
+        self.waiting = []           # [sender, make, until]: lines waiting for a name
         self.look_at = 0.0
+        self.levels = set()         # Steam ids whose level Steam has looked up
+        self.own_level = None
+        self.level_at = 0.0
 
     # From the mod --------------------------------------------------------
 
@@ -327,12 +360,22 @@ class WorldChat:
                 self._tell(True)
             elif cmd == "mute":
                 self.muted = {int(i) for i in (args[1] if len(args) > 1 else "").split(",") if i.isdecimal()}
+            elif cmd == "filter" and len(args) > 1:
+                if args[1] in (guard.STRICT, guard.NORMAL, guard.OFF):
+                    self.guard.filter = args[1]
+            elif cmd == "forgive":
+                if len(args) < 2:
+                    self.guard.forgive_all()
+                elif args[1].isdecimal():
+                    self.guard.forgive(int(args[1]))
+            elif cmd == "muted":
+                self._tell_muted(self.clock())
             elif cmd == "say" and len(args) > 1:
-                ok = False
+                answer = "0"
                 try:
-                    ok = self._say(args[2] if len(args) > 2 else "")
+                    answer = self._say(args[2] if len(args) > 2 else "")
                 finally:
-                    self._line(f"sent|{args[1]}|{1 if ok else 0}")
+                    self._line(f"sent|{args[1]}|{answer}")
         except Exception as e:
             self._broke(e, cmd != "say")
 
@@ -363,8 +406,18 @@ class WorldChat:
     def _say(self, packed):
         text = clean(unpack(packed), MAX_CHARS)
         if self.lobby is None or not text:
-            return False
-        return self.api.send(self.lobby, PREFIX + text.encode("utf-8"))
+            return "0"
+        # What the others' copies would hide is not sent: the player learns why.
+        v = self.own.own(text, self.clock(), self.own_level == 0)
+        if v.show == guard.HIDE:
+            return f"0|{v.why}"
+        ok = False
+        try:
+            ok = self.api.send(self.lobby, PREFIX + text.encode("utf-8"))
+        finally:
+            if not ok:
+                self.own.own_failed(text)
+        return "1" if ok else "0"
 
     def close(self):
         """The game has closed: out of the room, also one we are on the way into."""
@@ -379,6 +432,15 @@ class WorldChat:
 
     def _line(self, text):
         self.emit(f"steam|0|world|{text}".encode("utf-8"))
+
+    def _tell_muted(self, now):
+        """For a mod that has started anew: it no longer knows them, and could not
+        undo their mutes."""
+        for sid, m in self.guard.mutes.items():
+            if now < m.until:
+                # Rounded up: 0 is until the game ends.
+                left = 0 if m.until == math.inf else math.ceil(m.until - now)
+                self._line(f"muted|{sid}|?|{left}|0")
 
     def _tell(self, always=False):
         now = (self.state, self.members)
@@ -410,6 +472,18 @@ class WorldChat:
         except Exception as e:
             self._broke(e, kind != CB_LOBBY_MESSAGE)
 
+    def persona(self, sid, flags):
+        """Steam has news of a player. Of many: the friends, all in the room."""
+        if flags & PERSONA_LEVEL and self.wanted:
+            if len(self.levels) >= LEVELS_MOST:
+                self.levels.clear()
+            self.levels.add(sid)
+
+    def _level(self, sid):
+        """A player's Steam level, None while it is not known."""
+        level = self.api.level(sid)
+        return level if level or sid in self.levels else None
+
     def tick(self):
         try:
             self._tick(self.clock())
@@ -429,6 +503,9 @@ class WorldChat:
         if self.waiting and now >= self.look_at:
             self.look_at = now + NAME_LOOK
             self._names(now)
+        if self.lobby and self.own_level is None and now >= self.level_at:
+            self.level_at = now + LEVEL_EVERY
+            self.own_level = self._level(self.api.me)
         if self.lobby and now >= self.members_at:
             self.members_at = now + MEMBERS_EVERY
             n = self.api.members(self.lobby)
@@ -639,37 +716,54 @@ class WorldChat:
         if len(text) > MAX_CHARS:
             return
         text = clean(text, MAX_CHARS)
-        # Before the limits: one who is not heard takes no room from the others.
-        if not text or sender in self.muted or self.api.blocked(sender):
-            return
-        # The sender's own limit first: one who floods does not use up the
-        # room the others have in the total.
         now = self.clock()
-        self.senders = {k: r for k, r in self.senders.items() if not r.room(now) or r.times}
-        own = self.senders.setdefault(sender, Rate(SENDER_MOST))
-        if not own.room(now):
+        # Before the limits: one who is not heard takes no room from the others.
+        if not text or sender in self.muted or self.guard.muted(sender, now) or self.api.blocked(sender):
             return
-        own.note(now)
-        if not self.total.room(now):
-            return
-        self.total.note(now)
-        text = self.api.filtered(sender, text)
+        # The sender's own limit first, in the guard: one who floods does not
+        # use up the room the others have in the total.
         name = self.api.name(sender)
+        v = self.guard.judge(sender, name, text, now, self._level(sender))
+        if v.muted:
+            self._named(sender, name, lambda n: f"muted|{sender}|{n}|{v.mute_seconds:.0f}|{int(v.tell)}")
+        if v.show == guard.HIDE or not self._room_for(sender, now):
+            return
+        text = pack(self.api.filtered(sender, v.text))
+        folded = "|folded" if v.show == guard.FOLDED else ""
+        self._named(sender, name, lambda n: f"msg|{sender}|{n}|{text}{folded}")
+
+    def _room_for(self, sender, now):
+        """Whether there is room for one more of his among all the others' messages."""
+        while self.shown and now - self.shown[0][0] >= QUIET_SECONDS:
+            self.shown.popleft()
+        if not self.total.room(now):
+            n = len(self.total.times)
+            if n >= TOTAL_HARD or self.guard.recent(sender, now) > FAIR_MOST:
+                return False
+            if n >= TOTAL_FAIR and sum(1 for _, s in self.shown if s == sender) > QUIET_MOST:
+                return False
+        self.total.note(now)
+        self.shown.append((now, sender))
+        return True
+
+    def _named(self, sender, name, make):
+        """A line with the player's name in it, as soon as that is known."""
         # Behind an earlier one of the same player that still waits.
         if name and all(w[0] != sender for w in self.waiting):
-            self._pass_on(sender, name, text)
+            self._pass_on(sender, name, make)
             return
+        self.waiting.append([sender, make, self.clock() + NAME_WAIT])
         self.api.ask_name(sender)
-        self.waiting.append([sender, text, now + NAME_WAIT])
 
     def _names(self, now):
         waiting, self.waiting = self.waiting, []
-        for sender, text, until in waiting:
+        for sender, make, until in waiting:
             name = self.api.name(sender)
             if name or now >= until:
-                self._pass_on(sender, name or "?", text)
+                self._pass_on(sender, name or "?", make)
             else:
-                self.waiting.append([sender, text, until])
+                self.waiting.append([sender, make, until])
 
-    def _pass_on(self, sender, name, text):
-        self._line(f"msg|{sender}|{pack(name)}|{pack(text)}")
+    def _pass_on(self, sender, name, make):
+        # A name can be an advert itself.
+        self._line(make(pack(guard.safe_name(sender, name))))

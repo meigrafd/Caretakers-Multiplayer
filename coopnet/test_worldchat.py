@@ -6,6 +6,7 @@ import random
 import pytest
 
 import coopnet
+import guard
 import steam
 import worldchat as wc
 
@@ -68,6 +69,7 @@ class Dll:
         self.found, self.filters = [], []
         self.entries = {}
         self.relations, self.unknown = {}, set()
+        self.levels = {}            # Steam level; 0 for whom Steam has not asked yet
         self.answer = True          # whether calls are answered
         self.no_handle = False
         self.enter = {}             # lobby -> response, instead of letting in
@@ -194,6 +196,8 @@ class Dll:
 
     def do_ISteamFriends_GetFriendRelationship(self, _, sid): return self.relations.get(sid, 0)
     def do_ISteamFriends_RequestUserInformation(self, _, sid, only): return sid in self.unknown
+
+    def do_ISteamFriends_GetFriendSteamLevel(self, _, sid): return self.levels.get(sid, 0)
 
     def do_ISteamFriends_GetFriendPersonaName(self, _, sid):
         return b"[unknown]" if sid in self.unknown else self.net.names.get(sid, f"P{sid}").encode("utf-8")
@@ -596,8 +600,9 @@ def test_what_is_no_message_is_dropped(net, player, data, kind):
 def test_longest_message_arrives(net, player):
     a = player()
     _joined(net, a)
-    a.fake.hear(a.world_chat.lobby, B, b"1|" + ("\U0001f600" * 160).encode())
-    assert _msgs(_run(net, [a], 1)[0]) == [[str(B), "Bo", "\U0001f600" * 160]]
+    text = "\U0001f600\uac00b " * 40
+    a.fake.hear(a.world_chat.lobby, B, b"1|" + text.encode())
+    assert _msgs(_run(net, [a], 1)[0]) == [[str(B), "Bo", text.strip()]]
 
 
 def test_message_of_another_room_is_dropped(net, player):
@@ -667,17 +672,55 @@ def test_one_who_floods_does_not_silence_the_others(net, player):
     a = player()
     _joined(net, a)
     room = a.world_chat.lobby
-    for _ in range(100):
-        a.fake.hear(room, B, b"1|spam")
+    for i in range(6):
+        a.fake.hear(room, B, b"1|spam %d" % i)
     a.fake.hear(room, C, b"1|hi")
     got = _msgs(_run(net, [a], 1)[0])
-    assert len(got) == wc.SENDER_MOST + 1 and got[-1][1:] == ["Cy", "hi"]
+    assert len(got) == guard.MOST + 1 and got[-1][1:] == ["Cy", "hi"]
     for i in range(100):
         a.fake.hear(room, 5000 + i, b"1|hi")
-    assert len(_msgs(_run(net, [a], 1)[0])) == wc.TOTAL_MOST - wc.SENDER_MOST - 1
+    assert len(_msgs(_run(net, [a], 1)[0])) == wc.TOTAL_HARD - guard.MOST - 1
     _run(net, [a], 11)
     a.fake.hear(room, B, b"1|again")
     assert len(_msgs(_run(net, [a], 1)[0])) == 1
+
+
+def test_who_writes_little_is_heard_in_a_crowd(net, player):
+    a = player()
+    _joined(net, a)
+    room = a.world_chat.lobby
+    words = ["north", "river", "castle", "bridge"]
+    for i in range(5):                                  # five players fill the room
+        for w in words:
+            a.fake.hear(room, 5000 + i, f"1|{w} {'abcde'[i]}".encode())
+    a.fake.hear(room, 5000, b"1|one more")
+    a.fake.hear(room, C, b"1|first")
+    got = [m[1] for m in _msgs(_run(net, [a], 1)[0])]
+    assert len(got) == wc.TOTAL_MOST + 1 and got[-1] == "Cy"
+
+
+def test_who_was_quiet_for_a_minute_is_heard_longest(net, player):
+    """Between TOTAL_FAIR and TOTAL_HARD only those with at most QUIET_MOST in QUIET_SECONDS."""
+    a = player()
+    _joined(net, a)
+    room = a.world_chat.lobby
+    for t in "first", "second":
+        a.fake.hear(room, B, b"1|" + t.encode())
+    a.fake.hear(room, C, b"1|first")
+    assert len(_msgs(_run(net, [a], 11)[0])) == 3
+    words = ["north", "river", "castle", "bridge"]
+
+    def crowd(names):
+        for i in names:
+            a.fake.hear(room, 5000 + i, f"1|{words[i % 4]} {'abcdefghijklmnopqrstuvwxyz'[i]}".encode())
+        return len(_msgs(_run(net, [a], 0.5)[0]))
+    assert crowd(range(wc.TOTAL_FAIR - 1)) == wc.TOTAL_FAIR - 1
+    a.fake.hear(room, B, b"1|third")                    # one place below it he still has
+    a.fake.hear(room, B, b"1|fourth")
+    a.fake.hear(room, C, b"1|second")
+    a.fake.hear(room, C, b"1|third")
+    got = [m[1:] for m in _msgs(_run(net, [a], 0.5)[0])]
+    assert got == [["Bo", "third"], ["Cy", "second"]]
 
 
 def test_the_muted_use_up_nobodys_room(net, player):
@@ -688,14 +731,199 @@ def test_the_muted_use_up_nobodys_room(net, player):
 
     def flood():
         for s in (5001, 5002, 5003):
-            for _ in range(8):
-                a.fake.hear(room, s, b"1|spam")
+            for i in range(5):
+                a.fake.hear(room, s, b"1|spam %d" % i)
         a.fake.hear(room, C, b"1|hi")
         return [m[1] for m in _msgs(_run(net, [a], 1)[0])]
     assert flood() == ["Cy"]
     a.world(["mute", ""])                           # everyone is heard again
     _run(net, [a], 11)
-    assert flood().count("P5001") == 8
+    assert flood().count("P5001") == 5
+
+
+# The guard against spam (its rules: test_guard.py) ------------------------------
+
+def _hear(net, a, *texts, who=B, seconds=1):
+    for t in texts:
+        a.fake.hear(a.world_chat.lobby, who, b"1|" + t.encode())
+    return [l.removeprefix("steam|0|world|") for l in _run(net, [a], seconds)[0]]
+
+
+def test_links_are_hidden_and_likely_scams_folded(net, player):
+    a = player()
+    _joined(net, a)
+    assert _hear(net, a, "see example.com") == []
+    assert _hear(net, a, "please vote for my team") == [f"msg|{B}|Bo|please vote for my team|folded"]
+    assert _hear(net, a, "WHERE IS THE WATER PUMP IN THIS TOWN", who=C) == [f"msg|{C}|Cy|Where is the water pump in this town"]
+
+
+def test_the_scam_filter_can_be_stricter_or_off(net, player):
+    a = player()
+    a.world(["filter", "strict"])                       # before the room, as the mod sends it
+    _joined(net, a)
+    assert _hear(net, a, "free skins for everyone")[0].endswith("|folded")
+    a.world(["filter", "off"])
+    a.world(["filter", "nonsense"])
+    a.world(["filter"])
+    assert not _hear(net, a, "please vote for my team", who=C)[0].endswith("|folded")
+    assert _hear(net, a, "see example.com", who=C) == []
+
+
+def test_a_mute_is_told_and_can_be_undone(net, player):
+    a = player()
+    _joined(net, a)
+    assert _hear(net, a, "see example.com", "see example.net", "hello") == [f"muted|{B}|Bo|600|1"]
+    assert _hear(net, a, "hello") == []
+    a.world(["leave"])                                  # no way around it
+    _joined(net, a)
+    assert _hear(net, a, "hello") == []
+    a.world(["forgive", str(B)])
+    assert _hear(net, a, "hello") == [f"msg|{B}|Bo|hello"]
+    _hear(net, a, "see example.com", "see example.net")
+    a.world(["forgive", "nonsense"])
+    assert _hear(net, a, "hello again") == []
+    a.world(["forgive"])
+    _run(net, [a], 11)
+    assert _hear(net, a, "hello again") == [f"msg|{B}|Bo|hello again"]
+
+
+def test_a_second_mute_lasts_and_ten_minutes_pass(net, player):
+    a = player()
+    _joined(net, a)
+    _hear(net, a, "see example.com", "see example.net")
+    _run(net, [a], 600, 5)
+    assert _hear(net, a, "sorry") == [f"msg|{B}|Bo|sorry"]
+    assert _hear(net, a, "see example.com", "see example.net") == [f"muted|{B}|Bo|0|1"]
+    _run(net, [a], 7200, 10)
+    assert _hear(net, a, "hello") == []
+
+
+def test_a_mod_that_starts_anew_is_told_who_is_muted(net, player):
+    a = player()
+    _joined(net, a)
+    _hear(net, a, "see example.com", "see example.net")
+    _run(net, [a], 598.5, 0.5)
+    a.world(["muted"])                                  # a part of a second left is not "for ever"
+    assert a.take_events() == [b"steam|0|world|muted|%d|?|1|0" % B]
+    _run(net, [a], 2)
+    a.world(["muted"])                                  # over
+    assert a.take_events() == []
+    _hear(net, a, "see example.com", "see example.net")
+    a.world(["muted"])
+    assert a.take_events() == [b"steam|0|world|muted|%d|?|0|0" % B]
+    a.world(["forgive"])
+    a.world(["muted"])
+    assert a.take_events() == []
+
+
+def test_the_mute_waits_for_the_name(net, player):
+    a = player()
+    _joined(net, a)
+    a.fake.unknown.add(B)
+    assert _hear(net, a, "hello", "see example.com", "see example.net") == []
+    a.fake.unknown.clear()
+    assert _hear(net, a) == [f"msg|{B}|Bo|hello", f"muted|{B}|Bo|600|1"]
+
+
+def test_a_name_that_advertises_is_not_shown(net, player):
+    a = player()
+    _joined(net, a)
+    net.names[B] = "www.example.com"
+    assert _hear(net, a, "hello") == [f"msg|{B}|Player {B % 10000:04d}|hello"]
+    a.fake.unknown.add(C)                               # also one that comes late
+    net.names[C] = "free nitro discord exampleuser"
+    _hear(net, a, "hello", who=C)
+    a.fake.unknown.clear()
+    assert _hear(net, a) == [f"msg|{C}|Player {C % 10000:04d}|hello"]
+
+
+def test_the_players_mute_and_steams_block_come_before_the_guard(net, player):
+    a = player()
+    _joined(net, a)
+    a.world(["mute", str(B)])
+    a.fake.relations[C] = 5
+    for who in B, C:
+        assert _hear(net, a, *["see example.com"] * 9, who=who) == []
+    assert not a.world_chat.guard.senders and not a.world_chat.guard.mutes
+
+
+def test_steams_filter_sees_the_calmed_text(net, player):
+    a = player()
+    _joined(net, a)
+    seen = []
+    a.fake.filter = lambda t: seen.append(t) or t
+    _hear(net, a, "see example.com", "nooooooooooooo")
+    assert seen == [b"nooo"]
+
+
+def test_own_message_others_would_hide_is_not_sent(net, player):
+    a, b = player(A), player(B)
+    _joined(net, a, b)
+    said = ["see example.com", "where is the pump", "where is the pump", "one", "two", "three", "four", "five"]
+    for i, s in enumerate(said):
+        a.world(["say", str(i), s])
+    got_a, got_b = _run(net, [a, b], 1)
+    sent = [l.removeprefix("steam|0|world|sent|") for l in got_a if "|sent|" in l]
+    assert sent == ["0|0|link", "1|1", "2|0|repeat", "3|1", "4|1", "5|1", "6|1", "7|0|rate"]
+    assert [m[2] for m in _msgs(got_b)] == ["where is the pump", "one", "two", "three", "four"]
+    assert not a.world_chat.own.mutes and not b.world_chat.guard.strikes(A, net.clock)
+
+
+def test_what_steam_did_not_take_may_be_said_again(net, player):
+    a = player()
+    _joined(net, a)
+    send = a.fake.SteamAPI_ISteamMatchmaking_SendLobbyChatMsg
+    good = send.call
+    send.call = lambda *x: False
+    a.world(["say", "1", "where is the pump"])
+    send.call = good
+    a.world(["say", "2", "where is the pump"])
+    assert [e for e in a.take_events() if b"|sent|" in e] == [b"steam|0|world|sent|1|0", b"steam|0|world|sent|2|1"]
+
+
+def test_steam_level_zero_counts_only_once_steam_has_looked(net, player):
+    a = player()
+    _joined(net, a)
+    assert len(_hear(net, a, "one", "two")) == 2        # 0: not asked yet
+    a.fake.post(304, steam.PersonaChange(C, 1))         # a name, no level
+    a.fake.post(304, steam.PersonaChange(B, 0x2000))
+    _run(net, [a], 11)
+    assert len(_hear(net, a, "three", "four")) == 1
+    assert len(_hear(net, a, "one", "two", who=C)) == 2
+    a.fake.levels[C] = 12
+    a.fake.post(304, steam.PersonaChange(C, 0x2000))
+    _run(net, [a], 11)
+    assert len(_hear(net, a, "three", "four", who=C)) == 2
+
+
+def test_own_level_zero_holds_back(net, player):
+    a = player()
+    a.world(["join"])
+    a.fake.post(304, steam.PersonaChange(A, 0x2000))
+    _run(net, [a], 12)
+    a.world(["say", "1", "one"])
+    a.world(["say", "2", "two"])
+    assert [e for e in a.take_events() if b"|sent|" in e] == [b"steam|0|world|sent|1|1", b"steam|0|world|sent|2|0|rate"]
+
+
+def test_a_dll_without_levels_still_chats(net, player):
+    a = player(missing=("SteamAPI_ISteamFriends_GetFriendSteamLevel",))
+    _joined(net, a)
+    a.fake.post(304, steam.PersonaChange(B, 0x2000))
+    a.world(["say", "1", "one"])
+    assert [l for l in _hear(net, a, "one", "two") if l.startswith("msg")] == [f"msg|{B}|Bo|one", f"msg|{B}|Bo|two"]
+
+
+def test_old_and_new_versions_understand_each_other(net, player):
+    """What goes through the room is as in the version before."""
+    a, b = player(A), player(B)
+    _joined(net, a, b)
+    a.world(["say", "1", "please vote for my team"])
+    assert [d for _, _, d in b.fake.entries.values()] == [b"1|please vote for my team"]
+    # An old version lets six out in 10 s: five are shown, and nobody is muted.
+    _run(net, [b], 11)
+    got = [l for l in _hear(net, b, "a", "b", "c", "d", "e", "f", who=A)]
+    assert [l.split("|")[0] for l in got] == ["msg"] * 5
 
 
 # Around it -------------------------------------------------------------------
@@ -732,15 +960,20 @@ def test_nothing_of_the_chat_is_logged(net, player, capsys):
     def broken(*args):
         raise ValueError(SECRET)
     a.fake.SteamAPI_ISteamMatchmaking_SendLobbyChatMsg.call = broken
-    a.world(["say", "2", SECRET])
+    a.world(["say", "2", SECRET + " too"])
     assert b"steam|0|world|sent|2|0" in a.take_events()
     b.fake.SteamAPI_ISteamUtils_FilterText.call = broken
     b.fake.hear(b.world_chat.lobby, A, b"1|" + SECRET.encode())
     b.tick()
+    b.fake.SteamAPI_ISteamUtils_FilterText.call = lambda *x: 0
+    for s in (" one", " example.com", " example.net"):      # hidden, and the sender muted
+        b.fake.hear(b.world_chat.lobby, C, b"1|" + SECRET.encode() + s.encode())
+    b.tick()
+    assert b.world_chat.guard.mutes
     assert a.world_chat.state == b.world_chat.state == "on"      # it cost the message only
     out = capsys.readouterr().out
     assert "world chat: on" in out and "world chat: ValueError" in out
-    for word in (SECRET, "Anna", "Bo", str(A), str(B)):
+    for word in (SECRET, "Anna", "Bo", "Cy", "example", str(A), str(B), str(C)):
         assert word not in out
 
 

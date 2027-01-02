@@ -105,8 +105,14 @@ A text chat with everyone who plays The Last Caretaker with this mod and has joi
 
 - Join with the button on the **World** tab, or with *World chat* on the Settings page of the Multiplayer window (also on the title screen). It stays on until you switch it off there.
 - It works while you play alone too: **Enter** then opens the line on **World**.
-- It is public: everyone in it can read what you write, and they see your Steam name and can find your Steam profile. Nobody moderates it.
-- World messages are marked `[World]`. Click a name while the line is open to mute that player, click the note that appears to undo it. The Settings page can unmute everyone.
+- It is public: everyone in it can read what you write, and they see your Steam name and can find your Steam profile. No person moderates it; each game filters what it shows by itself.
+- The filter hides messages with a link (also a disguised one, or one split over several messages), repeats, the same text from several players, and more than five messages from one player in ten seconds (more than one if the player's Steam account is at level 0). A whole sentence in capitals is shown in small letters, and a name that is a link or an advert is shown as `Player 1234`.
+- What looks like a scam is folded up as *Possible scam, click to show*; the click works while the line is open. *Scam filter* on the Settings page makes this stricter or switches it off.
+- Who goes on with it is muted in your game for ten minutes, the second time until you close the game. A grey line says so, and a click on it while the line is open undoes the mute.
+- Your own message is checked for links, repeats and too many at once before it is sent. If it is stopped, it stays in the line and a note says why. Others can still miss one that was sent, for example when several players write the same text.
+- The filter goes by rules and word lists: some spam gets through, and some harmless messages are hidden or folded. Put a blank after a full stop: `the lighthouse.top floor` looks like a link. When very many players write at once, some messages are left out. It does not look for insults, and it cannot remove anyone from the chat: a mute counts only in your own game. Insults are covered only by Steam's own chat filter, as set in your Steam account. You cannot report a player here yet.
+- The crew chat is never filtered.
+- World messages are marked `[World]`. Click a name while the line is open to mute that player, click the note that appears to undo it. The Settings page can unmute everyone, also those muted for spam.
 - It runs over a Steam lobby, so it needs Steam. When a room is full another one is opened, so with very many players not everyone is in the same room.
 
 ### Creatures and Combat
@@ -249,7 +255,7 @@ It does not collect or send anything else, and it has no other servers.
 
 The mod only talks to the players you choose to play with (through Steam, or directly on your LAN or by IP), and to GitHub to check for a newer release of this mod. There are two exceptions, and both are up to you: the world chat, which is off until you join it (see below), and a bug report, which goes to the developers only when you send one (the logs, without names, IP addresses, Windows account and computer names). It sends no other data to anyone. To turn off the update check, delete `update.ini` in `Voyage\Binaries\Win64\ue4ss\Mods\CoopSync`.
 
-While you are in the world chat, your game is in a Steam lobby with players you do not know. What you write there goes through Steam to everyone in it, and they see your Steam name and Steam ID, and with that your profile. The mod does not write world chat messages, or the names and Steam IDs of the people in it, to its logs. Where the mod and coopnet cannot use shared memory (the mod's DLL is missing or could not open it), they pass everything to each other through the files `in.log` and `out.log` in the mod's `io` folder on your computer, and world chat messages, names and Steam IDs are in those files too. The names and Steam IDs of players you mute are kept in the mod's `state.json` on your computer.
+While you are in the world chat, your game is in a Steam lobby with players you do not know. What you write there goes through Steam to everyone in it, and they see your Steam name and Steam ID, and with that your profile. The mod does not write world chat messages, or the names and Steam IDs of the people in it, to its logs. Where the mod and coopnet cannot use shared memory (the mod's DLL is missing or could not open it), they pass everything to each other through the files `in.log` and `out.log` in the mod's `io` folder on your computer, and world chat messages, names and Steam IDs are in those files too. The names and Steam IDs of players you mute are kept in the mod's `state.json` on your computer. The spam filter runs on your computer and sends nothing anywhere; whom it has muted it forgets when the game closes.
 
 ## Code signing
 

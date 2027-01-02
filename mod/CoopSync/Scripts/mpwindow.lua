@@ -176,6 +176,7 @@ local function valueText(key, v)
         local by = colourHolder(v)
         return by and T("mp_colour_by", word, playerName(by)) or word
     end
+    if key == "scamfilter" then return T(v == "off" and "hs_off" or v == "strict" and "mp_filter_strict" or "mp_filter_normal") end
     if key == "skills" then return T(v and "hs_shared" or "mp_per_player") end
     if type(v) == "boolean" then return T(v and "hs_on" or "hs_off") end
     return tostring(v)
@@ -701,6 +702,7 @@ local SETTINGS = {
     { key = "chatplain", label = "mp_chatplain", d = "mp_d_chatplain", toggle = true, mine = true },
     { sec = "mp_sec_worldchat" },
     { key = "worldchat", label = "mp_worldchat", d = "mp_d_worldchat", toggle = true, mine = true },
+    { key = "scamfilter", label = "mp_scamfilter", d = "mp_d_scamfilter", mine = true },
     { button = "unmute", label = "mp_unmute", d = "mp_d_unmute", mine = true },
     { sec = "mp_sec_conn" },
     { key = "max", label = "mp_max", d = "mp_d_max", slider = true },

@@ -448,7 +448,10 @@ class SteamLink:
                     self.lost.append(sid)
                     log.warn(f"the Steam session with {sid} broke")
                 elif msg.callback == CB_PERSONA_CHANGE:
-                    sid = PersonaChange.from_address(msg.param).steam_id
+                    change = PersonaChange.from_address(msg.param)
+                    sid = change.steam_id
+                    if self.world_chat is not None:
+                        self.world_chat.persona(sid, change.flags)
                     if sid in self.names_wanted:
                         self.names_wanted.discard(sid)
                         name = (d.SteamAPI_ISteamFriends_GetFriendPersonaName(self.friends_if, sid) or b"").decode("utf-8", "replace")

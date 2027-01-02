@@ -22,7 +22,10 @@
 -- mod knows. For the first POINTER_AFTER s the line shows no pointer, and one
 -- that comes is still any screen of the game's that was on its way. A
 -- click on the name of a world message mutes that player, a click on the note
--- that says so takes it back.
+-- that says so takes it back. A world message that looks like a scam is folded
+-- up (coopnet/guard.py) until a click on it. A message to the world that the
+-- others' games would hide is not sent: the line stays open with its text, and
+-- a note says why.
 --
 -- Nothing here runs while no line is open and no message is on the screen: a
 -- look every LOOK_MS starts with either and ends with both.
@@ -70,6 +73,7 @@ M.CFG = {
     POINTER_AFTER = 0.3,            -- s after the line opened its pointer shows
     POINTER_TAKES = 0.5,            -- s: see mustClose
     DOUBLE_CLICK = 0.5,             -- s: see again (as in mpwindow.lua)
+    SEND_WAIT = 1,                  -- s the line waits for coopnet's word on a world message
 }
 local CFG = M.CFG
 local WBL = "/Script/UMG.Default__WidgetBlueprintLibrary"
@@ -96,7 +100,8 @@ local net, lobby, localPC, now, infoOf
 local lines = {}            -- { n, name, colour, text, at (nil: not on the screen yet) }, oldest first
 -- The world chat's, apart so they never push the crew's out: { n, world = true,
 -- name, text, at, id (whose; a click on it mutes, on a note takes it back),
--- note, about (a note's player), nonce (an own one's) }.
+-- note, about (a note's player), nonce (an own one's), folded (a likely scam),
+-- spam (a note: muted by coopnet), refused (a note: why an own one was not sent) }.
 local worldLines = {}
 local count = 0             -- n of the newest of both
 local choice                -- the tab the player picked, "crew" or "world", for this run of the game
@@ -104,7 +109,7 @@ local heard = {}            -- slot -> times of its last messages
 local hud                   -- { k (the held user widget), tree, canvas, rows, list, box, inner, tabs, ... }
 -- While the line is open: { pawn (its address), at, tab, session (there is one),
 -- shownAt (its pointer shows since), noPointer (the game takes the pointer away
--- at once), pressed (again) }.
+-- at once), pressed (again), nonce and sentAt (a world message on its way) }.
 local open
 local view = chatview.look()        -- how this player wants it; read anew in ready()
 local size                          -- and the measures for it: sizes()
@@ -524,11 +529,12 @@ local function write(r, l)
     local tag = l.world and "[" .. T("wc_tab_world") .. "] " or ""
     r.name:SetText(FText(tag .. (l.note and "" or l.name .. ":  ")))
     r.name:SetColorAndOpacity(inkOf(view.plain and WHITE or marks.linear(l.world and WORLD_INK or colors.LIST[l.colour])))
-    r.text:SetText(FText(l.text))
+    r.folded = l.folded
+    r.text:SetText(FText(l.folded and T("wc_folded") or l.text))
     if l.world or r.world then
         r.world = l.world
         r.name:SetVisibility(l.id and VISIBLE or HIT_TEST_INVISIBLE)
-        r.text:SetVisibility(l.id and l.note and VISIBLE or HIT_TEST_INVISIBLE)
+        r.text:SetVisibility(l.id and (l.note or l.folded) and VISIBLE or HIT_TEST_INVISIBLE)
     end
 end
 
@@ -566,7 +572,7 @@ local function draw(pc, t)
         local l = all[i]
         n = n + 1
         local r = hud.rows[n]
-        if r.line ~= l then write(r, l) end
+        if r.line ~= l or r.folded ~= l.folded then write(r, l) end
         local o = opacity(l, t)
         solid = math.max(solid, o)
         if r.solid ~= o then
@@ -768,6 +774,7 @@ local function look()
         local why = mustClose(pc)
         if why then close(why) end
         local t = now()
+        if open and open.nonce and (t - open.sentAt >= CFG.SEND_WAIT or t < open.sentAt) then close("sent") end
         if open and not open.shownAt and (t - open.at >= CFG.POINTER_AFTER or t < open.at) then
             open.shownAt = t
             showPointer(pc)
@@ -834,12 +841,15 @@ local function openLine()
     return true
 end
 
--- To everyone in the world chat. False: the line stays with its text.
+-- To everyone in the world chat. The line stays with its text until coopnet
+-- has said that it went out (onWorldSent); how fast is coopnet's to judge.
 local function sayToWorld(text)
-    if world.state() ~= "on" or not mayTalk("world", CFG.BURST) then return false end
+    if world.state() ~= "on" or open.nonce then return false end
+    dropWorld(function(l) return l.refused end)
     local l = { name = M.clean(lobby.playerName, CFG.NAME) or T("player_n", "?"), text = text }
     addWorld(l)
     l.nonce = world.say(text)
+    open.nonce, open.sentAt = l.nonce, now()
     return true
 end
 
@@ -856,7 +866,9 @@ local function sendLine()
     local ok, typed = pcall(function() return hud.inner:GetText():ToString() end)
     local text = ok and M.clean(typed) or nil
     if text and open.tab == "world" then
-        if not sayToWorld(text) then return false end
+        local said = sayToWorld(text)
+        startLooking()
+        return said
     elseif text then
         -- Too fast: the line stays with its text.
         if not mayTalk(net.me, CFG.BURST) then return false end
@@ -910,8 +922,8 @@ end
 -- A world player muted, or heard again; the note says how to undo it.
 local function toggleMute(l)
     local id, name = l.id, l.name
-    local off = not world.isMuted(id)
-    world.setMuted(id, name, off)
+    local off = not l.spam and not world.isMuted(id)
+    if l.spam then world.forgive(id) else world.setMuted(id, name, off) end
     dropWorld(function(o) return o.note and o.about == id end)
     addWorld({ note = true, about = id, id = off and id or nil, name = name, text = T(off and "wc_muted" or "wc_unmuted", name) })
 end
@@ -950,6 +962,9 @@ function M.mouse(msg)
         if l and l.id and (over(r.name) or (l.note and over(r.text))) then
             if not again() then toggleMute(l) end
             return redraw()
+        elseif l and l.folded and over(r.text) then
+            if not again() then l.folded = nil end
+            return redraw()
         end
     end
     redraw()
@@ -970,18 +985,33 @@ function M.handle(msg)
     return true
 end
 
--- From worldchat.lua: another player's message, an own one that did not go
--- out, the player has left.
-local function onWorldMessage(id, name, text)
+-- From worldchat.lua: another player's message, an own one that went out or
+-- did not, someone muted for spam, the player has left.
+local function onWorldMessage(id, name, text, folded)
     text = M.clean(text)
     if not text then return end
-    addWorld({ id = id, name = M.clean(name, CFG.NAME) or T("player_n", "?"), text = text })
+    addWorld({ id = id, name = M.clean(name, CFG.NAME) or T("player_n", "?"), text = text, folded = folded or nil })
     startLooking()
 end
 
-local function onWorldFailed(nonce, text, known)
+local function onWorldSent(nonce)
+    if open and open.nonce == nonce then close("sent") end
+end
+
+local REFUSED = { link = "wc_link", ["repeat"] = "wc_repeat", rate = "wc_rate" }
+local function onWorldFailed(nonce, text, known, why)
     dropWorld(function(l) return l.nonce == nonce end)
-    addWorld({ note = true, text = T(known and "wc_notsent" or "wc_unsure", text) })
+    local here = open and open.nonce == nonce
+    if here then open.nonce = nil end       -- the text is still in the line
+    local word = here and REFUSED[why]
+    addWorld({ note = true, refused = here or nil, text = word and T(word) or T(known and "wc_notsent" or "wc_unsure", text) })
+    startLooking()
+end
+
+local function onSpam(id, name, toTheEnd)
+    name = M.clean(name, CFG.NAME) or T("player_n", "?")
+    dropWorld(function(l) return l.note and l.about == id end)
+    addWorld({ note = true, spam = true, about = id, id = id, name = name, text = T(toTheEnd and "wc_spamend" or "wc_spam", name) })
     startLooking()
 end
 
@@ -1046,7 +1076,8 @@ end
 
 function M.init(netModule, lobbyModule, logFn, localPCFn, nowFn, infoOfFn)
     net, lobby, log, localPC, now, infoOf = netModule, lobbyModule, log.of(logFn), localPCFn, nowFn, infoOfFn
-    world.onMessage, world.onFailed, world.onLeft, world.onUnmuted = onWorldMessage, onWorldFailed, onWorldLeft, onUnmuted
+    world.onMessage, world.onSent, world.onFailed, world.onSpam = onWorldMessage, onWorldSent, onWorldFailed, onSpam
+    world.onLeft, world.onUnmuted = onWorldLeft, onUnmuted
     if bound then return end
     if not (RegisterKeyBind and Key and Key.RETURN and Key.ESCAPE) then
         log.error("chat: this UE4SS has no key binds, messages can only be read")

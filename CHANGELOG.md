@@ -7,7 +7,8 @@ Network protocol 0.5.10-mp8: all players need this build.
 ### New
 
 - Text chat: Enter opens a line at the lower left, Enter sends it to everyone, Esc closes it. The Settings page has the text size, the background, how long messages stay and plain names.
-- World chat, off until you join it: a second tab (Tab key) for everyone who plays with this mod, also while playing alone. It is public and not moderated, others see your Steam name and profile; a click on a name mutes that player.
+- World chat, off until you join it: a second tab (Tab key) for everyone who plays with this mod, also while playing alone. It is public, others see your Steam name and profile; a click on a name mutes that player.
+- Spam filter for the world chat, in each player's own game: links, repeats and floods are hidden, likely scams folded up until a click, and who goes on is muted for a while (a click on the note undoes it). The Settings page has *Scam filter*: strict, normal or off. Nobody can be reported or banned yet. The crew chat is not filtered.
 - Players are called by their current Steam name; before, the first name the mod had saved stayed for good.
 - Host setting *Player collision*, on as before: off, players walk through each other instead of pushing each other aside.
 
