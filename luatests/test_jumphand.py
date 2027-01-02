@@ -90,3 +90,11 @@ def test_caught_in_the_air_or_overboard_nothing_is_done(g):
 def test_a_new_world_forgets_it(g):
     g.run("deck(2) jump(2) jumphand.reset()")
     assert g.eval("jumphand.air()") is None
+
+
+def test_just_taken_off_it_gets_the_boats_speed_and_never_twice(g):
+    """An engine's cylinder pulled out at 50 km/h stayed 400 m behind."""
+    g.run("HELD.v = { X = 0, Y = 0, Z = 0 } deck(1)")
+    assert g.eval("HELD.v.X") == 1400
+    g.run("HELD.v = { X = 800, Y = 0, Z = 0 } deck(1) HELD.v = { X = 300, Y = 0, Z = 0 } deck(60)")     # it had it: what it loses now is the game's
+    assert g.eval("HELD.v.X") == 300

@@ -432,3 +432,37 @@ def test_a_couch_knocked_off_the_own_boat_goes_back_where_it_was_built(game):
     ("HAND = P.RootComponent", "Fabricated")])           # lifted
 def test_else_what_comes_off_the_own_boat_is_left_to_the_game(game, before, tags):
     assert _couch(game, before, tags) == []
+
+
+# An engine's cylinder another player has in the hand, still plugged in here.
+PLUG = """
+    FName = function(n) return n end
+    apart = 0
+    holder = { IsValid = function() return true end, GetFName = function() return { ToString = function() return "Engine" end } end }
+    socket = { IsValid = function() return true end, IsPlugSocket = function() return true end, IsPlugged = function() return snap.bEnabled end,
+        AttachedToSocket = { Get = function() return { Owner = { GetOwner = function() return holder end, K2_GetComponentLocation = function() return { X = 0, Y = 0, Z = 0 } end } } end } }
+    snap = { bEnabled = true, IsValid = function() return true end, K2_GetComponentLocation = function() return { X = apart, Y = 0, Z = 0 } end,
+        Sockets = { ForEach = function(_, f) f(1, { get = function() return socket end }) end } }
+    C = chip(7) C.GetComponentByClass = function(_, c) return c.path:find("Snap", 1, true) and snap or nil end
+    local i, remote, IX = 1
+    while true do local n, v = debug.getupvalue(props.followedTick, i) if not n then break end if n == "IX" then IX = v end i = i + 1 end
+    i = 1 while true do local n, v = debug.getupvalue(IX.plugTick, i) if not n then break end if n == "remote" then remote = v end i = i + 1 end
+    remote["7"] = { comp = C.RootComponent } REM, PX = remote, IX
+"""
+
+
+def test_a_plug_pulled_far_by_another_player_is_let_go_here_and_can_go_in_again(game):
+    """It stayed "in a snap socket" however far it was carried, was left to the game and went overboard."""
+    game.run(SETUP + PLUG + "PX.plugTick() apart = 50 PX.plugTick()")
+    assert game.eval("snap.bEnabled") is True and game.eval("(PX.plugOf(C))") == "Engine"
+    game.run("apart = 70 PX.plugTick()")
+    assert game.eval("snap.bEnabled") is False
+    game.run("PX.plugTick()")
+    assert game.eval("snap.bEnabled") is False                     # still in the other's hand
+    game.run('REM["7"] = nil PX.plugTick()')
+    assert game.eval("snap.bEnabled") is True and game.eval("next(PX.pulled)") is None
+
+
+def test_far_from_its_hole_it_is_in_none(game):
+    game.run(SETUP + PLUG + "apart = 400 near, far = PX.plugOf(C)")
+    assert game.eval("near") is None and game.eval("far") == "Engine"

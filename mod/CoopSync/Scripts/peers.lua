@@ -771,6 +771,15 @@ function PP.spawn(p)
     require("persist").keepOut(a)
     -- Nor is another player's body anybody's to take apart (persist.keepWhole).
     require("persist").keepWhole(a)
+    -- As a boat's level comes up, the game takes every buoyancy part off what hangs on that boat,
+    -- but those with this mark (UVoyageLevelInstanceComponent::OnLevelShown). A figure is put on
+    -- the boat as soon as there is one, up to a second before; it lost the part its code asks in
+    -- every frame, and the game crashed with the next clean-up of the memory (a player coming back
+    -- to a boat others stood on, 2026-12-26).
+    pcall(function()
+        local tags = a.SwimmingBuoyancyComponent.ComponentTags
+        tags[#tags + 1] = FName("VehicleBuoyancy")
+    end)
     for _, path in ipairs(PP.strip) do
         pcall(function()
             local c = a:GetComponentByClass(StaticFindObject(path))

@@ -79,6 +79,20 @@ Network protocol 0.5.10-mp8: all players need this build.
 - Running into a couch on the own boat took it off, and the others still saw it in its place. A built piece knocked off goes back where it stood, as on a boat another player steers; lifted by hand, picked up or moved it comes off as before.
 - What is fastened on a boat is solid while something is set down beside it, now on the own boat as well: a box put on a guest's table would have fallen through it. And at a machine's outlet while it has something to hand out: with a guest at the wheel a recycler in the host's game never found its outlet full and went on.
 - The anchors of a boat that had been unloaded are found anew. Both players away from the anchored boat and back, then the anchors wound up: the guest's game let its own fall again. An anchor worked by hand in a game that does not move the boat goes to the one that does, instead of going back.
+- A dropped anchor was held beside its winch in the games that follow the boat, and whoever took the boat over lay at an anchor in the air. It falls to the bottom in every game now, and lies there for who takes over.
+- Coming back to a boat another player stands on could crash the game: as the boat's level comes up the game takes the buoyancy part off every figure on it.
+- While the boat was loading at the host, guests beside it could fetch the whole world again: a boat is told to the others only under its save id.
+- The pause menu no longer touches a character on a boat. It was pinned without collision, fell inwardly all the while, and was out of the hull's dry volume: wading in the hold, or held at its ceiling.
+- A crate or machine knocked off the own boat, or whose support was taken away, stood in its old place for the others. They see it fall and lie now.
+- What a player carries on the back stays there for the others while that player steers; it was told as put down where the boat had got to.
+- Out of the backpack after a stutter under way things flew up to 12 m towards the bow; a cylinder pulled out of an engine under way stayed behind; what a machine put out with its player a few steps off was now and then only in one game.
+- A boat no longer jumps when it runs into a creature another player's game runs.
+- A gyrocopter a guest landed on the deck turned the host's boat right over (121 and 147 degrees here): the copy is put where its driver has it, a little deep in the deck. A copy another player drives and the boats no longer push each other.
+- Vehicles on a boat under way: where one is goes out as seen from the boat as well (a guest in the gyro hung 4 to 5 m astern of it at the host); whoever moves the boat has those parked on it; one built there is known by its shared name at once; the host says again now and then where one nobody has driven rests.
+- A gyrocopter's anchor line lay loose beside it for the others, and on the landing pad it stayed behind as the boat moved on.
+- An engine's cylinder, a coil or a pod another player pulled out stayed "plugged in" here however far it was carried: let go of on a boat under way it went overboard for the host, and a pod set down on deck could stop the boat from within. It is unplugged here too, and one told into a socket gets the boat's speed and some tries.
+- Torn and glowing hull plates went on glowing for the others after a repair.
+- A mooring line taken out in the first minute after a load is seen at once.
 - A boat another player steers jumped up to 3 m when this game or the driver's had long frames: lost time is made good in the same frame, and a late place is reached gradually (after Bemno; not seen in the game yet).
 - The boat's place was sent as the middle of the map for a moment when its owner came back from far away. Such a jump is now held back.
 - A boat another player steered more than 500 m away was unloaded in the other games and came back with cables and parts missing. It stays loaded at any distance now.

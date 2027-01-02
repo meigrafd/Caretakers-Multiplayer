@@ -261,18 +261,19 @@ def test_a_module_anchor_is_followed_once_its_state_was_kept(game):
     game.run("state.anchorMods = 'BP_Anchor_C_1=1' reads = 0")
     game.run("for _ = 1, 60 do frame(0) end")       # 0.96 s: not yet kept a second
     assert game.eval("drops") is None
-    assert game.eval("reads") <= 4                  # asked twice a second, for one worked by hand here
+    # Asked twice a second, for one worked by hand here, and ten times a second whether it is dropped.
+    assert game.eval("reads") <= 13
     game.run("for _ = 1, 3 do frame(0) end")        # 0.992 s since the frame the list came on
     assert game.eval("drops") is None
     game.run("frame(0)")
     assert game.eval("drops") == 1                  # on the frame it has been kept 1 s
     game.run("for _ = 1, 120 do frame(0) end")      # 2 s more
     assert game.eval("drops") == 1
-    # Asked for the command and twice a second, not every frame.
-    assert game.eval("reads") <= 10
+    # Asked for the command and so, not every frame.
+    assert game.eval("reads") <= 9 + 26
     # An anchor that agrees with the sender is asked twice a second, not every frame.
     game.run("find('moduleHeld')[KEY].names['BP_Anchor_C_1'].cmdAt = nil reads = 0 for _ = 1, 120 do frame(0) end")
-    assert 3 <= game.eval("reads") <= 10 and game.eval("drops") == 1
+    assert 3 <= game.eval("reads") <= 10 + 26 and game.eval("drops") == 1
     # Up again at the sender: followed after a second, though the last command is recent
     # (the state changed: a new entry without the retry time).
     game.run("state.anchorMods = 'BP_Anchor_C_1=0' for _ = 1, 66 do frame(0) end")
@@ -393,3 +394,86 @@ def test_a_held_anchor_does_not_pull_the_boat_to_where_it_once_lay(game):
     # The list was made anew in between (nothing in it counts as held): still given back.
     game.run("anchors() frame(0) anchors() release(KEY)")
     assert game.eval("MODULE.AnchorStrength") == 1000
+
+
+DROPPED = """
+    MODULE.AnchorStrength, MODULE.CurrentLength = 1000, 100
+    MODULE.AnchorLockLocation = { X = 9, Y = 9, Z = 9 }
+    aat = { X = 0, Y = 0, Z = -80 }
+    function ANCHOR:K2_GetComponentLocation() return aat end
+    function ANCHOR:SetPhysicsLinearVelocity() end
+    function ANCHOR:SetPhysicsAngularVelocityInDegrees() end
+    function SPOOL:K2_GetComponentLocation() return { X = 0, Y = 0, Z = 0 } end
+    function SPOOL:K2_GetComponentToWorld() return { Translation = { X = 4, Y = 5, Z = 6 } } end
+    anchors()
+    part = function() return find('anchorParts')[KEY][1] end
+    secs = function(s) for _ = 1, math.floor(s / 0.016) do frame(0) end end
+    frame(0)
+"""
+
+
+def test_a_dropped_anchor_falls_and_lies_as_the_game_has_it(game):
+    game.run(SETUP)
+    game.run(DROPPED)
+    assert game.eval("part().held") is True and game.eval("MODULE.AnchorStrength") == 0
+    # Dropped: let go within a tenth of a second, and it falls (the game's drop finds it
+    # without physics here).
+    game.run("down = true secs(0.13)")
+    assert game.eval("part().held") is None and game.eval("part().free") is True
+    assert game.eval("ANCHOR.simulating") is True and game.eval("MODULE.AnchorSimulating") is True
+    # From then on neither it nor its chain is touched, and its winch pulls nothing.
+    game.run("aat = { X = 500, Y = 0, Z = -9000 } ANCHOR.simulating = false MODULE.CurrentLength = 9000"
+             " sets, resets = n.anchorSet, n.reset secs(3)")
+    assert _n(game, "anchorSet") == game.eval("sets") and _n(game, "reset") == game.eval("resets")
+    assert game.eval("ANCHOR.simulating") is False and game.eval("MODULE.AnchorStrength") == 0
+    # Wound up: by the game, and held under the spool when it is up.
+    game.run("down = false ANCHOR.simulating = true MODULE.CurrentLength = 5000 secs(3)")
+    assert game.eval("ANCHOR.simulating") is True and _n(game, "anchorSet") == game.eval("sets")
+    game.run("MODULE.CurrentLength = 100 secs(0.13)")
+    assert game.eval("part().held") is True and game.eval("part().free") is None
+    assert game.eval("ANCHOR.simulating") is False and _n(game, "anchorSet") > game.eval("sets")
+
+
+def test_who_takes_the_boat_over_at_anchor_finds_the_anchor_where_it_lies(game):
+    game.run(SETUP)
+    game.run(DROPPED)
+    game.run("down = true secs(0.13) aat = { X = 500, Y = 0, Z = -9000 } ANCHOR.simulating = false"
+             " sets = n.anchorSet find('releaseAnchors')(KEY)")
+    assert _n(game, "anchorSet") == game.eval("sets") and game.eval("ANCHOR.simulating") is False
+    assert game.eval("MODULE.AnchorStrength") == 1000
+    # The hull is held where the winch is now.
+    assert [game.eval(f"MODULE.AnchorLockLocation.{k}") for k in "XYZ"] == [4, 5, 6]
+    # The other game takes it back: not under the spool either.
+    game.run("secs(1)")
+    assert _n(game, "anchorSet") == game.eval("sets") and game.eval("MODULE.AnchorStrength") == 0
+
+
+def test_a_dropped_anchor_that_hangs_beside_its_winch_or_lies_far_off_is_dropped_anew(game):
+    game.run(SETUP)
+    game.run(DROPPED)
+    game.run("down = true secs(0.13) ANCHOR.simulating = false MODULE.AnchorSimulating = false secs(1.1)")
+    assert game.eval("ANCHOR.simulating") is True and game.eval("MODULE.AnchorSimulating") is True
+    # The boat was put elsewhere: 400 m to the side.
+    game.run("aat = { X = 40000, Y = 0, Z = -9000 } ANCHOR.simulating = false sets = n.anchorSet"
+             " secs(1.1)")
+    assert _n(game, "anchorSet") == game.eval("sets") + 1 and game.eval("ANCHOR.simulating") is True
+
+
+def test_an_anchor_that_never_comes_up_is_held_after_a_while(game):
+    game.run(SETUP)
+    game.run(DROPPED)
+    game.run("down = true secs(0.13) aat = { X = 0, Y = 0, Z = -9000 } down, MODULE.CurrentLength = false, 5000 secs(30)")
+    assert game.eval("part().free") is True
+    game.run("secs(31)")
+    assert game.eval("part().held") is True
+
+
+def test_an_anchor_that_follows_the_other_game_is_no_players_hand(game):
+    """Two copies 2027-01-02: the module anchors were let fall as the host said, the boat's own flag went
+    with them, and that was told to the host as anchors dropped by hand."""
+    game.run(SETUP)
+    game.run("anchors() frame(0)")
+    game.run("state.anchorMods = 'BP_Anchor_C_1=0' for _ = 1, 70 do frame(0) end")
+    assert game.eval("find('anchorHeld')[KEY].agreed") is True
+    game.run("state.anchorMods = 'BP_Anchor_C_1=1' for _ = 1, 400 do if (drops or 0) > 0 then break end frame(0) end")
+    assert game.eval("drops") == 1 and game.eval("find('anchorHeld')[KEY].agreed") is None

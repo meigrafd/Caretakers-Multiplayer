@@ -187,6 +187,34 @@ local function verdictOf(actor)
     return v
 end
 
+-- What this player puts out of the backpack gets the speed of the player's own body from the
+-- game, as its physics has it in that very frame. Of a body carried by a boat under way that
+-- number jumps with each uneven frame: at 1340 cm/s the canisters got 1338, 961, 674 and, after
+-- a short standstill, 4740, and that one flew 12 m towards the bow. What the hull does there and
+-- how the player walks over the deck are known exactly: that instead.
+-- comp: the outlet of the backpack, just asked for its speed (machines.lua has the hook).
+-- Only for who stands on that boat or jumps from its deck. Who stands on a pier as a boat goes
+-- by is in its bounds as well.
+M.TOSS = { MOST = 900, FALLING = 3, WITH = 150 }        -- cm/s; EMovementMode; cm/s
+function M.TOSS.steady(comp)
+    local pawn, owner = localPC().Pawn, comp:GetOwner()
+    if not (pawn and pawn:IsValid() and owner and owner:IsValid()) or owner:GetAddress() ~= pawn:GetAddress() then return false end
+    local l = comp:K2_GetComponentLocation()
+    local key = package.loaded.boat and package.loaded.boat.deckKey()
+    local _, at = props.boatAt(l)
+    if not key or at ~= key then return false end
+    local h = props.hullSpeedAt(l)
+    local cm = h and pawn.CharacterMovement
+    if not (cm and cm:IsValid()) then return false end
+    local u = cm.Velocity
+    -- The walk is against the deck, and so is a jump off it (boat.lua, setImpart). But who jumps
+    -- at a wall has the wall's own speed for a moment (own.offWall there): that is nobody's walk.
+    local x, y = u.X, u.Y
+    if x * x + y * y > M.TOSS.MOST ^ 2 or cm.MovementMode == M.TOSS.FALLING and (x - h.X) ^ 2 + (y - h.Y) ^ 2 < M.TOSS.WITH ^ 2 then x, y = 0, 0 end
+    comp.SpawnSettings.LinearVelocity = { X = h.X + x, Y = h.Y + y, Z = h.Z + u.Z }
+    return true
+end
+
 -- A drop on a boat this game only follows (moved by the mod every frame)
 -- was flung metres away within one tick and lost. It is frozen where it
 -- appeared; the copy in the game that moves the boat falls on its steady
@@ -806,6 +834,7 @@ end
 -- when no drop from the other player is due, and the queue has a budget.
 local EXAMINE_BUDGET = 0.004
 local machineSpots, machineSpotsAt = {}, -100
+local MACHINE_FASTEST, MACHINE_FRESH = 3000, 0.1      -- cm/s, s
 
 -- How far the actor is from the player: to its origin, and for a big one whose
 -- origin is past DROP_RADIUS to the nearest point of its bounds. A shipping
@@ -844,14 +873,26 @@ local function farFromEverything(loc, actor)
     if not (pawn and pawn:IsValid()) then return false end
     if fromPlayer(actor, loc, pawn:K2_GetActorLocation()) <= DROP_RADIUS or spentDecoy(loc) then return false end
     if M.machines then
-        if now() - machineSpotsAt > 1 then
+        local function look()
             machineSpotsAt = now()
             local ok, spots = pcall(M.machines.positions)
             machineSpots = ok and spots or {}
         end
-        for _, m in ipairs(machineSpots) do
-            if dist(loc, m) < MACHINE_RADIUS then return false end
+        local function nearest()
+            local best = math.huge
+            for _, m in ipairs(machineSpots) do best = math.min(best, dist(loc, m)) end
+            return best
         end
+        if now() - machineSpotsAt > 1 then look() end
+        -- The machines of a boat under way are up to a second's way from where they were looked up
+        -- (9 m/s: past the radius; what the fabricator put out with its player a few steps off was
+        -- taken for the world's and not told): one that may have come here is looked up again.
+        local d, age = nearest(), now() - machineSpotsAt
+        if age > MACHINE_FRESH and d < MACHINE_RADIUS + age * MACHINE_FASTEST then
+            look()
+            d = nearest()
+        end
+        if d < MACHINE_RADIUS then return false end
     end
     return true
 end

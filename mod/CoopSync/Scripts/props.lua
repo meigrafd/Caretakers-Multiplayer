@@ -1654,12 +1654,11 @@ function M.arm()
                 -- the sea there, and stood on deck at the guest (user 2027-01-01).
                 if IX.fixedPiece(c) then return end
             end
-            -- On the boat this game moves, what the game's weld lets go of falls as it should. Not a
-            -- piece that was built there (a couch): running into it took it off, and it lay on the
-            -- deck here and stood in its place in the others' games.
-            if mine and not c:ActorHasTag(FName(CFG.FAB_TAGS[1])) then return end
+            -- On the boat this game moves, what the game's weld lets go of (run into, or what it
+            -- stood on was taken away) falls as it should, and the others are shown it: it stood in
+            -- its old place in their games. A piece that was built there (a couch) goes back.
             if not mine then IX.taken[#IX.taken + 1] = { piece = native.hold(c), boat = native.hold(p:GetOwner()) } end
-            detached[#detached + 1] = { mine = mine, child = c:GetFullName():match("%S+%s+(%S+)"), parent = p:GetFullName():match("%S+%s+(%S+)"),
+            detached[#detached + 1] = { mine = mine, built = mine and c:ActorHasTag(FName(CFG.FAB_TAGS[1])) == true, child = c:GetFullName():match("%S+%s+(%S+)"), parent = p:GetFullName():match("%S+%s+(%S+)"),
                 ch = native.keep(c), ph = native.keep(p), was = select(2, pcall(IX.relTo, c, p)) }
         end)
     end)
@@ -3216,6 +3215,15 @@ end
 -- guest's frozen drop until it rests and is welded.
 function M.onBoat(l) return boatAt(l) ~= nil end
 M.boatAt = boatAt
+-- The speed of the boat a place is on, by its hull's body; nil off a boat or where it has none.
+function M.hullSpeedAt(l)
+    local ok, u = pcall(function()
+        local b = boatAt(l)
+        local hull = b and hullOf(b)
+        return hull and hull:GetPhysicsLinearVelocityAtPoint(l, FName("None"))
+    end)
+    if ok and u and type(u.X) == "number" and u.X * u.X + u.Y * u.Y + u.Z * u.Z > 400 then return { X = u.X, Y = u.Y, Z = u.Z } end
+end
 -- own: this game's own drop (the game welds it itself), not another player's copy.
 function M.watch(id, comp, own)
     watching[id] = watchEntry({ comp = comp, path = pathOf(comp), untilT = now() + CFG.WATCH_SECONDS, still = 0, own = own or nil })
@@ -3312,22 +3320,91 @@ function M.taken(id) return IX.inMyHands(id) or watching[id] ~= nil or remote[id
 -- it as a frozen piece from the save, a new token for the locked one. Read
 -- in the running game: of 22 plugged sockets the plug's side says
 -- IsPlugSocket (the token, the engines' cylinders), the holder's does not.
+-- How far the plug is from the hole the game has it down for, in cm.
+function IX.holeApart(s, snap)
+    local h = s.AttachedToSocket:Get()
+    local c = h.Owner
+    local function world(k, o)
+        local r = o.RelativeLocation
+        return IX.kml():TransformLocation(k:K2_GetComponentToWorld(), { X = r.X, Y = r.Y, Z = r.Z })
+    end
+    local ok, a, b = pcall(function() return world(c, h), world(snap, s) end)
+    if not (ok and a and b) then a, b = c:K2_GetComponentLocation(), snap:K2_GetComponentLocation() end
+    return type(a.X) == "number" and math.sqrt((a.X - b.X) ^ 2 + (a.Y - b.Y) ^ 2 + (a.Z - b.Z) ^ 2) or nil
+end
+-- -> what it is plugged into, or nil and what this game still has it down for though it is far
+-- from there; its snap component; how far apart the two are.
+CFG.PLUG_FAR = 250          -- cm
 function IX.plugOf(owner)
     local snap = owner:GetComponentByClass(StaticFindObject(CFG.SNAP))
     if not (snap and snap:IsValid()) then return nil end
-    local name
+    local name, apart
     snap.Sockets:ForEach(function(_, v)
         local s = v:get()
         if name or not (s and s:IsValid()) then return end
         if s:IsPlugSocket() == true and s:IsPlugged() == true then
             local okN, holder = pcall(function()
                 local o = s.AttachedToSocket:Get().Owner:GetOwner()
+                local okA, d = pcall(IX.holeApart, s, snap)
+                apart = okA and d or nil
                 return o and o:IsValid() and o:GetFName():ToString() or nil
             end)
             name = okN and holder or "another piece"
         end
     end)
-    return name
+    if apart and apart > CFG.PLUG_FAR then return nil, name, snap end
+    return name, nil, snap, apart
+end
+
+-- A plug another player has pulled out and carried off (a pod from its rack, an engine's
+-- cylinder) stayed plugged in here, however far it went: this copy is put in its places, and only
+-- physics tears a plug out. So a cylinder let go of again was "in a snap socket here: left to the
+-- game" and went overboard on a boat under way; and a pod set down on deck was "in the rack" for
+-- the host, left standing there as a part of the world, and the boat ran into it from within and
+-- stood. The game lets a plug go by itself, both ends, once its snap component is switched off:
+-- done as it has been pulled PLUG_PULLED cm from where it sat, and on again once it is let go of.
+CFG.PLUG_PULLED, CFG.PLUG_SECONDS, CFG.PLUG_SITS = 60, 2, 20
+IX.pulled = {}              -- id -> { a, snap = holds, at }
+function IX.pullPlug(owner, id)
+    local near, far, snap = IX.plugOf(owner)
+    if IX.pulled[id] or not (near or far) then return end
+    snap.bEnabled = false
+    IX.pulled[id] = { a = native.hold(owner), snap = native.hold(snap), at = now() }
+    if log.debugOn then log.debug("piece %s was pulled out of %s by another player: unplugged here", id, tostring(near or far)) end
+end
+function IX.plugTick()
+    for id, rem in pairs(remote) do
+        if rem.plug ~= false then
+            pcall(function()
+                local owner = rem.comp:GetOwner()
+                local near, far, _, apart = IX.plugOf(owner)
+                if rem.plug == nil then rem.plug = near and (apart or 0) or far and -CFG.PLUG_PULLED or false end
+                if rem.plug and (far or apart and apart > rem.plug + CFG.PLUG_PULLED) then
+                    IX.pullPlug(owner, id)
+                    rem.plug = false
+                end
+            end)
+        end
+    end
+    for id, e in pairs(IX.pulled) do
+        local owner, snap = native.held(e.a), native.held(e.snap)
+        local ok, done = pcall(function()
+            if not (owner and snap) then return true end
+            local near, far = IX.plugOf(owner)
+            if (near or far) and now() - e.at < CFG.PLUG_SECONDS then return false end
+            -- Unplugged, the game gives the piece physics: not to one that follows another's hand.
+            if remote[id] then
+                if not e.still then e.still = true M.still.off(owner.RootComponent) end
+                return false
+            end
+            snap.bEnabled = true
+            return true
+        end)
+        if not ok or done then
+            native.unhold(e.a) native.unhold(e.snap)
+            IX.pulled[id] = nil
+        end
+    end
 end
 
 function IX.heldBySocket(comp)
@@ -3366,8 +3443,17 @@ function M.takeOver(id, asOwner)
         log.debug("crate %s no longer exists here, not taking over", id)
         return
     end
-    -- In one of the game's snap sockets here: the game's (IX.heldBySocket).
+    -- In one of the game's snap sockets here: the game's (IX.heldBySocket). Not one let go of
+    -- beside the hole it is still down for here: that falls, or is drawn in, like any other.
     local socket = IX.heldBySocket(rem.comp)
+    pcall(function()
+        if not socket or alive.of(rem.comp:GetAttachParent()) or owner:ActorHasTag(FName("NoGrab")) then return end
+        local near, _, _, apart = IX.plugOf(owner)
+        if near and apart and apart > CFG.PLUG_SITS then
+            IX.pullPlug(owner, id)
+            socket = nil
+        end
+    end)
     if socket then
         pcall(function() owner:SetActorEnableCollision(true) end)
         pcall(stack.quiet, owner, false)
@@ -3539,7 +3625,14 @@ local function reweld(d, grabbedNow)
     if alive.of(pa) then return end
     -- Where it stood: the boat has sailed on since, without it.
     local was = type(d.was) == "table" and d.was or nil
-    -- Built on the boat this game moves. One the player is moving (F) has physics without collision.
+    -- Off the boat this game moves. One the player is moving (F) has physics without collision.
+    if d.mine and not d.built then
+        local w = wire(id)
+        if watching[w] or awaiting[w] or not root:IsSimulatingPhysics(FName("None")) or root:GetCollisionEnabled() ~= 3 then return end
+        M.watch(w, root, true)
+        log.debug("piece %s came off the boat with nobody lifting it: watched to its rest", id)
+        return
+    end
     if d.mine then
         if not was or not root:IsSimulatingPhysics(FName("None")) or root:GetCollisionEnabled() ~= 3 then return end
         IX.placeBack(root, parent, was)
@@ -3611,10 +3704,24 @@ CFG.RELEASE_WAIT = 0.25
 local releasedAt
 local onBack = {}   -- wired id -> local id while it hangs on the own body
 
+-- The own character, also while it steers or flies something: the pawn is the boat, the gyro
+-- or the drone then, and what is on the character's back is there still. It counted as taken
+-- off: streamed for 15 s and told to rest, it lay in the others' games where the boat had got to.
+function IX.myBody()
+    local pawn = localPC().Pawn
+    if not (pawn and pawn:IsValid()) then return nil end
+    local okC, char = pcall(function() return pawn:IsA(IX.cls("/Script/Engine.Character")) end)
+    if not (okC and char) then return native.held(IX.body) or pawn end
+    if not native.held(IX.body) or IX.bodyAt ~= pawn:GetAddress() then
+        if IX.body then native.unhold(IX.body) end
+        IX.bodyAt, IX.body = pawn:GetAddress(), native.hold(pawn)
+    end
+    return pawn
+end
 local function onMyBody(comp)
     local owner = comp:GetOwner()
     local att = owner and owner:IsValid() and owner:GetAttachParentActor()
-    local pawn = localPC().Pawn
+    local pawn = IX.myBody()
     return att and att:IsValid() and pawn and pawn:IsValid() and att:GetAddress() == pawn:GetAddress()
 end
 
@@ -4584,6 +4691,52 @@ function M.letGoing() return releasedAt and heldId and heldNow() or nil end
 M.pollBox = function(e) return IX.pollBox(e) end     -- tests
 M.toldThere = IX.toldThere
 
+-- Put somewhere on a boat under way with physics of its own, a piece needs the boat's speed.
+-- Without it an engine's cylinder another player had plugged in stood still while the boat went
+-- on, missed its socket and lay on the floor here: the engine had one cylinder less.
+function IX.goWith(root, on)
+    pcall(function()
+        local boat, b = require("boat"), on:GetOwner()
+        for _ = 1, 5 do
+            if not alive.of(b) or boat.isBoat(b) then break end
+            b = b:GetAttachParentActor()
+        end
+        local hull = alive.of(b) and boat.isBoat(b) and hullOf(b)
+        if not hull or not root:IsSimulatingPhysics(FName("None")) or IX.lib(CFG.MISC):IsPrimitiveWelded(root) then return end
+        local v, w = hull:GetPhysicsLinearVelocityAtPoint(root:K2_GetComponentLocation(), FName("None")), hull:GetPhysicsAngularVelocityInDegrees(FName("None"))
+        root:SetPhysicsLinearVelocity({ X = v.X, Y = v.Y, Z = v.Z }, false, FName("None"))
+        root:SetPhysicsAngularVelocityInDegrees({ X = w.X, Y = w.Y, Z = w.Z }, false, FName("None"))
+    end)
+end
+-- What is on its way into a socket (handleWeld): looked at every INTO s until the socket has it,
+-- put before it again where it has not, and after INTO_TRIES fastened in its place.
+IX.into = {}                -- id -> { h, p = holds of it and of what it goes into, loc, rot, at, n }
+CFG.INTO, CFG.INTO_TRIES = 0.25, 12
+function IX.intoTick(mineHeld)
+    for id, e in pairs(IX.into) do
+        local root, parent = native.held(e.h), native.held(e.p)
+        local done = not (alive.of(root) and alive.of(parent)) or alive.of(root:GetAttachParent()) or remote[id] ~= nil
+            or alive.of(mineHeld) and mineHeld:GetAddress() == root:GetAddress()
+        if not done and now() - e.at >= CFG.INTO then
+            local kml = IX.kml()
+            root:K2_SetWorldLocationAndRotation(kml:TransformLocation(parent:K2_GetComponentToWorld(), e.loc),
+                kml:ComposeRotators(e.rot, parent:K2_GetComponentRotation()), false, {}, true)
+            if e.n >= CFG.INTO_TRIES then
+                fastenWithoutWeld(root, parent)
+                log.debug("weld %s: its socket did not take it in, fastened there", id)
+                done = true
+            else
+                IX.goWith(root, parent)
+                e.at, e.n = now(), e.n + 1
+            end
+        end
+        if done then
+            native.unhold(e.h) native.unhold(e.p)
+            IX.into[id] = nil
+        end
+    end
+end
+
 -- Everything else of the tick: crates knocked loose, streams that ran out,
 -- the pieces watched to their rest and those awaiting the game's weld.
 -- comp: what the own player holds now (reweld leaves that one alone).
@@ -4592,6 +4745,11 @@ function IX.followedTick(comp)
         IX.undressed = true
         local okU, errU = pcall(IX.undressAll)
         if not okU then log.error("crate marks on modules: %s", tostring(errU)) end
+    end
+    if next(remote) or next(IX.pulled) then IX.plugTick() end
+    if next(IX.into) then
+        local okI, errI = pcall(IX.intoTick, comp)
+        if not okI then IX.into = {} log.error("into a socket: %s", tostring(errI)) end
     end
     if next(IX.lost) then
         local okA, errA = pcall(IX.askLost)
@@ -5107,6 +5265,8 @@ local function handleWeld(msg)
         pcall(function() owner:SetActorEnableCollision(true) end)
         pcall(function() root:SetCollisionEnabled(3) end)
         pcall(function() root:SetSimulatePhysics(true) end)
+        IX.goWith(root, parent)
+        IX.into[id] = { h = native.hold(root), p = native.hold(parent), loc = loc, rot = rot, at = now(), n = 1 }
         boxQuiet[root:GetAddress()] = now() + 2
         log("weld %s on %s: a snap socket, put there with physics on for the game to take in", id, powner:GetFName():ToString())
         return
@@ -5801,6 +5961,7 @@ function M.reset()
     IX.lost, IX.lostFor = {}, 0
     IX.taken = {}
     IX.fastened, IX.SOLID.on, IX.KEEP.list = native.heldMap(), {}, {}
+    IX.body, IX.bodyAt, IX.into, IX.pulled = nil, nil, {}, {}
     detached, boundsCache, watching, lastReweld, onBack, goneAt = {}, {}, {}, {}, {}, {}
     goneFrom, IX.gonePlace, IX.hung = {}, {}, {}
     HO.list = {}

@@ -1,4 +1,8 @@
--- What the own player holds while jumping on a boat under way.
+-- What the own player holds on a boat under way: just taken off it, and in a jump.
+--
+-- A thing taken off what it was fastened to, or out of a socket, stands still in the world for a
+-- moment: an engine's cylinder pulled out at 50 km/h stayed 400 m behind. In its first moments in
+-- the hand it gets the boat's speed, where it lacks it.
 --
 -- The game holds a loose thing with a spring to the place in front of the player and a brake
 -- towards the player's speed, which it takes together from the character's own and that of the
@@ -18,6 +22,8 @@ local native = require("native")
 
 local CFG = {
     SLOW = 20,      -- cm/s: on a boat this slow nothing is done
+    FRESH = 0.5,    -- s in the hand for which it is given the boat's speed where it lacks it
+    NONE = 0.3,     -- it lacks it: slower in the world than this part of the boat's speed
     LATE = 0.05,    -- s: at most so much of the way it is put on by when it has left the hand
     GRAB = "/Script/Voyage.PhysicsGrabComponent",
     CABLE = "/Script/Voyage.ModulesConnectCable",
@@ -115,8 +121,18 @@ local function step(t)
     if not c then finish() return end
     local addr = c:GetAddress()
     if S and (S.addr ~= addr or S.key ~= key) then finish() end
-    if not S then S = { k = native.hold(c), addr = addr, key = key } end
+    if not S then S = { k = native.hold(c), addr = addr, key = key, since = t } end
     if let or not c:IsSimulatingPhysics(none()) or not plain(c) then S.air = nil return end
+    -- Never on top of a speed it has: let go of by a player walking aft it is slower than the boat,
+    -- and given the boat's speed once more it shot off to the bow.
+    if t - S.since <= CFG.FRESH and not S.fresh then
+        local b = boat.poseNow(key)
+        local u = b and boatSpeed(b, pawn:K2_GetActorLocation())
+        local v = c:GetPhysicsLinearVelocity(none())
+        if u and v.X ^ 2 + v.Y ^ 2 + v.Z ^ 2 < CFG.NONE ^ 2 * (u.X ^ 2 + u.Y ^ 2 + u.Z ^ 2) then
+            c:SetPhysicsLinearVelocity(u, false, none())
+        elseif u then S.fresh = true end
+    end
     if alive.of(pawn.BasedMovement.MovementBase) then
         -- On deck again: the speed the game's hand reckons with there.
         if S.air then c:SetPhysicsLinearVelocity(plus(S.air.own, S.air.u), false, none()) S.air = nil end

@@ -387,6 +387,11 @@ local function arm()
         local hidden = owner.HiddenPhysicalRecycleInventory
         if hidden and hidden:IsValid() and hidden:GetAddress() == inv:GetAddress() then inv:ClearItems(true) end
     end }
+    -- The backpack puts out by such an outlet as well; its speed on a boat (drops.lua).
+    hooks[#hooks + 1] = { OUTPUT .. ":UpdateOutputVelocity", function(ctx)
+        local d = package.loaded.drops
+        if d and d.TOSS then d.TOSS.steady(ctx:get()) end
+    end }
     hooks[#hooks + 1] = { OUTPUT .. ":DropItem", function(ctx)
         local owner = ctx:get():GetOwner()
         if not isMachine(owner) or runsJobAt(pathOf(owner)) then return end
