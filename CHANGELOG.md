@@ -132,6 +132,7 @@ Network protocol 0.5.10-mp8: all players need this build.
 #### Start, install and mods
 
 - Two helpers could run for one game, and installing the mod again from UE4SS while the game ran could crash it. There is now one helper at a time, and the DLL stays loaded until the game ends.
+- On a small Linux system without the X11 keyboard library the launcher's window never opened: the AppImage now brings that library and its helpers along.
 - The installer waits until the game is closed, a dump written after a normal exit no longer asks for a crash report, and an installed update is not offered again.
 - A mod with game files of its own is no longer sent in half: the player is told to install it. The list of differing mods leaves out UE4SS's own and those switched off.
 

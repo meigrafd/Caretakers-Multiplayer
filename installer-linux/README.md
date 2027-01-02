@@ -10,7 +10,7 @@ Download `Caretakers-Multiplayer-Setup-x.y.z.AppImage` from the [Releases](https
 
 ## Build
 
-Rust (stable) is enough. CI builds in `debian:bookworm` (glibc 2.36 or newer; OpenGL, X11/Wayland and D-Bus come from the host).
+Rust (stable) and the X11 helper libraries that go into the AppImage (Debian: `libxkbcommon-x11-0 libxcursor1 libxrandr2 libxi6`). CI builds in `debian:bookworm` (glibc 2.36 or newer; OpenGL, libX11, Wayland and D-Bus come from the host).
 
 ```
 ./build-appimage.sh 0.0.0        # -> dist/Caretakers-Multiplayer-Setup-0.0.0.AppImage

@@ -294,7 +294,20 @@ impl eframe::App for App {
     }
 }
 
+/// AppRun points LD_LIBRARY_PATH at the bundled libraries for this program only. The loader read it at start, so they are
+/// still found; what is started from here (Steam, the file dialog) gets the user's own value back.
+fn restore_library_path() {
+    let Some(old) = std::env::var_os("HOST_LD_LIBRARY_PATH") else { return };
+    std::env::remove_var("HOST_LD_LIBRARY_PATH");
+    if old.is_empty() {
+        std::env::remove_var("LD_LIBRARY_PATH");
+    } else {
+        std::env::set_var("LD_LIBRARY_PATH", old);
+    }
+}
+
 fn main() -> eframe::Result {
+    restore_library_path();
     let icon = image::load_from_memory(include_bytes!("../assets/icon.png")).unwrap().to_rgba8();
     let (w, h) = icon.dimensions();
     let vp = egui::ViewportBuilder::default()
