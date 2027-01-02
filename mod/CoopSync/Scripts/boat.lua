@@ -329,7 +329,11 @@ local function holdAnchors(key, actor, moved)
                     own.anchorsHot[key] = t + CFG.ANCHOR_HOT
                 end
                 kml = kml or StaticFindObject("/Script/Engine.Default__KismetMathLibrary")
-                a:K2_SetWorldTransform(kml:ComposeTransforms(CFG.ANCHOR_IN_ROOT, r:K2_GetComponentToWorld()), false, {}, true)
+                local at = kml:ComposeTransforms(CFG.ANCHOR_IN_ROOT, r:K2_GetComponentToWorld())
+                -- Under the spool where the hull will be at the end of this frame (own.drive).
+                local tf = own.drivenTf(key)
+                if tf then at = kml:ComposeTransforms(kml:MakeRelativeTransform(at, actor:GetTransform()), tf) end
+                a:K2_SetWorldTransform(at, false, {}, true)
             else
                 anchorParts[key] = nil
             end
@@ -479,6 +483,126 @@ local function stillBody(actor, spinOnly, b)
     end)
 end
 
+-- A follower's hull is not put in its place every frame: it is given the speed that takes
+-- it there, and the physics moves it, as in the game that steers. Placed, it said 0 cm/s to
+-- everything that goes by the speed of what it is on, while it went 1400: what was thrown or
+-- let go of lost the boat's speed (thrown to the bow at 50 km/h a box fell 0.3 m before the
+-- hand, to the stern it flew twice as fast), a thing in the hand hung back, a wall met in a
+-- jump threw the player aside, and the stairs pushed him down, for the hull was put 23 cm
+-- further between the character's own walk and the engine's carrying it along.
+--   The speed set in this frame is used by the next one's step. So the hull's place at the end
+-- of this frame is reckoned from where it is and what it was given last (own.ahead): all that
+-- is placed on the boat goes by that (M.poseNow), and what lies between it and the playback is
+-- taken up at the rate K (1/s).
+--   FAR, TURN: cm, degrees off from which it is put there as before. LONGEST: s, no step of the
+-- physics is longer (MaxPhysicsDeltaTime). MOST: cm/s, faster is no sailing. STEP: s over which
+-- the playback's speed is taken. COM: s between two looks at the centre of mass (building moves it).
+M.DRIVE = { ON = true, K = 15, FAR = 150, TURN = 10, LONGEST = 1 / 30, MOST = 4000, STEP = 1 / 60, COM = 5 }
+own.driven = {}             -- key -> { frame, v, w, p = the pose at the end of that frame }
+own.coms = {}               -- key -> { x, y, z, at }: the centre of mass in the hull's axes
+own.frameNo = 0             -- counted by the frame hook
+-- The three axes of a rotation, as the engine's FRotationMatrix has them.
+function own.axes(pitch, yaw, roll)
+    local P, Y, R = math.rad(pitch), math.rad(yaw), math.rad(roll)
+    local sp, cp, sy, cy, sr, cr = math.sin(P), math.cos(P), math.sin(Y), math.cos(Y), math.sin(R), math.cos(R)
+    return { cp * cy, cp * sy, sp, sr * sp * cy - cr * sy, sr * sp * sy + cr * cy, -sr * cp,
+        -(cr * sp * cy + sr * sy), cy * sr - cr * sp * sy, cr * cp }
+end
+function own.anglesOf(a)
+    return math.deg(math.asin(math.max(-1, math.min(1, a[3])))), math.deg(math.atan(a[2], a[1])), math.deg(math.atan(-a[6], a[9]))
+end
+function own.turned(a, w, dt)       -- the axes a turned by w (degrees/s) for dt
+    local x, y, z = math.rad(w.X) * dt, math.rad(w.Y) * dt, math.rad(w.Z) * dt
+    local th = math.sqrt(x * x + y * y + z * z)
+    if th < 1e-9 then return a end
+    local s, c = math.sin(th) / th, (1 - math.cos(th)) / (th * th)
+    local o = {}
+    for i = 1, 7, 3 do
+        local X, Y, Z = a[i], a[i + 1], a[i + 2]
+        local cx, cy, cz = y * Z - z * Y, z * X - x * Z, x * Y - y * X
+        o[i], o[i + 1], o[i + 2] = X + s * cx + c * (y * cz - z * cy), Y + s * cy + c * (z * cx - x * cz), Z + s * cz + c * (x * cy - y * cx)
+    end
+    return o
+end
+-- Half the sum of axis x axis: the turning from the axes a to b, for one as small as a frame's.
+function own.turnTo(a, b)
+    local wx, wy, wz = 0, 0, 0
+    for i = 1, 7, 3 do
+        wx = wx + a[i + 1] * b[i + 2] - a[i + 2] * b[i + 1]
+        wy = wy + a[i + 2] * b[i] - a[i] * b[i + 2]
+        wz = wz + a[i] * b[i + 1] - a[i + 1] * b[i]
+    end
+    return wx, wy, wz
+end
+-- The i-th coordinate of c (in the hull's axes a) seen from the hull's origin.
+function own.along(a, c, i) return a[i] * c[1] + a[i + 3] * c[2] + a[i + 6] * c[3] end
+-- Where a hull at q (its axes a) with the centre of mass c is after dt, moving with v, w.
+function own.ahead(q, a, c, v, w, dt)
+    local e, at = own.turned(a, w, dt), own.along
+    local p = { x = q.x + at(a, c, 1) + v.X * dt - at(e, c, 1), y = q.y + at(a, c, 2) + v.Y * dt - at(e, c, 2),
+        z = q.z + at(a, c, 3) + v.Z * dt - at(e, c, 3) }
+    p.pitch, p.yaw, p.roll = own.anglesOf(e)
+    return p, e
+end
+function own.comOf(key, hull, p)
+    local c = own.coms[key]
+    if c and now() - c.at < M.DRIVE.COM then return c end
+    local w = hull:GetCenterOfMass(own.none())
+    local a = own.axes(p.pitch, p.yaw, p.roll)
+    local x, y, z = w.X - p.x, w.Y - p.y, w.Z - p.z
+    c = { a[1] * x + a[2] * y + a[3] * z, a[4] * x + a[5] * y + a[6] * z, a[7] * x + a[8] * y + a[9] * z, at = now() }
+    own.coms[key] = c
+    return c
+end
+-- v, w: cm/s of the centre of mass, degrees/s. False: that fast no boat is.
+function own.setSpeed(hull, v, w)
+    if v.X * v.X + v.Y * v.Y + v.Z * v.Z > M.DRIVE.MOST * M.DRIVE.MOST then return false end
+    hull:SetPhysicsLinearVelocity(v, false, own.none())
+    hull:SetPhysicsAngularVelocityInDegrees(w, false, own.none())
+    return true
+end
+-- raw: the pose as played at renderT; p: where it is to be shown now; dt: this frame's, as the
+-- physics takes it. False: too far off, it is to be put there.
+function own.drive(key, hull, buf, renderT, raw, p, dt, frame)
+    local D, d = M.DRIVE, own.driven[key]
+    own.driven[key] = nil
+    local l, r = hull:K2_GetComponentLocation(), hull:K2_GetComponentRotation()
+    local q = { x = l.X, y = l.Y, z = l.Z, pitch = RotP(r) or 0, yaw = r.Yaw or 0, roll = r.Roll or 0 }
+    local com, a = own.comOf(key, hull, q), own.axes(q.pitch, q.yaw, q.roll)
+    local n, e = q, a
+    if d and d.frame == frame - 1 then n, e = own.ahead(q, a, com, d.v, d.w, math.min(dt, D.LONGEST)) end
+    local dx, dy, dz = p.x - n.x, p.y - n.y, p.z - n.z
+    local function turn(x, y) return math.abs((x - y + 180) % 360 - 180) end
+    if dx * dx + dy * dy + dz * dz > D.FAR * D.FAR or turn(p.yaw, n.yaw) > D.TURN or turn(p.pitch, n.pitch) > D.TURN
+        or turn(p.roll, n.roll) > D.TURN then return false end
+    local v, w = own.playedSpeed(buf, renderT, raw, com)
+    -- What is off, at the centre of mass, and in the turning.
+    local b, at = own.axes(p.pitch, p.yaw, p.roll), own.along
+    local wx, wy, wz = own.turnTo(e, b)
+    local k = 90 / math.pi * D.K
+    v = { X = v.X + (dx + at(b, com, 1) - at(e, com, 1)) * D.K, Y = v.Y + (dy + at(b, com, 2) - at(e, com, 2)) * D.K,
+        Z = v.Z + (dz + at(b, com, 3) - at(e, com, 3)) * D.K }
+    w = { X = w.X + wx * k, Y = w.Y + wy * k, Z = w.Z + wz * k }
+    if not own.setSpeed(hull, v, w) then return false end
+    own.driven[key] = { frame = frame, v = v, w = w, p = n }
+    return true
+end
+-- The place of a driven hull at the end of this frame, or nil.
+function own.drivenAt(key)
+    local d = own.driven[key]
+    return d and d.frame == own.frameNo and d.p or nil
+end
+function own.drivenTf(key)
+    local p = own.drivenAt(key)
+    return p and UEHelpers.GetKismetMathLibrary():MakeTransform({ X = p.x, Y = p.y, Z = p.z }, Rot(p.pitch, p.yaw, p.roll), { X = 1, Y = 1, Z = 1 }) or nil
+end
+-- A boat's place at the end of this frame, as far as it is known.
+function own.deckPose(b, key)
+    local d = own.drivenAt(key)
+    if d then return { X = d.x, Y = d.y, Z = d.z }, Rot(d.pitch, d.yaw, d.roll) end
+    return b:K2_GetActorLocation(), b:K2_GetActorRotation()
+end
+
 -- How fast boat b sails (cm/s), also one this game only follows: that hull is
 -- stilled every frame, and the engine says 0.
 function M.speedOf(b)
@@ -604,7 +728,7 @@ function own.pawnInfo(pawn)
     local c = own.pawn
     local t = now()
     if c.addr ~= addr or t - c.at >= own.PAWN_KEEP or t < c.at then
-        c.addr, c.at, c.key, c.cm, c.named = addr, t, nil, nil, false
+        c.addr, c.at, c.key, c.cm, c.cyl, c.named = addr, t, nil, nil, nil, false
         c.boat = M.isBoat(pawn)
     end
     return c, addr
@@ -905,7 +1029,7 @@ local function lerpAngle(a, b, t) return a + wrap(b - a) * t end
 -- states, so the speed is even from frame to frame; uneven spacing of the
 -- sender's states showed as jerks on everything aboard. Height and tilt,
 -- which follow the waves, are interpolated.
-CFG.FIT_WINDOW = 0.6
+CFG.FIT_WINDOW, CFG.FIT_SPAN = 0.6, 0.15
 local function fitLine(buf, renderT)
     local pts = {}
     for i = #buf, 1, -1 do
@@ -914,6 +1038,8 @@ local function fitLine(buf, renderT)
     end
     if #pts < 3 then return nil end
     local base = pts[#pts]
+    -- A few states close together, read outside their span: a centimetre became metres.
+    if pts[1].st - base.st < CFG.FIT_SPAN or renderT < base.st then return nil end
     local n, st, stt = #pts, 0, 0
     local sx, sy, syaw, stx, sty, styaw = 0, 0, 0, 0, 0, 0
     for _, p in ipairs(pts) do
@@ -928,9 +1054,12 @@ local function fitLine(buf, renderT)
     local function at(s1, s2)
         local slope = (n * s2 - st * s1) / den
         local icpt = (s1 - slope * st) / n
-        return icpt + slope * (renderT - base.st)
+        return icpt + slope * (renderT - base.st), slope
     end
-    return at(sx, stx), at(sy, sty), at(syaw, styaw)
+    local x, vx = at(sx, stx)
+    local y, vy = at(sy, sty)
+    local yaw, vyaw = at(syaw, styaw)
+    return x, y, yaw, vx, vy, vyaw      -- and how fast they change, per second
 end
 
 -- The frame hook runs a different time into each frame, but a frame is drawn
@@ -972,6 +1101,8 @@ function FC.update()
         if target > FC.off then FC.off = FC.off + math.min(target - FC.off, FC.SLEW * (rt - FC.rt)) end
     end
     FC.rt = rt
+    local okD, dt = pcall(function() return FC.gs:GetWorldDeltaSeconds(pc) end)
+    FC.dt = okD and type(dt) == "number" and dt > 0 and dt or nil
     FC.t = rt + FC.off
     FC.prevT, FC.at = last, c
 end
@@ -993,6 +1124,7 @@ end
 
 -- Past the newest state the boat carries on along its last motion this long.
 FC.AHEAD = 0.3
+FC.APART = 0.04     -- s: two states closer than that give no motion to go by
 FC.course = {}      -- boat key -> where its course put it last (FC.eased)
 
 -- Place and course from the fitted line (even to the cm although the sender's
@@ -1002,8 +1134,8 @@ local function sample(buf, renderT)
     -- For the line as well: it ran on for half a second and then fell back.
     renderT = math.min(renderT, buf[#buf].st + FC.AHEAD)
     local p = M.rawSample(buf, renderT)
-    local okF, x, y, yaw = pcall(fitLine, buf, renderT)
-    if okF and x then p.x, p.y, p.yaw = x, y, yaw end
+    local okF, x, y, yaw, vx, vy, vyaw = pcall(fitLine, buf, renderT)
+    if okF and x then p.x, p.y, p.yaw, p.vx, p.vy, p.vyaw = x, y, yaw, vx, vy, vyaw end
     return p
 end
 M.sample = sample     -- tests
@@ -1012,29 +1144,67 @@ M.sample = sample     -- tests
 -- course for AHEAD, and the next state then lies up to 2 m behind: the boat was
 -- thrown back. A place off the course by more than OFF cm is reached gradually
 -- (TAU seconds); further than MAX is a real move. From Bemno (upstream 2026-12-27).
-FC.EASE = { OFF = 10, MAX = 600, TAU = 0.6 }
+-- The course is that of the states since the last gap of more than GAP s; while those are too
+-- few for one (the first 0.15 s after the hitch), the one it had before: without it the boat
+-- was thrown back after all, by 2.7 m, for every hitch over 0.4 s.
+-- Only after such a gap (HUNG s) in what the driver's game told: a boat that stops dead because
+-- it hit something has none, and run on its target went 2 m into the quay. And one frame here
+-- counts for at most FRAME s of course: a longer one put the target past DRIVE.FAR (3 to 7 m at
+-- 50 km/h), and the hull was put forward in steps.
+FC.EASE = { OFF = 10, MAX = 600, TAU = 0.6, GAP = 0.25, HUNG = 0.12, FRAME = 0.06 }
+function FC.gapped(buf)
+    local last = buf[#buf].st
+    for i = #buf, 2, -1 do
+        if buf[i].st - buf[i - 1].st > FC.EASE.HUNG then return true end
+        if buf[i].st < last - CFG.FIT_WINDOW then break end
+    end
+    return false
+end
 function FC.eased(e, p, buf, t)
     local last, first = buf[#buf], buf[#buf]
     for i = #buf - 1, 1, -1 do
-        if buf[i].st < last.st - CFG.FIT_WINDOW then break end
+        if buf[i].st < last.st - CFG.FIT_WINDOW or first.st - buf[i].st > FC.EASE.GAP then break end
         first = buf[i]
     end
     local span = last.st - first.st
     local dt = e and t - e.t
-    -- Too few states for a course: placed as told.
-    if not e or math.abs(dt) > 1 or span <= 0.15 then
+    local vx, vy
+    if span > 0.15 then vx, vy = (last.x - first.x) / span, (last.y - first.y) / span
+    elseif e then vx, vy = e.vx, e.vy end
+    -- No course known: placed as told.
+    if not (e and vx) or math.abs(dt) > 1 then
         e = { ex = 0, ey = 0 }
     else
-        local vx, vy = (last.x - first.x) / span, (last.y - first.y) / span
-        local dx, dy = e.x + vx * dt - p.x, e.y + vy * dt - p.y
+        local on = math.min(dt, FC.EASE.FRAME)
+        local dx, dy = e.x + vx * on - p.x, e.y + vy * on - p.y
         local d = math.sqrt(dx * dx + dy * dy)
         local k = math.exp(-math.max(dt, 0) / FC.EASE.TAU)
         e.ex, e.ey = e.ex * k, e.ey * k
-        if d > FC.EASE.MAX then e.ex, e.ey = 0, 0 elseif d > FC.EASE.OFF then e.ex, e.ey = e.ex + dx, e.ey + dy end
+        if d > FC.EASE.MAX then e.ex, e.ey = 0, 0 elseif d > FC.EASE.OFF and (dt > on or FC.gapped(buf)) then e.ex, e.ey = e.ex + dx, e.ey + dy end
     end
-    e.x, e.y, e.t = p.x, p.y, t
+    e.x, e.y, e.t, e.vx, e.vy = p.x, p.y, t, vx, vy
     p.x, p.y = p.x + e.ex, p.y + e.ey
     return e
+end
+
+-- How the hull moves in this playback. p: the pose shown at renderT, as sample() gave it. com:
+-- the centre of mass from the hull's origin, in the hull's axes. Returns the speed of the centre
+-- of mass (cm/s) and the turning (degrees/s, about the world's axes). Not the speed received: that
+-- is the newest, 0.16 to 0.5 s ahead of what is shown, without pitch and roll, and the origin's.
+function own.playedSpeed(buf, renderT, p, com)
+    local h = M.DRIVE.STEP
+    -- Past what is played on (sample): it stands still there.
+    if renderT + h > buf[#buf].st + FC.AHEAD then return { X = 0, Y = 0, Z = 0 }, { X = 0, Y = 0, Z = 0 } end
+    local q = M.rawSample(buf, renderT + h)
+    -- Along the fitted line, not from one fit to the next: a fit that has lost its oldest
+    -- state in between is a few mm off, tens of cm/s.
+    if p.vx then q.x, q.y, q.yaw = p.x + p.vx * h, p.y + p.vy * h, p.yaw + p.vyaw * h end
+    local a, b, at = own.axes(p.pitch, p.yaw, p.roll), own.axes(q.pitch, q.yaw, q.roll), own.along
+    local v = { X = (q.x - p.x + at(b, com, 1) - at(a, com, 1)) / h, Y = (q.y - p.y + at(b, com, 2) - at(a, com, 2)) / h,
+        Z = (q.z - p.z + at(b, com, 3) - at(a, com, 3)) / h }
+    local wx, wy, wz = own.turnTo(a, b)
+    local k = 90 / math.pi / h
+    return v, { X = wx * k, Y = wy * k, Z = wz * k }
 end
 
 function M.rawSample(buf, renderT)
@@ -1053,7 +1223,11 @@ function M.rawSample(buf, renderT)
     if n >= 2 and renderT > last.st then
         -- Late packets: carry on along the last motion for a moment.
         local prev = buf[n - 1]
-        local t = 1 + math.min(renderT - last.st, FC.AHEAD) / math.max(last.st - prev.st, 0.001)
+        for i = n - 1, 1, -1 do
+            prev = buf[i]
+            if last.st - prev.st >= FC.APART then break end
+        end
+        local t = 1 + math.min(renderT - last.st, FC.AHEAD) / math.max(last.st - prev.st, FC.APART)
         return { x = lerp(prev.x, last.x, t), y = lerp(prev.y, last.y, t), z = lerp(prev.z, last.z, t),
             pitch = last.pitch, yaw = lerpAngle(prev.yaw, last.yaw, t), roll = last.roll }
     end
@@ -1395,13 +1569,16 @@ local function follow(key, actor, s)
     -- A boat moored in the other game: the hull's physics off here too. With it on,
     -- this copy drifted between frames and was put back half the frames, and the
     -- moored boat shook for this player (2026-11-19).
-    if s.held or M.followKinematic or M.riding(key) then
+    if s.held or M.followKinematic then
         setHullPhysics(key, actor, false, true)
     elseif hulls[key] then
         setHullPhysics(key, actor, true, nil, true)
     end
     local renderT = FC.now() - lag
     local p = sample(buf, renderT)
+    -- The pose as played, before a late place is reached gradually (FC.eased) and a long step is
+    -- cut below: what the hull's speed is taken from.
+    local raw = { x = p.x, y = p.y, z = p.z, pitch = p.pitch, yaw = p.yaw, roll = p.roll, vx = p.vx, vy = p.vy, vyaw = p.vyaw }
     FC.course[key] = FC.eased(FC.course[key], p, buf, renderT)
     local q0 = placedCount.prevRaw
     if q0 then
@@ -1419,6 +1596,14 @@ local function follow(key, actor, s)
     local hull = body(actor)
     if own.wildJump(key, actor, hull, p, s) then return end
     c0 = own.cost("sample", c0)
+    local driven = false
+    if M.DRIVE.ON and hull and FC.dt and not s.held and not M.followKinematic then
+        local okD, yes = pcall(own.drive, key, hull, buf, renderT, raw, p, FC.dt, own.frameNo)
+        driven = okD and yes
+        if not okD and not s.driveErr then s.driveErr = true log("boat %s: driven to its place: %s", key, tostring(yes)) end
+    else
+        own.driven[key] = nil
+    end
     -- An unchanged pose is only skipped while the boat is still where it was
     -- put: a moored, held boat sends the same pose for minutes, and the
     -- follower's own boat drifted off meanwhile (2026-11-18). Asked only when
@@ -1427,7 +1612,7 @@ local function follow(key, actor, s)
     -- placed frame for nothing.
     local q = lastPlaced[key]
     local limMove, limAngle, far = own.skipLimits(p)
-    local same = samePose(q, p, limMove, limAngle)
+    local same = not driven and samePose(q, p, limMove, limAngle)
     if same then
         local root = hull or actor.RootComponent
         local cl, cr = root:K2_GetComponentLocation(), root:K2_GetComponentRotation()
@@ -1438,7 +1623,10 @@ local function follow(key, actor, s)
             same = false
         end
     end
-    if not same then
+    if driven then
+        lastPlaced[key] = p
+        placedCount.placed = placedCount.placed + 1
+    elseif not same then
         -- Told before the hull moves: the cables on it are dragged along and
         -- whip for a moment otherwise (user 2026-12-07).
         local was = lastPlaced[key]
@@ -1472,11 +1660,16 @@ local function follow(key, actor, s)
             if native.set(hull, "world", loc.X, loc.Y, loc.Z, rot.Pitch, rot.Yaw, rot.Roll, M.teleport) == false then
                 hull:K2_SetWorldLocationAndRotation(loc, rot, false, {}, M.teleport)
             end
-            -- The follower's hull has no motion of its own: something pulling
-            -- it here (a data cable plugged in, 2026-11-18) built up speed
-            -- under the teleports, the boat shook and could fly off once
-            -- this game took over.
-            stillBody(actor, nil, hull)
+            -- The follower's hull has no motion of its own but the playback's:
+            -- something pulling it here (a data cable plugged in, 2026-11-18)
+            -- built up speed under the teleports, the boat shook and could fly
+            -- off once this game took over.
+            local okP, done = false, false
+            if M.DRIVE.ON and FC.dt then
+                okP, done = pcall(function() return own.setSpeed(hull, own.playedSpeed(buf, renderT, raw, own.comOf(key, hull, p))) end)
+                if not okP and not s.playErr then s.playErr = true log("boat %s: speed as played: %s", key, tostring(done)) end
+            end
+            if not (okP and done) then stillBody(actor, nil, hull) end
         else
             M.moveActor(actor, loc, rot)
         end
@@ -2523,7 +2716,7 @@ local function endCarry()
     if carry.frames > 5 then
         log.debug("airborne on the boat: %d frames, cage %.0f cm", carry.frames, carry.dist)
     end
-    carry.key, carry.frames, carry.dist = nil, 0, 0
+    carry.key, carry.frames, carry.dist, carry.v = nil, 0, 0, nil
 end
 
 -- The boat under the character and its key, kept per base (by address) for
@@ -2599,7 +2792,7 @@ function own.carryPaused(pawn, mode)
     if not b then own.unpin() return false end
     local kml = UEHelpers.GetKismetMathLibrary()
     local one = { X = 1, Y = 1, Z = 1 }
-    local l, r = b:K2_GetActorLocation(), b:K2_GetActorRotation()
+    local l, r = own.deckPose(b, carry.key)
     if not carry.pin then
         local p = pawn:K2_GetActorLocation()
         local rel = kml:InverseTransformLocation(kml:MakeTransform(carry.loc, carry.rot, one), p)
@@ -2659,62 +2852,64 @@ function M.fallHeight(z)
     return math.max(0, own.stoodZ + boatRose - z)
 end
 
--- On the stairs of a boat another player drives (see M.followKinematic for why he was
--- pushed down them): while he is on sloping floor under way the hull is without
--- physics, and the mod carries him with the boat in the frame it is placed and tells
--- the engine that is done (OldBaseLocation/OldBaseQuat). Not all the time on board:
--- taken over without physics the boat leapt 3 m, so LINGER is shorter than the way from
--- the stairs to the wheel. Found and measured by Bemno (upstream 2026-12-27).
-M.ride = { SLOPE = 0.95, SPEED = 100, LINGER = 1, JUMP = 200, AHEAD = 50, EVERY = 0.1, looked = 0, at = -100 }
-function M.riding(key)
-    return M.ride.key == key and now() - M.ride.at < M.ride.LINGER
+-- A character is two bodies: the capsule that walks, and a physical cylinder
+-- (CollisionCylinderPhysical) the game draws after it, and it after the cylinder. In a jump the
+-- game brakes the cylinder to the body's own speed, which is none against the world for a jump on
+-- the spot: at 50 km/h it was up to 3 m astern in every jump, in the walls and things there, and
+-- held the body at them. So in the air over a boat under way (CYL_BOAT cm/s; slower, the game does
+-- it by itself) it gets the boat's speed there, the body's own, and what closes the gap (CYL_CLOSE
+-- a second). Up and down too: set every frame with the speed it had at the take-off, it went on
+-- falling in a jump right after a landing, out of the body's feet, and drove the body up.
+CFG.CYL_CLOSE, CFG.CYL_BOAT = 10, 100
+function own.cylinderOf(pawn, info)         -- kept with the pawn (own.pawnInfo)
+    local c = info.cyl
+    if c and c:IsValid() then return c end
+    local ok, y = pcall(function() return pawn.CollisionCylinderPhysical end)
+    c = ok and y and y.IsValid and y:IsValid() and y or nil
+    info.cyl = c
+    return c
 end
-function M.ride.yaw(q)
-    return math.deg(math.atan(2 * (q.W * q.Z + q.X * q.Y), 1 - 2 * (q.Y * q.Y + q.Z * q.Z)))
+function own.flyCylinder(pawn, cyl, b, l)
+    local hull = body(b)
+    if not hull then return end
+    local q = cyl:K2_GetComponentLocation()
+    local h, u = hull:GetPhysicsLinearVelocityAtPoint(l, own.none()), pawn:GetVelocity()
+    if h.X ^ 2 + h.Y ^ 2 < CFG.CYL_BOAT ^ 2 then return end
+    cyl:SetPhysicsLinearVelocity({ X = h.X + u.X + (l.X - q.X) * CFG.CYL_CLOSE, Y = h.Y + u.Y + (l.Y - q.Y) * CFG.CYL_CLOSE,
+        Z = h.Z + u.Z + (l.Z - q.Z) * CFG.CYL_CLOSE }, false, own.none())
 end
--- A slow walker is held at the foot of the stairs and never gets onto the slope: it is
--- also looked for just ahead of his feet, the way he walks.
-function M.ride.ahead(pawn, cm)
-    local ride, t = M.ride, now()
-    if t - ride.looked < ride.EVERY then return false end
-    ride.looked = t
-    local a = cm:GetCurrentAcceleration()
-    local d = math.sqrt(a.X ^ 2 + a.Y ^ 2)
-    if d < 1 then return false end
-    local l = pawn:K2_GetActorLocation()
-    local x, y = l.X + a.X / d * ride.AHEAD, l.Y + a.Y / d * ride.AHEAD
-    local foot = l.Z - pawn.CapsuleComponent:GetScaledCapsuleHalfHeight()
-    local hit, col = {}, { R = 0, G = 0, B = 0, A = 0 }
-    local found = StaticFindObject(CFG.KSL):LineTraceSingle(pawn, { X = x, Y = y, Z = foot + 60 },
-        { X = x, Y = y, Z = foot - 60 }, 0, false, {}, 0, hit, true, col, col, 0)
-    local n = found and hit.ImpactNormal
-    return n and n.Z > 0.6 and n.Z < ride.SLOPE
-end
-function M.carryOnStairs(pawn, cm, key)
-    local ride, s = M.ride, remote[key]
-    if not (s and s.v and M.peerControls(key)) then ride.key = nil return end
-    if s.v.X ^ 2 + s.v.Y ^ 2 > ride.SPEED ^ 2 and (cm.CurrentFloor.HitResult.ImpactNormal.Z < ride.SLOPE or ride.ahead(pawn, cm)) then
-        ride.key, ride.at = key, now()
-    end
-    if not (M.riding(key) and hulls[key]) then return end
-    local kml = UEHelpers.GetKismetMathLibrary()
-    local tr = pawn.BasedMovement.MovementBase:K2_GetComponentToWorld()
-    local tl, tq, sc, ol, oq = tr.Translation, tr.Rotation, tr.Scale3D, cm.OldBaseLocation, cm.OldBaseQuat
-    if math.abs(tl.X - ol.X) + math.abs(tl.Y - ol.Y) + math.abs(tl.Z - ol.Z) > ride.JUMP then return end
-    local function at(l, q)
-        return { Translation = { X = l.X, Y = l.Y, Z = l.Z }, Rotation = { X = q.X, Y = q.Y, Z = q.Z, W = q.W }, Scale3D = { X = sc.X, Y = sc.Y, Z = sc.Z } }
-    end
-    local old, new = at(ol, oq), at(tl, tq)
-    own.movedBy = "on the stairs"
-    pawn:K2_SetActorLocation(kml:TransformLocation(new, kml:InverseTransformLocation(old, pawn:K2_GetActorLocation())), false, {}, true)
-    local turn = wrap(ride.yaw(new.Rotation) - ride.yaw(old.Rotation))
-    if math.abs(turn) > 0.0001 then
-        local r, pc = pawn:K2_GetActorRotation(), localPC()
-        pawn:K2_SetActorRotation(Rot(RotP(r) or 0, r.Yaw + turn, r.Roll), true)
-        local c = pc:GetControlRotation()
-        pc:SetControlRotation(Rot(RotP(c) or 0, c.Yaw + turn, c.Roll))
-    end
-    cm.OldBaseLocation, cm.OldBaseQuat = new.Translation, new.Rotation
+
+-- A wall met in the air. The game gives the character the wall's own speed there (as far as it
+-- goes through the wall), which is right where a jump has the boat's speed in it, as in
+-- singleplayer. Here the character is carried by its place and its speed is against the deck:
+-- the boat's came on top, and who jumped at a wall facing the stern flew back off it, 7.5 m at
+-- 50 km/h; at one facing the bow he stuck to it. So that part is taken off again. The way
+-- through the wall is the way the speed has just changed: if that is one the boat goes, and the
+-- character now moves that way at most as fast as the boat, it has it from the wall (all of it,
+-- or a part of it where they only grazed). Nor does a wall lift: one that leans with the boat
+-- gave some speed upwards at each touch.
+--   WALL_KICK: cm/s in one frame, more than a player can steer in the air;
+--   WALL_LEAST: cm/s of the boat through the wall below which nothing is done;
+--   WALL_MORE: so much faster than the wall it may have been thrown.
+CFG.WALL_KICK, CFG.WALL_LEAST, CFG.WALL_MORE = 100, 100, 1.3
+function own.offWall(pawn, cm, b, l)
+    local v, u = cm.Velocity, carry.v
+    local x, y, z = v.X, v.Y, v.Z
+    carry.v = { x = x, y = y, z = z }
+    if not u then return end
+    local nx, ny = x - u.x, y - u.y
+    local d = math.sqrt(nx * nx + ny * ny)
+    if d < CFG.WALL_KICK then return end
+    local hull = body(b)
+    if not hull then return end
+    nx, ny = nx / d, ny / d
+    local h = hull:GetPhysicsLinearVelocityAtPoint(l, own.none())
+    local wall, speed = h.X * nx + h.Y * ny, x * nx + y * ny
+    if wall < CFG.WALL_LEAST or speed <= 0 or speed > CFG.WALL_MORE * wall then return end
+    x, y, z = x - speed * nx, y - speed * ny, math.min(z, u.z)
+    cm.Velocity = { X = x, Y = y, Z = z }
+    carry.v = { x = x, y = y, z = z }
+    return true
 end
 
 -- Walking on a boat this was about 28 game calls a frame. Whether the pawn is
@@ -2748,9 +2943,8 @@ local function carryAirborne()
         local was, loc, rot = carry.key, carry.loc, carry.rot
         endCarry()
         if b then
-            carry.key, carry.loc, carry.rot = bkey, b:K2_GetActorLocation(), b:K2_GetActorRotation()
+            carry.key, carry.loc, carry.rot = bkey, own.deckPose(b, bkey)
             if was == bkey and remote[bkey] then own.deckStep = { loc, rot, carry.loc, carry.rot } end
-            pcall(M.carryOnStairs, pawn, cm, bkey)
         end
         return
     end
@@ -2760,7 +2954,7 @@ local function carryAirborne()
     local kml = UEHelpers.GetKismetMathLibrary()
     local one = { X = 1, Y = 1, Z = 1 }
     local old = kml:MakeTransform(carry.loc, carry.rot, one)
-    local l, r = b:K2_GetActorLocation(), b:K2_GetActorRotation()
+    local l, r = own.deckPose(b, carry.key)
     local p = pawn:K2_GetActorLocation()
     local rel = kml:InverseTransformLocation(old, p)
     if math.abs(rel.X) > CFG.CARRY_MAX_DIST or math.abs(rel.Y) > CFG.CARRY_MAX_DIST then endCarry() return end
@@ -2769,6 +2963,10 @@ local function carryAirborne()
     carry.loc, carry.rot = l, r
     own.movedBy = "in the air"
     pawn:K2_SetActorLocation(dest, true, {}, false)
+    local okW, errW = pcall(own.offWall, pawn, cm, b, dest)
+    if not okW and not own.wallSaid then own.wallSaid = true log.warn("boat: a wall met in the air: %s", tostring(errW)) end
+    local cyl = own.cylinderOf(pawn, info)
+    if cyl then pcall(own.flyCylinder, pawn, cyl, b, dest) end
     carry.frames = carry.frames + 1
     carry.dist = carry.dist + math.sqrt((dest.X - p.X) ^ 2 + (dest.Y - p.Y) ^ 2)
 end
@@ -2784,28 +2982,13 @@ function M.asCameraSees(l)
     return kml:TransformLocation(kml:MakeTransform(s[1], s[2], one), kml:InverseTransformLocation(kml:MakeTransform(s[3], s[4], one), l))
 end
 
--- What the player places (a blueprint, a mounted cable's route) the game aims later in this
--- frame, from the camera as the last frame left it, at the deck placed just now: under way
--- the aim jumped over the deck and no cable could be laid straight (user 2027-01-02). While
--- something is being placed the camera's kept place takes the deck's step too; the game
--- sets it anew at the end of every frame.
-function own.aimAlong(pawn)
-    local s = own.deckStep
-    if not (s and pawn) then return end
-    local item = pawn.LocationFabricatorPlacementComponent.CurrentItem
-    if not (item and item:IsValid()) then return end
-    local kml, one = UEHelpers.GetKismetMathLibrary(), { X = 1, Y = 1, Z = 1 }
-    local at = localPC().PlayerCameraManager.CameraCachePrivate.POV.Location
-    local l = kml:TransformLocation(kml:MakeTransform(s[3], s[4], one),
-        kml:InverseTransformLocation(kml:MakeTransform(s[1], s[2], one), { X = at.X, Y = at.Y, Z = at.Z }))
-    at.X, at.Y, at.Z = l.X, l.Y, l.Z
-end
-
 -- Other modules that move things every frame (npc.lua).
 local frameCallbacks = {}
 M.watchJump = function() return own.watchJump() end   -- tests
 M.carryPaused = function(pawn, mode) return own.carryPaused(pawn, mode) end   -- tests
 M.carryState = function() return carry end   -- tests
+M.offWall = function(...) return own.offWall(...) end   -- tests
+M.flyCylinder = function(...) return own.flyCylinder(...) end   -- tests
 function M.addFrame(fn) frameCallbacks[#frameCallbacks + 1] = fn end
 
 -- Trap (2026-11-19): the boat this game moves jolted while the guest drove, never
@@ -2904,6 +3087,7 @@ local function onFrame(fromHook)
     end
     -- A new frame for poseNow: the boats are placed below.
     fr.poseFrame = fr.poseFrame + 1
+    own.frameNo = fr.poseFrame
     local named = fr.partNamed
     local ok, err = pcall(followAll)
     if next(hold) then
@@ -2935,8 +3119,7 @@ local function onFrame(fromHook)
     local okA, errA = pcall(carryAirborne)
     own.lastPawn.prevT = own.lastPawn.t
     -- The pawn carryAirborne found valid this frame; nil after an error there.
-    local aimer = okA and own.framePawn or nil
-    pcall(own.watchJump, aimer)
+    pcall(own.watchJump, okA and own.framePawn or nil)
     own.framePawn = nil
     if not okA then
         if not carryFailed then log.error("boat air error: %s", tostring(errA)) end
@@ -2957,9 +3140,6 @@ local function onFrame(fromHook)
         -- Folded per callback (faults.lua): a lasting error was a line every frame.
         if not okF then require("faults").fold("frame:" .. i, "frame error", errF) end
     end
-    -- After the callbacks: marks.lua draws names for the camera as it was.
-    local okG, errG = pcall(own.aimAlong, aimer)
-    if not okG then require("faults").fold("aim", "aim error", errG) end
     if not ok then log.error("boat loop error: %s", tostring(err)) end
     -- What this frame sent (pos, carried crates, the boat) out to coopnet
     -- now, not when the next line or the next frame comes (net.lua buffers).
@@ -3228,6 +3408,12 @@ function M.poseNow(key, fresh)
     end
     local tf, rot = b:GetTransform(), b:K2_GetActorRotation()
     local l = tf.Translation
+    -- One that the physics takes to its place in this frame (own.drive): where it will be then.
+    local d = not fresh and own.drivenAt(key)
+    if d then
+        l, rot = { X = d.x, Y = d.y, Z = d.z }, Rot(d.pitch, d.yaw, d.roll)
+        tf = own.drivenTf(key)
+    end
     if not c or c.raw ~= raw then
         c = { stamp = 0 }
         fr.poseCache[key] = c
@@ -3785,7 +3971,7 @@ function M.tick()
             else
                 if remote[key] and now() - remote[key].t > 1.0 then
                     log("boat %s: no updates, releasing", key)
-                    -- Off for the stairs (M.ride): follow, which turns it on, runs no longer.
+                    -- Off in follow (held there): follow, which turns it on again, runs no longer.
                     if not remote[key].held then setHullPhysics(key, actor, true, nil, true) end
                     remote[key] = nil
                 end
@@ -3998,7 +4184,7 @@ end
 -- world were kept after a reload, and the host's boat tick took 140 ms
 -- from then on (2026-11-21).
 function M.reset()
-    own.defaults, FC.course, M.ride.key = {}, {}, nil
+    own.defaults, FC.course, own.driven, own.coms = {}, {}, {}, {}
     lastPlaced, tickMyKey = {}, nil
     fr.poseCache = {}
     fr.under.addr, fr.under.boat, fr.under.key = nil, false, nil

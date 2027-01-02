@@ -69,7 +69,7 @@ Network protocol 0.5.10-mp8: all players need this build.
 - Loose things on an elevator hopped and fell over for a guest: they ride fixed to its floor and are loose again when it stops (report 20270101-213553).
 - A machine another player built on the boat could shove it, up to throwing it into the air: only its main part was joined to the hull. Its other solid parts are joined too.
 - A large crate that fell through the hull of a sailing boat was lost under the sea: it is put back where it last lay.
-- On a boat another player steers, a player was pushed down its stairs or stuck on them: on stairs the mod now carries the player along with the boat (after Bemno; not seen in the game yet).
+- A boat another player steers had no speed in this game: it was put in a new place every frame. Thrown to the bow at 50 km/h a thing fell before the hand, to the stern it flew twice as fast, to the sides it was swept astern; what was dropped in the run lost the run's speed, a wall met in a jump threw the player aside, and he was pushed down the stairs. The boat now gets the speed that takes it to its place, and the game's physics moves it as it does for the one who steers.
 - A boat another player steers jumped up to 3 m when this game or the driver's had long frames: lost time is made good in the same frame, and a late place is reached gradually (after Bemno; not seen in the game yet).
 - The boat's place was sent as the middle of the map for a moment when its owner came back from far away. Such a jump is now held back.
 - A boat another player steered more than 500 m away was unloaded in the other games and came back with cables and parts missing. It stays loaded at any distance now.
@@ -114,7 +114,7 @@ Network protocol 0.5.10-mp8: all players need this build.
 - What a guest dropped on a boat under way stayed hanging in the air: it now falls onto the deck.
 - What one player dropped could not be grabbed by the others, only put into the backpack.
 - A guest picking something up on a boat under way waited up to 3 seconds while it dragged along the deck behind them: it is now given the speed the deck lacks for the game's physics and comes as it does for the host (not seen in the game yet).
-- Something heavy held in the hands lagged behind and fell out of them on a fast boat another player steers; it gets the same speed (after Bemno; not seen in the game yet).
+- Something held in the hands lagged behind and could fall out of them on a fast boat another player steers: the boat has its speed there too (see Boat and vehicles).
 - A thing set down on a table of a boat another player steers sank into it and was thrown out again by the owner's game: what is fastened is now solid while something is carried beside it (after Bemno; not seen in the game yet).
 - A crate's name, colour and icons changed by one player were seen by the others only after joining again (after Bemno; not seen in the game yet).
 - A charged battery or fuelled backpack came out of a shared box empty (not seen in the game yet).
