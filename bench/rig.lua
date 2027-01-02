@@ -54,6 +54,14 @@ local function me()
     return pawn, pc
 end
 
+-- At the wheel the pawn is the boat: a teleport moved the whole boat, and the cables on
+-- it flew about in every game (2027-01-02).
+local function onFoot()
+    local pawn, pc = me()
+    if not pawn:IsA(class("/Script/Engine.Character")) then fail("in a vehicle; get out first, or the vehicle is moved") end
+    return pawn, pc
+end
+
 local function find(key)
     local slot = key:match("^player(%d+)$")
     local a
@@ -284,7 +292,7 @@ end
 
 -- The game's own teleport: waits until the ground there is loaded.
 C["goto"] = function(a)
-    local pawn, pc = me()
+    local pawn, pc = onFoot()
     local to, thing = spot(a.at)
     local yaw = a.yaw or pc:GetControlRotation().Yaw
     -- Before the thing, not in it, and turned to it; without a side before the broad one.
@@ -321,7 +329,7 @@ function C.walk(a)
     local near = (a.within or WALK_NEAR / 100) * 100
     local best, bestAt = math.huge, t0
     local function step()
-        local pawn = me()
+        local pawn = onFoot()
         local l = pawn:K2_GetActorLocation()
         local dx, dy = to.X - l.X, to.Y - l.Y
         local d, t = math.sqrt(dx * dx + dy * dy), os.clock()
@@ -532,7 +540,7 @@ end
 -- Cables: the ways tried in two copies of the game on 2026-12-19 -------------------
 
 local function toSocket(s)
-    local pawn, l = me(), s:K2_GetComponentLocation()
+    local pawn, l = onFoot(), s:K2_GetComponentLocation()
     for _, o in ipairs({ { 80, 80, 60 }, { -80, 80, 60 }, { 80, -80, 60 }, { -80, -80, 60 }, { 0, 0, 200 }, { 200, 0, 100 }, { -200, 0, 100 }, { 0, 200, 100 }, { 0, -200, 100 } }) do
         -- False where something stands.
         if pawn:K2_TeleportTo({ X = l.X + o[1], Y = l.Y + o[2], Z = l.Z + o[3] }, pawn:K2_GetActorRotation()) then return end

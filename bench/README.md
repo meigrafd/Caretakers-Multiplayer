@@ -39,7 +39,7 @@ py -3.13 bench\rig.py compare radius=20
 py -3.13 bench\rig.py stop
 ```
 
-`start <world> [guests=1]` copies the world to `RigTest` and plays only in that copy. `save` and then `start` without a world loads it again as saved: many faults show only after that. `stop` closes the copies, removes the copied world and the `steam_appid.txt` that lets a second copy start. It also points Continue on the title screen back to your own last game. What a session leaves as the guest's copy (`_client.sav`) is from the rig afterwards.
+`start <world> [guests=1]` copies the world to `RigTest` and plays only in that copy. `start` without a world takes a fresh copy of the same world again, so that no test begins with what the one before left lying about. `save` and then `start keep=true` loads the copy as saved: many faults show only after that. `stop` closes the copies, removes the copied world and the `steam_appid.txt` that lets a second copy start. It also points Continue on the title screen back to your own last game. What a session leaves as the guest's copy (`_client.sav`) is from the rig afterwards.
 
 Your worlds and singleplayer saves are copied to `bench\.rig\saves-<time>` first, the last three are kept. `stop` names worlds that were there before and are not now; it puts nothing back by itself.
 

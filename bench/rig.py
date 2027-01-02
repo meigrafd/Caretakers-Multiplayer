@@ -345,9 +345,10 @@ def launch(game, folder):
         time.sleep(0.5)
 
 
-def start(world=None, guests=1):
-    """Host and guests in a copy of the world; without a world: again in the copy as last
-    saved (save, then start = a reload)."""
+def start(world=None, guests=1, keep=False):
+    """Host and guests in a fresh copy of the world; without a world: of the same one again.
+    keep: in the copy as last saved (save, then start keep=true = a reload). Never by itself:
+    what one test threw about or took apart was taken for a fault of the mod in the next."""
     guests = int(guests)
     if not 0 <= guests <= MAX_GUESTS:
         raise RigError(f"0 to {MAX_GUESTS} guests")
@@ -360,18 +361,23 @@ def start(world=None, guests=1):
             raise RigError("The Last Caretaker (or its coopnet) is running: close it first, the copies share its saves")
         time.sleep(1)
     have = worlds(saved)
-    if not world and not (session and WORLD in have):
+    named = world
+    if keep and world:
+        raise RigError("keep=true plays on in the copy there is: no world with it")
+    if not keep and not world and session:
+        world = session.get("world")
+    if not world and not (keep and session and WORLD in have):
         raise RigError("which world? " + ", ".join(sorted(have)))
     if world and world not in have:
         raise RigError(f"no world {world}; there are: " + ", ".join(sorted(have)))
-    if world == WORLD or (world and WORLD in have and not session):
+    if world == WORLD or (named and WORLD in have and not session):
         raise RigError(f"{WORLD} is the name of the rig's own copy" + ("" if world == WORLD else ", and a world of that name is there already: rename it"))
-    # A reload keeps the copies made before the test: newer ones would push them out.
-    backup = back_up(saved, WORK) if world else pathlib.Path(session["backup"])
+    # Started again, the copies made before the test are kept: newer ones would push them out.
+    backup = back_up(saved, WORK) if named else pathlib.Path(session["backup"])
     app_id = folder / "steam_appid.txt"
     # Written down before anything changes: stop() tidies up after a start that failed too.
     session = session or {"app_id": not app_id.exists()}
-    write_session({**session, "backup": str(backup)})
+    write_session({**session, "backup": str(backup), "world": world or session.get("world")})
     if world:
         shutil.copy2(have[world], have.get(WORLD, saved / "CoopWorlds" / f"{WORLD}.sav"))
     if not app_id.exists():
@@ -462,8 +468,8 @@ def run(words):
         if len(named) > 1:
             raise RigError("start takes one world")
         args = arguments([w for w in rest if "=" in w])
-        if set(args) - {"guests"}:
-            raise RigError("start takes a world and guests=<number>")
+        if set(args) - {"guests", "keep"}:
+            raise RigError("start takes a world, guests=<number> and keep=true")
         return start(named[0] if named else None, **args)
     if what == "stop":
         return stop()

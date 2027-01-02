@@ -74,6 +74,7 @@ under = mesh
 detector = { IsValid = function() return true end, GetHoverReference = function() return under end,
     OnInteractStart = function(_, i) calls[#calls + 1] = "press " .. i .. " at " .. clock return accepts ~= false end,
     OnInteractRelease = function() calls[#calls + 1] = "release at " .. clock end }
+function pawn:IsA() return not vehicle end
 function pawn:GetComponentByClass() return detector end
 function pawn:AddMovementInput(d) if not wall then self.p = { X = self.p.X + d.X * 5, Y = self.p.Y + d.Y * 5, Z = self.p.Z } end end
 function pawn:GetHealth(h, m) h.Health, m.MaxHealth = 75.04, 200 return true end
@@ -221,6 +222,13 @@ def test_walk_arrives_or_says_it_is_stuck(world):
     world.run("wall = true")
     v = ask(world, "walk", at="5000,0,0")["value"]
     assert v["arrived"] is False and v["left"] == pytest.approx(40.5, abs=1)
+
+
+def test_nobody_is_moved_while_at_the_wheel(world):
+    world.run("vehicle = true")
+    for command in ("goto", "walk"):
+        answer = ask(world, command, at="1000,0,0")
+        assert "in a vehicle" in str(answer), answer
 
 
 def test_give_save_and_chat(world):
@@ -380,15 +388,21 @@ def test_start_plays_in_a_copy_and_stop_leaves_everything_as_it_was(pc):
     assert files(saved) == {**before, "CoopWorlds/RigTest.sav": before["CoopWorlds/Slot1.sav"]} and (folder / "steam_appid.txt").read_text() == "1783560"
     kept = files(pathlib.Path(out["backup"]))
     assert kept == {k: v for k, v in before.items() if "_client" not in k and ".backups" not in k}
-    # Played on and started again without a world: the copy as last saved, not a fresh one.
+    # Played on and started again: as last saved only when asked for, else a fresh copy.
     (saved / "CoopWorlds" / "RigTest.sav").write_text("played")
     (saved / "CoopWorlds" / "righost-RigTest.sav").write_text("the guest's copy")
     (saved / "CoopWorlds" / "Auto-RigTest-20270101-170925.sav").write_text("the mod's own before loading")
     for n in ("RigTest_2027-01-01_17_16_50", "mc-RigTest_2027-01-01_17_27_20"):
         (saved / "CoopWorlds" / ".backups" / f"{n}.sav").write_text("the game's own")
     (saved / "SaveGames" / "123" / "Account.sav").write_text("LastGame Coop/Auto-RigTest-20270101-170925")
-    assert rig.start()["backup"] == out["backup"] and files(pathlib.Path(out["backup"])) == kept
+    again = rig.start(keep=True)
+    assert again["backup"] == out["backup"] and again["copy_of"] is None and files(pathlib.Path(out["backup"])) == kept
     assert files(saved)["CoopWorlds/RigTest.sav"] == "played"
+    again = rig.start()
+    assert again["backup"] == out["backup"] and again["copy_of"] == "Slot1" and files(pathlib.Path(out["backup"])) == kept
+    assert files(saved)["CoopWorlds/RigTest.sav"] == before["CoopWorlds/Slot1.sav"]
+    with pytest.raises(rig.RigError, match="keep"):
+        rig.start("Slot1", keep=True)
     assert rig.stop()["worlds_missing_since_start"] == []
     assert files(saved) == before and not (folder / "steam_appid.txt").exists()
 
