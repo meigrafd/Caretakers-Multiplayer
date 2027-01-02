@@ -299,12 +299,36 @@ own.anchorsAt, own.anchorsHot = {}, {}      -- key -> last check; key -> every f
 function own.anchorObjects(part, t)
     if not part.objAt or t - part.objAt >= CFG.ANCHOR_RESOLVE or t < part.objAt then
         part.objAt = t
+        if part.held then pcall(own.winchOff, part) end     -- also one built anew
         part.ao, part.ro = StaticFindObject(part.anchor), StaticFindObject(part.root)
         part.co = part.cable and StaticFindObject(part.cable) or nil
     end
     return part.ao, part.ro, part.co
 end
 function own.physicsOff(a) a:SetSimulatePhysics(false) end
+-- The winch of a held anchor. The game pulls the hull to where the anchor lies (AnchorLockLocation,
+-- by AnchorStrength and the way to it), also with the anchor up when the anchor is without physics,
+-- as it is here; and that place stays where the boat last lay at anchor. While the hull is moved by
+-- the mod that hardly shows, but when the game that sails the boat hangs for over a second, this one
+-- lets go of the hull, and the winch had it at once: 25 to 61 m/s astern in five hangs of 3 s, the
+-- more the farther it had sailed, leaning up to 42 degrees and once right over. So the winch pulls
+-- nothing while the anchor is held; let go, it has its strength again and the anchor's own place.
+own.strength = {}           -- the anchor module's path -> its own strength
+function own.winchOff(part)
+    local m = part.module and StaticFindObject(part.module)
+    if not (m and m:IsValid()) then return end
+    local s = m.AnchorStrength
+    if type(s) == "number" and s ~= 0 then own.strength[part.module], m.AnchorStrength = s, 0 end
+end
+function own.winchOn(part, a)
+    local s = own.strength[part.module or ""]
+    local m = s and StaticFindObject(part.module)
+    if not (m and m:IsValid()) then return end
+    local l = a:K2_GetComponentLocation()
+    m.AnchorLockLocation = { X = l.X, Y = l.Y, Z = l.Z }
+    m.AnchorStrength = s
+    own.strength[part.module] = nil
+end
 function own.resetCable(c) c:Reset() end
 
 -- moved: the hull was placed this frame.
@@ -324,6 +348,7 @@ local function holdAnchors(key, actor, moved)
                 if not part.held then
                     pcall(own.physicsOff, a)
                     part.held = true
+                    pcall(own.winchOff, part)
                 elseif check and a:IsSimulatingPhysics(own.none()) then
                     pcall(own.physicsOff, a)
                     own.anchorsHot[key] = t + CFG.ANCHOR_HOT
@@ -352,7 +377,7 @@ local function releaseAnchors(key)
     -- Only held anchors: this runs every tick in the game that moves the boat, and
     -- putting every anchor under the spool each tick shoved the hull (2026-11-19).
     for _, part in ipairs(anchorParts[key] or {}) do
-        local a = part.held and StaticFindObject(part.anchor)
+        local a = (part.held or own.strength[part.module or ""]) and StaticFindObject(part.anchor)
         if a and a:IsValid() then
             pcall(function()
                 local r = StaticFindObject(part.root)
@@ -360,6 +385,7 @@ local function releaseAnchors(key)
                 local cable = part.cable and StaticFindObject(part.cable)
                 if cable and cable:IsValid() then cable:Reset() end
             end)
+            pcall(own.winchOn, part, a)
             -- Only a dropped anchor gets physics: a raised one is kept still under its
             -- spool by the game, and given physics it fell 1.6 km on its cable while the
             -- boat lay moored (bench 2026-11-19, AnchorSimulating true, AnchorDropped false).
@@ -4192,7 +4218,7 @@ function M.reset()
     -- old world: the own pawn, the levers, the anchors' checks.
     own.pawn, own.framePawn, own.lastPawn.l = { addr = nil, at = -100 }, nil, nil
     own.levers = { list = nil, n = -1, at = -100 }
-    own.anchorsAt, own.anchorsHot, own.gravityFull = {}, {}, {}
+    own.anchorsAt, own.anchorsHot, own.gravityFull, own.strength = {}, {}, {}, {}
     movementOff, catchup, orderedBoats, hold, rest, hulls = {}, {}, {}, {}, {}, {}
     boats, lastScan, remote, owner, described, lastPawnClass, bodies, bodySearch, lastSent = native.heldMap(), -100, {}, {}, {}, nil, native.heldMap(), {}, {}
     own.forced, own.quiet, own.corrected, own.tickAt, own.idle = {}, {}, {}, nil, {}

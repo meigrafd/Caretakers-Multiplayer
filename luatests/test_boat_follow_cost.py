@@ -374,3 +374,22 @@ def test_a_boat_another_game_moves_stays_loaded_at_any_distance(game):
     # This game moves it: loaded by distance again, as in singleplayer.
     game.run('own.keepLoaded(KEY, ACTOR, false)')
     assert game.eval('PC.RuntimeGrid') == "None"
+
+
+def test_a_held_anchor_does_not_pull_the_boat_to_where_it_once_lay(game):
+    """The winch pulls the hull to the anchor's place by its strength, and that place stays where the
+    boat last lay at anchor: let go by this game for a moment, the boat went astern with up to 61 m/s."""
+    game.run(SETUP)
+    game.run("MODULE.AnchorStrength = 1000 MODULE.AnchorLockLocation = { X = 9, Y = 9, Z = 9 }")
+    game.run("function ANCHOR:K2_GetComponentLocation() return { X = 1, Y = 2, Z = 3 } end anchors() frame(0)")
+    assert game.eval("MODULE.AnchorStrength") == 0
+    # A module built anew has its strength again: taken once more.
+    game.run("MODULE.AnchorStrength = 1000 for _ = 1, 140 do frame(0) end")
+    assert game.eval("MODULE.AnchorStrength") == 0
+    # This game moves the boat now: its strength again, and the place where the anchor is.
+    game.run("release = find('releaseAnchors') release(KEY)")
+    assert game.eval("MODULE.AnchorStrength") == 1000
+    assert [game.eval(f"MODULE.AnchorLockLocation.{k}") for k in "XYZ"] == [1, 2, 3]
+    # The list was made anew in between (nothing in it counts as held): still given back.
+    game.run("anchors() frame(0) anchors() release(KEY)")
+    assert game.eval("MODULE.AnchorStrength") == 1000
