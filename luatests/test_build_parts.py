@@ -140,3 +140,22 @@ def test_parts_that_cannot_be_read_do_not_undo_the_build(game):
     assert sum("not joined" in l for l in table(game.eval('logged'))) == 1
     game.run('runDelayed()')
     assert table(game.eval('aliases')) == ["2:600=771"]
+
+
+@pytest.mark.parametrize("on,part", [("BATTERY", True), ("SHIP", False)])
+def test_a_port_on_another_module_stays_on_it_and_is_told(game, on, part):
+    """Put onto the hull a guest's data ports were the ship's (user 2027-01-02)."""
+    _start(game)
+    game.run("""
+        BOAT, WELDS = true, true
+        SHIP = { IsValid = function() return true end, GetAddress = function() return "ship" end }
+        BATTERY = { IsValid = function() return true end, GetAddress = function() return "battery" end }
+        build.boatAbove = function() return SHIP end
+        package.loaded.persist = package.loaded.persist or require("persist")
+        package.loaded.persist.tell = function(a) told = a return true end
+        """ + BUILT.replace("glass = part(", "hang = part(\"hang\", nil, 3) hang.GetOwner = function() return %s end "
+                            "a.RootComponent.parent = hang glass = part(" % on)
+             .replace("props.weldOnBoat = function(c) c", "props.weldOnBoat = function(c, _, b, p) given = { b, p } c"))
+    assert game.eval("given[1] == SHIP") is True
+    assert game.eval("given[2] ~= nil and given[2] == hang") is part
+    assert game.eval("told == made") is True

@@ -675,7 +675,12 @@ local function fastenOnBoat(a)
     local l = root:K2_GetComponentLocation()
     local b = M.boatAbove(a)
     if not (b or props.onBoat(l)) then return false end
-    props.weldOnBoat(root, l, b)
+    -- On another module it stays on that one. Moved to the hull, a guest's data ports on
+    -- batteries were the ship's in the host's save, and after the next load their cables
+    -- carried the ship's values (2027-01-02).
+    local on = root:GetAttachParent()
+    if not (b and on and on:IsValid() and on:GetOwner():GetAddress() ~= b:GetAddress()) then on = nil end
+    props.weldOnBoat(root, l, b, on)
     M.fastenParts(a)
     return true
 end
@@ -817,6 +822,8 @@ local function buildRemote(key, classPath, loc, rot, peerModuleId, itemPath, m, 
     claim(placed)
     local okB, onBoat = pcall(fastenOnBoat, a)
     if not okB then log.error("build: attach to boat: %s", tostring(onBoat)) end
+    local okT, errT = pcall(require("persist").tell, a)
+    if not okT then log.error("build: %s not told what it hangs on: %s", placed, tostring(errT)) end
     log.debug("build: %s on the boat: %s%s", placed, tostring(okB and onBoat), vehicle and " (a vehicle: loose, its own physics)" or "")
     if okB and onBoat then placed = nil end
     -- What falls gets its collision back now, at its place: for half a second

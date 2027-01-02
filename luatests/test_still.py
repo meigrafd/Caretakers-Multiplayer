@@ -105,4 +105,4 @@ def test_loose_pieces_lose_their_physics_through_still_only(name):
     """Every place that turns the physics of a loose piece off; the one left is
     the boat's own hull (props.weldInto)."""
     raw = re.findall(r"(\w+(?:\.\w+)*):SetSimulatePhysics\(false\)", (SCRIPTS / name).read_text(encoding="utf-8"))
-    assert raw == (["parent"] if name == "props.lua" else [])
+    assert raw == (["body"] if name == "props.lua" else [])

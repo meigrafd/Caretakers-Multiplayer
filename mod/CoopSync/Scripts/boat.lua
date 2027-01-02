@@ -2696,6 +2696,23 @@ function M.asCameraSees(l)
     return kml:TransformLocation(kml:MakeTransform(s[1], s[2], one), kml:InverseTransformLocation(kml:MakeTransform(s[3], s[4], one), l))
 end
 
+-- What the player places (a blueprint, a mounted cable's route) the game aims later in this
+-- frame, from the camera as the last frame left it, at the deck placed just now: under way
+-- the aim jumped over the deck and no cable could be laid straight (user 2027-01-02). While
+-- something is being placed the camera's kept place takes the deck's step too; the game
+-- sets it anew at the end of every frame.
+function own.aimAlong(pawn)
+    local s = own.deckStep
+    if not (s and pawn) then return end
+    local item = pawn.LocationFabricatorPlacementComponent.CurrentItem
+    if not (item and item:IsValid()) then return end
+    local kml, one = UEHelpers.GetKismetMathLibrary(), { X = 1, Y = 1, Z = 1 }
+    local at = localPC().PlayerCameraManager.CameraCachePrivate.POV.Location
+    local l = kml:TransformLocation(kml:MakeTransform(s[3], s[4], one),
+        kml:InverseTransformLocation(kml:MakeTransform(s[1], s[2], one), { X = at.X, Y = at.Y, Z = at.Z }))
+    at.X, at.Y, at.Z = l.X, l.Y, l.Z
+end
+
 -- Other modules that move things every frame (npc.lua).
 local frameCallbacks = {}
 M.watchJump = function() return own.watchJump() end   -- tests
@@ -2830,7 +2847,8 @@ local function onFrame(fromHook)
     local okA, errA = pcall(carryAirborne)
     own.lastPawn.prevT = own.lastPawn.t
     -- The pawn carryAirborne found valid this frame; nil after an error there.
-    pcall(own.watchJump, okA and own.framePawn or nil)
+    local aimer = okA and own.framePawn or nil
+    pcall(own.watchJump, aimer)
     own.framePawn = nil
     if not okA then
         if not carryFailed then log.error("boat air error: %s", tostring(errA)) end
@@ -2851,6 +2869,9 @@ local function onFrame(fromHook)
         -- Folded per callback (faults.lua): a lasting error was a line every frame.
         if not okF then require("faults").fold("frame:" .. i, "frame error", errF) end
     end
+    -- After the callbacks: marks.lua draws names for the camera as it was.
+    local okG, errG = pcall(own.aimAlong, aimer)
+    if not okG then require("faults").fold("aim", "aim error", errG) end
     if not ok then log.error("boat loop error: %s", tostring(err)) end
     -- What this frame sent (pos, carried crates, the boat) out to coopnet
     -- now, not when the next line or the next frame comes (net.lua buffers).

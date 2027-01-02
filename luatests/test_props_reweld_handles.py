@@ -141,3 +141,90 @@ def test_a_held_thing_gets_the_speed_the_deck_lacks(game):
     for off in ("MINE = true", "MINE, WELDED = false, true", "WELDED, SPEED = false, 10", "SPEED, HAND = 1000, nil"):
         game.run(off)
         assert game.eval("frame()") is None, off
+
+
+def test_a_new_piece_drawn_to_the_player_gets_its_physics_and_the_boats_speed(game):
+    """Frozen as it came on a followed boat, a guest's dismantled parts stayed there
+    (user 2027-01-02)."""
+    game.run(HOOK + HANDLES)
+    game.run("""
+        FName = function(n) return n end
+        native.hold, native.held = function(o) return o end, function(k) return k end
+        require("boat").speedOf = function() return { X = 1000, Y = 0, Z = 5 } end
+        props.frameNow, props.prevFrameNow = function() return 0.02 end, function() return 0 end
+        props.deckBoat = function() return boatActor end
+        function new(tag)
+            added, physics = {}, nil
+            box = thing("Box", false)
+            box.RootComponent = { IsValid = function() return true end, SetSimulatePhysics = function(_, on) physics = on end,
+                SetPhysicsLinearVelocity = function(_, v) added[#added + 1] = v.X end }
+            function box:IsActorBeingDestroyed() return false end
+            function box:ActorHasTag(t) return t == tag end
+            flew = props.flies(box, { X = 0, Y = 0, Z = 0 }) props.frame()
+        end
+        new("Collecting")
+    """)
+    assert game.eval("flew") is True and game.eval("physics") is True
+    assert [round(v) for v in game.eval("added").values()] == [1240]
+    game.run('new("Detachable")')
+    assert game.eval("flew") is False and game.eval("physics") is None
+
+
+def _welds(game):
+    game.run(HOOK)
+    game.run("""
+        hullPhysics = {}
+        local function comp(name, owner, parent)
+            local c = { name = name, parent = parent }
+            function c:IsValid() return true end
+            function c:GetAddress() return name end
+            function c:GetOwner() return owner end
+            function c:GetFName() return { ToString = function() return name end } end
+            function c:GetAttachParent() return self.parent end
+            function c:IsSimulatingPhysics() return false end
+            function c:SetSimulatePhysics(on) if name == "VehicleMesh" then hullPhysics[#hullPhysics + 1] = on end end
+            function c:SetCollisionEnabled() end
+            function c:K2_GetComponentLocation() return { X = 0, Y = 0, Z = 0 } end
+            return c
+        end
+        boatActor.GetVelocity = function() return { X = 0, Y = 0 } end
+        HULL = comp("VehicleMesh", boatActor)
+        function boatActor:K2_GetComponentsByClass() return { HULL } end
+        battery = { IsValid = function() return true end, GetVelocity = function() return { X = 0, Y = 0 } end }
+        PART = comp("Root", battery, HULL)
+        port = { IsValid = function() return true end, SetActorEnableCollision = function() end }
+        ROOT = comp("PortRoot", port, PART)
+        into = {}
+        local misc = { IsValid = function() return true end, IsPrimitiveWelded = function() return true end,
+            WeldPrimitive = function(_, p, c) into[#into + 1] = p.name c.parent = p return true end }
+        StaticFindObject = function(path) if path:find("MiscBlueprint", 1, true) then return misc end end
+        FName = function(n) return n end
+        owned = {}
+        local i = 1
+        while true do
+            local n, f = debug.getupvalue(props.weldOnBoat, i)
+            if not n then break end
+            if n == "weldInto" then
+                for k = 1, 60 do
+                    local m = debug.getupvalue(f, k)
+                    if m == "ownsBoatPhysics" then debug.setupvalue(f, k, function(b) owned[#owned + 1] = b return true end) end
+                end
+            end
+            i = i + 1
+        end
+    """)
+
+
+def test_what_hangs_on_a_module_of_the_boat_is_joined_to_that_module(game):
+    """Torn off to the hull, a data port was the ship's (user 2027-01-02)."""
+    _welds(game)
+    game.run('props.weldOnBoat(ROOT, { X = 0, Y = 0, Z = 0 }, boatActor, PART)')
+    assert list(game.eval("into").values()) == ["Root"]
+    assert list(game.eval("hullPhysics").values()) == [True, False]     # on for the weld only
+    assert game.eval("owned[1] == boatActor") is True                   # the boat's owner counts, not the module's
+
+
+def test_what_hangs_on_the_boat_itself_is_joined_to_its_hull(game):
+    _welds(game)
+    game.run('props.weldOnBoat(ROOT, { X = 0, Y = 0, Z = 0 }, boatActor)')
+    assert list(game.eval("into").values()) == ["VehicleMesh"]

@@ -369,33 +369,44 @@ local function runtimeIdOf(actor)
     return id and id ~= 0 and id or nil
 end
 
+local function kml() return const(CFG.KML) end
+
 -- Sender: the socket each saved end is plugged into: of the sockets with the
 -- end's socket id (the same id on every module of a kind), the one where the
 -- record has the end. Its runtime id cannot tell: the boat's own sockets have
--- none (AnchorId 0, read live 2026-12-17).
-local function endsText(bytes)
+-- none (AnchorId 0, read live 2026-12-17). Looked for where the cable has its ends now
+-- (its origin and SocketTransformB, as mounted.lua): the record's places are the world's
+-- as it was written, and on a sailing boat all were far behind, the ends went out as
+-- unknown and the others' copies hung loose (2027-01-02).
+-- known: the ends found before, for one that is not found now.
+local function endsText(bytes, actor, known)
     local list = ends(bytes)
-    if #list == 0 then return "-" end
+    if #list == 0 then return "-", known end
     local sockets = native.all(CFG.SOCKET) or {}
-    local parts = {}
-    for i, e in ipairs(list) do
-        local x, y, z = string.unpack("<ddd", bytes, e.worldAt)
+    local okN, here = pcall(function()
+        local b = actor.SocketTransformB.Translation
+        return { actor:K2_GetActorLocation(), kml():TransformLocation(actor:GetTransform(), { X = b.X, Y = b.Y, Z = b.Z }) }
+    end)
+    local function nearest(id, x, y, z)
         local best, bestD = nil, CFG.END_REACH * CFG.END_REACH
         for _, s in ipairs(sockets) do
             local okS, sid = pcall(function() return s.SocketId end)
-            if okS and sid == e.socket then
+            if okS and sid == id then
                 local l = s:K2_GetComponentLocation()
                 local d = (l.X - x) ^ 2 + (l.Y - y) ^ 2 + (l.Z - z) ^ 2
                 if d <= bestD then best, bestD = s, d end
             end
         end
-        parts[i] = best and power.socketKeyOf(best) or "-"
+        return best and power.socketKeyOf(best)
     end
-    return table.concat(parts, ";")
+    local parts = {}
+    for i, e in ipairs(list) do
+        local l = okN and here[i]
+        parts[i] = l and nearest(e.socket, l.X, l.Y, l.Z) or nearest(e.socket, string.unpack("<ddd", bytes, e.worldAt))
+            or known and known[i] or "-"
+    end
+    return table.concat(parts, ";"), parts
 end
-M.endsText = endsText
-
-local function kml() return const(CFG.KML) end
 
 local function fmt(n) return string.format("%.3f", n) end
 
@@ -422,7 +433,8 @@ local function send(id, e, bytes, actor)
     tf = tf or actor:GetTransform()
     local l, r = tf.Translation, kml():Quat_Rotator(tf.Rotation)
     local t0 = now()
-    local endsT = endsText(bytes)
+    local endsT
+    endsT, e.ends = endsText(bytes, actor, e.ends)
     local ms = (now() - t0) * 1000
     e.sent, e.at = bytes, now()
     local wire = props.wire(tostring(id))
@@ -645,12 +657,14 @@ end
 -- and every other game made all its copies again, 5 KB and a few ms each.
 -- What is read in the check after a save is taken as sent. A change made in
 -- the same second as the save goes with its next change; a joiner has it from
--- the save anyway.
+-- the save anyway. A save still being written counts: at a guest it took 2 s, its
+-- records changed within them, and all seven cables went out anew (2027-01-02).
 local function savedWithin(ago)
-    local ok, since = pcall(function()
-        return native.first("VoyageGameStateSubsystem"):GetTimeSinceLastSave()
+    local ok, yes = pcall(function()
+        local s = native.first("VoyageGameStateSubsystem")
+        return s:GetTimeSinceLastSave() <= ago + 0.5 or s:HasPendingSaveGame() == true
     end)
-    return ok and type(since) == "number" and since <= ago + 0.5
+    return ok and yes
 end
 
 local function check(ps, t)
@@ -936,6 +950,8 @@ local function make(ps, cls, parent, rel, bytes)
     if parent then
         actor:K2_AttachToComponent(parent, FName("None"), 1, 1, 1, true)
         actor.RootComponent:K2_SetRelativeLocationAndRotation(rel.loc, rel.rot, false, {}, true)
+        local okT, errT = pcall(persist.tell, actor)
+        if not okT then log.error("placed: not told what it hangs on: %s", tostring(errT)) end
     end
     local c = const(CFG.PERSIST_PATH)
     local pc = c and actor:GetComponentByClass(c)

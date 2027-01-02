@@ -85,6 +85,7 @@ function props.onBoat() return false end
 function props.taken() return false end
 function props.ownsPhysicsAt() return false end
 function props.deckBoat() return nil end
+function props.flies() return false end
 function props.goneSince() return nil end
 net = { send = function(...) sent[#sent + 1] = table.concat({ ... }, "|") end }
 drops = require("drops")

@@ -1571,6 +1571,16 @@ function IX.pullTaken()
     end
 end
 
+-- A new piece at l that the game draws to a player: its physics back on, and drawn along
+-- with the boat it is on as above. False for any other piece.
+function M.flies(a, l)
+    if not a:ActorHasTag(FName(CFG.COLLECTING)) then return false end
+    a.RootComponent:SetSimulatePhysics(true)
+    local b = M.deckBoat(l, a)
+    if b then IX.taken[#IX.taken + 1] = { piece = native.hold(a), boat = native.hold(b) } end
+    return true
+end
+
 -- In the hand: DRAG is the grip's brake per second, given forward again. The grip's force
 -- ends at about 4700 * MassGrabStrength / mass, lifting included; half of it (FORCE) holds
 -- 60 kg at 11 m/s, more made it fly ahead of the hand. Less the faster it already is than
@@ -2457,12 +2467,13 @@ function IX.gameWeld(comp, parent)
     return ok and on == true
 end
 
-local function weldInto(comp, parent)
+-- boat: given when parent is a part of a module standing on that boat.
+local function weldInto(comp, parent, boat)
     pcall(function() comp:GetOwner():SetActorEnableCollision(true) end)
     pcall(function() stack.quiet(comp:GetOwner(), false) end)
     -- On a pallet: what counts is the boat the pallet is on, not the pallet.
     local onPallet = stack.isPallet(parent)
-    local okC, carrier = pcall(function() return onPallet and stack.carrier(parent) or parent:GetOwner() end)
+    local okC, carrier = pcall(function() return onPallet and stack.carrier(parent) or boat or parent:GetOwner() end)
     if not okC then carrier = parent:GetOwner() end
     -- On a boat whose physics runs in the other game the hull is placed every
     -- frame; each piece welded in shifted its body and the whole boat shook
@@ -2500,17 +2511,18 @@ local function weldInto(comp, parent)
     -- (13 435 of 13 559 welds in player logs). On just for the call: the weld stays
     -- when it goes off again, and the boat does not move (bench 2026-12-06).
     -- Only the hull itself: a built part on it would come loose with physics on.
-    local hullOff = false
+    local hullOff, body = false, parent
     pcall(function()
-        local hp = parent:GetAttachParent()
-        if parent:GetFName():ToString() == "VehicleMesh" and not (hp and hp:IsValid())
-            and not parent:IsSimulatingPhysics(FName("None")) then
-            parent:SetSimulatePhysics(true)
+        body = boat and hullOf(boat) or parent
+        local hp = body:GetAttachParent()
+        if body:GetFName():ToString() == "VehicleMesh" and not (hp and hp:IsValid())
+            and not body:IsSimulatingPhysics(FName("None")) then
+            body:SetSimulatePhysics(true)
             hullOff = true
         end
     end)
     local ok, res = pcall(function() return StaticFindObject(CFG.MISC):WeldPrimitive(parent, comp) end)
-    if hullOff then pcall(function() parent:SetSimulatePhysics(false) end) end
+    if hullOff then pcall(function() body:SetSimulatePhysics(false) end) end
     local welded = StaticFindObject(CFG.MISC):IsPrimitiveWelded(comp)
     if not welded then
         log("WeldPrimitive returned %s, attaching with Unreal's welding", ok and tostring(res) or tostring(res))
@@ -2615,8 +2627,9 @@ M.placeOn, M.putBack, M.lostCopy, M.askLost, M.answerLost = IX.placeOn, IX.putBa
 function M.lostList() return IX.lost end
 
 -- b: the boat when the caller knows it (a built module hangs on it, at the bow
--- or on a wall outside boatAt's deck box).
-function M.weldOnBoat(comp, l, b)
+-- or on a wall outside boatAt's deck box). part: what it hangs on there, when that is not
+-- the hull (a data port on a battery): it stays on it.
+function M.weldOnBoat(comp, l, b, part)
     b = b or deckBoat(l, comp:GetOwner())
     local hull = b and hullOf(b)
     if not hull then
@@ -2624,7 +2637,7 @@ function M.weldOnBoat(comp, l, b)
         pcall(function() comp:SetSimulatePhysics(true) end)
         return
     end
-    local attached, welded = weldInto(comp, hull)
+    local attached, welded = weldInto(comp, part or hull, b)
     log.debug("frozen release welded directly to the boat (attached %s, welded %s)", tostring(attached), tostring(welded))
 end
 

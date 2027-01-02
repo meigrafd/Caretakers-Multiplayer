@@ -91,6 +91,21 @@ function M.attach(child, parent)
     return ps ~= nil and pcall(function() ps:AttachActor(child, parent, false) end)
 end
 
+-- Tells an actor what it hangs on, as AttachActor does (the game's VoyageWeldInterface).
+-- Unreal's own attach does not: a data port learns from this alone which module it
+-- belongs to. Without it the host's copies of a guest's ports had no module, the cables
+-- in them were joined to nothing and nobody there could use them (2027-01-02).
+-- True when the actor takes such word and hangs on something.
+function M.tell(a)
+    local root = a.RootComponent
+    local parent = root and root:IsValid() and root:GetAttachParent()
+    if not (parent and parent:IsValid()) then return false end
+    if not StaticFindObject("/Script/Engine.Default__KismetSystemLibrary"):DoesImplementInterface(a,
+        StaticFindObject("/Script/Voyage.VoyageWeldInterface")) then return false end
+    a:OnAttach(parent)
+    return true
+end
+
 function M.detach(child)
     local ps = sub()
     return ps ~= nil and pcall(function() ps:DetachActor(child, false) end)

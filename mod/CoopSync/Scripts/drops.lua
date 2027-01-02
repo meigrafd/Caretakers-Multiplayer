@@ -863,6 +863,15 @@ local function examine(entry)
     if not alive.of(actor) then return end
     entry.t = entry.t or now()
     if not (actor and actor:IsValid() and (entry.other or isDynamic(actor))) then return end
+    -- What a player takes apart flies to them (the game's own pull, 3 s at most). Frozen
+    -- on a boat another game moves it stayed beside the guest who did it (2027-01-02).
+    if entry.frozen and props.flies(actor, entry.frozen.loc) then
+        if entry.hide then
+            actor:SetActorEnableCollision(true)
+            props.revealOutput(actor, "taken apart")
+        end
+        entry.frozen, entry.hide = nil, nil
+    end
     -- Asked as soon as it has an id: a save meanwhile may make a new one known too.
     if entry.known == nil and not entry.pending and not entry.adopted and props.recorded then
         local id = saveId(actor)

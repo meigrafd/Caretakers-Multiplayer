@@ -174,6 +174,7 @@ package.loaded.props = {
 DESTROYED, KEPT_OUT = {}, {}
 package.loaded.persist = {
     destroy = function(a) DESTROYED[#DESTROYED + 1] = a.addr a.valid = false return "persistent" end,
+    tell = function(a) CALLS[#CALLS + 1] = "tell" return true end,
     keepOut = function(a) KEPT_OUT[#KEPT_OUT + 1] = a.addr return true end,
 }
 -- assets.lua: a class not here yet loads beside the game.
@@ -495,6 +496,34 @@ def test_an_end_not_found_is_sent_as_unknown(g):
     assert _fields(_sent(g)[0])[11] == "-"
 
 
+UNDER_WAY = """
+ma, sa = module("BP_Port_C", 901, 11, 1111, 7, { X = 1100, Y = 0, Z = 0 })
+mb, sb = module("BP_Port_C", 902, 12, 2222, 7, { X = 1300, Y = 0, Z = 0 })
+SOCKETS = { sa, sb }
+local kml = StaticFindObject("/Script/Engine.Default__KismetMathLibrary")
+function kml:TransformLocation(t, l) return { X = t.Translation.X + l.X, Y = t.Translation.Y + l.Y, Z = t.Translation.Z + l.Z } end
+-- Laid 50 m back; the boat has sailed on since, the cable with it.
+bytes = savedEnd(11, 1111, 7, -3900, 0, 0) .. savedEnd(12, 2222, 7, -3700, 0, 0)
+c = place("BP_MountedCable_Data_C", NEW_ID, bytes, 1100)
+c.SocketTransformB = { Translation = { X = 200, Y = 0, Z = 0 } }
+"""
+
+
+def test_the_ends_of_a_cable_laid_under_way_are_found_where_it_is_now(g):
+    # User 2027-01-02: looked for where the boat was as the cable was saved.
+    g.run(UNDER_WAY)
+    _settle(g)
+    assert _fields(_sent(g)[0])[11] == "i901#Socket;i902#Socket"
+
+
+def test_an_end_not_found_now_keeps_the_socket_it_was_found_in(g):
+    g.run(UNDER_WAY)
+    _settle(g)
+    g.run('SOCKETS = { sa } RECORD[c.pc.addr] = bytes .. "x"')
+    g.step(1.2)
+    assert _fields(_sent(g)[1])[11] == "i901#Socket;i902#Socket"
+
+
 # The receiver.
 
 def _plc(wire="h-5", parent="i555", part="VehicleMesh", rel=("200", "0", "0"), ends="-", record="0102ff", raw="-5", frm=1):
@@ -509,7 +538,7 @@ def test_one_that_came_is_made_the_tested_way_at_its_place_on_the_boat(g):
     assert g.eval('placed.handle(%s)' % _plc())
     # Spawned of its class where the boat is here now plus the relative place,
     # then the properties, fastened at the same relative place, then restored.
-    assert list(g.eval("CALLS").values()) == ["spawn", "props", "attach", "rel", "restore"]
+    assert list(g.eval("CALLS").values()) == ["spawn", "props", "attach", "rel", "tell", "restore"]
     assert g.eval("SPAWNED[1].cls") == "/Game/Cable/BP_MountedCable_Electric.BP_MountedCable_Electric_C"
     assert g.eval("SPAWNED[1].at.X") == 1200 and g.eval("SPAWNED[1].world") == g.eval("WORLD.addr")
     assert g.eval("c.parent == VEHICLE") and g.eval("c.rel.X") == 200
@@ -922,7 +951,10 @@ def test_a_record_rewritten_by_a_save_is_not_sent_again(g):
     g.step(1.2)
     g.step(1.2)
     assert len(_sent(g)) == 1
-    g.run('RECORD[a.pc.addr] = "\\1\\3" SINCE = 30')      # a real change later
+    g.run('RECORD[a.pc.addr] = "\\1\\3" SINCE = 600 function SUB:HasPendingSaveGame() return WRITING end WRITING = true')
+    g.step(1.2)                                         # still being written: 2 s at a guest (2027-01-02)
+    assert len(_sent(g)) == 1
+    g.run('RECORD[a.pc.addr] = "\\1\\4" WRITING = false')  # a real change later
     g.step(1.2)
     assert len(_sent(g)) == 2
 

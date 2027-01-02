@@ -79,3 +79,16 @@ def test_cargo_loaded_on_a_boat_taken_over_meanwhile_is_not_welded(game):
 def test_cargo_hidden_as_it_came_is_shown_again(game):
     game.run(DECK + 'drops.machines = { nearMachine = function() return {} end, runsJob = function() return true end } comes("Deck", true)')
     assert game.eval("HIDDEN") == 1 and game.eval("SHOWN") == 1
+
+
+@pytest.mark.parametrize("flies", ["true", "false"])
+def test_a_piece_drawn_to_the_player_is_let_go_again(game, flies):
+    """A guest's dismantled parts stayed lying on the ship, frozen (user 2027-01-02)."""
+    game.run(DECK + """
+        function props.flies(a) if %s then a.physics = true return true end return false end
+
+        comes("Part", false)""" % flies)
+    assert game.eval("a.physics") is (flies == "true")
+    assert game.eval("welds") == (0 if flies == "true" else 1)
+    assert len(table(game.eval("drops_sent()"))) == 1
+    assert _errors(game) == []

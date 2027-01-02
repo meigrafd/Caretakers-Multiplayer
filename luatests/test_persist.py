@@ -188,3 +188,29 @@ def test_keep_whole_says_so_when_the_actor_cannot_be_marked(game):
     game.run('actor = new_actor() result = persist.keepWhole(actor)')      # no Tags to write
     assert game.eval('result') is False
     assert game.eval('#errors') == 1 and "can be taken apart" in game.eval('errors[1]')
+
+
+def _told(game, takes="true", parent="HULL"):
+    game.run(SETUP)
+    game.run("""
+        IFACE, HULL = { IsValid = function() return true end }, { IsValid = function() return true end }
+        StaticFindObject = function(p)
+            if p == "/Script/Voyage.VoyageWeldInterface" then return IFACE end
+            if p == "/Script/Engine.Default__KismetSystemLibrary" then
+                return { DoesImplementInterface = function(_, a, i) return i == IFACE and %s end }
+            end
+        end
+        port = { RootComponent = { IsValid = function() return true end, GetAttachParent = function() return %s end } }
+        function port:OnAttach(c) on = c end
+        told = persist.tell(port)""" % (takes, parent))
+    return game.eval("told"), game.eval("on ~= nil and on == HULL")
+
+
+def test_an_attached_port_is_told_what_it_hangs_on(game):
+    """Without it a guest's data ports had no module at the host (read 2027-01-02)."""
+    assert _told(game) == (True, True)
+
+
+def test_what_takes_no_such_word_or_hangs_on_nothing_is_not_called(game):
+    assert _told(game, takes="false") == (False, False)
+    assert _told(game, parent="nil") == (False, False)
