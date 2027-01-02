@@ -477,7 +477,10 @@ local function respawn(where)
     M.keepWarm()
     if dest then
         step("move", function()
-            p:K2_TeleportTo({ X = dest.X, Y = dest.Y, Z = dest.Z }, Rot(0, yaw or p:K2_GetActorRotation().Yaw, 0))
+            local at, rot = { X = dest.X, Y = dest.Y, Z = dest.Z }, Rot(0, yaw or p:K2_GetActorRotation().Yaw, 0)
+            -- Refused where something stands (the Surface Runner is higher than
+            -- the 4 m): the game looks for the nearest free place itself.
+            if p:K2_TeleportTo(at, rot) == false then p:SafeTeleport(at, rot, at, nil) end
         end)
     end
     dead, buttons, hoverWas, hudAddr = false, {}, nil, nil

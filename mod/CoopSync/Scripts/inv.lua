@@ -282,7 +282,7 @@ local function liveMap(enc, daName, modules)
     if not m then return enc end
     local live = {}
     for t in pairs(M.typesIn(enc)) do
-        local ok, a = pcall(function() return m:GetResourceAmount(t) end)
+        local ok, a = pcall(function() return m and m:GetResourceAmount(t) end)
         if ok and type(a) == "number" and a == a and a >= 0 then live[t] = a end
     end
     -- An empty module (never filled from the slot yet) keeps the slot's amount.
@@ -424,7 +424,7 @@ local function fingerprint()
                 for t in pairs(wornTypes[daName]) do ts[#ts + 1] = t end
                 table.sort(ts)
                 for _, t in ipairs(ts) do
-                    local ok, a = pcall(function() return m:GetResourceAmount(t) end)
+                    local ok, a = pcall(function() return m and m:GetResourceAmount(t) end)
                     parts[#parts + 1] = string.format("%s:%d:%.0f", daName, t, ok and type(a) == "number" and a or -1)
                 end
             end

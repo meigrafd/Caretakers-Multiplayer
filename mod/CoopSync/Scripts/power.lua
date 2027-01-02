@@ -999,7 +999,6 @@ end
 -- (user 2027-01-01). So a copy gets the owner's segments as any cable does
 -- (setLength), and in a game that only follows the boat no line pulls it, its
 -- own neither (NP.pulls): the boat is where its mover's lines hold it.
-CFG.MOORING_STRENGTH = 1000     -- AModulesConnectCable's own CableStrengthMax
 local mooringCopies = {}    -- cable path -> the owner's length
 local mooringPlugged = {}   -- cable path -> true once seen in at both ends here
 -- When the mod removes a mooring line, the boat brings back its own built-in
@@ -1037,8 +1036,11 @@ function NP.tows(a, b)
     end
 end
 
+-- The strength is the one of the line's own blueprint, 1e9. The 1000 of the C++
+-- class under it was written back at first: after any change at the wheel the
+-- lines held nothing, and the boat sailed off moored (user 2027-01-02).
 function NP.pulls(c, pulls)
-    if (c.CableStrengthMax == 0) == pulls then c.CableStrengthMax = pulls and CFG.MOORING_STRENGTH or 0 end
+    if (c.CableStrengthMax == 0) == pulls then c.CableStrengthMax = pulls and c:GetClass():GetCDO().CableStrengthMax or 0 end
 end
 
 CFG.SEGMENT_CM = 20  -- where a cable does not name its own

@@ -321,7 +321,8 @@ def test_a_mooring_copy_gets_segments_and_no_line_pulls_a_boat_another_moves(gam
     copy, own = hookLine("copy", 301), hookLine("own", 302)
     for _, c in ipairs({ copy, own }) do
         c.socks.B = gs
-        c.CableStrengthMax, c.CableSegmentLength = 1000, 20
+        c.CableStrengthMax, c.CableSegmentLength = 1e9, 20
+        function c:GetClass() return { GetCDO = function() return { CableStrengthMax = 1e9 } end } end
         c.Cable.Particles, c.Cable.NumSegments = { 1, 2, 3, 4, 5 }, 4
         function c:AddSegments(_, n) self.added = (self.added or 0) + n end
     end
@@ -337,7 +338,9 @@ def test_a_mooring_copy_gets_segments_and_no_line_pulls_a_boat_another_moves(gam
     assert game.eval("copy.CableStrengthMax") == 0 and game.eval("own.CableStrengthMax") == 0
     assert game.eval("copy.Cable.CableLength == length") is True        # the game's to set
     game.run("look(false)")
-    assert game.eval("copy.CableStrengthMax") == 1000 and game.eval("own.CableStrengthMax") == 1000
+    # The value of the line's own class: 1000, the one of the C++ class under it,
+    # held no boat, and a guest at the wheel sailed off moored (2027-01-02).
+    assert game.eval("copy.CableStrengthMax") == 1e9 and game.eval("own.CableStrengthMax") == 1e9
 
 
 def test_a_line_to_a_creature_pulls_only_where_the_creature_is_run(game):
@@ -351,6 +354,7 @@ def test_a_line_to_a_creature_pulls_only_where_the_creature_is_run(game):
         boat = package.loaded.boat
         line = hookLine("tow", 301)
         line.CableStrengthMax = 1000
+        function line:GetClass() return { GetCDO = function() return { CableStrengthMax = 1000 } end } end
         boat.list = function() return { id5 = BOAT } end
         boat.linesOf = function() return {} end             -- a line to a creature moors no boat
         boat.mooringCables = { line.path }

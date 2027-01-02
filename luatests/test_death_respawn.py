@@ -472,3 +472,15 @@ def test_on_a_boat_not_loaded_here_goes_where_it_was_last_told_to_be(game):
     assert tuple(game.eval(f'me.tp.{k}') for k in "XYZ") == (70000, 8000, 430)
     assert game.eval('told') == 70000
     game.run('package.loaded.spot, package.loaded.resync = nil, nil')
+
+
+def test_a_taken_place_on_the_boat_means_the_nearest_free_one(game):
+    """4 m above the Surface Runner is its roof: the teleport was refused and the
+    player stood up where they had died (2027-01-02)."""
+    game.run(SETUP)
+    game.run('''boatActor = { IsValid = function() return true end, K2_GetActorLocation = function() return { X = 5000, Y = 6000, Z = 0 } end }
+        function me:K2_TeleportTo() return false end
+        function me:SafeTeleport(at) self.safe = at end''')
+    _die(game)
+    game.run('death.choose("boat") death.tick()')
+    assert tuple(game.eval(f'me.safe.{k}') for k in "XYZ") == (5000, 6000, 400)
