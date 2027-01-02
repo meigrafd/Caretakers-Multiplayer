@@ -7,6 +7,7 @@ copy whose drop has gone meanwhile is neither linked nor sent.
 
 Every test also fails on a caught "drop error" line: a missing fake shows
 only there."""
+import pytest
 from conftest import table
 
 SETUP = '''
@@ -296,7 +297,8 @@ def test_a_copy_the_game_gave_collision_after_begin_play_is_held_again(game):
     assert _errors(game) == []
 
 
-def test_what_a_guest_dropped_falls_where_the_boat_is_moved_and_waits_elsewhere(game):
+@pytest.mark.parametrize("mode", ["f", ""])
+def test_what_a_guest_dropped_falls_where_the_boat_is_moved_and_waits_elsewhere(game, mode):
     """Welded where it appeared, a stack hung in the air, one inside the other (user 2027-01-01)."""
     game.run(SETUP)
     game.run(BOAT + """
@@ -312,8 +314,8 @@ def test_what_a_guest_dropped_falls_where_the_boat_is_moved_and_waits_elsewhere(
         objects["/Game/L.L:PersistentLevel.Boat"] = BOAT
         function props.grabbedOwnerAddr() end
         function props.weldOnBoat() calls[#calls + 1] = "weld" end
-        give("f") for _ = 1, 20 do tick() end
-    """)
+        give("%s") for _ = 1, 20 do tick() end
+    """ % mode)
     assert _errors(game) == []
     calls = table(game.eval('calls'))
     assert "weld" not in calls and "fasten" not in calls and calls[-2:] == ["unfasten", "watch physics true"]

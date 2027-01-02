@@ -457,3 +457,18 @@ def test_after_a_respawn_the_body_is_kept_warm_for_a_while(game):
     assert game.eval("AT[1]") == 5
     game.run("death.keepWarm()")
     assert game.eval("#loops") == 1                         # one loop, however often
+
+
+def test_on_a_boat_not_loaded_here_goes_where_it_was_last_told_to_be(game):
+    # A guest died, the others sailed on: revived "on the boat" where the world
+    # had once loaded, far astern (test rig 2027-01-02).
+    game.run(SETUP)
+    game.run('''package.loaded.spot = { lastBoat = "id1" }
+        package.loaded.resync = { farBoat = function(k) return k == "id1" and { X = 70000, Y = 8000, Z = 30 } end,
+            revivedAt = function(at) told, deadThen = at.X, dead end }''')
+    _die(game)
+    assert "boat" in table(game.eval("labels()"))[0].lower()
+    game.run('death.choose("boat") death.tick()')
+    assert tuple(game.eval(f'me.tp.{k}') for k in "XYZ") == (70000, 8000, 430)
+    assert game.eval('told') == 70000
+    game.run('package.loaded.spot, package.loaded.resync = nil, nil')

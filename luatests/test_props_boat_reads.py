@@ -10,6 +10,7 @@ lists, transforms, keys = 0, 0, 0
 Rot = function(p, y, r) return { Pitch = p, Yaw = y, Roll = r } end
 BOATOBJ = { IsValid = function() return true end, GetAddress = function() return 900 end }
 function BOATOBJ:GetActorBounds(_, o, e) o.X, o.Y, o.Z = 0, 0, 0 e.X, e.Y, e.Z = 5000, 5000, 5000 end
+function BOATOBJ:K2_GetActorLocation() return { X = SAILED or 0, Y = 0, Z = 0 } end
 function BOATOBJ:GetTransform() transforms = transforms + 1 return { n = transforms } end
 package.loaded.boat = {
     list = function() lists = lists + 1 return { id7 = BOATOBJ } end,
@@ -88,3 +89,51 @@ def test_frames_between_two_ticks_take_the_boats_pose_of_the_frame(game):
     # The next tick lets the keys go: a boat that came or went is seen.
     game.run('clock = clock + 0.01 pcall(props.tick) lists = 0 clock = clock + 0.04 props.frame()')
     assert game.eval('lists') == 1
+
+
+DECK = '''
+function BOATOBJ:GetActorBounds(_, o, e) o.X, o.Y, o.Z = 0, 0, 0 e.X, e.Y, e.Z = 1000, 500, 800 end
+function KML:TransformLocation(tf, l) return { X = l.X + tf.X, Y = l.Y + tf.Y, Z = l.Z + tf.Z } end
+deck = { GetAttachParentActor = function() return parent end, K2_GetActorLocation = function() return { X = -1400, Y = 0, Z = 1 } end,
+    Platform = { K2_GetComponentToWorld = function() return { X = -1400, Y = 0, Z = 0 } end,
+        GetLocalBounds = function(_, lo, hi) lo.X, lo.Y, lo.Z = -400, -300, -200 hi.X, hi.Y, hi.Z = 400, 300, 40 end } }
+parent = BOATOBJ
+local N = require("native")
+N.known = function() return true end
+local all = N.all
+N.all = function(c, ...) if c == "BP_BoatExtension_Base_C" then asked = (asked or 0) + 1 return { deck } end return all(c, ...) end
+function on(x, y, z) return props.onBoat({ X = x, Y = y, Z = z }) end
+'''
+
+
+def test_the_deck_built_on_behind_belongs_to_the_boat(game):
+    game.run(BOAT + DECK)
+    assert game.eval('on(-1700, 100, 60)') is True
+    # Beside it, past it and in the water under it is the sea.
+    assert game.eval('on(-1700, 400, 60) or on(-1900, 0, 60) or on(-1700, 100, -150)') is False
+    assert game.eval('asked') == 1
+    game.run('clock = clock + 2 parent = { GetAddress = function() return 5 end }')
+    assert game.eval('on(-1700, 100, 60)') is False and game.eval('on(-900, 100, 60)') is True
+
+
+def test_her_bow_is_the_boat_at_full_speed(game):
+    game.run(BOAT + DECK)
+    assert game.eval('on(900, 0, 60)') is True and game.eval('on(2200, 0, 60)') is False
+    # Half a second on, within the time the bounds are kept.
+    game.run('clock = clock + 0.5 SAILED = 1400')
+    assert game.eval('on(2200, 0, 60)') is True and game.eval('on(0, 0, 60)') is False
+
+
+def test_over_a_thing_that_lies_on_a_piece_of_hers_is_still_the_boat(game):
+    game.run(BOAT + DECK + '''
+        function BOATOBJ:GetFName() return { ToString = function() return "BOAT" end } end
+        function thing(up) return { GetAddress = function() return 77 end, IsValid = function() return true end, GetAttachParentActor = function() return up end } end
+        local prev = StaticFindObject
+        StaticFindObject = function(p) if p ~= "/Script/Engine.Default__KismetSystemLibrary" then return prev(p) end
+            return { LineTraceSingle = function(_, _, _, _, _, _, _, _, o) o.Component = { get = function() return {
+                GetOwner = function() return over end, GetFullName = function() return "X" end, IsSimulatingPhysics = function() return false end } end } return true end } end
+        function deckAt() return props.deckBoat({ X = 0, Y = 0, Z = 60 }) ~= nil end''')
+    game.run('over = thing(thing(BOATOBJ))')
+    assert game.eval('deckAt()') is True
+    game.run('over = thing(thing(nil))')
+    assert game.eval('deckAt()') is False

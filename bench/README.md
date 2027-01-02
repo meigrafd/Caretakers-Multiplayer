@@ -67,7 +67,7 @@ Places are `x,y,z` in the game's centimetres. Wherever a place fits, a **key** o
 | `look` | `at`, or `yaw` `pitch` | turns, says what is under the crosshair then |
 | `use` | `at` `part` `index` `hold` | the use key, from close by; `accepted: false` when the game refuses |
 | `give` | `item` `count` | puts an item into the inventory |
-| `build` | `item` `at` `yaw` `finish=false` | builds for free, only where the game's own preview is blue, else its reason; `finish=false` leaves the blueprint |
+| `build` | `item` `at` `yaw` `on` `finish=false` | builds for free, only where the game's own preview is blue, else its reason; `on=<key>`: only if it would stand on that thing; `finish=false` leaves the blueprint |
 | `dismantle` | `key tool` | takes apart by the call the dismantle tool ends with, `tool=petrol`: the petrol one's; the parts fly to the player |
 | `cable` | `a` `b` `kind` (Electric) | lays a cable between two sockets; also Data, Water, Petrol, Oxygen |
 | `unplug` | `key` `end=a` or `b` | takes one end out |

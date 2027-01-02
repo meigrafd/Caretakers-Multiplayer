@@ -136,6 +136,8 @@ end
 -- The blueprint needs two plates; nothing in the inventory.
 PLATE = actor("/Game/Items/Plate.Plate", "/Script/Voyage.Item", 0, nil, false)
 local f = blueprint(L .. "FabMine", 0, "103")
+LACKS = { [PLATE] = 2 }
+f.GetMissingRequirements = function(_, _, out) out.OutRequirements = LACKS end
 f.VoyageFabricator = { CalculateFabricationRequirements = function(_, item, r)
     r.Result = { ItemsRequired = { [PLATE] = 2 }, MaterialsRequired = {}, LocalItems = {} } end }
 tick() took()
@@ -151,6 +153,15 @@ def test_materials_are_asked_of_one_player_near_at_a_time_in_turn(game):
     got = table(game.eval('asked'))
     assert all(a.startswith("needmat 103 ") for a in got)
     assert [a.split()[2] for a in got] == ["2", "3", "2", "3"]
+
+
+def test_nothing_is_asked_for_a_blueprint_that_is_paid_and_being_built(game):
+    """Test rig 2027-01-02: the whole recipe was asked again while it was being built, and
+    came over from the other player's backpack."""
+    _start(game)
+    game.run(ASK)
+    game.run('LACKS = {} player(2, 400) tick() tick() tick()')
+    assert table(game.eval('asked')) == []
 
 
 def test_nobody_near_is_asked_nothing(game):

@@ -8,6 +8,7 @@ sent, logs, PLACES, ROLE, hooks, BREAK = {}, {}, {}, "host", {}, false
 function place(key, flags)
     local p = { key = key, flags = flags }
     function p:IsValid() return true end
+    function p:GetOwner() return nil end
     function p:GetHashKey() return { ToString = function() return self.key end } end
     PLACES[#PLACES + 1] = p
     return p
@@ -108,3 +109,54 @@ def test_alone_nothing_is_read_and_a_failure_switches_it_off_for_the_world(game)
     assert any("1 clicks on places, 1 updates of places" in l for l in game.eval('logs').values())
     game.run('MM.tick(100) a.flags = 37 hooks.OnLocatorLeftClick() MM.tick(100.5)')   # the next world: on again
     assert _sent(game) == ["mapmark|5_A_1|32|1"]
+
+
+PLATFORM = r"""
+-- A place made in the session: its key has the id this game gave it, its shared name is the same in all.
+function platform(id, shared, flags)
+    local p = place("3_REWARD_" .. id, flags)
+    local pc = { PersistentUniqueId = id, IsValid = function() return true end }
+    local owner = { IsValid = function() return true end }
+    function owner:GetComponentByClass(c) return c.path:find("Persistent") and pc or p end
+    function pc:GetOwner() return owner end
+    function p:GetOwner() return owner end
+    BYNAME[shared], WIRE[tostring(id)] = pc, shared
+    return p
+end
+BYNAME, WIRE = {}, {}
+package.loaded.props = { wire = function(id) return WIRE[id] or id end, findById = function(w) return BYNAME[w] end }
+StaticFindObject = function(path) return { path = path, IsValid = function() return true end, GetAddress = function() return 1 end } end
+"""
+
+
+def _platform_game(game):
+    game.run('if MM then MM.reset() package.loaded.mapmarks = nil end')
+    game.run(SETUP)
+    game.run(PLATFORM)
+
+
+def test_a_mark_on_a_place_made_in_the_session_goes_by_its_shared_name(game):
+    """Report 20270102-010517: the host marked the reward platform, the guest's game had
+    it under a number of its own: "not here"."""
+    _platform_game(game)
+    game.run('p = platform(-77, "h1x9_-77", 1) MM.tick(1)')
+    game.run('p.flags = 33 hooks.OnLocatorLeftClick() MM.tick(1.1)')
+    assert _sent(game) == ["mapmark|w.h1x9_-77|32|1"]
+    _platform_game(game)
+    game.run('ROLE = "guest" p = platform(-12, "h1x9_-77", 1) MM.tick(1) msg(1, "mapmark", "w.h1x9_-77", "32", "1")')
+    assert game.eval('p.flags') == 33
+    game.run('msg(1, "mapmark", "w.h1x9_-77", "32", "0") msg(1, "mapmark", "w.gone", "32", "1")')
+    assert game.eval('p.flags') == 1
+
+
+def test_a_place_that_comes_to_be_later_takes_the_marks_it_missed(game):
+    _platform_game(game)
+    game.run('ROLE = "guest" MM.tick(1) MM.tick(7) msg(1, "marks", "-") sent = {}')
+    game.run('p = platform(-12, "h1x9_-77", 0) hooks.OnLocatorLeftClick() MM.tick(20) MM.tick(30)')
+    assert _sent(game) == ["H:markask"]
+    game.run('msg(1, "marks", "33:w.h1x9_-77") MM.tick(40) MM.tick(50)')
+    assert game.eval('p.flags') == 33 and len(_sent(game)) == 1
+    # The host marked it before it had its shared name: told once it has.
+    _platform_game(game)
+    game.run('MM.tick(1) p = platform(-77, "h1x9_-77", 33) hooks.OnLocatorLeftClick() MM.tick(2) MM.tick(3)')
+    assert _sent(game) == ["mapmark|w.h1x9_-77|1|1", "mapmark|w.h1x9_-77|32|1"]

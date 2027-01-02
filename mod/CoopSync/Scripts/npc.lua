@@ -717,7 +717,16 @@ end
 -- A dead player is left alone by the creatures: each game says when its own player
 -- dies and lives again, and the puppet is marked so.
 function M.sayDown()
-    local down = localPC().Pawn:GetComponentByClass(StaticFindObject("/Script/Voyage.VoyageSurvivalComponent")):IsDead() and true or false
+    local cls, p = StaticFindObject("/Script/Voyage.VoyageSurvivalComponent"), localPC().Pawn
+    local s = p:GetComponentByClass(cls)
+    -- At the wheel the pawn is the boat; the body is its driver.
+    if not s:IsValid() then
+        local d = p:GetDriver()
+        if not (d and d:IsValid()) then return end
+        s = d:GetComponentByClass(cls)
+        if not s:IsValid() then return end
+    end
+    local down = s:IsDead() and true or false
     if down == (M.downSent or false) then return end
     M.downSent = down
     net.send("npcdown", down and "1" or "0")
@@ -1236,6 +1245,8 @@ end
 function M.adopt(key, a, how)
     copies[key] = pathOf(a)
     copyOf[a:GetAddress()] = key
+    -- Another player's companion: not for this game's save, where it stayed as a dead record.
+    if M.owned[key] then require("persist").keepOut(a) end
     M.dropHandle(key)
     local h = native.keep(a)
     if h then

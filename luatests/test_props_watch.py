@@ -216,6 +216,7 @@ hull = { IsValid = function() return true end, GetAddress = function() return 77
     GetFName = function() return { ToString = function() return "VehicleMesh" end } end,
     K2_GetComponentToWorld = function() return {} end }
 boatActor = { IsValid = function() return true end, GetAddress = function() return 9 end,
+    K2_GetActorLocation = function() return { X = 0, Y = 0, Z = 0 } end,
     GetActorBounds = function(_, _, o, e) o.X, o.Y, o.Z = 0, 0, 0 e.X, e.Y, e.Z = 1000, 1000, 1000 end,
     GetTransform = function() return {} end, GetVelocity = function() return { X = 0, Y = 0, Z = 0 } end,
     K2_GetComponentsByClass = function() return { hull } end,

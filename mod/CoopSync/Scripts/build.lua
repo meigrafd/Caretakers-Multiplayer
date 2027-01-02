@@ -363,8 +363,10 @@ local function sendLooks()
 end
 
 -- A real blueprint for another player's, owned by the boat: owned by a player it
--- would take that player's materials and build by itself, owned by the boat
--- it waits, like one loaded from the save. The player here can remove it
+-- would build by itself, owned by the boat it waits, like one loaded from the
+-- save. Its materials it would take at once all the same (the blueprint factory
+-- queues the item, and the queue pays), in every game once more: only the
+-- placer's holds any (unpaid, removeRemote). The player here can remove it
 -- (bpgone goes back) or build it by interacting (built goes back); a ghost
 -- module could do neither.
 local FACTORY = "/Game/Blueprints/Fabrication/BP_Physical_Fabricator_Factory.BP_Physical_Fabricator_Factory_C"
@@ -375,6 +377,23 @@ local function hullOf(b)
         c = (okG and c) or e
         if c:GetFName():ToString() == "VehicleMesh" then return c end
     end
+end
+
+-- fn() while no inventory lets a fabricator take from it (the game's own switch for that).
+local function unpaid(fn)
+    local native, off = require("native"), {}
+    local okO, err = pcall(function()
+        for _, inv in ipairs(native.all("VoyageBaseInventoryComponent", native.LIVE_BANNED) or {}) do
+            if inv:IsValid() and inv.bAllowNearbyQueries == true then
+                off[#off + 1] = inv
+                inv:SetAllowNearbyQueries(false)
+            end
+        end
+    end)
+    if not okO then log.error("build: a copy may take materials here: %s", tostring(err)) end
+    local ok, made = pcall(fn)
+    for _, inv in ipairs(off) do pcall(function() if inv:IsValid() then inv:SetAllowNearbyQueries(true) end end) end
+    return ok, made
 end
 
 local function realCopy(key, itemPath, loc, rot, m, from)
@@ -408,7 +427,7 @@ local function realCopy(key, itemPath, loc, rot, m, from)
     local sr, cr = math.sin(math.rad(wr) / 2), math.cos(math.rad(wr) / 2)
     local q = { X = cr * sp * sy - sr * cp * cy, Y = -cr * sp * cy - sr * cp * sy, Z = cr * cp * sy - sr * sp * cy, W = cr * cp * cy + sr * sp * sy }
     local transform = { Translation = { X = wl.X, Y = wl.Y, Z = wl.Z }, Rotation = q, Scale3D = { X = 1, Y = 1, Z = 1 } }
-    local ok, fab = pcall(function() return sub:Fabricate(owner, item, transform, hull, factory) end)
+    local ok, fab = unpaid(function() return sub:Fabricate(owner, item, transform, hull, factory) end)
     if not (ok and fab and fab:IsValid()) then
         log.error("build: real copy of %s failed: %s", key, tostring(fab))
         return false
@@ -547,6 +566,13 @@ local function removeRemote(key, why)
                 -- nobody had touched.
                 log("build: my blueprint %s is kept, %s has its own with the same key", key, who(placers[key]))
             else
+                if not f.copy and not f.fromSave then
+                    -- Removed or built from a copy, which holds no materials: those in mine come back,
+                    -- by the game's own call for a blueprint taken back.
+                    local fab = StaticFindObject(path)
+                    local okB, err = pcall(function() if fab and fab:IsValid() then fab.VoyageFabricator:CancelAndSpawnItemsInInventory() end end)
+                    if not okB then log.error("build: the materials in my blueprint %s did not come back: %s", key, tostring(err)) end
+                end
                 destroyLocal(path)
                 fabs[path] = nil
             end
@@ -899,6 +925,7 @@ local function sendBuilt(f, a, id)
     if f.item then M.learn(f.item, cls) end
     heardLook[f.key] = nil
     props.markOwn(id)
+    require("boxes").built(tostring(id))
     -- A decoration becomes a loose item (see M.plainPiece): told to the others
     -- here, so ocean.lua must not take it for one this game made by itself. At a
     -- guest more than 5 m from its blueprint it was removed 5 s later, and
@@ -1243,6 +1270,12 @@ local function decodeItems(s)
 end
 
 local function missingFor(fab)
+    -- Paid and being built, it lacks nothing. The requirements below are the whole
+    -- recipe again then, and what is in the blueprint is no longer in the backpack:
+    -- the other player's went over in full, for nothing (test rig 2027-01-02).
+    local lacks = {}
+    fab:GetMissingRequirements({}, lacks)
+    if #entries(lacks.OutRequirements or lacks) == 0 then return {}, {} end
     local r = {}
     fab.VoyageFabricator:CalculateFabricationRequirements(fab.FabricationItemOrPattern, r, 1)
     local res = r.Result or r
@@ -1690,6 +1723,8 @@ M.heal = {
         return nil
     end,
     take = function(key)
+        -- In this game's world too, only not loaded: a copy would stand beside it.
+        if props.savedHere(key) then return end
         for _, w in pairs(waitingId) do
             if w.f.key == key then error("being finished here, its built line is on the way") end
         end
@@ -1704,7 +1739,10 @@ M.heal = {
             -- it would count as saved. A repair never destroys such a
             -- blueprint; it stays, and stays reported.
             local any = entryOf(key)
-            if any and any.fromSave then error("from the save and not at the host: kept") end
+            if any and any.fromSave then
+                log.debug("build: blueprint %s is from the save and not loaded at the host: kept", key)
+                return
+            end
             removeRemote(key, "not at the host any more")
             log("build: blueprint %s is not at the host any more, removed here", key)
             return

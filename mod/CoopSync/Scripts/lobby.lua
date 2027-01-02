@@ -78,7 +78,7 @@ local store = require("store")
 M.VERSION = "0.5.10-mp8"
 -- Hash of the kinds sent and handled (luatests/wire_kinds.txt). Only the test
 -- reads it: a reminder to raise VERSION, not something compared on the wire.
-M.WIRE_SIG = "a05085d73c784f9a"
+M.WIRE_SIG = "2ee04134ce4fc287"
 -- Which build of the mod this is (package.py: the version and every script).
 -- Two builds with the same message kinds still act differently, and played
 -- together that showed as bugs nobody could explain (analysis 2026-12-14; on

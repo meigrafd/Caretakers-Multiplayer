@@ -9,6 +9,7 @@ FELL = BOAT + """
 -- The boat stands at AX, its frame is moved by that much; its hull is 8 m wide, its
 -- bottom at FLOOR, its deck at DECK (what lies on it is 1 cm over it). A place under DECK_MIN_Z (-420) counts as off the boat.
 AX, HULL_HALF, MINE, traces, DECK, FLOOR = 0, 400, true, 0, 57, -300
+boatActor.K2_GetActorLocation = function() return { X = AX, Y = 0, Z = 0 } end
 boatActor.GetActorBounds = function(_, _, o, e) o.X, o.Y, o.Z = AX, 0, 0 e.X, e.Y, e.Z = 1000, 1000, 500 end
 -- HEEL: how much the deck rises per cm along X.
 HEEL = 0

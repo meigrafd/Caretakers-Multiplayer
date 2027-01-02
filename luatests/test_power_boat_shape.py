@@ -21,8 +21,11 @@ def test_points_on_the_boat_are_sent_relative_and_put_on_this_hull(game):
     game.run(SETUP + BOATS)
     pts = "{ { X = 1010, Y = 0, Z = 5 }, { X = 1100, Y = 0, Z = 5 } }"
     game.run("rel = power.NP.toBoat(cab, %s)" % pts)
-    # The fake cable is not on a boat to FZ.onBoat (no sockets): unchanged.
-    assert game.eval("rel.onBoat") is None
+    # In no socket, so it counts as on the boat it lies on.
+    assert game.eval("rel.onBoat") is True and game.eval("rel[1].X") == 10
+    game.run("fakeProps.ON, fakeProps.boatAt = fakeProps.boatAt, function() return nil end")
+    assert game.eval("power.NP.toBoat(cab, %s).onBoat" % pts) is None
+    game.run("fakeProps.boatAt = fakeProps.ON")
     game.run("rel = { onBoat = true, { X = 10, Y = 0, Z = 5 }, { X = 100, Y = 0, Z = 5 } }")
     game.run("hull = { X = 5000, Y = 0, Z = 0 }")
     game.run("w = power.NP.fromBoat(cab, rel)")

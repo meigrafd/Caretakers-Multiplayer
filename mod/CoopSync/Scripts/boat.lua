@@ -536,6 +536,41 @@ local function describe(key, actor)
     log.debug("  %d primitive components, body: %s", #(comps or {}), (body(actor) and body(actor):GetFName():ToString()) or "none")
 end
 
+-- Where a boat was in this world when it was last loaded: the game loads it
+-- there and nowhere else. This one, or with none by that key any: key, place.
+own.seenAt = {}
+function own.see(key, a)
+    local l = a:K2_GetActorLocation()
+    if not own.atOrigin(l) then own.seenAt[key] = { X = l.X, Y = l.Y, Z = l.Z } end
+end
+function M.lastSeen(key)
+    if not own.seenAt[key or ""] then key = next(own.seenAt) end
+    return key, key and own.seenAt[key]
+end
+function M.rescan() lastScan = -100 end
+
+-- A boat another game moves stays loaded here however far it sails. By
+-- itself the game keeps what is within 500 m of a player, and the streaming
+-- helper (peers.lua) cannot carry a boat over that edge: each tick the game
+-- goes over the 100 m zones in a square a little wider than that range and
+-- leaves none of them to the next source, also those it found too far, so a
+-- strip beside the player is never active. The boat was unloaded there, and
+-- what came back had lost 20 of its 63 cables, in every game (rig 2027-01-02).
+-- The actor's RuntimeGrid is the game's own say over which range counts:
+-- "Weather" is its grid of one 100 km cell, the whole map. All that hangs on
+-- the boat goes by the boat's. The mover's own boat is left to the game, as
+-- in singleplayer.
+CFG.GRID_FAR = "Weather"
+own.grid = {}               -- key -> true while it is kept loaded
+function own.keepLoaded(key, actor, on)
+    if (own.grid[key] or false) == on then return end
+    own.grid[key] = on
+    local pc = actor:GetComponentByClass(StaticFindObject(CFG.PERSIST_CLASS))
+    if not (pc and pc:IsValid()) then return end
+    pc.RuntimeGrid = FName(on and CFG.GRID_FAR or "None")
+    log("boat %s: %s", key, on and "kept loaded at any distance, another player moves it" or "loaded by distance again, as the game does")
+end
+
 local function scan()
     if now() - lastScan < 5 then return end
     lastScan = now()
@@ -544,6 +579,9 @@ local function scan()
     for _, a in ipairs((ok and found) or {}) do
         local okK, key = pcall(function() if a:IsValid() then return keyOf(a) end end)
         if okK and key then
+            if not boats[key] then own.loaded(key) end
+            pcall(own.see, key, a)
+            pcall(own.keepLoaded, key, a, M.peerControls(key))
             fresh[key] = a
             pcall(describe, key, a)
             pcall(function() require("resync").boatHere(key) end)
@@ -1216,7 +1254,12 @@ local placedCount = { placed = 0, skipped = 0, JUMP_CM = 150, jumpAt = 0,
 -- The viewer is the own pawn (a drone flown is the pawn) where the jump
 -- watch read it last frame, at no further game call; without one, the
 -- limits for near.
-CFG.SKIP_FAR = { FROM = 4000, HULL = 2000 }
+-- OUT: beyond the 500 m the game itself loads, a boat is only there because it
+-- is kept (own.keepLoaded), and putting a hull with 480 parts costs 2.7 ms each
+-- time, every frame while it sailed (rig 2027-01-02). There one pixel of a
+-- 1920 picture, PIXEL degrees, is the limit, and STEP at most: less than a
+-- jump (placedCount.JUMP_CM).
+CFG.SKIP_FAR = { FROM = 4000, HULL = 2000, OUT = 50000, PIXEL = 0.05, STEP = 100 }
 function own.skipLimits(p)
     local v = own.lastPawn.l
     if not v then return CFG.SKIP_MOVE, CFG.SKIP_ANGLE end
@@ -1225,6 +1268,7 @@ function own.skipLimits(p)
     local d2 = dx * dx + dy * dy + dz * dz
     if not (d2 >= F.FROM * F.FROM) then return CFG.SKIP_MOVE, CFG.SKIP_ANGLE end
     local clear = math.sqrt(d2) - F.HULL
+    if d2 > F.OUT * F.OUT then return math.min(F.STEP, clear * math.rad(F.PIXEL)), F.PIXEL * clear / F.HULL, true end
     return math.max(CFG.SKIP_MOVE, clear * math.rad(CFG.SKIP_ANGLE)), math.max(CFG.SKIP_ANGLE, CFG.SKIP_ANGLE * clear / F.HULL), true
 end
 
@@ -1249,8 +1293,41 @@ local placedAt = {}         -- key -> last time the mod put the boat itself (fol
 -- the host does a guest take such a jump, after WILD_HOLD seconds: the host's
 -- world is the one that counts. The step is measured against the hull where
 -- it is, not the last pose placed: that is old when this game drove meanwhile.
+-- A boat that has just loaded (again) is different: it stands where this
+-- world last had it, the others have sailed on since, and the owner's place is
+-- the right one. Refused, the host's stood 967 m from the guests' for good
+-- (rig 2027-01-02).
 CFG.WILD_JUMP, CFG.WILD_HOLD = 50000, 10
 own.wild = {}               -- key -> { since } while the owner's poses are that far
+function own.loaded(key) lastPlaced[key], own.wild[key], own.grid[key], own.settling[key] = nil, nil, nil, now() end
+-- It stays where the game loaded it until its cables are in their sockets. The
+-- game plugs them in one by one after the load, by place, and holds every body
+-- near a waiting one still (the tag DisabledPrimitive, speed zero every frame).
+-- Moved before that, the cables never found their sockets: they were gone, and
+-- the hull was held for good, in the save too (rig 2027-01-02).
+-- SETTLE_MIN: the game sets its mark in a tick after the load. SETTLE_MAX: a
+-- save with a cable that finds no socket is held for good; followed anyway,
+-- inside the HOP seconds of resync.lua.
+CFG.SETTLE_MIN, CFG.SETTLE_MAX = 0.5, 12
+own.settling = {}           -- key -> when it was loaded
+function own.heldByGame(actor)
+    for i = 1, #actor.Tags do
+        if actor.Tags[i]:ToString() == "DisabledPrimitive" then return true end
+    end
+    return false
+end
+function own.settled(key, actor)
+    local d = now() - own.settling[key]
+    if d < CFG.SETTLE_MIN then return false end
+    local ok, held = pcall(own.heldByGame, actor)
+    held = ok and held
+    if held and d < CFG.SETTLE_MAX then return false end
+    own.settling[key] = nil
+    log("boat %s: %s %.1f s after it loaded, followed now", key, held and "still held by the game" or "released by the game", d)
+    return true
+end
+-- Put at the owner's place since it loaded.
+function M.followed(key) return lastPlaced[key] ~= nil end
 function own.wildJump(key, actor, hull, p, s)
     local was = lastPlaced[key]
     local w = own.wild[key]
@@ -1311,6 +1388,7 @@ local function follow(key, actor, s)
     local buf = s.buf
     local lag = RT.lag(s.from, FC.now())
     if not buf or #buf == 0 or not lag then return end
+    if own.settling[key] and not own.settled(key, actor) then return end
     local c0 = os.clock()
     placedAt[key] = now()
     setOwnMovement(key, actor, false)
@@ -3015,6 +3093,7 @@ local function adopt(key, id, epoch)
     end
     log("boat %s: player %d now steers (round %d, previously %s)", key, id, epoch,
         curId == me() and "me" or ("player " .. tostring(curId)))
+    if curId == me() and package.loaded.props then pcall(package.loaded.props.helmGone) end
     return true
 end
 
@@ -3930,7 +4009,7 @@ function M.reset()
     movementOff, catchup, orderedBoats, hold, rest, hulls = {}, {}, {}, {}, {}, {}
     boats, lastScan, remote, owner, described, lastPawnClass, bodies, bodySearch, lastSent = native.heldMap(), -100, {}, {}, {}, nil, native.heldMap(), {}, {}
     own.forced, own.quiet, own.corrected, own.tickAt, own.idle = {}, {}, {}, nil, {}
-    own.gates, own.modCache = {}, {}
+    own.gates, own.modCache, own.seenAt, own.settling, own.grid = {}, {}, {}, {}, {}
     anchorParts, soft, throttleLow, anchorLiftAt, lastSet, trapLast, restartAnchors = {}, {}, {}, {}, {}, {}, {}
     LH.first, LH.hold, LH.taken = {}, {}, {}
     liftTimes, anchorRestUntil, anchorHeld, moduleHeld = {}, {}, {}, {}

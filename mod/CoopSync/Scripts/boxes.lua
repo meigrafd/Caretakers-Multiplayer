@@ -49,7 +49,7 @@ local native = require("native")
 local log = require("log")
 
 local INV_CLASS = "/Script/Voyage.VoyageBaseInventoryComponent"
-local RANGE = 1200
+local RANGE = 1600          -- a fabricator takes from crates within 15 m: what it took is told at once
 local SCAN_EVERY = 2
 local POLL_EVERY = 0.5
 local ASK_AGAIN = 5
@@ -177,8 +177,12 @@ local function mapCount(data)
     return n
 end
 
+-- The game's containers whose class is not named BP_Inventory_...: the crates on a rocket's
+-- reward platform were empty for every guest (test rig 2027-01-02).
+local OTHER_CONTAINERS = { BP_RocketReward_InventoryBox_C = true, BP_Rocket_Reward_C = true, BP_Building_Container_Small_C = true }
 local function isContainer(owner)
-    return owner:GetClass():GetFName():ToString():sub(1, 13) == "BP_Inventory_"
+    local cls = owner:GetClass():GetFName():ToString()
+    return cls:sub(1, 13) == "BP_Inventory_" or OTHER_CONTAINERS[cls] == true
 end
 
 -- A recycler's input, what a player puts in at its screen, is a container
@@ -202,10 +206,23 @@ end
 local function isConsole(owner)
     return owner:GetClass():GetFName():ToString() == "BP_Committee_Concole_C"
 end
+
+-- The Exodus rocket's storage: what flies away in it comes back as the reward. What a guest
+-- put in was in that guest's game only, and the host's rocket flew without it (test rig
+-- 2027-01-02). In flight it has none: every game empties its own at the launch.
+local function isRocket(owner)
+    return owner:GetClass():GetFName():ToString() == "BP_Rocket_Functional_C"
+end
+local function rocketInput(owner)
+    if owner.VoyageRocketState:HasLaunched() ~= false then return nil end
+    return owner.VoyageInventoryWeightLimited
+end
+
 -- The inventory of something that is no container but has one for the players
 -- (nil: none now), and whether it is such a thing.
 local function ownInput(owner)
     if isRecycler(owner) then return recyclerInput(owner), true end
+    if isRocket(owner) then return rocketInput(owner), true end
     if isConsole(owner) then
         local inv = owner.CommitteeInventory
         return inv and inv:IsValid() and inv or nil, true
@@ -237,7 +254,8 @@ local invCache = {}         -- address -> { untilT, comp, cand = { path, id, inv
 -- out). A freed one reads nil, not freed memory; an entry whose own inventory
 -- is gone is one for another object at a reused address, and is made anew.
 local cacheEntry = native.heldFields("comp", "owner")
-local candEntry = native.heldFields("inv")
+-- spot: the rocket's storage is 31 m above the rocket's own place.
+local candEntry = native.heldFields("inv", "spot")
 M.candEntry = candEntry   -- tests
 local RECHECK, RECHECK_SPREAD, RECHECK_EMPTY = 20, 20, 2
 local MAX_CHECKS = 300      -- after loading every inventory is new
@@ -311,10 +329,14 @@ local function scan()
                 if not takes and owner and owner:IsValid() then
                     local input = ownInput(owner)
                     takes = input ~= nil and input:GetAddress() == addr
+                    if not input and isRocket(owner) then known[idOfActor(owner, persistCls) or ""] = nil end    -- as in the poll
                 end
                 if takes then
                     local id = idOfActor(owner, persistCls)
-                    if id then e.cand, e.owner, e.ownerAddr = candEntry({ path = pathOf(c), id = id, inv = c }), owner, owner:GetAddress()
+                    if id then
+                        local rocket = isRocket(owner)
+                        e.cand, e.owner, e.ownerAddr = candEntry({ path = pathOf(c), id = id, inv = c, rocket = rocket,
+                            spot = rocket and owner.ItemsContainer_InteractArea or nil }), owner, owner:GetAddress()
                     else e.untilT = t + RECHECK_EMPTY end
                 end
             end
@@ -422,10 +444,10 @@ end
 
 -- true/false, or nil when it cannot be read.
 local function lootSpawned(owner)
-    -- A recycler and the committees' console have no loot: what is in there
+    -- A recycler, the committees' console and the rocket have no loot: what is in there
     -- came from a backpack, and an undone change goes back there (an unread
     -- flag counts as loot).
-    local okR, rec = pcall(function() return isRecycler(owner) or isConsole(owner) end)
+    local okR, rec = pcall(function() return isRecycler(owner) or isConsole(owner) or isRocket(owner) end)
     if okR and rec then return true end
     local ok, v = pcall(function() return owner.InitialLootSpawned end)
     if ok and type(v) == "boolean" then return v end
@@ -597,11 +619,28 @@ local function ask(id, k)
     net.sendHost("boxq", k.name)
 end
 
+-- Guest: crates this player has just built, until the host's first word on them. Built
+-- empty: what is in one already was put in by this player, and is a change for the host.
+-- Seen with the things in it the first time, it counted as full of its own, and the
+-- host's answer, an empty crate, took them out for good (test rig 2027-01-02).
+M.new = {}
+local function firstSeen(id, inv, owner)
+    local k = { counts = counts(inv), fp = fingerprint(inv), closed = closedOf(owner), spawned = lootSpawned(owner) }
+    if M.new[id] then k.counts, k.fp, k.spawned = {}, nil, true end
+    known[id] = k
+    return k
+end
+function M.built(id)
+    if isHost then return end
+    M.new[id] = true
+    local k = known[id]
+    if k then k.counts, k.fp, k.spawned, k.pending, k.noHost = {}, nil, true, true, nil end
+end
+
 local function watch(id, inv, owner)
     local k = known[id]
     if not k then
-        k = { counts = counts(inv), fp = fingerprint(inv), closed = closedOf(owner), spawned = lootSpawned(owner) }
-        known[id] = k
+        k = firstSeen(id, inv, owner)
         if not isHost then
             k.pending = true
             ask(id, k)
@@ -609,6 +648,10 @@ local function watch(id, inv, owner)
         return
     end
     k.seen = now()
+    -- Just built, its lid and look were told under a name no other game has: once more under the new one.
+    local name = props.wire(id)
+    if k.told and k.told ~= name and props.isOwnNew(id) then k.closed, k.look = nil, k.look and "" end
+    k.told = name
     local closed = closedOf(owner)
     if closed ~= nil and closed ~= k.closed then
         k.closed = closed
@@ -794,7 +837,7 @@ function M.init(netModule, logFn, localPCFn, nowFn, propsModule, host)
 end
 
 function M.reset()
-    candidates, known, lastScan, lastPoll, invCache = {}, {}, -100, -100, {}
+    candidates, known, lastScan, lastPoll, invCache, M.new = {}, {}, -100, -100, {}, {}
     namedKept = {}
     M.PB.at, M.PB.left, M.PB.loggedAt = 1, 0, -100
     absentLogged, acked = {}, {}
@@ -881,8 +924,10 @@ function M.tick()
         local owner = inv and inv:IsValid() and inv:GetOwner()
         -- A detonated sea mine left its inventory without an owner, and the error
         -- stopped every box's sync each poll (bench 2026-12-01).
+        -- Emptied by the launch: no player took that out.
+        if owner and cand.rocket and owner:IsValid() and not rocketInput(owner) then known[cand.id], owner = nil, nil end
         if owner and owner:IsValid() then
-            local l = owner:K2_GetActorLocation()
+            local l = cand.spot and cand.spot:K2_GetComponentLocation() or owner:K2_GetActorLocation()
             local dx, dy, dz = l.X - me.X, l.Y - me.Y, l.Z - me.Z
             if dx * dx + dy * dy + dz * dz < RANGE * RANGE then
                 local c1 = clock()
@@ -1109,7 +1154,10 @@ function M.handle(msg)
         return true
     end
     if kind == "boxnone" then
-        if k then
+        if k and M.new[localId] then
+            -- The host's copy is still to be made: its contents come by themselves then (owe).
+            k.asked = now()
+        elseif k then
             -- The change it names was not applied: it is undone here at once
             -- (refuse), and the baseline goes back to before it. What could
             -- not be undone yet stays a difference to the baseline, which the
@@ -1146,10 +1194,7 @@ function M.handle(msg)
         end
         return true
     end
-    if not k then
-        k = { counts = counts(inv), fp = fingerprint(inv), closed = closedOf(owner), spawned = lootSpawned(owner) }
-        known[localId] = k
-    end
+    if not k then k = firstSeen(localId, inv, owner) end
     if kind == "boxq" then
         sendFull(localId, inv, k, owner)
     elseif kind == "boxd" then
@@ -1223,10 +1268,12 @@ function M.handle(msg)
         elseif not mine then
             k.out = nil
         end
-        local watched = k.noHost or now() - (k.seen or -100) < POLL_EVERY * 4
-        if watched and not k.pending and fingerprint(inv) ~= k.fp then
-            -- Changed here since the last poll and not sent yet (or while
-            -- the host did not have it): taking the host's contents now put
+        local watched = k.noHost or k.pending or now() - (k.seen or -100) < POLL_EVERY * 4
+        -- Loot this game spawned while the host's answer was under way: the host has its own.
+        local ownLoot = k.pending and spawnedHere ~= false and k.spawned == false
+        if watched and not ownLoot and fingerprint(inv) ~= k.fp then
+            -- Changed here since the last poll and not sent yet (or while the
+            -- host did not have it, or had not answered): taking the host's contents now put
             -- a taken item back and lost one put in. With more players at a
             -- box this happens often. The change goes to the host first.
             -- Only for a container this player is at: elsewhere the host's
@@ -1257,6 +1304,7 @@ function M.handle(msg)
         end
         k.counts, k.fp, k.pending, k.noHost = counts(inv), fingerprint(inv), false, nil
         k.spawned = lootSpawned(owner)
+        M.new[localId] = nil
     end
     return true
 end

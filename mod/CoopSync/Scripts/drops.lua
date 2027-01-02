@@ -453,7 +453,7 @@ local function release(m)
     -- stood still in the world while the deck sailed on under it.
     if m.hand and boat then root:SetPhysicsLinearVelocity(boat:GetVelocity(), false, FName("None")) end
     root:WakeAllRigidBodies()
-    piecekeep.set(root, m.id, "fall")
+    piecekeep.set(root, m.id, "fall", m.hand and boat)
     if m.hand then props.watch(m.id, root) return end
     local l = root:K2_GetComponentLocation()
     following[#following + 1] = followEntry({ comp = root, id = m.id, untilT = now() + FOLLOW_SECONDS, still = 0,
@@ -735,7 +735,8 @@ local function claimForPeer(actor, item, loc, bound)
             elseif props.onBoat(p.loc) and props.ownsPhysicsAt(p.loc) then
                 free()
                 pcall(function() root:SetSimulatePhysics(true) end)
-                pcall(piecekeep.set, root, p.peerId, "fall")
+                if pb then pcall(function() root:SetPhysicsLinearVelocity(pb:GetVelocity(), false, FName("None")) end) end   -- as in release()
+                pcall(piecekeep.set, root, p.peerId, "fall", pb)
                 props.watch(p.peerId, root)
             else
                 -- Whoever streams it (the dropper, or the game that moves the boat)
@@ -801,6 +802,12 @@ local function fromPlayer(actor, loc, pawnLoc)
     return math.min(d, math.sqrt(dx * dx + dy * dy + dz * dz))
 end
 
+-- What an own decoy has just become, wherever that lies.
+local function spentDecoy(loc)
+    local thrown = package.loaded.thrown
+    return thrown ~= nil and thrown.spentAt(loc)
+end
+
 local function farFromEverything(loc, actor)
     -- Only a drop due near this place counts (it was: any drop due anywhere,
     -- which with seven other players is most of the time), and only one whose
@@ -810,7 +817,7 @@ local function farFromEverything(loc, actor)
     end
     local pawn = localPC().Pawn
     if not (pawn and pawn:IsValid()) then return false end
-    if fromPlayer(actor, loc, pawn:K2_GetActorLocation()) <= DROP_RADIUS then return false end
+    if fromPlayer(actor, loc, pawn:K2_GetActorLocation()) <= DROP_RADIUS or spentDecoy(loc) then return false end
     if M.machines then
         if now() - machineSpotsAt > 1 then
             machineSpotsAt = now()
@@ -965,7 +972,7 @@ local function examine(entry)
     -- (machines.lua), and its output is sent wherever that player is.
     local machine = M.machines and M.machines.nearMachine(loc, MACHINE_RADIUS)
     local mine = machine and M.machines.runsJob(machine)
-    if d > DROP_RADIUS and not mine then return end
+    if d > DROP_RADIUS and not mine and not spentDecoy(loc) then return end
     -- Loaded again, not dropped: an area coming in around the player (sent home, woken
     -- up elsewhere) had its loot within reach taken for this player's drops, 16 pieces
     -- at once, and every other game made a second one of each. The save's records know

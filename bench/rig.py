@@ -53,7 +53,7 @@ COMMANDS = {
     "look": ("at yaw pitch", "turn to a place, a key or an angle"),
     "use": ("at part index hold", "the use key on what is under the crosshair; at=<key>: turn there first"),
     "give": ("item count", "put an item into the inventory"),
-    "build": ("item at yaw finish", "build for free, where the blueprint is blue; finish=false: only the blueprint"),
+    "build": ("item at yaw on finish", "build for free, where the blueprint is blue; on=<key>: only if it would stand on that; finish=false: only the blueprint"),
     "dismantle": ("key tool", "take apart as the dismantle tool does; tool=petrol: as the petrol one"),
     "cable": ("a b kind", "lay a cable from socket a to socket b; kind: Electric, Data, Water, Petrol, Oxygen"),
     "unplug": ("key end", "take end a or b of a cable out"),
@@ -447,7 +447,7 @@ def arguments(words):
             # Git Bash takes /Game/... for a path of its own and puts its folder in front.
             v = re.sub(r"^[A-Za-z]:.*?(?=/Game/)", "", v)
         # A key or a text stays as it was typed.
-        out[k] = v if k in ("at", "key", "text", "item", "a", "b", "socket", "fits", "class", "part", "file", "grep") else value(v)
+        out[k] = v if k in ("at", "key", "on", "text", "item", "a", "b", "socket", "fits", "class", "part", "file", "grep") else value(v)
     return out
 
 

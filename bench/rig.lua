@@ -421,7 +421,7 @@ end
 
 -- Where and whether a thing can be built is the game's own preview's word: it is put up, the crosshair turned to the
 -- place, and only a blue one is built, where it stands and on what it stands.
-local function preview(item, where, yaw, go)
+local function preview(item, where, yaw, want, go)
     local pawn, pc = me()
     local p = pawn.LocationFabricatorPlacementComponent
     if not (p and alive(p)) then fail("no blueprint can be placed from here") end
@@ -440,6 +440,8 @@ local function preview(item, where, yaw, go)
         l, q = { X = l.X, Y = l.Y, Z = l.Z }, { X = q.X, Y = q.Y, Z = q.Z, W = q.W }
         p:SetCurrentItem(nil)
         if not blue then fail("the blueprint is red here: %s", why ~= "" and why:gsub("%s+", " ") or "nothing to stand on") end
+        local under = alive(on) and alive(on:GetOwner()) and power.keyOf(on:GetOwner()) or nil
+        if want and under ~= want then fail("it would stand on %s, not on %s", tostring(under), want) end
         go(l, q, alive(on) and on or nil)
     end)
 end
@@ -471,11 +473,12 @@ local function build(item, finished, at, turn, on)
         f.VoyageFabricator.BuildSpeed = 0.05
         local blueprint, t0, thing = className(f), os.clock(), nil
         local function wait()
+            f = native.held(held)
+            if f then at = f:K2_GetActorLocation() end       -- on a boat under way it moves along
             for _, c in ipairs(native.made(made)) do
                 local o = alive(c) and c:GetOwner()
                 if not thing and o and alive(o) and className(o) ~= blueprint and not alive(o:GetParentActor()) and away(o:K2_GetActorLocation(), at) < 200 then thing = native.hold(o) end
             end
-            f = native.held(held)
             local works = f and f.VoyageFabricator
             if works and works:IsFabricating() and works.ProgressTimerRemaining > 0.2 then works.ProgressTimerRemaining = 0.1 end
             if thing and (not works or #works.ItemQueue == 0) then
@@ -507,7 +510,7 @@ end
 
 function C.build(a)
     local item = itemAt(a.item)
-    preview(item, a.at, a.yaw, function(...) build(item, a.finish, ...) end)
+    preview(item, a.at, a.yaw, a.on, function(...) build(item, a.finish, ...) end)
 end
 
 -- The game's own call for it.

@@ -339,3 +339,38 @@ def test_the_followed_hull_keeps_its_physics_unless_the_test_switch_is_on(game):
     # Off again: the hull simulates again (as when a moored boat sails off).
     game.run('boat.followKinematic = false frame(50) frame(60)')
     assert list(game.eval('sims').values()) == [False, True]
+
+
+def test_beyond_what_the_game_loads_a_pixel_is_the_limit(game):
+    # 600 m off: the boat is there only because it is kept loaded
+    # (own.keepLoaded), and was placed every frame at 2.7 ms (2027-01-02).
+    game.run(SETUP)
+    game.run("viewer = { X = 60000, Y = 0, Z = 0 } frame(0) frame(40)")
+    assert _n(game, "place") == 1
+    game.run("frame(60)")
+    assert _n(game, "place") == 2
+    # However far, never a step that counts as a jump (150 cm).
+    game.run("viewer = { X = 3000000, Y = 0, Z = 0 } frame(61) frame(155)")
+    assert _n(game, "place") == 2
+    game.run("frame(161)")
+    assert _n(game, "place") == 3
+    assert game.eval('#logs == 0 or not table.concat(logs, "|"):find("jump of")') is True
+
+
+def test_a_boat_another_game_moves_stays_loaded_at_any_distance(game):
+    game.run(SETUP)
+    game.run('''PC = { RuntimeGrid = "None", IsValid = function() return true end }
+        function ACTOR:GetComponentByClass() return PC end
+        own = find("own")
+        own.keepLoaded(KEY, ACTOR, false)''')
+    assert game.eval('PC.RuntimeGrid') == "None" and game.eval('#logs') == 0
+    game.run('own.keepLoaded(KEY, ACTOR, true)')
+    assert game.eval('PC.RuntimeGrid') == "Weather"
+    # Said once; loaded again it is another actor with the game's own setting.
+    game.run('PC.RuntimeGrid = "x" own.keepLoaded(KEY, ACTOR, true)')
+    assert game.eval('PC.RuntimeGrid') == "x"
+    game.run('own.loaded(KEY) own.keepLoaded(KEY, ACTOR, true)')
+    assert game.eval('PC.RuntimeGrid') == "Weather"
+    # This game moves it: loaded by distance again, as in singleplayer.
+    game.run('own.keepLoaded(KEY, ACTOR, false)')
+    assert game.eval('PC.RuntimeGrid') == "None"

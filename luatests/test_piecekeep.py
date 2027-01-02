@@ -165,3 +165,26 @@ package.loaded.native = setmetatable({ keep = function(o) n = n + 1 kept[n] = o 
     assert game.eval("next(kept)") is None
     game.run('queue[1] = { path = "P", id = "a", held = true, boat = keep.ref(boat) } keep.set(root, "a", "hold", boat) drops.reset()')
     assert game.eval("next(kept)") is None
+
+
+FALLS = SETUP + '''
+function boat:GetVelocity() return { X = 300, Y = 0, Z = 0 } end
+function root:GetPhysicsLinearVelocity() return self.v end
+function root:SetPhysicsLinearVelocity(v) self.v = v end
+root.v = { X = 300, Y = 0, Z = -20 }
+keep.set(root, "a", "fall", boat)
+'''
+
+
+def test_the_new_mesh_has_the_boats_speed_again(game):
+    game.run(FALLS + 'root.v = { X = 0, Y = 0, Z = -47 } clock = clock + 0.1 keep.tick()')
+    assert game.eval("root.v.X") == 300 and game.eval("root.v.Z") == -47
+    game.run('root.v = { X = 0, Y = 0, Z = 0 } lose() keep.tick()')
+    assert game.eval("root.sim") is True and game.eval("root.v.X") == 300
+
+
+def test_what_moves_or_has_come_down_is_left_alone(game):
+    game.run(FALLS + 'root.v = { X = 120, Y = 0, Z = -47 } clock = clock + 0.1 keep.tick()')
+    assert game.eval("root.v.X") == 120
+    game.run('root.v = { X = 0, Y = 0, Z = 0 } clock = clock + 0.5 keep.tick()')
+    assert game.eval("root.v.X") == 0

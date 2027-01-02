@@ -78,6 +78,13 @@ def test_the_other_games_show_a_copy_that_follows_its_owner(host):
     host.run('package.loaded.boat = nil')
 
 
+def test_the_copy_is_kept_out_of_the_hosts_save(host):
+    """The copy of a guest's teddy stayed in the host's save as a dead record."""
+    host.run("""unsaved = {} package.loaded.persist = setmetatable({ keepOut = function(a) unsaved[#unsaved + 1] = a end }, { __index = package.loaded.persist })
+        npc.handle({ "npcmine", "1", "o2_id50", from = 2 }) line("o2_id50", 2, 500) step(1)""")
+    assert host.eval('#unsaved') == 1 and host.eval('unsaved[1]:GetAddress() == made[1]:GetAddress()')
+
+
 def test_a_claim_under_another_players_slot_is_not_taken(host):
     host.run('npc.handle({ "npcmine", "1", "o3_id50", from = 2 }) line("o3_id50", 2, 500) step(1)')
     assert host.eval('#made') == 0

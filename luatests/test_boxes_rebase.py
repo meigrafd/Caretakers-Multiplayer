@@ -732,6 +732,58 @@ def test_a_crate_named_after_it_was_asked_for_is_asked_for_again_at_once():
     assert (w[1].box(Y), w[2].box(Y), w[2].pack(Y)) == (1, 1, 1)
 
 
+def _new_crate(seen_first):
+    """A guest builds a crate the host has no copy of yet and puts a thing in at once."""
+    w = World(2, {}, {2: {Y: 2}})
+    w[1].run('found = props.findById props.findById = function() return nil end')
+    if seen_first:
+        w[2].tick()
+    w[2].run('boxes.built(BOX_ID)')
+    w[2].put(Y)
+    w[2].tick()
+    w.deliver(2, 1)
+    w.deliver(1, 2)                                  # not here: nothing goes back to the backpack
+    w[2].tick()
+    assert (w[2].box(Y), w[2].pack(Y)) == (1, 1)
+    w[1].run('props.findById = found props.version = 1')
+    return w
+
+
+@pytest.mark.parametrize("seen_first", [True, False])
+def test_what_is_put_into_a_crate_just_built_stays_in_it(seen_first):
+    """Test rig 2027-01-02: put in 0.9 s after the crate was built, two parts were gone
+    for good; the host's first answer, an empty crate, was taken over."""
+    w = _new_crate(seen_first)
+    w.settle(3)
+    assert (w[1].box(Y), w[2].box(Y), w[2].pack(Y)) == (1, 1, 1)
+    w[2].put(Y)
+    w.settle(3)
+    assert (w[1].box(Y), w[2].box(Y), w[2].pack(Y)) == (2, 2, 0)
+
+
+@pytest.mark.parametrize("act, left", [("take", 2), ("put", 4)])
+def test_a_change_before_the_hosts_first_answer_counts(act, left):
+    """Taken out before the host had said what is in it, a thing came back into the
+    crate (and was there twice); put in, it was lost."""
+    w = World(2, {X: 3}, {2: {X: 5}})
+    w[1].tick()
+    w[2].tick()                                      # asked, not answered yet
+    getattr(w[2], act)(X)
+    w.settle(4)
+    assert w[1].box(X) == w[2].box(X) == left
+    assert w.total(X) == 8
+
+
+def test_loot_spawned_before_the_hosts_first_answer_is_not_sent():
+    w = World(2, {}, {})
+    w[2].run('owner.InitialLootSpawned = false')
+    w[1].run('box.c[X] = 2')
+    w[2].tick()
+    w[2].run('owner.InitialLootSpawned = true box.c[Y] = 4')
+    w.settle(4)
+    assert (w[1].box(X), w[1].box(Y), w[2].box(X), w[2].box(Y)) == (2, 0, 2, 0)
+
+
 def test_a_player_who_left_is_not_owed_a_containers_contents():
     w = _start(2, {X: 2})
     w[1].run('realFind = props.findById props.version = 1 props.findById = function() return nil end')
@@ -744,3 +796,19 @@ def test_a_player_who_left_is_not_owed_a_containers_contents():
     w[1].run('props.findById = realFind props.version = 2')
     w[1].tick()
     assert w.pending(1, 2) == ["boxnone"]
+
+
+@pytest.mark.parametrize("own, lids", [(True, 1), (False, 0)])
+def test_the_lid_of_a_crate_just_built_is_told_again_under_its_new_name(own, lids):
+    """Opened in the second before build.lua named it, the crate was told open under a name
+    no other game has. One the host's id map renames (own = False) says nothing."""
+    w = World(2, {}, {})
+    w[2].tick()
+    w[2].run('owner.IsClosed = false')
+    w[2].tick()
+    w[2].run('outbox = {} props.isOwnNew = function() return %s end props.wire = function(id) return "g2x" .. id end'
+             % ("true" if own else "false"))
+    w[2].tick()
+    w[2].tick()
+    said = [m for m in w[2].lua.eval('outbox').values() if m["kind"] == "boxlid"]
+    assert [m[1] for m in said] == ["g2x" + BOX_ID] * lids

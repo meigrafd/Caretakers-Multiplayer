@@ -20,7 +20,7 @@ local log = require("log")
 local native = require("native")
 M.SECONDS = 3
 
-local list = {}             -- actor address -> { actor, boat (refs), id, want, untilT, n }
+local list = {}             -- actor address -> { actor, boat (refs), id, want, t, untilT, n }
 local now, props
 
 function M.init(nowFn, propsModule) now, props = nowFn, propsModule end
@@ -47,14 +47,26 @@ local function forget(addr)
     if e then M.drop(e.actor) M.drop(e.boat) end
 end
 
--- want: "fall" (physics on) or "hold" (fastened to boat, query only). A new
--- word about the same piece replaces the old one.
+-- want: "fall" (physics on; with a boat, at her speed) or "hold" (fastened to
+-- boat, query only). A new word about the same piece replaces the old one.
 function M.set(comp, id, want, boat)
     local owner = alive.of(comp) and comp:GetOwner()
     if not alive.of(owner) then return end
     local addr = owner:GetAddress()
     forget(addr)
-    list[addr] = { actor = M.ref(owner), id = id, want = want, boat = M.ref(boat), untilT = now() + M.SECONDS, n = 0 }
+    list[addr] = { actor = M.ref(owner), id = id, want = want, boat = M.ref(boat), t = now(), untilT = now() + M.SECONDS, n = 0 }
+end
+
+-- The mesh built anew takes the speed as well: still in the air, the piece stood in
+-- the world while the deck sailed on, 1.5 m at 11 km/h (rig 2027-01-02). Looked at
+-- until it can have come down (AIR seconds from a hand's height).
+M.AIR, M.STILL, M.MOVING = 0.5, 10, 50      -- cm/s: the piece stands, the boat sails
+local function atHerSpeed(e, root)
+    local boat = now() - e.t < M.AIR and M.deref(e.boat)
+    if not boat then return end
+    local b, v = boat:GetVelocity(), root:GetPhysicsLinearVelocity(FName("None"))
+    if b.X ^ 2 + b.Y ^ 2 < M.MOVING ^ 2 or v.X ^ 2 + v.Y ^ 2 > M.STILL ^ 2 then return end
+    root:SetPhysicsLinearVelocity({ X = b.X, Y = b.Y, Z = v.Z }, false, FName("None"))
 end
 
 -- True while the piece is still to be looked at.
@@ -69,11 +81,12 @@ local function look(addr, e, inHand)
     if not alive.of(root) then return true end
     local fastened = alive.of(root:GetAttachParent())
     if e.want == "fall" then
-        if root:IsSimulatingPhysics(FName("None")) then return true end
+        if root:IsSimulatingPhysics(FName("None")) then atHerSpeed(e, root) return true end
         -- Welded where it came to rest, by the game or the mod: done.
         if fastened then return false end
         props.unfasten(root)
         root:SetSimulatePhysics(true)
+        atHerSpeed(e, root)
         root:WakeAllRigidBodies()
     else
         if fastened then return true end

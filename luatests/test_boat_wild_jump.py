@@ -74,3 +74,39 @@ def test_an_old_last_pose_does_not_count_when_the_hull_is_near(game):
     game.run('frame(0) find("lastPlaced")[KEY] = { x = 900000, y = 0, z = 0, pitch = 0, yaw = 0, roll = 0 } frame(20)')
     assert game.eval('HULL.at.X') == 20
     assert game.eval('warned("not followed")') is False
+
+
+def _tags(game, *names):
+    game.run("ACTOR.Tags = {" + ",".join(f'{{ ToString = function() return "{n}" end }}' for n in names) + "}")
+
+
+def test_a_boat_loaded_again_follows_its_owner_once_the_game_lets_it_go(game):
+    # Out of range meanwhile, the host's stood 967 m from the guests' for good;
+    # moved while its cables still waited for their sockets, the cables were
+    # lost and the hull was held for good (rig 2027-01-02).
+    _setup(game, host=True)
+    _tags(game, "Restored", "DisabledPrimitive")
+    game.run('frame(0) own.loaded(KEY)')
+    assert game.eval('boat.followed(KEY)') is False
+    game.run('for i = 1, 180 do frame(96700) end')         # 3 s: cables still wait
+    assert game.eval('HULL.at.X') == 0 and game.eval('boat.followed(KEY)') is False
+    _tags(game, "Restored")
+    game.run('frame(96700)')
+    assert game.eval('HULL.at.X') == 96700 and game.eval('boat.followed(KEY)') is True
+    assert game.eval('#taken') == 0 and game.eval('warned("not followed")') is False
+
+
+def test_a_boat_just_loaded_waits_for_the_games_mark(game):
+    _setup(game)
+    _tags(game)
+    game.run('frame(0) own.loaded(KEY) frame(500)')
+    assert game.eval('HULL.at.X') == 0
+    game.run('for i = 1, 60 do frame(500) end')
+    assert game.eval('HULL.at.X') == 500
+
+
+def test_a_boat_the_game_never_lets_go_is_followed_anyway(game):
+    _setup(game)
+    _tags(game, "DisabledPrimitive")
+    game.run('frame(0) own.loaded(KEY) for i = 1, 900 do frame(500) end')
+    assert game.eval('HULL.at.X') == 500 and game.eval('warned("still held by the game")') is True

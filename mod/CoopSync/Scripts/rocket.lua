@@ -136,6 +136,8 @@ local isHost = false
 local rockets = {}      -- path -> entry (loaded here)
 local known = {}        -- path -> { [i] = bool }: the hatches as last sent or received
 local wanted = {}       -- path -> { [i] = bool }: received while the rocket was not here
+local wantedSamples = {}    -- path -> { [asset] = { on, from } }: the samples received, for the next look
+local met = {}          -- path -> true: this rocket was here before in this world
 local hostSt = {}       -- guest: path -> { ls, cnt, at }: the host's console state
 local hostLast = {}     -- host: path -> { ls, cnt }: what it last said
 local scanAt, pollAt = -100, -100
@@ -532,6 +534,39 @@ function M.frame()
     end
 end
 
+-- The samples in it for the committees (CommitteeDataAssetContainer): each game has a list
+-- of its own and sends off what is in that one. Said when a player put one in or took one
+-- out; a launch empties it in every game.
+local function samplesOf(a)
+    local out, list = {}, a.CommitteeDataAssetContainer.DataAssets
+    for i = 1, #list do
+        local d = list[i]
+        if d and d:IsValid() then out[pathOf(d)] = true end
+    end
+    return out
+end
+
+local function setSample(r, asset, on, from)
+    local d = StaticFindObject(asset)
+    if not (d and d:IsValid()) then pcall(LoadAsset, asset) d = StaticFindObject(asset) end
+    if not (d and d:IsValid()) then log.error("rocket %s: no sample %s here", r.path, asset) return end
+    local c = r.a.CommitteeDataAssetContainer
+    if on then c:AddDataAsset(d) else c:RemoveDataAsset(d) end
+    r.samples = samplesOf(r.a)
+    log.debug("rocket %s: sample %s %s by player %s: %s", r.path, asset:match("([^.]+)$"), on and "put in" or "taken out",
+        tostring(from), (r.samples[asset] == true) == on and "ok" or "not taken by the game")
+end
+
+local function pollSamples(r)
+    if flag(stateComp(r.a), "HasLaunched") then r.samples = nil return end
+    local was, have = r.samples, samplesOf(r.a)
+    r.samples = have
+    for asset in pairs(was and have or {}) do if not was[asset] then net.send("rksample", r.path, asset, 1) end end
+    for asset in pairs(was or {}) do if not have[asset] then net.send("rksample", r.path, asset, 0) end end
+    for asset, v in pairs(wantedSamples[r.path] or {}) do setSample(r, asset, v.on, v.from) end
+    wantedSamples[r.path] = nil
+end
+
 local function rescan(t)
     scanAt = t
     if not slots.take("rocket") then scanAt = t - SCAN_EVERY + 0.1 return end
@@ -571,7 +606,12 @@ function M.tick()
     for path, r in pairs(rockets) do
         local ok, err = pcall(function()
             if not r.a then rockets[path] = nil return end
+            -- Launched before this guest came: the reward is queued in the world it was sent,
+            -- and its game made a second one, 800 m from the host's (test rig 2027-01-02).
+            if not isHost and not met[path] then dropOwnReward(r) end
+            met[path] = true
             pollParts(r, t)
+            pollSamples(r)
             if isHost then pollHostConsole(r) else pollGuestConsole(r, t) end
         end)
         if not ok then rockets[path] = nil log.error("rocket error %s: %s", path, tostring(err)) end
@@ -704,12 +744,21 @@ local function snapshot(slot)
         -- Console state not read yet (rocket never loaded here): the hatches
         -- alone, an empty state is no word about the console.
         net.sendTo(slot, "rkst", path, st and NEW + st or nil, st ~= nil and (cnt and 1 or 0) or nil, bitsOf(a, path), "s")
+        for asset in pairs(r and r.samples or {}) do net.sendTo(slot, "rksample", path, asset, 1) end
     end
 end
 
 function M.handle(msg)
     local kind = msg[1]
     if kind == "rkhatch" then handleHatch(msg) return true end
+    if kind == "rksample" then
+        if msg[3] and msg[4] then
+            local w = wantedSamples[msg[3]] or {}
+            wantedSamples[msg[3]] = w
+            w[msg[4]] = { on = msg[5] == "1", from = msg.from }
+        end
+        return true
+    end
     if kind == "rkst" then handleState(msg) return true end
     if kind == "rkact" then handleAct(msg) return true end
     if kind == "rkpos" then handleReward(msg) return true end
@@ -730,6 +779,7 @@ function M.soon() pollAt = -100 end
 
 function M.reset()
     rockets, known, wanted, hostSt, hostLast, RW.own, RW.follow = {}, {}, {}, {}, {}, {}, {}
+    wantedSamples, met = {}, {}
     scanAt, pollAt = -100, -100
 end
 

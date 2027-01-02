@@ -158,6 +158,14 @@ local function boat()
     if ok then return k end
 end
 
+-- Where the boat lies by the others' word while it is not loaded here. It
+-- sailed on with them while the player lay dead, and "on the boat" put the
+-- player where the world had once loaded, far astern (test rig 2027-01-02).
+local function farBoat()
+    local m = package.loaded.resync
+    return m and m.farBoat(package.loaded.spot and package.loaded.spot.lastBoat)
+end
+
 -- The backup station (the game's save point) nearest to where the player
 -- died, within the respawn range of the host settings (M.range; until
 -- 2026-12-09 the zone range, split off at the user's wish), and the place in front of it: STATION_FRONT in
@@ -459,7 +467,8 @@ local function respawn(where)
             local v = b:K2_GetActorLocation()
             dest = { X = v.X, Y = v.Y, Z = v.Z + 400 }
         else
-            dest = startPos
+            dest = farBoat()
+            dest = dest and { X = dest.X, Y = dest.Y, Z = dest.Z + 400 } or startPos
         end
     end
     local hud = deathHud()
@@ -477,6 +486,7 @@ local function respawn(where)
     log.debug("death: body after the revive: %s", okL and line or tostring(line))
     log("death: respawned (%s) at %s", where,
         dest and string.format("%.0f %.0f %.0f", dest.X, dest.Y, dest.Z) or "same place")
+    if dest and package.loaded.resync then step("far boat", function() package.loaded.resync.revivedAt(dest) end) end
 end
 
 local function copyLook(from, to) require("menu").copyLook(from, to) end
@@ -498,7 +508,7 @@ local function addButtons(hud)
     local list = {}
     local okS, st = pcall(M.station, true)
     if okS and st then list[#list + 1] = { T("respawn_station"), "station" } end
-    list[#list + 1] = { boat() and T("respawn_boat") or T("respawn_start"), "boat" }
+    list[#list + 1] = { (boat() or farBoat()) and T("respawn_boat") or T("respawn_start"), "boat" }
     local fr = offered()
     builtFor = friendsKey(fr)
     -- One button per other player, in slot order. With one other player it is

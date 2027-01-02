@@ -837,6 +837,7 @@ local function guestScan(h)
                 -- out one thing sent by two guests (SAME_RADIUS).
                 local spawners, sack = nearSpawner(x, y, z)
                 caused = d <= CAUSED_RADIUS and not spawners
+                    or package.loaded.thrown ~= nil and package.loaded.thrown.swarmAt(x, y, z)
                 if sack then hatched = hatched + 1 end
             end
             if caused then

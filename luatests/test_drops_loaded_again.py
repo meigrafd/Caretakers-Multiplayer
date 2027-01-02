@@ -92,3 +92,14 @@ def test_a_piece_drawn_to_the_player_is_let_go_again(game, flies):
     assert game.eval("welds") == (0 if flies == "true" else 1)
     assert len(table(game.eval("drops_sent()"))) == 1
     assert _errors(game) == []
+
+
+def test_what_an_own_decoy_became_is_told_however_far_it_was_thrown(game):
+    game.run(HERE + """
+        function far(name) a = looseItem(name, IRON, 2000) begin(a) for _ = 1, 100 do tick() end end
+        far("Else")
+        EARLY = #drops_sent()
+        package.loaded.thrown = { spentAt = function(l) return l.X == 2000 end }
+        far("Spent")
+    """)
+    assert game.eval("EARLY") == 0 and len(table(game.eval("drops_sent()"))) == 1

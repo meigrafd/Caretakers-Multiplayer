@@ -52,6 +52,10 @@ function rocketAt(path)
     function c:AbortLaunchSequence() call("AbortLaunchSequence") self.counting = false end
     function c:RequestLaunched() call("RequestLaunched") if self.takesLaunch then r:DoLaunchPlayback() end end
     r.VoyageRocketState = c
+    local box = { DataAssets = {} }
+    function box:AddDataAsset(d) self.DataAssets[#self.DataAssets + 1] = d end
+    function box:RemoveDataAsset(d) for i, x in ipairs(self.DataAssets) do if x == d then table.remove(self.DataAssets, i) end end end
+    r.CommitteeDataAssetContainer = box
     -- The game's launch: the state component is marked and a reward queued.
     function r:DoLaunchPlayback()
         call("DoLaunchPlayback")
@@ -72,7 +76,9 @@ package.loaded.native = { all = function(cls)
     if cls == "VoyageRocketActor" then for _, r in pairs(ROCKETS) do out[#out + 1] = r end end
     return out
 end, first = function(cls) if cls == "VoyageLocatorSubsystem" then return LOCATOR end end }
-StaticFindObject = function(path) return ROCKETS[path] end
+SAMPLE = "/Game/S/DA_Sample.DA_Sample"
+SAMPLES = { [SAMPLE] = { IsValid = function() return true end, GetFullName = function() return "VoyageSampleDataAsset " .. SAMPLE end } }
+StaticFindObject = function(path) return ROCKETS[path] or SAMPLES[path] end
 NET = { HOST = 1, me = 1 }
 function NET.send(...) SENT[#SENT + 1] = "*|" .. table.concat({ ... }, "|") end
 function NET.sendHost(...) SENT[#SENT + 1] = "host|" .. table.concat({ ... }, "|") end
@@ -603,3 +609,41 @@ def test_only_the_host_says_where_the_platform_is(game):
     _setup(game, me=2)
     game.run(REWARD + 'P = platform(7) rocket.handle({ "rkpos", 0, "w7", "1", "2", "3", "0", "0", "0", from = 3 })')
     assert game.eval("P.physics") is True
+
+
+def test_a_reward_queued_before_the_guest_came_is_taken_out(game):
+    """Test rig 2027-01-02: joined between the launch and the delivery, each guest had a
+    second capsule of its own, with crates of its own."""
+    for me, left in ((2, None), (1, True)):
+        _setup(game, me=me)
+        game.run(f'r = rocketAt("{PATH}") ACTIONS["RocketReward-1256-507"] = true')
+        _tick(game)
+        assert game.eval('ACTIONS["RocketReward-1256-507"]') is left
+        game.run('rocket.reset()')
+
+
+def test_a_sample_put_in_here_is_told_and_one_from_another_player_is_put_in(game):
+    _setup(game, me=2)
+    game.run(f'r = rocketAt("{PATH}") box = r.CommitteeDataAssetContainer')
+    _tick(game)
+    game.run('box:AddDataAsset(SAMPLES[SAMPLE])')
+    _tick(game)
+    assert game.eval(f'sent("*|rksample|{PATH}|" .. SAMPLE .. "|1")') == 1
+    game.run(f'SENT = {{}} rocket.handle({{ "rksample", 0, "{PATH}", SAMPLE, "0", from = 1 }})')
+    _tick(game)
+    _tick(game)
+    assert game.eval('#box.DataAssets') == 0 and game.eval('sent("*|rksample")') == 0
+
+
+def test_the_launch_taking_the_samples_is_not_told(game):
+    _setup(game)
+    game.run(f'r = rocketAt("{PATH}") box = r.CommitteeDataAssetContainer box:AddDataAsset(SAMPLES[SAMPLE])')
+    _tick(game)
+    game.run('rocket.handle({ "ready", 0, from = 3 })')
+    assert game.eval(f'sent("3|rksample|{PATH}|" .. SAMPLE .. "|1")') == 1
+    game.run('r:DoLaunchPlayback() box.DataAssets = {}')
+    _tick(game)
+    game.run('r.VoyageRocketState.launched = false')
+    _tick(game)
+    _tick(game)
+    assert game.eval('sent("*|rksample")') == 0

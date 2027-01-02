@@ -1654,7 +1654,15 @@ function M.arm()
             -- on (OnActorDetached(AActor* Child, USceneComponent*
             -- ParentComponent) in the game's header dump).
             local c, p = child:get(), parent:get()
-            if not (c and c:IsValid() and p and p:IsValid() and p:GetFName():ToString() == "VehicleMesh") then return end
+            if not (c and c:IsValid() and p and p:IsValid()) then return end
+            if p:GetFName():ToString() ~= "VehicleMesh" then
+                -- Off a pallet on a boat: picked up, it needs the boat's speed as well.
+                local b = stack.isPallet(p) and stack.carrier(p)
+                if b and require("boat").isBoat(b) and not M.ownsBoat(b) then
+                    IX.taken[#IX.taken + 1] = { piece = native.hold(c), boat = native.hold(b) }
+                end
+                return
+            end
             local mine = M.ownsBoat(p:GetOwner())
             -- A module the game detaches is being dismantled or moved and is
             -- never welded back (reweld): not queued, so nothing is looked
@@ -1825,18 +1833,22 @@ function M.sendFastened(id, comp) sendWeld(comp, id) end
 
 -- GetActorBounds has out parameters, which UE4SS 3.0.1 never frees (see
 -- boat.moveActor), and it ran 30 times a second while a crate was carried:
--- each boat's bounds are kept for BOUNDS_SECONDS.
+-- each boat's bounds are kept for BOUNDS_SECONDS, their middle from where she is:
+-- at full speed she sails 14 m in that time, and her bow counted as the sea.
 CFG.BOUNDS_SECONDS = 1
 local boundsCache = {}      -- actor address -> { at, c, x }
 
-local function bounds(actor)
+-- at: where the boat is now.
+local function bounds(actor, at)
     local key = actor:GetAddress()
     local b = boundsCache[key]
-    if b and now() - b.at < CFG.BOUNDS_SECONDS then return b.c, b.x end
+    if b and now() - b.at < CFG.BOUNDS_SECONDS then
+        return { X = at.X + b.c.X, Y = at.Y + b.c.Y, Z = at.Z + b.c.Z }, b.x
+    end
     local o, e = {}, {}
     actor:GetActorBounds(true, o, e, false)
     local c, x = (o.X and o) or o.Origin, (e.X and e) or e.BoxExtent
-    boundsCache[key] = { at = now(), c = { X = c.X, Y = c.Y, Z = c.Z }, x = { X = x.X, Y = x.Y, Z = x.Z } }
+    boundsCache[key] = { at = now(), c = { X = c.X - at.X, Y = c.Y - at.Y, Z = c.Z - at.Z }, x = { X = x.X, Y = x.Y, Z = x.Z } }
     return c, x
 end
 
@@ -1869,7 +1881,7 @@ function IX.kml() return IX.lib(CFG.KML) end
 --          module's tick) every call reads anew, as before
 --   frame  the run is M.frame: the boats' poses are the frame's own
 --          (boat.poseNow, shared with everything else placed on a boat)
---   list   { key, b, tf } per usable boat, for this run
+--   list   { key, b, tf, at } per usable boat, for this run
 --   keys   the keys boat.list() gave last; dropped when the next tick starts,
 --          so the frames in between ask boat.poseNow by key (which checks the
 --          boat itself) and a boat that came or went is seen a tick later
@@ -1914,21 +1926,57 @@ end
 -- drops.lua: its followed drops send a pose each, in its own tick.
 function M.withBoats(fn, ...) return IX.withBoats(false, fn, ...) end
 
+-- A deck built on to the boat (the gyro platform) is an actor of its own and not in
+-- the boat's bounds: by her heading its far half counted as the sea, and what a guest
+-- set down there under way stayed behind and sank (rig 2027-01-02). Their boxes in the
+-- boat's frame, from the deck's origin up (under it is water), read as often as the bounds.
+CFG.DECK_CLASS = "BP_BoatExtension_Base_C"
+CFG.DECK_REACH = 2000   -- cm past the boat's own bounds such a deck can lie (the platform: 15 m)
+function IX.decksOf(b)
+    local e = boundsCache[b:GetAddress()]
+    if e.decks then return e.decks end
+    e.decks = {}
+    if not native.known(CFG.DECK_CLASS) then return e.decks end
+    for _, d in ipairs(native.all(CFG.DECK_CLASS, 0x30)) do
+        pcall(function()
+            if d:GetAttachParentActor():GetAddress() ~= b:GetAddress() then return end
+            local lo, hi = {}, {}
+            d.Platform:GetLocalBounds(lo, hi)
+            local kml, boatTf, tf = IX.kml(), b:GetTransform(), d.Platform:K2_GetComponentToWorld()
+            local box = { kml:InverseTransformLocation(boatTf, d:K2_GetActorLocation()).Z, math.huge, -math.huge, math.huge, -math.huge }
+            for _, x in ipairs({ lo.X, hi.X }) do
+                for _, y in ipairs({ lo.Y, hi.Y }) do
+                    local p = kml:InverseTransformLocation(boatTf, kml:TransformLocation(tf, { X = x, Y = y, Z = hi.Z }))
+                    box = { box[1], math.min(box[2], p.X), math.max(box[3], p.X), math.min(box[4], p.Y), math.max(box[5], p.Y) }
+                end
+            end
+            e.decks[#e.decks + 1] = box
+        end)
+    end
+    return e.decks
+end
+
 -- Returns the boat, its key, its transform and the place in the boat's frame.
 local function boatAt(l)
     local list = IX.boatsNow()
     for i = 1, #list do
         local e = list[i]
         local b = e.b
-        local c, x = bounds(b)
-        if math.abs(l.X - c.X) <= x.X and math.abs(l.Y - c.Y) <= x.Y and l.Z >= c.Z - x.Z and l.Z <= c.Z + x.Z + 200 then
+        e.at = e.at or b:K2_GetActorLocation()
+        local c, x = bounds(b, e.at)
+        local hull = math.abs(l.X - c.X) <= x.X and math.abs(l.Y - c.Y) <= x.Y
+        local decks = not hull and math.abs(l.X - c.X) <= x.X + CFG.DECK_REACH and math.abs(l.Y - c.Y) <= x.Y + CFG.DECK_REACH and IX.decksOf(b)
+        if (hull or decks and decks[1]) and l.Z >= c.Z - x.Z and l.Z <= c.Z + x.Z + 200 then
             local tf = e.tf
             if not tf then
                 tf = b:GetTransform()
                 e.tf = tf
             end
             local rel = IX.kml():InverseTransformLocation(tf, l)
-            if rel.Z >= CFG.DECK_MIN_Z then return b, e.key, tf, rel end
+            if hull and rel.Z >= CFG.DECK_MIN_Z then return b, e.key, tf, rel end
+            for _, d in ipairs(decks or {}) do
+                if rel.Z >= d[1] and rel.X >= d[2] and rel.X <= d[3] and rel.Y >= d[4] and rel.Y <= d[5] then return b, e.key, tf, rel end
+            end
         end
     end
 end
@@ -1962,8 +2010,15 @@ local function partOfBoat(c, b)
     local owner = c:GetOwner()
     if owner:GetAddress() == ba then return true end
     if c:GetFullName():find(b:GetFName():ToString() .. "LevelInstance", 1, true) then return true end
+    -- Also what hangs on a piece of hers: a thing that lies on the gyro platform
+    -- or a box is fastened to that, and one dropped over it stayed behind in the
+    -- world (rig 2027-01-02).
     local p = owner:GetAttachParentActor()
-    if p and p:IsValid() and p:GetAddress() == ba then return true end
+    for _ = 1, 6 do
+        if not (p and p:IsValid()) then break end
+        if p:GetAddress() == ba then return true end
+        p = p:GetAttachParentActor()
+    end
     -- A loose crate resting on deck in the game that runs the boat's physics.
     return c:IsSimulatingPhysics(FName("None"))
 end
@@ -2783,6 +2838,38 @@ fastenWithoutWeld = function(comp, hull, spawning)
     pcall(function() comp:SetCollisionEnabled(1) end)
     M.watchQueryOnly(comp)
     IX.fastened[comp:GetAddress()] = comp
+    -- Fastened the moment it is spawned it has yet to be put in its place.
+    IX.KEEP.list[comp:GetAddress()] = nil
+    if not spawning then pcall(IX.keepPlace, comp, hull) end
+end
+
+-- The game's attach turns the piece's physics on for a moment. Off again in the same
+-- frame, it still gets what that moment came to, a frame later: where it was in the world
+-- before the boat sailed on. Built under way a crate stood 10-19 cm further aft in one
+-- game than in the others (rig 2027-01-02). So its place on the hull is looked at for
+-- SECONDS, once at least, and given back.
+IX.KEEP = { SECONDS = 0.1, OFF = 1, list = {} }      -- cm; list: address (of IX.fastened) -> its place
+function IX.keepPlace(comp, hull)
+    local l, r = comp.RelativeLocation, comp.RelativeRotation
+    IX.KEEP.list[comp:GetAddress()] = { hull = hull:GetAddress(), untilT = now() + IX.KEEP.SECONDS,
+        p = { X = l.X, Y = l.Y, Z = l.Z }, r = Rot(RotP(r), r.Yaw, r.Roll) }
+end
+local function keepOne(c, e)
+    local pa = alive.of(c) and c:GetAttachParent()
+    if not (alive.of(pa) and pa:GetAddress() == e.hull) then return false end
+    local l = c.RelativeLocation
+    local d = math.sqrt((l.X - e.p.X) ^ 2 + (l.Y - e.p.Y) ^ 2 + (l.Z - e.p.Z) ^ 2)
+    if d > IX.KEEP.OFF then
+        c:K2_SetRelativeLocationAndRotation(e.p, e.r, false, {}, true)
+        if log.debugOn then log.debug("fastened piece was %.0f cm off its place on the boat, put back: %s", d, where(c)) end
+    end
+    return now() <= e.untilT
+end
+function IX.keepPlaces()
+    for addr, e in pairs(IX.KEEP.list) do
+        local ok, more = pcall(keepOne, IX.fastened[addr], e)
+        if not (ok and more) then IX.KEEP.list[addr] = nil end
+    end
 end
 
 -- Host: the other player's crate after they let go falls with physics on
@@ -4025,8 +4112,8 @@ M.adoptLoose = adoptLoose
 -- a boat, at one place near a player for LAND_SECONDS (longer than any wait
 -- of the mod for the other game, drops.lua WAIT_FOR_REST 25 s). Its removal
 -- goes out by its save id, the new piece as a drop (drops.replaceFrozen).
-local ST = { SECONDS = 10, PER_TICK = 100, NEAR = 3000, LAND_SECONDS = 30,
-    TAGS = { "PersistentRuntimeSpawned", "Restored" }, seen = {}, pass = nil, last = -100 }
+local ST = { SECONDS = 10, PER_TICK = 100, NEAR = 3000, ABOARD = 4500, LAND_SECONDS = 30,
+    TAGS = { "PersistentRuntimeSpawned", "Restored" }, seen = {}, pass = nil, last = -100, looseAt = {}, told = {} }
 
 function ST.restored(a)
     local has = {}
@@ -4035,11 +4122,52 @@ function ST.restored(a)
     return has[ST.TAGS[1]] and has[ST.TAGS[2]] or false
 end
 
+-- A piece that lies loose with physics on a boat: not every one is fastened by the
+-- game (M.watch), and the save keeps it so. In the games that only follow the boat
+-- it slid off her: a magazine on the gyro platform lay 2 m further aft at one guest,
+-- and was gone into the sea at both after the next load (rig 2027-01-02). So the
+-- game that moves the boat tells where each one lies, to a guest that has loaded
+-- (ST.told emptied) and again once it lies elsewhere; the others put it there and
+-- fasten it (M.settle). The helm gone to another player (M.helmGone), no word comes
+-- of what is fastened over there: what this game told of is fastened at once where it
+-- told it was (in the 7 s until then both slid 2 m, same rig), the rest at the second look.
+function ST.loose(a, root, pass)
+    if alive.of(root:GetAttachParent()) or a:IsActorBeingDestroyed() or a:IsA(IX.cls("/Script/Engine.Pawn")) then return end
+    local b, bkey, tf, p = boatAt(a:K2_GetActorLocation())
+    if not b or boxBusy(root) then return end
+    local function off(o) return math.sqrt((o.X - p.X) ^ 2 + (o.Y - p.Y) ^ 2 + (o.Z - p.Z) ^ 2) end
+    local key = a:GetAddress()
+    local was = ST.looseAt[key]
+    pass.looseAt[key] = p
+    local mine, told = ownsBoatPhysics(b, bkey), ST.told[key]
+    if not (was or told and not mine) then return end
+    if not mine then
+        -- In a vehicle it may be this player's load.
+        if not pass.onFoot then return end
+        if told then
+            ST.told[key] = nil
+            a:K2_SetActorLocationAndRotation(IX.kml():TransformLocation(tf, told), a:K2_GetActorRotation(), false, {}, true)
+        end
+        if weldInto(root, stack.under(root, CFG.SUPPORT_DEPTH) or hullOf(b)) then pass.fastened = pass.fastened + 1 end
+        return
+    end
+    if off(was) > IX.rs.STILL or told and off(told) < IX.rs.MOVE or others() <= 1 then return end
+    local id = idOf(a:GetComponentByClass(IX.cls(CFG.PERSIST_CLASS)))
+    if not id then return end
+    ST.told[key] = p
+    sendProp(wire(id), root, nil, true)
+    net.send("rest", wire(id))
+    if log.debugOn then log.debug("prop %s lies loose, told: %s", wire(id), where(root)) end
+end
+
+-- boat.lua: another player steers what this game steered.
+function M.helmGone() ST.last, ST.pass = -100, nil end
+
 function ST.check(a, pass)
     local l = a:K2_GetActorLocation()
     local near = false
     for _, c in ipairs(pass.boats) do
-        if (c.X - l.X) ^ 2 + (c.Y - l.Y) ^ 2 < ST.NEAR ^ 2 then near = true break end
+        if (c.X - l.X) ^ 2 + (c.Y - l.Y) ^ 2 < ST.ABOARD ^ 2 then near = true break end
     end
     local onLand = false
     if not near then
@@ -4049,7 +4177,8 @@ function ST.check(a, pass)
         if not onLand then return end
     end
     local root = a.RootComponent
-    if not alive.of(root) or pass.busy[root:GetAddress()] or root:IsSimulatingPhysics(FName("None")) then return end
+    if not alive.of(root) or pass.busy[root:GetAddress()] then return end
+    if root:IsSimulatingPhysics(FName("None")) then return near and ST.loose(a, root, pass) end
     local pa = root:GetAttachParent()
     if alive.of(pa) or not a:GetActorEnableCollision() then return end
     -- A piece picked up or removed is still found until the next garbage
@@ -4112,7 +4241,8 @@ local function freeStuckOnBoat()
         if grabbedComp then busy[grabbedComp:GetAddress()] = true end
         local list = native.all("BP_DynamicMeshActor_C") or {}
         for _, a in ipairs(native.all("BP_DynamicSkeletalMeshActor_C") or {}) do list[#list + 1] = a end
-        ST.pass = { list = list, i = 1, boats = boats, players = players, busy = busy, seen = {}, names = {}, freed = 0, fastened = 0, land = 0 }
+        ST.pass = { list = list, i = 1, boats = boats, players = players, busy = busy, seen = {}, looseAt = {}, names = {}, freed = 0, fastened = 0, land = 0 }
+        pcall(function() ST.pass.onFoot = localPC().Pawn:IsA(IX.cls("/Script/Engine.Character")) end)
         return
     end
     local pass = ST.pass
@@ -4131,7 +4261,7 @@ local function freeStuckOnBoat()
     end
     pass.i = last + 1
     if pass.i <= #pass.list then return end
-    ST.seen, ST.pass = pass.seen, nil
+    ST.seen, ST.looseAt, ST.pass = pass.seen, pass.looseAt, nil
     if pass.freed + pass.fastened > 0 then
         log("frozen pieces in the boat: %d got physics, %d fastened to the hull%s", pass.freed, pass.fastened,
             #pass.names > 0 and " (" .. table.concat(pass.names, "; ", 1, math.min(#pass.names, 5)) .. ")" or "")
@@ -5127,6 +5257,7 @@ function M.frame() return IX.withBoats(true, IX.frame) end
 function IX.frame()
     local t = now()
     catchFallingBoxes()
+    IX.keepPlaces()
     pcall(IX.pullTaken)
     pcall(M.gripOnDeck, heldNow())
     if heldNow() and heldId and t - lastHeldSent >= CFG.HELD_INTERVAL * M.heldStep() then
@@ -5383,6 +5514,7 @@ function M.handle(msg)
     end
     if msg[1] == "ready" then
         -- A guest's world has settled (power.lua sends it, others read it too).
+        ST.told, ST.last = {}, -100
         if M.isHost and msg.from and msg.from ~= net.HOST then
             local ok, err = pcall(queueForJoiner, msg.from)
             if not ok then log.error("id map: %s", tostring(err)) end
@@ -5652,7 +5784,7 @@ function M.reset()
     IX.reset()
     -- A stuck-piece pass of the old world ends here: its list holds the old
     -- world's actors and its addresses mean nothing in the next (audit #38).
-    ST.seen, ST.pass, ST.last = {}, nil, -100
+    ST.seen, ST.looseAt, ST.told, ST.pass, ST.last = {}, {}, {}, nil, -100
     aliased, pairedLocal, ownNew, toPeer, removedByPeer = native.heldMap(), {}, {}, {}, {}
     IX.localOf, IX.compNames = {}, {}
     known, renamed = {}, native.heldMap()
@@ -5665,7 +5797,7 @@ function M.reset()
     IX.moved = {}
     IX.lost, IX.lostFor = {}, 0
     IX.taken = {}
-    IX.fastened, IX.SOLID.on = native.heldMap(), {}
+    IX.fastened, IX.SOLID.on, IX.KEEP.list = native.heldMap(), {}, {}
     detached, boundsCache, watching, lastReweld, onBack, goneAt = {}, {}, {}, {}, {}, {}
     goneFrom, IX.gonePlace, IX.hung = {}, {}, {}
     HO.list = {}

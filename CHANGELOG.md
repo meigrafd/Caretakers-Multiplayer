@@ -19,7 +19,7 @@ Network protocol 0.5.10-mp8: all players need this build.
 - A creature's shots did a guest no harm: the host counted them from a value the game never writes. Each shot is now heard through the DLL as the game fires it (report 20261220-224416).
 - A guest could not take a creature's wreck apart: its copy was only shown dead. The copy now dies for real, and a wreck a guest takes apart is removed for everyone (reports 20261220-221709, -222348).
 - Creatures went for the host nearly always, and for a guest only a while after being hit: the game's own sight did not know the other players' puppets. They are shown to it now, so a creature sees, chases, forgets and leaves every player by the same rules, bites in the game's own rhythm and lets go of a dead one. The mod's own target rules are gone (found by Bemno; not seen in the game yet).
-- The first flame of another player's flamethrower never showed while its effect was still loading (report 20261220-223921). Still open: the burning projectiles of other players are not shown.
+- The first flame of another player's flamethrower never showed while its effect was still loading (report 20261220-223921).
 - The flame pistol's fire of another player ran unseen: the game drives it by values that were not sent. They go along now (found by Bemno; not seen in the game yet).
 - A creature's wreck vanished for everyone a few seconds after the kill: a guest's game removed its own hidden one of that creature and told the others, who removed the wreck. A creature's end is now told only by the game that runs it (report 20261221-221004).
 
@@ -68,6 +68,23 @@ Network protocol 0.5.10-mp8: all players need this build.
 - On a boat another player steers, a player was pushed down its stairs or stuck on them: on stairs the mod now carries the player along with the boat (after Bemno; not seen in the game yet).
 - A boat another player steers jumped up to 3 m when this game or the driver's had long frames: lost time is made good in the same frame, and a late place is reached gradually (after Bemno; not seen in the game yet).
 - The boat's place was sent as the middle of the map for a moment when its owner came back from far away. Such a jump is now held back.
+- A boat another player steered more than 500 m away was unloaded in the other games and came back with cables and parts missing. It stays loaded at any distance now.
+- Revived on the boat or beside a friend after the boat had sailed on over half a kilometre, a player landed in the sea or at the start: the boat is now fetched into that player's world first.
+- What was set down on the gyro platform or the bow of a sailing boat stayed behind or slid off in the others' games.
+- Loose things on deck slid off the boat for guests, also when the helm changed hands.
+- What was built on a sailing boat stood 10 to 20 cm off for the others.
+- A death at the helm was not told to the others.
+- A cable end let go on a sailing boat came to lie up to 1.2 m apart between the games, and the dropped end of another player's cable hung on at the hand that had held it.
+- Reeling in another player's cable gave its price back twice.
+- The others' copies of a blueprint took materials as well, which were lost, and a player's whole stock could go into one being built. Only the builder's own takes any, and what is in it comes back when it is removed.
+- A blueprint that was only not loaded at one player was made there a second time.
+- What a guest put at once into a crate just built was taken out again by the host's first answer.
+- The crates on a rocket's reward platform were empty for every guest, and a guest who joined after the launch got a second platform 800 m off.
+- What a guest put into the rocket, goods or samples, was in that guest's game only, and the rocket flew without it.
+- A mark on a reward platform was not shown to the others (reports 20261220-001618, 20270102-010517).
+- A guest's teddy stayed in the host's save, and a second one stood there after loading.
+- A thing taken off a pallet on a boat another player steers stayed behind in the sea (not seen in the game yet).
+- The burning projectiles of other players, their decoy grenades and the swarm of a swarm grenade are shown now (not seen in the game yet).
 
 #### Players
 

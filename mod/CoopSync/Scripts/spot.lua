@@ -302,10 +302,11 @@ end
 
 -- On the mod tick once the world has settled.
 function M.tick(now)
-    if not guest() then return end
+    local g = guest()
+    if not (g or S.after or S.watch) then return end
     local p = pawnOf()
     if not p then return end
-    if not S.done then
+    if g and not S.done then
         S.since = S.since or now
         local ok, res = pcall(restore, p, now)
         if not ok then log.error("place error: %s", tostring(res)) end
@@ -315,6 +316,7 @@ function M.tick(now)
     -- Sent to where the boat lay: on its deck once it has loaded.
     if S.after then
         local a = S.after
+        a["until"] = a["until"] or now + BOAT_AFTER
         local okB, place = pcall(onBoatNow, a.at)
         if okB and place then
             S.after = nil
@@ -331,7 +333,7 @@ function M.tick(now)
         if not ok then S.watch = nil log.error("place error: %s", tostring(err)) end
         return
     end
-    if S.after or now - S.lastSave < SAVE_SECONDS then return end
+    if not g or S.after or now - S.lastSave < SAVE_SECONDS then return end
     S.lastSave = now
     local ok, err = pcall(save)
     if not ok then log.error("place error while saving: %s", tostring(err)) end
@@ -342,6 +344,32 @@ end
 function M.ready()
     if not (lobby and localPC) or not guest() then return true end
     return S.done
+end
+
+-- resync.lua: this player, host or guest, goes onto the deck of a boat as soon
+-- as it is here. 350 above its origin and the LIFT: the height death.lua sets
+-- a player down from. at: a place in the boat's frame instead.
+function M.board(key, at)
+    at = at or { X = 0, Y = 0, Z = 350 }
+    S.watch, S.after = nil, { at = { boat = key, X = at.X, Y = at.Y, Z = at.Z, yaw = 0 } }
+end
+
+-- death.lua has set this player down at l, at a friend: on a boat it stays on
+-- it while the game holds it in the air (see the top). Revived at a friend who
+-- sailed 1.5 km away, the host was left behind in the sea (rig 2027-01-02).
+function M.aboard(l)
+    local b = props.boatAt(l)
+    if not b then return end
+    local r = StaticFindObject(KML):InverseTransformLocation(b:GetTransform(), l)
+    M.board(require("boat").keyOf(b), { X = r.X, Y = r.Y, Z = r.Z - LIFT })
+end
+
+-- resync.lua, right before it fetches the world: the guest starts on the deck
+-- of this boat, which lies at world.
+function M.startOn(key, world)
+    write(string.format("boat %s 0 0 350 0 %.0f %.0f %.0f", key, world.X, world.Y, world.Z + 350))
+    -- Not overwritten by the flush on the way out.
+    S.done, S.since, S.watch, S.after = false, nil, nil, nil
 end
 
 -- Written at once when the guest is about to leave (inv.flush's moments).

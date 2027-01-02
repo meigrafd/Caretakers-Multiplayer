@@ -11,6 +11,8 @@ SOLAR = "/Game/Modules/BP_Module_Solar.BP_Module_Solar_C"
 
 SETUP = WORLD + '''
 to, asked = {}, {}
+SAVED = {}
+props.savedHere = function(key) return SAVED[key] == true end
 net.sendTo = function(slot, ...) to[#to + 1] = { slot, ... } end
 net.sendHost = function(...) asked[#asked + 1] = { ... } end
 local ghostN = 0
@@ -306,3 +308,63 @@ def test_main_wires_the_repair():
     main = (SCRIPTS / "main.lua").read_text(encoding="utf-8")
     assert "heal = { build = build.heal, machines = machines.heal }" in main
     assert "build.handle(msg)" in main
+
+
+def test_a_blueprint_of_the_save_that_is_only_not_loaded_is_not_asked_for(game):
+    """Asked for, it came as a second real blueprint beside the one in the guest's world."""
+    start(game)
+    game.run('guest(2) SAVED["h-55"] = true build.heal.take("h-55") build.heal.take("3:7") build.heal.done()')
+    assert game.eval('#asked') == 1
+    assert list(game.eval('asked[1]').values()) == ["bpask", "3:7"]
+
+
+CRATES = """
+copies() guest(2)
+-- Crates as the game's fabricator sees them: each that allows it pays for what is queued.
+INV = {}
+function inv(allows, n)
+    local i = { n = n, bAllowNearbyQueries = allows, IsValid = function() return true end }
+    function i:SetAllowNearbyQueries(v) self.bAllowNearbyQueries = v end
+    INV[#INV + 1] = i
+    return i
+end
+open, closed = inv(true, 9), inv(false, 9)
+package.loaded.native = setmetatable({ LIVE_BANNED = 0x30, all = function(c) return c == "VoyageBaseInventoryComponent" and INV or {} end },
+    { __index = package.loaded.native })
+local find = FindFirstOf
+FindFirstOf = function(c)
+    local sub = find(c)
+    local make = sub.Fabricate
+    sub.Fabricate = function(...)
+        for _, i in ipairs(INV) do if i.bAllowNearbyQueries then i.n = i.n - 4 end end
+        if FAILS then error("no") end
+        return make(...)
+    end
+    return sub
+end
+"""
+
+
+def test_a_copy_of_another_players_blueprint_takes_no_materials(game):
+    """Report 20261221-235503: every game's copy paid for the blueprint too, out of the
+    shared crates; 'player 3 gets back: DA_Part_AlloyFrame=-2', the rest was gone."""
+    start(game)
+    game.run(CRATES + 'bp(1, "1:7")')
+    assert game.eval('alive("Copy_")') == 1
+    game.run('FAILS = true bp(1, "1:8")')
+    assert [game.eval(k) for k in ("open.n", "closed.n")] == [9, 9]
+    assert game.eval('open.bAllowNearbyQueries') is True and game.eval('closed.bAllowNearbyQueries') is False
+
+
+def test_materials_in_my_blueprint_come_back_when_another_player_removes_it(game):
+    start(game)
+    game.run('''guest(2) back = 0
+        local f = blueprint(L .. "Fab", 200, "101")
+        f.VoyageFabricator = { CancelAndSpawnItemsInInventory = function() back = back + 1 end }
+        tick() copies() bp(3, "3:7")
+        for _, a in pairs(actors) do a.VoyageFabricator = a.VoyageFabricator or { CancelAndSpawnItemsInInventory = function() back = back + 100 end } end
+        key = keys():match("%S-101")''')
+    game.run('build.handle({ "bpgone", "x", "3:7", from = 3 })')          # a copy holds none
+    assert game.eval('back') == 0
+    game.run('for _, f in pairs((build.ledger())) do mine = f.key end build.handle({ "bpgone", "x", mine, from = 1 })')
+    assert game.eval('back') == 1 and game.eval('keys()') == ""

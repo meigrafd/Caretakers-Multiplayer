@@ -30,8 +30,10 @@
 -- door the host opened before it came, though the door stands the same in
 -- both worlds. So the host leaves out, for each guest, the entries it last
 -- changed before that guest joined (doors.ledger/machines.ledger keep the
--- time). The build ledger lists everything that is there, the save included,
--- and needs no cutoff.
+-- time). The build ledger lists what is loaded, and that differs with the
+-- place a player is at: a blueprint from the save goes by its bare save id,
+-- every game has it from the same save, and it is left out. What was placed
+-- in the session needs no cutoff.
 local M = {}
 local T = require("text")
 local MAX_PLAYERS = require("maxplayers")
@@ -108,14 +110,16 @@ local function buildHash(k)
     return h
 end
 
+local function compared(key) return key and key ~= "" and not tostring(key):match("^%-?%d+$") end
+
 local seenKeys = {}
 local function buildDigest()
     local fabs, ghosts = src.build()
     for k in pairs(seenKeys) do seenKeys[k] = nil end
     for _, f in pairs(fabs or {}) do
-        if f.key and f.key ~= "" then seenKeys[f.key] = true end
+        if compared(f.key) then seenKeys[f.key] = true end
     end
-    for k in pairs(ghosts or {}) do seenKeys[k] = true end
+    for k in pairs(ghosts or {}) do if compared(k) then seenKeys[k] = true end end
     local n, x = 0, 0
     for k in pairs(seenKeys) do n, x = n + 1, x ~ buildHash(k) end
     return fmt(n, x)
@@ -152,14 +156,14 @@ local DIGEST = { build = buildDigest, doors = doorsDigest, machines = machinesDi
 -- The entries a digest folds, key -> value, for the repair: the same walk
 -- as the digest's (luatests/test_drift_heal.py folds them and compares).
 local ENTRIES = {
-    -- No cutoff: the build ledger lists everything that is there (see the top).
+    -- No cutoff (see the top).
     build = function()
         local fabs, ghosts = src.build()
         local out = {}
         for _, f in pairs(fabs or {}) do
-            if f.key and f.key ~= "" then out[f.key] = HERE end
+            if compared(f.key) then out[f.key] = HERE end
         end
-        for k in pairs(ghosts or {}) do out[k] = HERE end
+        for k in pairs(ghosts or {}) do if compared(k) then out[k] = HERE end end
         return out
     end,
     doors = function(cutoff)

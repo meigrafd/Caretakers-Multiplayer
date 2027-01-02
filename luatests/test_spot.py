@@ -1,6 +1,8 @@
 """spot.lua: a guest starts where it last stood (user 2026-12-08). Until then it
 always started where the host stood when the save was sent."""
 
+import pytest
+
 SETUP = r'''
 logs = {}
 CHARACTER = { name = "Character" }
@@ -316,3 +318,32 @@ def test_a_boat_boarded_after_it_loaded_carries_the_guest_too(game):
     game.run('PAWN.CharacterMovement.MovementMode = 3 BOATS.id5 = makeBoat(334600, 67100, 100, 0) tick()')
     game.run('BOATS.id5.X = 335600 tick(0.1)')
     assert (game.eval('AT.X'), game.eval('AT.Z')) == (335700, 450)
+
+
+def test_sent_to_a_boats_deck_by_resync_the_place_outlives_the_flush(game):
+    _setup(game)
+    game.run('tick() spot.startOn("id5", { X = 7000, Y = 90, Z = 20 })')
+    assert game.eval('spot.flush("resync")') is False
+    assert game.eval('place("k1")') == "boat id5 0 0 350 0 7000 90 370\n"
+    # The world fetched, the boat in it.
+    game.run('spot.reset() BOATS.id5 = makeBoat(7600, 50, 20, 0) tick()')
+    assert (game.eval('AT.X'), game.eval('AT.Y'), game.eval('AT.Z')) == (7600, 50, 420)
+
+
+@pytest.mark.parametrize("role", ["guest", "host"])
+def test_sent_aboard_the_player_goes_onto_the_deck_once_the_boat_is_here(game, role):
+    _setup(game)
+    game.run(f'tick() ROLE = "{role}" spot.board("id5") PAWN.CharacterMovement.MovementMode = 3 tick() tick()')
+    assert game.eval('#teleports') == 0
+    game.run('BOATS.id5 = makeBoat(7600, 50, 20, 0) tick()')
+    assert (game.eval('AT.X'), game.eval('AT.Y'), game.eval('AT.Z')) == (7600, 50, 420)
+    game.run('BOATS.id5.X = 8600 tick()')               # it sails on, the player still in the air
+    assert game.eval('AT.X') == 8600
+
+
+def test_set_down_at_a_friend_on_a_boat_the_player_stays_on_that_place_of_it(game):
+    _setup(game)
+    game.run('tick() PAWN.CharacterMovement.MovementMode = 3 AT = { X = 7700, Y = 90, Z = 470 } spot.aboard(AT) tick()')
+    assert game.eval('#teleports') == 0                 # not on a boat: nothing to do
+    game.run('BOATS.id5 = makeBoat(7600, 50, 20, 0) BOAT = BOATS.id5 spot.aboard(AT) BOATS.id5.X = 8600 tick()')
+    assert (game.eval('AT.X'), game.eval('AT.Y'), game.eval('AT.Z')) == (8700, 90, 470)

@@ -106,6 +106,19 @@ def test_a_piece_taken_off_a_followed_boat_gets_the_speed_the_deck_lacks(game):
     assert game.eval("#added") == 3
     game.run('take("Detachable")')                          # knocked loose
     assert game.eval("#added") == 0
+    # Off a pallet on that boat the same; off one on land nothing.
+    game.run("""
+        local stack = require("stack")
+        stack.isPallet = function(c) return c == hull end
+        stack.carrier = function() return CARRIER end
+        require("boat").isBoat = function(a) return a == boatActor end
+        hull.GetFName = function() return { ToString = function() return "Pallet" end } end
+        CARRIER = boatActor
+        take("Collecting")
+    """)
+    assert [round(v) for v in game.eval("added").values()] == [1240, 240]
+    game.run('box.gone = true CARRIER = {} take("Collecting")')
+    assert game.eval("#added") == 0
 
 
 def test_a_held_thing_gets_the_speed_the_deck_lacks(game):

@@ -342,6 +342,58 @@ def test_a_fallen_cable_is_laid_as_it_lies_at_the_other(world):
     assert world.eval("c1.SphereB.l.X") == 600 and world.eval("c1.SphereA.sets") == 0
 
 
+HAND = COURSE + """
+grip = nil
+pawn.GetComponentByClass = function() return { IsValid = function() return true end, IsGrabbing = function() return grip ~= nil end,
+    GrabbedComponent = { Get = function() return grip and { IsValid = function() return true end, GetOwner = function() return grip end } end } } end
+spot = 500
+c1.SphereA = { K2_GetComponentLocation = function() return { X = spot, Y = 0, Z = 0 } end, IsValid = function() return true end, K2_SetWorldLocation = function() end }
+c1.SphereB = c1.SphereA
+c1.Cable.GetCableParticleLocations = pts(0, 200, 500).GetCableParticleLocations
+function last(kind) for i = #sent, 1, -1 do if sent[i][2]:sub(1, #kind + 1) == kind .. "|" then return sent[i][2] end end return "" end
+function held_() local n, f = 0, last("cable") for w in (f .. "|"):gmatch("(.-)|") do n = n + 1 if n == 8 then return w end end end
+"""
+
+
+def test_an_end_of_anothers_cable_let_go_is_told_by_whose_hand_it_was(world):
+    world.run(HAND)
+    world.run('upval(power.NP.isCopy, "copies")["101"] = 2 power.pollCables()')
+    world.run('grip = c1 plugged(c1, s1, nil) clock = clock + 5 power.pollCables() poll()')
+    assert world.eval('held_()') == "1"
+    world.run('grip, sent = nil, {} clock = clock + 5 power.pollCables() poll()')
+    assert world.eval('held_()') == "0"
+    # And where it comes to lie, with its whole course.
+    world.run('sent = {} for _ = 1, 3 do clock = clock + 0.6 power.NP.fallStep() end')
+    assert world.eval('last("cshape")') == "cshape|i101|0,0,0;200,0,0;500,0,0|l"
+    world.run('grip, sent = c1, {} clock = clock + 5 power.pollCables() poll()')
+    assert world.eval('held_()') == "1"
+
+
+def test_a_cable_with_both_ends_out_lies_where_it_was_let_go(world):
+    world.run(HAND)
+    world.run('power.pollCables() grip = c1 plugged(c1, nil, nil) clock = clock + 5 power.pollCables() poll()')
+    assert world.eval('held_()') == "1"
+    world.run('sent = {} for _ = 1, 3 do clock = clock + 0.6 power.NP.fallStep() end')
+    assert world.eval('last("cshape")') == ""
+    world.run('grip = nil clock = clock + 5 power.pollCables() poll() for _ = 1, 3 do clock = clock + 0.6 power.NP.fallStep() end')
+    assert world.eval('last("cshape")') == "cshape|i101|0,0,0;200,0,0;500,0,0|l"
+
+
+@pytest.mark.parametrize("owed", [True, False])
+def test_one_whose_machines_are_not_here_yet_lies_nowhere(world, owed):
+    # Both ends out, but the save has them in sockets: left to the game, not told of.
+    world.run(HAND)
+    world.run('plugged(c1, nil, nil) c1.SocketIDA, c1.bDisconnectedA = %d, true power.NP.gameDone = {} power.pollCables() sent = {}' % owed)
+    world.run('power.NP.falls("i101") for _ = 1, 3 do clock = clock + 0.6 power.NP.fallStep() end')
+    assert (world.eval('last("cshape")') == "") is owed
+
+
+def test_a_cable_with_both_ends_out_is_laid_as_it_lies_at_the_other(world):
+    world.run(COPYLAY)
+    world.run('plugged(c1, nil, nil) power.pollCables() course_("100,0,0;800,0,0;600,0,0", "l")')
+    assert world.eval("c1.SphereA.l.X") == 100 and world.eval("c1.SphereB.l.X") == 600
+
+
 LONG = COPYLAY + """
 added = 0
 function c1:AddSegments(_, n)
@@ -561,3 +613,16 @@ def test_an_end_let_go_of_is_told_again_once_it_lies(world):
     inHand = true clock = clock + 3 told.rest[1] = c1 power.pollCables() power.NP.falling = {}
     inHand = false clock = clock + 3 told.rest[1] = c1 power.pollCables()""")
     assert world.eval('power.NP.falling["i101"]') is not None
+
+
+def test_an_end_dropped_on_a_boat_under_way_lies_still_in_her_frame(world):
+    world.run(COURSE)
+    world.run("""ownNew = { ["101"] = true } ship = 0
+    c1.SphereA = { K2_GetComponentLocation = function() return { X = 500 + ship, Y = 0, Z = 0 } end, IsValid = function() return true end, K2_SetWorldLocation = function() end }
+    c1.SphereB = c1.SphereA
+    power.NP.toBoat = function(_, ps) local o = { onBoat = true } for i, p in ipairs(ps) do o[i] = { X = p.X - ship, Y = p.Y, Z = p.Z } end return o end
+    plugged(c1, s1, nil) power.pollCables() sent = {}
+    c1.Cable.GetCableParticleLocations = function(_, o) for i, x in ipairs({ 0, 200, 500 }) do o[i] = { X = x + ship, Y = 0, Z = 0 } end end
+    power.NP.falls("i101")
+    for _ = 1, 3 do ship = ship + 200 clock = clock + 0.6 power.NP.fallStep() end""")
+    assert world.eval('sent[#sent][2]') == "cshape|i101|0,0,0;200,0,0;500,0,0|bl"

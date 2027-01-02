@@ -124,3 +124,9 @@ def test_a_named_killer_that_is_not_mine_is_noted_and_the_copy_comes_back(g):
           ' GetOwner = function() return nil end } die(1000) scan()')
     assert g.eval('count("swk")') == 0
     assert g.eval('swarms.diedAt and next(swarms.diedAt) ~= nil') is True
+
+
+def test_what_my_swarm_grenade_let_out_far_off_goes_to_the_host(g):
+    g.run('clock = clock + 21 package.loaded.thrown = { swarmAt = function(x) return x == 1500 end }'
+          ' parts[500], parts[501] = { X = 1500, Y = 0, Z = 0 }, { X = 1600, Y = 0, Z = 0 } scan()')
+    assert g.eval('count("swg")') == 1 and g.eval('parts[501]') is None

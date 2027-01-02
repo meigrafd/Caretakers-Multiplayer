@@ -242,7 +242,7 @@ local function onAnimUpdate(ctx)
     pcall(writeAnim, ctx)
 end
 -- The class's own update and each parent's that has one, up to AnimInstance:
--- a hook on a function the class does not have fails once, quietly.
+-- not every class has one.
 local function hookAnim(ai)
     local c = ai:GetClass()
     while c and c:IsValid() do
@@ -251,7 +251,8 @@ local function hookAnim(ai)
         if not animHooked[fn] then
             animHooked[fn] = true
             if not fn:find("^/Script/") then
-                local ok = pcall(RegisterHook, fn, onAnimUpdate, onAnimUpdate)
+                local f = StaticFindObject(fn)
+                local ok = f and f:IsValid() and pcall(RegisterHook, fn, onAnimUpdate, onAnimUpdate)
                 log.debug("npcfx: anim hook on %s: %s", fn:match("[^/]+$") or fn, ok and "on" or "none")
             end
         end

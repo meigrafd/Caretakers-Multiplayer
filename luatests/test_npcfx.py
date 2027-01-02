@@ -16,6 +16,7 @@ StaticFindObject = function(p)
     if p:find("NiagaraComponent", 1, true) then return NIAGARA end
     if p:find("SceneComponent", 1, true) then return SCENE end
     if p:find("NiagaraFunctionLibrary", 1, true) then return LIB end
+    if p == "/Game/NPC/AnimBP_Laser.AnimBP_Laser_C:BlueprintUpdateAnimation" and not NOUPDATE then return SCENE end
 end
 FName = function(s) return s end
 NEW = {}
@@ -201,3 +202,9 @@ def test_a_copy_writes_the_leaders_anim_variables_after_its_update(game):
     # Nothing heard for a while: back to its own.
     game.run('step(4) cai.AttackingRanged = false HOOKS[1].post({ get = function() return cai end })')
     assert game.eval('cai.AttackingRanged') is False
+
+
+def test_a_class_without_its_own_update_is_not_hooked(game):
+    game.run(SETUP + ANIM + 'NOUPDATE, LEADER = true, false COPY = creature(9) COPY.Mesh.GetAnimInstance = function() return animOf(1) end')
+    game.run('npcfx.handle({ "npcfx", "1", "id7", "a", "AttackingRanged=b1" }) step()')
+    assert game.eval('next(npcfx.animOver)') is not None and game.eval('#HOOKS') == 0

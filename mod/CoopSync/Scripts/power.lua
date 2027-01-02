@@ -837,8 +837,13 @@ end
 
 NP.grabbing = grabbing
 
+-- Of a cable with both ends out it is end A's place (shortcut: end B is not
+-- looked at on its own; tell of both should they come to rest apart). With both
+-- out because their machines are not here yet it lies nowhere: three of a place
+-- left behind were told of at points 13 km off, every second (rig 2027-01-02).
 local function looseEnd(c, a, b)
-    if (a == "-") == (b == "-") then return "0", "", "", "" end
+    if a ~= "-" and b ~= "-" then return "0", "", "", "" end
+    if a == b and not NP.gameDone[pathOf(c)] and require("cableload").owes(c) then return "0", "", "", "" end
     local sphere = a == "-" and c.SphereA or c.SphereB
     local l = sphere:K2_GetComponentLocation()
     local held = "0"
@@ -857,7 +862,7 @@ local function looseEnd(c, a, b)
     return held, string.format("%.0f", l.X), string.format("%.0f", l.Y), string.format("%.0f", l.Z)
 end
 
-local heldSent = {}          -- key -> held as last sent for an own cable with a loose end
+local heldSent = {}          -- key -> held as last sent for a cable with a loose end
 
 -- A gyro's anchor: the hook end of its line (BP_ModuleCable_Hook_C) is fastened
 -- to a small anchor piece, BP_Hook_Attachment_C, an actor of its own that the
@@ -2196,17 +2201,24 @@ function CS.readCable(c, path, p, last)
             end
         end
         sendCable(key, c, a, b)
-        if plugsChanged and not isCopy and (a == "-") ~= (b == "-") and heldSent[key] == "0" then NP.falls(key) end
-    elseif not first and not isCopy and heldSent[key] and heldSent[key] ~= "2" and (a == "-") ~= (b == "-")
+        if plugsChanged and not isCopy and (a == "-" or b == "-") and heldSent[key] == "0" then NP.falls(key) end
+    elseif not first and heldSent[key] ~= "2" and (a == "-" or b == "-")
+        and (c.bMooringCable ~= true or (heldSent[key] and not isCopy))
         and (applyingCable[key] or 0) <= now() then
-        -- Let go or picked up without a plug change.
+        -- Let go or picked up without a plug change: told by whose hand it was,
+        -- the cable another's as well. Told of own ones only, the end of
+        -- another's cable, dropped, hung on in the others' games at the hand
+        -- that had held it and went along with that player (three copies on one
+        -- PC, 2027-01-02). Taken up only by the hand itself: near it is not
+        -- enough (a player in a vehicle has no hand to ask).
         local okH, held = pcall(looseEnd, c, a, b)
-        if okH and held ~= heldSent[key] then
+        local was = heldSent[key] or "0"
+        if okH and held ~= was and (held == "0" or select(2, pcall(grabbing, c)) == true) then
             log.debug("cable %s: loose end %s", key, held == "1" and "picked up" or "released")
             sendCable(key, c, a, b)
             -- Let go of in the air it falls, in each game by itself.
             if held == "0" and c.bMooringCable ~= true then NP.falls(key) end
-        elseif okH and c.bMooringCable == true then
+        elseif okH and (a == "-") ~= (b == "-") and c.bMooringCable == true then
             -- The game sets the anchor piece after the line: sent before it
             -- stood there, the line stayed without one at the others.
             local okP, piece = pcall(NP.pieceId, c, a, b)
@@ -3807,18 +3819,15 @@ local function receiveChargeBack(msg)
     end
 end
 
--- Our own cable, removed by the other player through their copy: the player
--- who removed it (to: that player's slot, the sender of the message that said
--- so) gets what the cable cost, and the cable here is destroyed (its removal
--- goes out as gone where the caller lets it). Nobody known to give it to (that
--- player has left): this player gets it. Not a mooring line: it belongs to
--- the boat.
--- The cost is the cable's own ItemsConsumed; one that says none is paid by
--- its length, a piece a metre. Such a cable was unplugged with our own pawn
--- and told to reel in, and what the inventory grew by in 3 s went over: the
--- reeling was refused every time (StartCableReelIn false) and the cable stayed
--- behind, loose at both ends, in this game only (two copies on one PC,
--- 2026-12-19).
+-- Our own cable, removed by the other player (to: that player's slot) through
+-- their copy: it is destroyed here (its removal goes out as gone where the
+-- caller lets it). What it cost they have from their own game, which pays
+-- whoever reels a cable in its ItemsConsumed, and a copy has the one of its
+-- owner (consumedOf): sent from here as well, each cable of another reeled in
+-- gave its price twice (1 in, 2 out; three copies on one PC, 2027-01-02).
+-- Only one that says no cost is paid from here, by its length, a piece a
+-- metre, to this player where nobody is there to give it to. Not a mooring
+-- line: it belongs to the boat.
 local function giveAway(cable, key, to)
     to = to or NP.soleOther()
     givenAway[key] = now() + 5
@@ -3848,12 +3857,13 @@ local function giveAway(cable, key, to)
     local okI, item = pcall(function() return utils:FindItemForActor(cable) end)
     local itemPath = okI and item and item:IsValid() and pathOf(item)
     local okC, consumed = pcall(function() return cable.ItemsConsumed end)
-    local n = math.floor(okC and tonumber(consumed) or 0)
-    if n < 1 then
-        local okL, _, len = pcall(lengthOf, cable)
-        n = math.floor((okL and tonumber(len) or 0) / 100 + 0.5)
-    end
+    local okL, _, len = pcall(lengthOf, cable)
+    local n = math.floor((okL and tonumber(len) or 0) / 100 + 0.5)
     if cable:IsValid() then require("persist").destroy(cable) end
+    if okC and (tonumber(consumed) or 0) >= 1 then
+        log.debug("cable %s: removed by player %s, paid by their own game", key, tostring(to))
+        return
+    end
     if not itemPath or n < 1 then
         log.warn("cable %s: removed by player %s, what it cost is not known, nothing sent", key, tostring(to))
     elseif to and M.peers and M.peers.find and M.peers.find(to) then
@@ -4288,6 +4298,8 @@ function NP.applyPlugs(cable, key, sockA, sockB, class, maxLen, len, from)
                 -- Both ends out: it lies there until somebody takes it. Picked
                 -- up for good, the game that did says so itself (gone).
                 retries[key], follow[key], NP.wanted[key] = nil, nil, nil
+                local loose = looseInfo[key]
+                if from and loose and not loose.held and NP.mine(cable) then NP.falls(key) end
                 return
             end
             if hereA == sockA and hereB == sockB then
@@ -5144,7 +5156,7 @@ end
 -- falls in each game by itself, and lay up to 22 m apart (two copies on one
 -- PC, 2026-12-19). The game the cable is of says where it lies once it does; of
 -- a cable of the save, which is every game's own, the one whose player did it.
--- Not on something that moves: there it never lies still, and is left.
+-- On a boat its place is the one in the boat's frame.
 -- Watched on for the rest of the looks: one on a roof lay still for half a
 -- second and slid on by 85 cm. And the whole cable goes along: with its end at
 -- the right place and its points in a straight line, the cable fell off that
@@ -5164,13 +5176,18 @@ function NP.fallStep()
                 local a, b = plugsOf(c)
                 local okL, held, x, y, z = pcall(looseEnd, c, a, b)
                 if okL and held == "0" and x ~= "" then
-                    local l = { tonumber(x), tonumber(y), tonumber(z) }
+                    -- On a boat in the boat's frame: under way nothing on it
+                    -- lies still in the world, and an end dropped there came to
+                    -- lie up to 1.2 m apart (rig 2027-01-02).
+                    local f = NP.toBoat(c, { { X = tonumber(x), Y = tonumber(y), Z = tonumber(z) } })
+                    local l = { f[1].X, f[1].Y, f[1].Z }
                     local was = e.l
                     local function off(q) return q and (l[1] - q[1]) ^ 2 + (l[2] - q[2]) ^ 2 + (l[3] - q[3]) ^ 2 or math.huge end
                     -- One that still creeps at the last look is told all the
                     -- same (NP.liesStep looks on from there): a 12 m cable did
                     -- for longer, nobody was told, and it lay 5.6 m apart.
-                    local last = e.looks + 1 >= CFG.FALL_LOOKS and not e.told and select(2, pcall(NP.onBoat, c)) == false
+                    local last = e.looks + 1 >= CFG.FALL_LOOKS and not e.told
+                        and (f.onBoat or select(2, pcall(NP.onBoat, c)) == false)
                     if (last or off(was) < CFG.FALL_STILL ^ 2) and off(e.told) >= CFG.SHAPE_MOVE ^ 2 then
                         log.debug("cable %s: its loose end lies at %s %s %s, sending", key, x, y, z)
                         sendCable(key, c, a, b)
@@ -5464,9 +5481,9 @@ local function snapCables(P)
                 sendDir(c, key, a, b, P.slots)
                 -- And how it lies: laid straight to its end, a cable of the
                 -- save slid off a roof in the newcomer's game.
-                if (a == "-") ~= (b == "-") then
-                    local okL, held = pcall(looseEnd, c, a, b)
-                    if okL and held == "0" and not NP.follow[key] then NP.sendLoose(key, c, P.slots) end
+                if a == "-" or b == "-" then
+                    local okL, held, x = pcall(looseEnd, c, a, b)
+                    if okL and held == "0" and x ~= "" and not NP.follow[key] then NP.sendLoose(key, c, P.slots) end
                 end
                 P.nCables = P.nCables + 1
             end
@@ -6169,9 +6186,11 @@ function FZ.ends(c)
 end
 
 function FZ.onBoat(c)
+    local loose = true
     for _, conn in ipairs({ c.ConnectorMeshA, c.ConnectorMeshB }) do
         local s = c:GetSocket(conn)
         if s and s:IsValid() then
+            loose = false
             local o = s:GetOwner()
             for _ = 1, 6 do
                 if not (o and o:IsValid()) then break end
@@ -6180,7 +6199,8 @@ function FZ.onBoat(c)
             end
         end
     end
-    return false
+    -- In no socket at all: where it lies.
+    return loose and props.boatAt ~= nil and props.boatAt(c.SphereA:K2_GetComponentLocation()) ~= nil
 end
 
 NP.onBoat = FZ.onBoat          -- for what stands above
@@ -6535,13 +6555,14 @@ function NP.layLoose(key, sent, again)
     if not c then return false end
     if c.bMooringCable then return true end
     local a, b = plugsOf(c)
-    if (a == "-") == (b == "-") or follow[key] then return a ~= "-" or follow[key] ~= nil end
+    if (a ~= "-" and b ~= "-") or follow[key] then return true end
     if looseInfo[key] and looseInfo[key].held then return true end
     local okG, mineNow = pcall(grabbing, c)
     if okG and mineNow == true then return true end      -- in this player's hand
     local pts = NP.fromBoat(c, sent)
     if not pts then return false end
     local l, sphere = a == "-" and pts[1] or pts[#pts], a == "-" and c.SphereA or c.SphereB
+    local both = a == "-" and b == "-"
     if again then
         local p = sphere:K2_GetComponentLocation()
         local off = math.sqrt((p.X - l.X) ^ 2 + (p.Y - l.Y) ^ 2 + (p.Z - l.Z) ^ 2)
@@ -6550,8 +6571,10 @@ function NP.layLoose(key, sent, again)
     end
     local okN, errN = pcall(NP.asLong, key, c, #pts)
     if not okN then log.error("cable %s: its length: %s", key, tostring(errN)) end
-    NP.putEnd(sphere, l)
-    pcall(function() sphere:SetPhysicsLinearVelocity({ X = 0, Y = 0, Z = 0 }, false, FName("None")) end)
+    for _, e in ipairs({ { sphere, l }, both and { c.SphereB, pts[#pts] } or nil }) do
+        NP.putEnd(e[1], e[2])
+        pcall(function() e[1]:SetPhysicsLinearVelocity({ X = 0, Y = 0, Z = 0 }, false, FName("None")) end)
+    end
     FZ.write(key, c, pts, false, true)
     sent.sets = (sent.sets or 0) + 1
     log.debug("cable %s: laid as it lies at the other (%d points)", key, #pts)
@@ -6576,9 +6599,9 @@ function NP.liesCompare(key, l)
         return
     end
     local a, b = plugsOf(c)
-    if (a == "-") == (b == "-") then return end
+    if a ~= "-" and b ~= "-" then return end
     local pts, held, x, y, z = NP.fromBoat(c, l), looseEnd(c, a, b)
-    if not pts or held ~= "0" then return end
+    if not pts or held ~= "0" or x == "" then return end
     local p = a == "-" and pts[1] or pts[#pts]
     local off = (p.X - tonumber(x)) ^ 2 + (p.Y - tonumber(y)) ^ 2 + (p.Z - tonumber(z)) ^ 2
     if off > CFG.LOOSE_OFF ^ 2 then

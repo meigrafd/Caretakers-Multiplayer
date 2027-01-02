@@ -24,6 +24,7 @@ local M = {}
 local CFG = {
     SUB = "VoyageLocatorSubsystem",
     CLASS = "VoyageLocatorComponent",
+    PERSIST = "/Script/Voyage.VoyagePersistentActorComponent",
     CDO = 0x10,             -- RF_ClassDefaultObject: left out of the list
     -- flag -> whether another player may also take it back
     SHARE = { [1] = false, [32] = true },
@@ -64,10 +65,27 @@ end
 
 local function okKey(k) return type(k) == "string" and k ~= "" and not k:find("[^%w_%-%.]") end
 
+-- A place made in the session (the reward platform after a rocket launch) has the save id
+-- in its key, and each game gives its own: a mark on it was "not here" for the others
+-- (reports 20261220-001618, 20270102-010517). Such a place goes by the thing's shared name.
 local function keyOf(l)
     local h = l:GetHashKey()
     if type(h) ~= "string" then h = h:ToString() end
-    return h
+    if h == "" or h:find("_UAID_", 1, true) then return h end
+    local owner = l:GetOwner()
+    local pc = valid(owner) and owner:GetComponentByClass(StaticFindObject(CFG.PERSIST))
+    if not valid(pc or nil) then return h end
+    local id = tostring(pc.PersistentUniqueId)
+    local w = require("props").wire(id)
+    return w ~= id and "w." .. w or h
+end
+
+local function placeOf(s, key)
+    local w = key:match("^w%.(.+)$")
+    if not w then return s:GetLocatorComponent(key) end
+    local pc = require("props").findById(w)
+    local owner = valid(pc) and pc:GetOwner()
+    return valid(owner or nil) and owner:GetComponentByClass(StaticFindObject("/Script/Voyage." .. CFG.CLASS)) or nil
 end
 
 local function flagsOf(s, l)
@@ -79,12 +97,17 @@ local function flagsOf(s, l)
 end
 
 -- One place as it is now against what is known of it: what changed is sent.
-local function see(s, l)
+local function see(s, l, first)
     if not valid(l) then return end
     local key = keyOf(l)
     if not okKey(key) then return end
     local now, was = flagsOf(s, l), known[key]
     known[key] = now
+    if was == nil and not first and key:sub(1, 2) == "w." then
+        -- Come to be since: a guest asks for the host's marks again, the host tells what it has marked.
+        if lobby.role() == "guest" then asked = false return end
+        was = 0
+    end
     if was == nil or was == now then return end
     for _, b in ipairs(FLAGS) do
         local on = (now & b) ~= 0
@@ -104,7 +127,8 @@ end
 local function look(s, all)
     local list = places()
     -- The first time in a world everything is only noted (see: nothing known of a place, nothing sent).
-    if known == nil then known, all = {}, true end
+    local first = known == nil
+    if first then known, all = {}, true end
     local from, to = 1, #list
     if not all then
         if cursor >= #list then cursor = 0 end
@@ -113,13 +137,13 @@ local function look(s, all)
     end
     for i = from, to do
         local l = list[i]
-        local ok, err = pcall(see, s, l)
+        local ok, err = pcall(see, s, l, first)
         if not ok then return fail("reading a place", err) end
     end
 end
 
 local function set(s, key, b, on)
-    local l = s:GetLocatorComponent(key)
+    local l = placeOf(s, key)
     if not valid(l) then return "not here" end
     local has = s:TestLocatorFlag(l, b) == true
     if has == on then

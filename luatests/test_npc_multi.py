@@ -144,13 +144,18 @@ def test_a_dead_player_is_left_alone(game):
 def test_a_player_says_once_that_it_died_and_lives_again(game):
     _guest(game)
     game.run('''DEAD = false
-        function pawn:GetComponentByClass() return { IsDead = function() return DEAD end } end
+        body = { IsValid = function() return true end,
+            GetComponentByClass = function() return { IsValid = function() return true end, IsDead = function() return DEAD end } end }
+        function pawn:GetComponentByClass() return WHEEL and { IsValid = function() return false end } or body:GetComponentByClass() end
+        function pawn:GetDriver() return body end
         said = {}
         fakeNet.send = function(kind, v) if kind == "npcdown" then said[#said + 1] = v end end
         function run() for _ = 1, 3 do clock = clock + 0.05 npc.sayDown() end return table.concat(said) end''')
     assert game.eval('run()') == ""
     assert game.eval('(function() DEAD = true return run() end)()') == "1"
     assert game.eval('(function() DEAD = false return run() end)()') == "10"
+    # At the wheel the pawn is the boat, and the one who dies is its driver.
+    assert game.eval('(function() WHEEL, DEAD = true, true return run() end)()') == "101"
 
 
 def test_a_player_who_leaves_is_no_longer_hunted_or_remembered(game):

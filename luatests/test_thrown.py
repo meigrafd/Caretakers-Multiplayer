@@ -9,6 +9,9 @@ the attack: a copy deals no damage."""
 from conftest import table
 
 BASE = "/Game/Blueprints/Weapon/Projectiles/BP_Grenade_Projectile_Base.BP_Grenade_Projectile_Base_C"
+FLAME = "/Game/Blueprints/Weapon/Projectiles/BP_Weapon_Projectile.BP_Weapon_Projectile_C"
+DECOY = "/Game/Blueprints/Weapon/Projectiles/BP_Grenade_Decoy.BP_Grenade_Decoy_C"
+FIRE = "/Game/VFX/NS_Fire.NS_Fire"
 PETROL = "/Game/Blueprints/Weapon/Projectiles/BP_GrenadePetrolBig_Projectile.BP_GrenadePetrolBig_Projectile_C"
 SWARM = "/Game/Blueprints/Weapon/Projectiles/BP_Grenade_Swarm.BP_Grenade_Swarm_C"
 
@@ -142,7 +145,7 @@ def test_nothing_is_hooked_without_the_dll(game):
 def test_an_own_throw_is_told_with_class_place_turn_and_speed(game):
     game.run(SETUP)
     game.run('tick() g = grenade(CLASSES[PETROL], 100, 200, 300, 500, 0, 250) hook("call")(g)')
-    assert table(game.eval('sent')) == ["thrown|1|" + PETROL + "|100.0|200.0|300.0|10.0|20.0|30.0|500.0|0.0|250.0"]
+    assert table(game.eval('sent')) == ["thrown|1|" + PETROL + "|100.0|200.0|300.0|10.0|20.0|30.0|500.0|0.0|250.0|||"]
     assert game.eval('quiet[1] == g') is True          # its end is not told as a thing gone
 
 
@@ -305,3 +308,109 @@ def test_an_explosion_is_not_given_to_another_players_waiting_grenade(game):
     game.run('LOADED[PETROL] = true tick()')
     assert game.eval('spawned[1].loc.X') == 900 and game.eval('spawned[1].valid') is False
     assert game.eval('spawned[2].loc.X') == 2 and game.eval('spawned[2].valid') is True
+
+
+# Flames, decoys and what a swarm grenade lets out.
+MORE = SETUP + r'''
+FLAME, DECOY, FIRE = "''' + FLAME + '''", "''' + DECOY + '''", "''' + FIRE + r'''"
+local function live(t, addr)
+    function t:IsValid() return true end
+    function t:GetAddress() return addr end
+    return t
+end
+CLASSES[FLAME], CLASSES[DECOY] = live({ path = FLAME }, 11), live({ path = DECOY }, 12)
+CLASSES[FIRE] = live({ GetFullName = function() return "NiagaraSystem " .. FIRE end }, 13)
+FNS[FLAME .. ":OnSpawn"], FNS[DECOY .. ":OnSpawn"] = live({}, 14), live({}, 15)
+FNS["/Script/Niagara.Default__NiagaraFunctionLibrary"] = { SpawnSystemAttached = function(_, sys, comp) fx = { sys, comp } end }
+LOADED[FLAME], LOADED[DECOY], LOADED[FIRE] = true, true, true
+package.loaded.persist = { keepOut = function(a) a.unsaved = true end }
+local plain = grenade
+function grenade(cls, ...)
+    local a = plain(cls, ...)
+    if cls == CLASSES[FLAME] then
+        a.DetonationAbility = nil
+        a.ApplyHeat, a.OwnerPawn, a.ParticleSystem, a.WeaponData = true, PAWN, CLASSES[FIRE], { ProjectileMaxLifetime = 0.5 }
+        a.ProjectileMovement = { ProjectileGravityScale = 0.25 }
+        a.CollisionComp = { SetCollisionEnabled = function(_, n) a.calls[#a.calls + 1] = "collision " .. n end }
+        function a:SetActorTickEnabled(on) self.calls[#self.calls + 1] = "tick " .. tostring(on) end
+    elseif cls == CLASSES[DECOY] then a.DetonationAbility = nil end
+    return a
+end
+-- The hook on this function of the game.
+function heard(path) for _, h in ipairs(hooks) do if h[1] == path then return h[2] end end end
+function own(cls, ...) local a = grenade(CLASSES[cls], ...) heard((cls == FLAME or cls == DECOY) and cls .. ":OnSpawn" or BASE .. ":OnSpawn")(a) return a end
+function flame(n, life, gravity)
+    return TH.handle({ "thrown", "1", tostring(n), FLAME, "1", "2", "3", "0", "0", "0", "900", "0", "50", FIRE, life or "0.50", gravity or "0.250", from = 2 })
+end
+'''
+
+
+def test_an_own_flame_is_told_with_its_fire_life_and_weight(game):
+    game.run(MORE)
+    game.run('tick() a = own(FLAME, 1, 2, 3, 900, 0, 50)')
+    assert table(game.eval('sent')) == ["thrown|1|" + FLAME + "|1.0|2.0|3.0|10.0|20.0|30.0|900.0|0.0|50.0|" + FIRE + "|0.50|0.250"]
+    game.run('sent = {} tick(0.6) a.valid = false tick() tick()')      # burnt out in the air: the copy does so by itself
+    assert table(game.eval('sent')) == []
+
+
+def test_a_flame_that_hit_is_told_as_ended(game):
+    game.run(MORE)
+    game.run('tick() a = own(FLAME, 1, 2, 3) sent = {} a.StartedToDestroy = true tick() tick()')
+    assert table(game.eval('sent')) == ["boom|1|0|1.0|2.0|3.0"]
+
+
+def test_bolts_and_creatures_shots_are_not_told(game):
+    game.run(MORE)
+    game.run('tick() shot = heard(FLAME .. ":OnSpawn") a = grenade(CLASSES[FLAME], 1, 2, 3) a.ApplyHeat = false shot(a)')
+    game.run('a = grenade(CLASSES[FLAME], 1, 2, 3) a.OwnerPawn = { IsValid = function() return true end, GetAddress = function() return 5 end } shot(a)')
+    assert table(game.eval('sent')) == []
+
+
+def test_another_players_flame_flies_and_burns_and_touches_nothing(game):
+    game.run(MORE)
+    game.run('flame(4) tick()')
+    assert _calls(game, 'spawned[1]') == ["collision 0", "tick false", "life 0.5"]
+    assert game.eval('spawned[1].ProjectileMovement.Velocity.X') == 900
+    assert game.eval('spawned[1].ProjectileMovement.ProjectileGravityScale') == 0.25
+    assert game.eval('fx[1] == CLASSES[FIRE] and fx[2] == spawned[1].RootComponent') is True
+    game.run('boom(2, 4, "0", 9, 9, 9)')
+    assert game.eval('spawned[1].valid') is False
+
+
+def test_a_flame_whose_fire_loads_too_late_is_not_made(game):
+    game.run(MORE)
+    game.run('LOADED[FIRE] = nil flame(4) tick() tick(0.6) LOADED[FIRE] = true tick()')
+    assert game.eval('#spawned') == 0 and game.eval('said("does not load")') is False
+
+
+def test_grenades_are_heard_while_the_flames_class_is_not_loaded(game):
+    game.run(MORE)
+    game.run('FNS[FLAME .. ":OnSpawn"] = nil tick() own(PETROL, 1, 2, 3)')
+    assert game.eval('#hooks') == 3 and len(table(game.eval('sent'))) == 1
+
+
+def test_another_players_decoy_lives_until_it_is_told_spent_and_is_not_saved(game):
+    game.run(MORE)
+    game.run('thrown(2, 1, DECOY, 1, 0, 0) tick()')
+    assert game.eval('spawned[1].LifeSpan') == 100 and game.eval('spawned[1].unsaved') is True
+    assert game.eval('spawned[1].bIsExploded') is False
+    assert _calls(game, 'spawned[1]') == ["life 80", "physics true", "speed 100 200 300 false None"]
+
+
+def test_an_own_decoy_is_over_when_the_game_hides_it_and_its_place_is_known_for_a_while(game):
+    game.run(MORE)
+    game.run('tick() a = own(DECOY, 100, 200, 300) sent = {} tick() a.bHidden = true tick() tick() tick()')
+    assert table(game.eval('sent')) == ["boom|1|0|100.0|200.0|300.0"]
+    assert game.eval('TH.spentAt({ X = 150, Y = 200, Z = 300 })') is True
+    assert game.eval('TH.spentAt({ X = 400, Y = 200, Z = 300 })') is False
+    game.run('tick(6)')
+    assert game.eval('TH.spentAt({ X = 150, Y = 200, Z = 300 })') is False
+
+
+def test_an_own_swarm_grenade_answers_once_for_what_it_let_out(game):
+    game.run(MORE)
+    game.run('tick() own(SWARM, 0, 0, 0)')
+    assert game.eval('TH.swarmAt(2000, 0, 0)') is False
+    assert game.eval('TH.swarmAt(600, 0, 0)') is True and game.eval('TH.swarmAt(600, 0, 0)') is False
+    game.run('a = own(SWARM, 5000, 0, 0) a.valid = false tick() tick() tick(1)')
+    assert game.eval('TH.swarmAt(5600, 0, 0)') is True and game.eval('TH.swarmAt(5600, 0, 0)') is False

@@ -294,3 +294,20 @@ def test_host_sends_its_whole_store_for_a_guest_that_came_later(game):
     d.tick()
     i = 2 + list(d.DOMAINS.values()).index("doorstate") + 1
     assert _out(game, "sum")[-1][i - 1].startswith("1:")
+
+
+def test_blueprints_of_the_save_are_not_compared(game):
+    """Each game lists those it has loaded, by where its player is: reports 20261217 to
+    20270101 had the ERROR "from the save and not at the host: kept" for it."""
+    net, d = _drift(game, 1)
+    game.run('FABS["/a"] = { key = "k1" }')
+    d.tick()
+    alone = d.entries("build")
+    game.run('FABS["/s"] = { key = "-9223372029066756095" } GHOSTS["-9223372029066756094"] = "/g"')
+    assert dict(d.entries("build")) == dict(alone) == {"k1": "1"}
+    d.saw(2)
+    game.clock += d.QUIET + 1
+    d.tick()
+    game.clock += d.SEND_EVERY
+    d.tick()
+    assert _out(game, "sum")[-1][2] == d.fold(alone)
