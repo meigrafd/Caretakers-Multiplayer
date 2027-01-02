@@ -123,6 +123,7 @@ Network protocol 0.5.10-mp8: all players need this build.
 
 - Soil a guest threw into a plant bed stayed in his game: the others read "soil volume 0 %". The game's call that fills the bed is now heard through the DLL and the new level goes to the host at once (report 20261221-204105).
 - The direction of a mounted cable (balance, in, out) a player set with F stayed in his own game. It is now shared, and a player who joins gets it (report 20261221-235503).
+- A cable plugged in at both ends in the save could load with one end loose, and the machine behind it had no power. The host now plugs such an end in again where it can; an end a player pulled out stays out (not tried in the game yet).
 - A tree's fruit was missing for the others, fell off the branch in their games, or went into another player's backpack when lifted: every game grew its own fruit and shared it as a loose item. A tree now bears in one game only, and its fruit hangs on the others' trees at the size it has grown to (reports 20261221-212837, -213026).
 
 - A fabricator in another player's game could stop in the middle of a job: its short pauses between two pieces are no longer shared, only on and off.
