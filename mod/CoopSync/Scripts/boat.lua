@@ -996,6 +996,10 @@ function own.jumped(key, prev, l, st)
     return true
 end
 
+-- The boat the local player drives, from the tick: looking it up every frame cost several game
+-- calls. Not the one the host's game runs (own.HR): that is followed at the wheel too.
+local tickMyKey
+
 local function sendState(key, actor, driving, force)
     -- A boat without its save id goes by a name of this game alone: the level's empty placeholder
     -- barge, and every boat for the moment it takes to load. No other game has one of that name;
@@ -1567,6 +1571,11 @@ local placedCount = { placed = 0, skipped = 0, JUMP_CM = 150, jumpAt = 0,
 -- 1920 picture, PIXEL degrees, is the limit, and STEP at most: less than a
 -- jump (placedCount.JUMP_CM).
 CFG.SKIP_FAR = { FROM = 4000, HULL = 2000, OUT = 50000, PIXEL = 0.05, STEP = 100 }
+-- Is the own player farther than OUT from the boat at p?
+function own.fromAfar(p)
+    local l = own.lastPawn.l
+    return l ~= nil and (l.X - p.x) ^ 2 + (l.Y - p.y) ^ 2 + (l.Z - p.z) ^ 2 > CFG.SKIP_FAR.OUT ^ 2
+end
 function own.skipLimits(p)
     local v = own.lastPawn.l
     if not v then return CFG.SKIP_MOVE, CFG.SKIP_ANGLE end
@@ -1730,7 +1739,9 @@ local function follow(key, actor, s)
     if own.wildJump(key, actor, hull, p, s) then return end
     c0 = own.cost("sample", c0)
     local driven = false
-    if M.DRIVE.ON and hull and FC.dt and not s.held and not M.followKinematic then
+    -- From afar it is placed, now and then: nobody here stands on it.
+    local away = own.fromAfar(p)
+    if M.DRIVE.ON and not away and hull and FC.dt and not s.held and not M.followKinematic then
         local okD, yes = pcall(own.drive, key, hull, buf, renderT, raw, p, FC.dt, own.frameNo)
         driven = okD and yes
         if not okD and not s.driveErr then s.driveErr = true log("boat %s: driven to its place: %s", key, tostring(yes)) end
@@ -1798,7 +1809,7 @@ local function follow(key, actor, s)
             -- built up speed under the teleports, the boat shook and could fly
             -- off once this game took over.
             local okP, done = false, false
-            if M.DRIVE.ON and FC.dt then
+            if M.DRIVE.ON and FC.dt and not away then
                 okP, done = pcall(function() return own.setSpeed(hull, own.playedSpeed(buf, renderT, raw, own.comOf(key, hull, p))) end)
                 if not okP and not s.playErr then s.playErr = true log("boat %s: speed as played: %s", key, tostring(done)) end
             end
@@ -2681,12 +2692,6 @@ local function limitTilt()
     end
 end
 
--- The boat the local player drives, from the tick: looking it up every frame
--- cost several game calls.
-local tickMyKey
-
-
-
 -- Following runs about 60 times a second, extrapolating between the 20 Hz
 -- updates, so a kinematic boat glides instead of jumping.
 local function followAll()
@@ -3302,7 +3307,10 @@ local function controlLevers()
             local pcls = parent:GetClass():GetFName():ToString()
             if pcls:find("Throttle") or pcls:find("Steering") then seen[#seen + 1] = pcls end
             for _, cls in ipairs(CFG.CONTROL_CLASSES) do
-                if pcls == cls then list[#list + 1] = leverEntry({ key = keyOf(parent), lever = sw }) end
+                if pcls == cls then
+                    list[#list + 1] = leverEntry({ key = keyOf(parent), lever = sw })
+                    list[#list].boat = own.boatAbove(parent)
+                end
             end
         end)
         -- Folded (faults.lua): a lever that fails here is one nobody follows (audit #70).
@@ -3316,15 +3324,31 @@ local function controlLevers()
     return list
 end
 
-local function sendControls()
+-- The boat a part hangs on, by its key.
+function own.boatAbove(part)
+    local ok, key = pcall(function()
+        local a = part
+        for _ = 1, 6 do
+            a = a:GetAttachParentActor()
+            if not (a and a:IsValid()) then return nil end
+            if M.isBoat(a) then return keyOf(a) end
+        end
+    end)
+    return ok and key or nil
+end
+
+-- some: another game moves another boat here, so only the levers of this game's own.
+local function sendControls(some)
     if now() - lastControlSend < 0.2 then return end
     lastControlSend = now()
     for _, c in ipairs(controlLevers()) do
+        if some and (not c.boat or M.peerControls(c.boat)) then goto next end
         local v = c.lever.Value
         if lastControls[c.key] == nil or math.abs(lastControls[c.key] - v) > 0.001 or now() % 2 < 0.2 then
             lastControls[c.key] = v
             net.send("bctl", c.key, string.format("%.4f", v))
         end
+        ::next::
     end
 end
 
@@ -3378,6 +3402,7 @@ end
 local function take(key)
     owner[key] = { id = me(), epoch = epochOf(key) + 1 }
     own.changed[key], own.said[key] = now(), nil       -- (own.HR)
+    lastPlaced[key] = nil       -- where it was followed last: after a short change of mover it was set back there
     own.quiet[key], own.forced[key], own.gates[key] = nil, nil, nil
     -- A take-over is no load (anchorRules): `== true` so nil never turns it back into one.
     LH.hold[key], LH.taken[key] = nil, #M.linesOf(key) > 0
@@ -3990,11 +4015,16 @@ function M.tick()
     -- others with nothing in the log (audit #70).
     do
         local okC, errC = true, nil
-        if anyPeer then okC, errC = pcall(applyControls)
-        elseif anyOwn then
-            if own.wantHelm then okC, errC = pcall(own.applyHelm) end
-            local okS, errS = pcall(sendControls)
+        if anyPeer then okC, errC = pcall(applyControls) end
+        if anyOwn then
+            if own.wantHelm then
+                local okW, errW = pcall(own.applyHelm)
+                if not okW then okC, errC = okW, errW end
+            end
+            local okS, errS = pcall(sendControls, anyPeer)
             if not okS then okC, errC = okS, errS end
+        else
+            own.wantHelm = nil      -- its boat is another game's by now
         end
         if not okC then require("faults").fold("boat-lever", "boat lever error", errC) end
     end
@@ -4269,6 +4299,7 @@ function own.runsTick(key, actor)
 end
 -- Nobody has the throttle in hand any more: back to 0, as with an owner that is gone.
 function own.helmLost(key, actor, slot)
+    own.wantHelm = nil
     local ok, n = pcall(own.zeroThrottle, actor)
     log("boat %s: player %s at the wheel is gone, throttle put to 0 on %s lever(s)", key, tostring(slot), ok and tostring(n) or "?")
 end

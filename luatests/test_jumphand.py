@@ -19,11 +19,11 @@ function HELD:GetPhysicsLinearVelocity() return self.v end
 function HELD:SetPhysicsLinearVelocity(v) self.v = v self.sets = self.sets + 1 end
 function HELD:K2_GetComponentLocation() return self.at end
 function HELD:K2_SetWorldLocation(l) self.at = l self.puts = self.puts + 1 end
-function HELD:GetOwner() return { IsA = function() return CABLE == true end } end
+function HELD:GetOwner() return { IsA = function(_, c) return CABLE and c == CLS.ModulesConnectCable or DOOR and c == CLS.VoyageDoorActor or false end } end
 function HELD:GetAttachParent() return nil end
 THING, WAITED = HELD, nil
 GRAB = obj({ GrabbedComponent = { Get = function() return HELD end } })
-local CLS = obj({}) StaticFindObject = function() return CLS end
+CLS = {} StaticFindObject = function(p) local n = p:match("[^.]+$") CLS[n] = CLS[n] or obj({}) return CLS[n] end
 PAWN = obj({ x = 0, z = 0, CharacterMovement = { Velocity = { X = 100, Y = 0, Z = 0 } }, BasedMovement = { MovementBase = HULL } })
 function PAWN:GetComponentByClass() return GRAB end
 function PAWN:K2_GetActorLocation() return { X = self.x, Y = 0, Z = self.z } end
@@ -74,8 +74,8 @@ def test_what_leaves_the_hand_in_a_jump_gets_the_boats_speed_once(g, told):
     assert g.eval("THING.sets") == n
 
 
-@pytest.mark.parametrize("what", ["CABLE = true", "HELD.KinematicBonesUpdateType = 1", "SPEED = 5"])
-def test_a_cables_end_a_body_and_a_boat_at_rest_are_left_to_the_game(g, what):
+@pytest.mark.parametrize("what", ["CABLE = true", "DOOR = true", "HELD.KinematicBonesUpdateType = 1", "SPEED = 5"])
+def test_a_cables_end_a_door_a_body_and_a_boat_at_rest_are_left_to_the_game(g, what):
     g.run(what + " deck(5) jump(5)")
     assert g.eval("THING.puts") == 0
 

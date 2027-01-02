@@ -337,7 +337,7 @@ local function processSwitch(path)
     -- the boat's main switch was flipped under UE4SS 4 the guest crashed inside
     -- UE4SS, and GetParentActor was the call to avoid (2026-11-15).
     local name = sw:GetFName():ToString()
-    if name:find("BP_Throttle_C", 1, true) or name:find("BP_Steering_C", 1, true) then return end
+    if name:find("BP_Throttle_C", 1, true) or name:find("BP_Steering", 1, true) then return end
     local on = sw:IsOn()
     local key = keyOf(sw)
     -- IsOn lags the lever, so a quick on-off from the peer looked like local
@@ -439,7 +439,7 @@ local function handleSwitch(msg)
     end
     -- The boat's levers are boat.lua's (see processSwitch); never set from here.
     local name = sw:GetFName():ToString()
-    if name:find("BP_Throttle_C", 1, true) or name:find("BP_Steering_C", 1, true) then return end
+    if name:find("BP_Throttle_C", 1, true) or name:find("BP_Steering", 1, true) then return end
     -- A push button (elevator Up/Stop) sends on and off within a second; the off
     -- found IsOn still lagging and was dropped, so Stop stayed on here (bench
     -- 2026-12-05). The latest wish is checked again below.
@@ -1146,6 +1146,9 @@ local function keepMooringCopies()
         for _, path in ipairs(boat.mooringCables) do
             local c = pull[path] == nil and StaticFindObject(path)
             if c and c:IsValid() then pull[path] = NP.tows(plugsOf(c)) end
+            -- This game's own, in neither: a jet ski tied to the boat with a line that had moored
+            -- it while another game moved it has its strength again.
+            if pull[path] == nil and not mooringCopies[path] then pull[path] = true end
         end
     end)
     for path, len in pairs(mooringCopies) do
@@ -5726,7 +5729,7 @@ local function snapSwitches(P)
             -- path never sends them, and from here they were toggled to the
             -- host's value in the joining game.
             local name = sw:GetFName():ToString()
-            if name:find("BP_Throttle_C", 1, true) or name:find("BP_Steering_C", 1, true) then return nil end
+            if name:find("BP_Throttle_C", 1, true) or name:find("BP_Steering", 1, true) then return nil end
             return keyOf(sw), sw:IsOn()
         end)
         if okS and key then

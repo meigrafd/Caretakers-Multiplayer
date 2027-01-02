@@ -26,7 +26,10 @@ local CFG = {
     NONE = 0.3,     -- it lacks it: slower in the world than this part of the boat's speed
     LATE = 0.05,    -- s: at most so much of the way it is put on by when it has left the hand
     GRAB = "/Script/Voyage.PhysicsGrabComponent",
-    CABLE = "/Script/Voyage.ModulesConnectCable",
+    -- What the hand holds and does not carry: a cable's end (the cable holds it by its other one),
+    -- a door, a lever, a vehicle.
+    NOT = { "/Script/Voyage.ModulesConnectCable", "/Script/Voyage.VoyageDoorActor", "/Script/Voyage.VoyageModuleGenericSwitchActor",
+        "/Script/Voyage.VoyageVehiclePawn" },
 }
 M.CFG = CFG
 
@@ -63,13 +66,16 @@ local function boatSpeed(b, l)
     if u and u.X * u.X + u.Y * u.Y + u.Z * u.Z > CFG.SLOW ^ 2 then return { X = u.X, Y = u.Y, Z = u.Z } end
 end
 
--- Not a cable's end (the cable holds it by its other one), nor what has a body per bone.
+-- A thing by itself (CFG.NOT), and none that has a body per bone.
 local function plain(c)
     if S.plain == nil then
         local ok, yes = pcall(function()
             if type(c.KinematicBonesUpdateType) == "number" then return false end
-            local cls = StaticFindObject(CFG.CABLE)
-            return not (alive.of(cls) and c:GetOwner():IsA(cls))
+            for _, path in ipairs(CFG.NOT) do
+                local cls = StaticFindObject(path)
+                if alive.of(cls) and c:GetOwner():IsA(cls) then return false end
+            end
+            return true
         end)
         S.plain = ok and yes == true
     end

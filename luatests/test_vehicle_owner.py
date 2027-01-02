@@ -222,3 +222,57 @@ def test_a_towed_vehicle_someone_sits_in_stays_theirs(game):
     game.run('veh(3, true)')                         # player 3 sits in it
     game.run('clock = clock + 0.5 vehicles.tick()')
     assert game.eval('owner()') == 3
+
+
+BARGE = '''
+CHAR = { IsValid = function() return true end }
+local find = StaticFindObject
+StaticFindObject = function(p) if p == "/Script/Engine.Character" then return CHAR end return find(p) end
+local function part(addr) return { IsValid = function() return true end, GetAddress = function() return addr end, IsA = function(s, c) return s.person == true and c == CHAR end } end
+barge, pad, hangar = part(8192), part(8193), part(8194)
+HANG, AWAY = { pad }, 0
+barge.K2_GetActorLocation = function() return { X = 900 + AWAY, Y = 0, Z = 0 } end
+barge.GetAttachedActors = function(_, out, _, all) assert(all == true) for i, x in ipairs(HANG) do out[i] = { get = function() return x end } end end
+gyro.K2_GetActorLocation = gyro.K2_GetActorLocation or function() return { X = 0, Y = 0, Z = 0 } end
+package.loaded.boat = { list = function() return { id7 = barge } end, isBoat = function() return false end, frameNow = function() return clock end }
+PAIR = {}
+FindFirstOf = function() return { IsValid = function() return true end,
+    EnableCollisionsBetweenActors = function(_, a, b, on) assert(a == gyro) PAIR[#PAIR + 1] = (on and "+" or "-") .. (b:GetAddress() - 8192) end } end
+'''
+
+
+def test_a_gyro_a_friend_flies_does_not_press_on_the_boat_here(game):
+    # Set down on the landing pad it pushed the host's boat under.
+    _start(game)
+    game.run(BARGE + 'veh(3, true) vehicles.frame() vehicles.tick() veh(3, true) vehicles.frame()')
+    assert game.eval('physics') is False
+    # Once, not every frame; and the landing pad, an actor of its own on the boat, as well as the hull
+    # (apart from the hull alone it was pressed under all the same).
+    assert list(game.eval('PAIR').values()) == ['-0', '-1']
+    # Something is built on the boat in the middle of the ride.
+    game.run('PAIR = {} HANG[2] = hangar for _ = 1, 30 do clock = clock + 0.1 veh(3, true) vehicles.frame() end')
+    assert list(game.eval('PAIR').values()) == ['-2']
+    game.run('PAIR = {} leave(3) vehicles.tick()')                      # and it is this game's again
+    assert game.eval('physics') is True
+    assert sorted(game.eval('PAIR').values()) == ['+0', '+1', '+2']
+
+
+def test_what_left_the_boat_during_the_ride_gets_it_back_too(game):
+    # (A crate taken off the deck meanwhile: a forklift went through it until the game was started again.)
+    _start(game)
+    game.run(BARGE + 'HANG[2] = hangar veh(3, true) vehicles.frame() vehicles.tick() HANG[2] = nil PAIR = {} leave(3) vehicles.tick()')
+    assert sorted(game.eval('PAIR').values()) == ['+0', '+1', '+2']
+
+
+def test_whoever_is_at_the_helm_never_walks_through_it(game):
+    _start(game)
+    game.run(BARGE + 'pad.person = true veh(3, true) vehicles.frame() vehicles.tick() leave(3) vehicles.tick()')
+    assert list(game.eval('PAIR').values()) == ['-0', '+0']
+
+
+def test_a_boat_far_away_costs_nothing_until_it_is_near(game):
+    _start(game)
+    game.run(BARGE + 'AWAY = 100000 for _ = 1, 30 do clock = clock + 0.1 veh(3, true) vehicles.frame() end')
+    assert list(game.eval('PAIR').values()) == []
+    game.run('AWAY = 5000 for _ = 1, 30 do clock = clock + 0.1 veh(3, true) vehicles.frame() end')
+    assert list(game.eval('PAIR').values()) == ['-0', '-1']

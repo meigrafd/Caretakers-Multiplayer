@@ -230,12 +230,16 @@ end
 -- then drove through). Never a character: whoever is at the helm hangs on the boat, and would have walked
 -- through that vehicle from then on.
 local apartOf = {}              -- key -> { [address of a boat or of what hangs on it] = hold }
-M.APART_REACH = 15000           -- cm: a boat further off is left alone (it is asked again soon enough)
+-- cm: a boat further off is left alone. Asked again after each third of it, and for the place the copy
+-- is about to be put: one 160 m astern here was set onto the deck its driver had it on, still pushing,
+-- and the boat heeled 58 degrees.
+M.APART_REACH = 15000
+M.apartAt = {}                  -- key -> where it was asked for last
 local function forgetApart(key)
     for _, h in pairs(apartOf[key] or {}) do native.unhold(h) end
-    apartOf[key] = nil
+    apartOf[key], M.apartAt[key] = nil, nil
 end
-function M.apartFromBoats(a, apart, key)
+function M.apartFromBoats(a, apart, key, to)
     key = key or a:GetAddress()
     local was = apartOf[key]
     if not (apart or was) then return 0 end
@@ -252,7 +256,8 @@ function M.apartFromBoats(a, apart, key)
     end
     was = was or {}
     apartOf[key] = was
-    local own, at = a:GetAddress(), a:K2_GetActorLocation()
+    local own, at = a:GetAddress(), to or a:K2_GetActorLocation()
+    M.apartAt[key] = { X = at.X, Y = at.Y, Z = at.Z }
     local char = StaticFindObject("/Script/Engine.Character")
     local function one(x)
         local addr = x:GetAddress()
@@ -277,7 +282,12 @@ function M.apartFromBoats(a, apart, key)
     end
     return n
 end
-local function setPhysics(key, a, on)
+function M.apartFar(key, to)
+    local w = M.apartAt[key]
+    return not w or (w.X - to.X) ^ 2 + (w.Y - to.Y) ^ 2 + (w.Z - to.Z) ^ 2 > (M.APART_REACH / 3) ^ 2
+end
+-- to: where the copy is put next.
+local function setPhysics(key, a, on, to)
     local root = a.RootComponent
     if not (root and root:IsValid()) then return end
     if on then
@@ -294,19 +304,19 @@ local function setPhysics(key, a, on)
     local t = now()
     if physicsOff[key] ~= addr then
         forgetApart(key)                    -- (a copy made anew knows nothing of it)
-        pcall(M.apartFromBoats, a, true, key)
+        pcall(M.apartFromBoats, a, true, key, to)
         local okS, sim = pcall(function() return root:IsSimulatingPhysics(FName("None")) end)
         if okS and sim then pcall(function() root:SetSimulatePhysics(false) end) end
         pcall(M.freePartsPhysics, a, false)
         physicsOff[key], physicsChecked[key] = addr, t
-    elseif t - (physicsChecked[key] or 0) >= PHYSICS_RECHECK then
+    elseif t - (physicsChecked[key] or 0) >= PHYSICS_RECHECK or to and M.apartFar(key, to) then
         -- Simulating again although this game follows the owner: the copy
         -- would fall away from where it is placed every frame.
         physicsChecked[key] = t
         local okS, sim = pcall(function() return root:IsSimulatingPhysics(FName("None")) end)
         if okS and sim then pcall(function() root:SetSimulatePhysics(false) end) end
         pcall(M.freePartsPhysics, a, false)
-        pcall(M.apartFromBoats, a, true, key)
+        pcall(M.apartFromBoats, a, true, key, to)
     end
 end
 
@@ -850,7 +860,8 @@ local function send(key, a)
         end
         if d / math.max(t - s.t, 0.001) < REST_SPEED then still = s.still + (t - s.t) end
     end
-    local rests = drv == "0" and still >= REST_SECONDS and (not s or s.still < REST_SECONDS)
+    -- (Or its driver, who had sat still in it, has just got out: nothing said that it rests then.)
+    local rests = drv == "0" and still >= REST_SECONDS and (not s or s.still < REST_SECONDS or s.drv ~= "0")
     -- Where it rests, asked anew: the boat may be another than a second ago.
     if rests and not rd then fl, fr, fb, fat = framePose(a, l, r, nil, t) end
     sent[key] = { t = t, l = { X = l.X, Y = l.Y, Z = l.Z }, still = still, drv = drv, fl = fl, fr = fr, fb = fb, fat = fat }
@@ -879,6 +890,7 @@ local function send(key, a)
     if rests then
         net.sendSure("vrest", restFields(key, fl, fr, forkText(key, a), fb))
         log.debug("vehicle %s: at rest%s, said to everyone", key, fb ~= "" and (" on boat " .. fb) or "")
+        if rd then M.ride.give(key, rd.b) end
     end
 end
 
@@ -1103,7 +1115,7 @@ end
 -- hung in the air over the sea where it had been built.
 function M.renamed(old, key)
     for _, t in ipairs({ owner, sent, remote, physicsOff, physicsChecked, peerDrives, taken, gyroOf, spinBy, forkOf, kinds,
-        durSeen, durSet, restWatch, pendRest, pendDur, ride.on, ride.cand, handles }) do
+        durSeen, durSet, restWatch, pendRest, pendDur, ride.on, ride.cand, handles, apartOf, M.apartAt }) do
         if t[key] == nil then t[key] = t[old] end
         t[old] = nil
     end
@@ -1124,8 +1136,8 @@ function ride.frame()
                     kml = pm and pm.kml and pm.kml() or false
                 end
                 if kml then
-                    setPhysics(key, a, false)
                     local wl = kml:TransformLocation(tf, rd.l)
+                    setPhysics(key, a, false, wl)
                     local wr = kml:TransformRotation(tf, Rot(rd.r[1], rd.r[2], rd.r[3]))
                     boat.moveActor(a, wl, Rot(RotP(wr), wr.Yaw, wr.Roll))
                     rd.stamp = stamp
@@ -1451,7 +1463,9 @@ local function playerLeft(slot)
                 setPhysics(key, a, true)
             end
             taken[key], physicsOff[key], peerDrives[key], remote[key], sent[key] = nil, nil, nil, nil, nil
-            if net.isHost() and a then
+            -- (One that rides on the boat of the one who has gone is taken with that boat, ride.watch:
+            -- its lines begun here and stopped again within the second left it 3 m off for a third.)
+            if net.isHost() and a and not ride.on[key] then
                 owner[key] = "me"
                 log.debug("vehicle %s: player %d has left, host takes over", key, slot)
             else
@@ -1557,7 +1571,7 @@ function M.sendOwned()
             -- rest) and got out sent no line at all, and the copies
             -- stayed taken until SEAT_TIMEOUT.
             local wants = key == driving or not s or s.still < REST_SECONDS or s.drv ~= drv
-            if not wants and look and s.fl then
+            if not wants and look and s.fl and not ride.on[key] then     -- (one that rides stands where it is set)
                 local a = actorOf(key)
                 if a then
                     local okW, moved = pcall(function()
@@ -1777,7 +1791,7 @@ function M.handle(msg)
     end
     local a = actorOf(key)
     if a then
-        setPhysics(key, a, false)
+        setPhysics(key, a, false, l)
         markTaken(key, a, drives, from)
     end
     if drives then

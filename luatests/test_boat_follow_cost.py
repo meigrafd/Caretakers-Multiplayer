@@ -477,3 +477,65 @@ def test_an_anchor_that_follows_the_other_game_is_no_players_hand(game):
     assert game.eval("find('anchorHeld')[KEY].agreed") is True
     game.run("state.anchorMods = 'BP_Anchor_C_1=1' for _ = 1, 400 do if (drops or 0) > 0 then break end frame(0) end")
     assert game.eval("drops") == 1 and game.eval("find('anchorHeld')[KEY].agreed") is None
+
+
+SAIL = '''
+hull = { v = { X = 0, Y = 0, Z = 0 }, put = 0 }
+function HULL:K2_SetWorldLocationAndRotation(l, r) self.at, self.rot = l, r hull.put = hull.put + 1 end
+function HULL:SetPhysicsLinearVelocity(v) hull.v = v end
+function HULL:SetPhysicsAngularVelocityInDegrees() end
+function HULL:GetCenterOfMass() return { X = self.at.X, Y = self.at.Y, Z = self.at.Z } end
+function HULL:SetSimulatePhysics(on) hull.off = not on end
+function HULL:IsSimulatingPhysics() return not hull.off end
+function HULL:GetFullName() return "FastScene Lvl.Hull" end
+PATHS["Lvl.Hull"] = HULL
+HULL.at, HULL.rot, state.buf = { X = 0, Y = 0, Z = 0 }, { Pitch = 0, Yaw = 0, Roll = 0 }, {}
+local function up(f, name) for i = 1, 80 do local k, v = debug.getupvalue(f, i) if k == name then return v end if not k then return end end end
+FCT, OWN = up(follow, "FC"), up(follow, "own")
+t0, ahead, frames, moves = clock, 0, 0, 0
+-- secs of a boat under way at 50 km/h, this game's player OFF cm beside it; mine: this game moves it meanwhile.
+function sail(secs, mine)
+    for _ = 1, secs * 60 do
+        frames = frames + 1
+        clock = clock + 1 / 60
+        while t0 + ahead <= clock - 0.05 do
+            if not mine then
+                require("rt").heard(2, t0 + ahead, clock)
+                require("rt").keep(state.buf, { st = t0 + ahead, x = ahead * 1400, y = 0, z = 0, pitch = 0, yaw = 0, roll = 0 }, 30)
+                state.v = { X = 1400, Y = 0, Z = 0, W = 0 }
+            end
+            ahead = ahead + 0.05
+        end
+        if mine then
+            state.buf, HULL.at = {}, { X = HULL.at.X + 1400 / 60, Y = 0, Z = 0 }
+        elseif #state.buf > 0 then
+            OWN.frameNo, FCT.dt, OWN.lastPawn.l = frames, 1 / 60, { X = HULL.at.X, Y = OFF, Z = 0 }
+            local put = hull.put
+            follow(KEY, ACTOR, state)
+            local driven = OWN.driven and OWN.driven[KEY] ~= nil
+            if driven then HULL.at = { X = HULL.at.X + hull.v.X / 60, Y = 0, Z = 0 } end
+            if driven or hull.put > put then moves = moves + 1 end
+        end
+    end
+end
+function off() return (clock - t0) * 1400 - HULL.at.X end
+'''
+
+
+def test_from_afar_a_followed_boat_is_moved_now_and_then_only(game):
+    """Every move of a hull with 480 parts costs milliseconds; 600 m off nobody stands on it."""
+    lua = game.lua
+    lua.execute(SETUP + SAIL + "OFF = 10000 sail(3) moves = 0 sail(5) NEAR = moves OFF = 60000 sail(1) moves = 0 sail(5)")
+    assert lua.eval("NEAR") == 300 and lua.eval("moves") < 150
+    assert lua.eval("off()") < 600
+
+
+def test_followed_again_after_a_short_change_of_mover_it_is_not_set_back(game):
+    """It was put where it had been followed last: 28 m astern after two seconds."""
+    lua = game.lua
+    lua.execute(SETUP + SAIL + """OFF = 1000 sail(3) LAG = off()
+        local function find(name) for _, f in pairs(boat) do if type(f) == "function" then local v = up and up(f, name) if v then return v end end end end
+        function up(f, name) for i = 1, 120 do local k, v = debug.getupvalue(f, i) if k == name then return v end if not k then return end end end
+        up(OWN.takeNow, "take")(KEY) sail(2, true) WORST = 0
+        for _ = 1, 60 do sail(1 / 60) WORST = math.max(WORST, off()) end""")
+    assert lua.eval("WORST") < lua.eval("LAG") + 150

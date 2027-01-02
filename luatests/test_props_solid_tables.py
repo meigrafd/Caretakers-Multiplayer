@@ -64,6 +64,32 @@ def test_what_lies_in_an_outlet_is_solid_while_the_machine_has_something_to_hand
     assert game.eval("far.col") == 1
 
 
+@pytest.mark.parametrize("list_", ["watching", "awaiting"])
+def test_for_what_comes_to_rest_wherever_the_own_player_is(game, list_):
+    """A guest's box on a guest's table: it falls in the game that moves the boat, whose player may be ashore."""
+    game.run(TABLES + f'''HAND, MINE = nil, true
+        props.boatAt = function() return nil end
+        up("{list_}")["g2-9"] = {{ comp = inHand }}
+        tick()''')
+    assert game.eval("near.col") == 3 and game.eval("far.col") == 1
+
+
+def test_a_box_let_go_finds_the_table_solid_at_the_next_tick(game):
+    """Looked five times a second, half the boxes let go of 3 cm above a table were 5 cm in it by then."""
+    game.run(TABLES + "HAND = nil tick() tick(0.01) pathOf = nil props.watch('g2-9', inHand)")
+    game.run("clock = clock + 0.01 props.solidTick()")
+    assert game.eval("near.col") == 3
+
+
+def test_a_full_outlet_costs_one_look_a_second_and_what_lies_in_it_stays_solid(game):
+    game.run(TABLES + """HAND = nil
+        LOOKS, OUTLETS = 0, { { X = 870, Y = 20, Z = 30 } }
+        package.loaded.machines.outlets = function() LOOKS = LOOKS + 1 return OUTLETS end
+        tick() LOOKS, SOFT = 0, 0
+        for _ = 1, 200 do clock = clock + 0.05 props.solidTick() if far.col ~= 3 then SOFT = SOFT + 1 end end""")
+    assert game.eval("LOOKS") <= 10 and game.eval("SOFT") == 0
+
+
 @pytest.mark.parametrize("meanwhile", ["near.parent = nil", "WELDED = near", "HAND = near"])
 def test_a_table_taken_off_or_welded_meanwhile_keeps_what_it_got(game, meanwhile):
     game.run(TABLES + "tick() " + meanwhile + " tick() tick(2)")

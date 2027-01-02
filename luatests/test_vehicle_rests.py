@@ -11,6 +11,8 @@ physics back there and stand on their own game's boat, as a vehicle nobody has
 driven does. Still is still on the boat: one carried by a boat under way rests,
 and one pushed off it is heard of again.
 Mocks from test_vehicle_owner.py and test_gyro_rest.py."""
+import pytest
+
 from test_gyro_rest import BOATFRAME, REST
 from test_vehicle_owner import SETUP
 
@@ -76,6 +78,13 @@ def test_not_while_someone_sits_in_it(game):
     _own(game)
     game.run('drive() lane(100)')                        # parked, the driver stays in it
     assert game.eval('#said("vrest")') == 0
+
+
+@pytest.mark.parametrize("sat", [10, 80])                  # half a second and four in it before getting out
+def test_said_once_however_long_its_driver_sat_still_in_it(game, sat):
+    _own(game)
+    game.run(f'drive() lane({sat}) leave() lane(400)')
+    assert game.eval('#said("vrest")') == 1
 
 
 def test_on_a_boat_it_is_a_place_on_that_boat(game):

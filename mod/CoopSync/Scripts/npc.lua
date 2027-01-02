@@ -1681,6 +1681,7 @@ end
 function M.ownWreck(a, key)
     local addr = a:GetAddress()
     if not tamed[addr] then return end
+    pcall(M.pastHulls, a, false)
     tamed[addr] = nil
     M.SETTLE.at[addr] = nil
     for _, c in ipairs({ a.CapsuleComponent, a.Mesh }) do

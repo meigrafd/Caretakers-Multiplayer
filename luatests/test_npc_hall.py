@@ -276,3 +276,38 @@ def test_a_guest_makes_nothing_for_another(guest):
     guest.run('npc.handle({ "npcspring", "1", ROBOT, DATA, "0", "0", "0", "0", from = 3 })')
     assert guest.eval('#made') == 0
 
+
+def test_a_dead_one_taken_over_answers_the_world_as_before(guest):
+    """Followed, its parts let boats and players through. Run here (carried, on a tow line) it fell through the deck."""
+    guest.run("""
+        FName = function(s) return s end
+        local function part(name) local c = { answers = {} }
+            function c:IsValid() return true end
+            function c:GetFName() return { ToString = function() return name end } end
+            function c:GetCollisionResponseToChannel(ch) return self.answers[ch] or 2 end
+            function c:SetCollisionResponseToChannel(ch, v) self.answers[ch] = v end
+            function c:IsSimulatingPhysics() return false end
+            for _, n in ipairs({ "SetAllBodiesSimulatePhysics", "WakeAllRigidBodies", "SetSimulatePhysics" }) do c[n] = function() end end
+            return c end
+        local seen = {}
+        local function find(fn, name, depth)
+            if seen[fn] or depth > 4 then return end
+            seen[fn] = true
+            for i = 1, 250 do
+                local n, v = debug.getupvalue(fn, i)
+                if not n then break end
+                if type(v) == "function" then
+                    if n == name then return v end
+                    local r = find(v, name, depth + 1)
+                    if r then return r end
+                end
+            end
+        end
+        for _, f in pairs(npc) do if type(f) == "function" and not tame then seen = {} tame = find(f, "tame", 0) end end
+        m = { Mesh = part("Mesh"), CapsuleComponent = part("Capsule"), IsValid = function() return true end, GetAddress = function() return 4711 end,
+            GetHealth = function(_, h, x) x.MaxHealth = 100 return true end, SetActorTickEnabled = function() end, SetActorEnableCollision = function() end }
+        m.K2_GetComponentsByClass = function() return { m.Mesh, m.CapsuleComponent } end
+        function open() local n = 0 for _, p in ipairs({ m.Mesh, m.CapsuleComponent }) do for _, a in pairs(p.answers) do if a == 0 then n = n + 1 end end end return n end
+        tame(m, "id7") FOLLOWED = open() npc.ownWreck(m, "id7") OWN = open()
+    """)
+    assert guest.eval("FOLLOWED") > 0 and guest.eval("OWN") == 0

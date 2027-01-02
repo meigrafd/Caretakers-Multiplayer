@@ -2881,43 +2881,49 @@ function M.solidTick()
     if t - G.at < G.EVERY then return end
     G.at = t
     local places, busy = {}, {}
-    local pawn = localPC().Pawn
-    local b = pawn and pawn:IsValid() and M.boatAt(pawn:K2_GetActorLocation())
-    if b then
-        local function add(c)
-            if not alive.of(c) then return end
-            busy[c:GetAddress()] = true
-            local l = c:K2_GetComponentLocation()
-            places[#places + 1] = { X = l.X, Y = l.Y, Z = l.Z, near = G.NEAR }
-        end
-        pcall(add, heldNow())
-        for _, w in pairs(watching) do pcall(add, w.comp) end
-        for _, w in pairs(awaiting) do pcall(add, w.comp) end
+    local function add(c)
+        if not alive.of(c) then return end
+        busy[c:GetAddress()] = true
+        local l = c:K2_GetComponentLocation()
+        places[#places + 1] = { X = l.X, Y = l.Y, Z = l.Z, near = G.NEAR, for_ = G.LINGER }
     end
-    if native.any(IX.fastened) then
-        for _, l in ipairs(require("machines").outlets()) do places[#places + 1] = { X = l.X, Y = l.Y, Z = l.Z, near = G.OUTLET } end
+    local pawn = localPC().Pawn
+    if pawn and pawn:IsValid() and M.boatAt(pawn:K2_GetActorLocation()) then pcall(add, heldNow()) end
+    -- What comes to rest in this game, wherever its own player is: a guest's box on a guest's
+    -- table falls in the game that moves the boat, whose player may be ashore.
+    for _, w in pairs(watching) do pcall(add, w.comp) end
+    for _, w in pairs(awaiting) do pcall(add, w.comp) end
+    -- The outlets once a second: with a full one this goes on for as long as it is full.
+    if t - (G.outletsAt or -100) >= 1 and native.any(IX.fastened) then
+        G.outletsAt = t
+        for _, l in ipairs(require("machines").outlets()) do
+            places[#places + 1] = { X = l.X, Y = l.Y, Z = l.Z, near = G.OUTLET, for_ = 1 + 2 * G.EVERY }
+        end
     end
     if #places == 0 and not next(G.on) then return end
     for addr, c in pairs(IX.fastened) do
         local untilT = G.on[addr]
-        if busy[addr] or not alive.of(c:GetAttachParent()) or IX.lib(CFG.MISC):IsPrimitiveWelded(c) then
-            -- Taken up, let go by the game or joined to the hull: no longer this one's matter.
-            if untilT then c.BodyInstance.bAutoWeld = true end
-            IX.fastened[addr], G.on[addr] = nil, nil
-        else
-            local l = c:K2_GetComponentLocation()
-            for _, p in ipairs(places) do
-                if (l.X - p.X) ^ 2 + (l.Y - p.Y) ^ 2 + (l.Z - p.Z) ^ 2 < p.near ^ 2 then
+        local l, near = c:K2_GetComponentLocation(), nil
+        for _, p in ipairs(places) do
+            if (l.X - p.X) ^ 2 + (l.Y - p.Y) ^ 2 + (l.Z - p.Z) ^ 2 < p.near ^ 2 then near = math.max(near or 0, p.for_) end
+        end
+        -- (Asked for those alone that are near or solid: with 200 pieces on deck the rest is most.)
+        if near or untilT then
+            if busy[addr] or not alive.of(c:GetAttachParent()) or IX.lib(CFG.MISC):IsPrimitiveWelded(c) then
+                -- Taken up, let go by the game or joined to the hull: no longer this one's matter.
+                if untilT then c.BodyInstance.bAutoWeld = true end
+                IX.fastened[addr], G.on[addr] = nil, nil
+            else
+                if near then
                     -- Said again too: fastened anew meanwhile it is query only again.
                     if not untilT or c:GetCollisionEnabled() == 1 then IX.setSolid(c, true) end
-                    untilT = t + G.LINGER
+                    untilT = math.max(untilT or 0, t + near)
                     G.on[addr] = untilT
-                    break
                 end
-            end
-            if untilT and t >= untilT then
-                IX.setSolid(c, false)
-                G.on[addr] = nil
+                if t >= untilT then
+                    IX.setSolid(c, false)
+                    G.on[addr] = nil
+                end
             end
         end
     end
@@ -3227,6 +3233,7 @@ end
 -- own: this game's own drop (the game welds it itself), not another player's copy.
 function M.watch(id, comp, own)
     watching[id] = watchEntry({ comp = comp, path = pathOf(comp), untilT = now() + CFG.WATCH_SECONDS, still = 0, own = own or nil })
+    IX.SOLID.at = -100          -- let go of a hand's breadth over a table it is on it within the 0.2 s
 end
 
 -- This game's own piece after its watch: only the game's weld is looked for,
@@ -3501,6 +3508,7 @@ function M.takeOver(id, asOwner)
         pcall(function() rem.comp:WakeAllRigidBodies() end)
         if rem.throw then pcall(function() rem.comp:SetPhysicsLinearVelocity(rem.throw, false, FName("None")) end) end
         watching[id] = watchEntry({ comp = rem.comp, path = rem.path, untilT = now() + CFG.WATCH_SECONDS, still = 0 })
+        IX.SOLID.at = -100
         if log.debugOn then log.debug("taking over the other's crate %s: %s (last %s), %s", id, where(rem.comp), rem.boatKey and "relative to the boat" or "in the world", physState(rem.comp)) end
         return
     end
