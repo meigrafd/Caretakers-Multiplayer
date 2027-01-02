@@ -243,3 +243,45 @@ def test_a_piece_that_is_not_both_built_and_fastened_comes_to_rest_like_any_drop
     assert table(game.eval('fastened')) == []
     assert game.eval('rests()') == 1
     assert _errors(game) == []
+
+
+# On a boat another game moves: frozen at its first moment.
+FOLLOWED = BUILT + '''
+BOAT = { IsValid = function() return true end, x = 1000, GetTransform = function(self) return { x = self.x } end }
+package.loaded.boat = { keyOf = function() return "B1" end, find = function(k) return k == "B1" and BOAT or nil end }
+objects["/Script/Engine.Default__KismetMathLibrary"] = { IsValid = function() return true end,
+    InverseTransformLocation = function(_, tf, l) return { X = l.X - tf.x, Y = l.Y, Z = l.Z } end,
+    TransformLocation = function(_, tf, l) return { X = l.X + tf.x, Y = l.Y, Z = l.Z } end,
+    InverseTransformRotation = function(_, _, r) return r end, TransformRotation = function(_, _, r) return r end }
+function props.onBoat() return true end
+function props.deckBoat() return BOAT end
+function props.weldOnBoat(c) welds = (welds or 0) + 1 end
+-- The player goes along with the boat.
+function pawn:K2_GetActorLocation() return { X = BOAT.x - 1000, Y = 0, Z = 0 } end
+function props.revealOutput() end
+'''
+
+
+def test_a_piece_built_on_a_followed_boat_stays_there_and_goes_out_as_fastened(game):
+    """A guest's couch was put back where it had appeared in the world, 29 m behind the boat."""
+    game.run(FOLLOWED)
+    game.run('a = builtPiece({ "Fabricated" }, WALL) a.id = nil begin(a) tick() BOAT.x, a.at.X = 2000, 1100 a.id = "501" tick() tick()')
+    assert game.eval('a.placed') is None
+    assert table(game.eval('drops_sent()')) == ["1:501"] and table(game.eval('fastened')) == ["501"]
+    assert _errors(game) == []
+
+
+def test_a_drop_on_a_followed_boat_keeps_its_place_on_the_boat_while_it_waits_for_its_id(game):
+    game.run(FOLLOWED)
+    game.run('a = builtPiece({}, nil) a.id = nil begin(a) tick() BOAT.x = 2000 a.id = "501" tick() tick()')
+    assert game.eval('a.at.X') == 1100                   # 100 beside the player, and the boat went 1000 on
+    assert table(game.eval('fastened')) == [] and game.eval('welds') == 1
+    assert _errors(game) == []
+
+
+def test_a_piece_built_beside_a_machine_that_runs_here_is_no_output_of_it(game):
+    game.run(BUILT)
+    game.run("""
+        drops.machines = { nearMachine = function() return {} end, runsJob = function() return true end, positions = function() return {} end }
+        a = builtPiece({ "Fabricated" }, WALL) begin(a) for _ = 1, 40 do tick() end""")
+    assert table(game.eval('fastened')) == ["501"] and game.eval('rests()') == 0

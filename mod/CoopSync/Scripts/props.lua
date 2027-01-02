@@ -1654,9 +1654,12 @@ function M.arm()
                 -- the sea there, and stood on deck at the guest (user 2027-01-01).
                 if IX.fixedPiece(c) then return end
             end
-            if mine then return end
-            IX.taken[#IX.taken + 1] = { piece = native.hold(c), boat = native.hold(p:GetOwner()) }
-            detached[#detached + 1] = { child = c:GetFullName():match("%S+%s+(%S+)"), parent = p:GetFullName():match("%S+%s+(%S+)"),
+            -- On the boat this game moves, what the game's weld lets go of falls as it should. Not a
+            -- piece that was built there (a couch): running into it took it off, and it lay on the
+            -- deck here and stood in its place in the others' games.
+            if mine and not c:ActorHasTag(FName(CFG.FAB_TAGS[1])) then return end
+            if not mine then IX.taken[#IX.taken + 1] = { piece = native.hold(c), boat = native.hold(p:GetOwner()) } end
+            detached[#detached + 1] = { mine = mine, child = c:GetFullName():match("%S+%s+(%S+)"), parent = p:GetFullName():match("%S+%s+(%S+)"),
                 ch = native.keep(c), ph = native.keep(p), was = select(2, pcall(IX.relTo, c, p)) }
         end)
     end)
@@ -3528,6 +3531,14 @@ local function reweld(d, grabbedNow)
     if alive.of(pa) then return end
     -- Where it stood: the boat has sailed on since, without it.
     local was = type(d.was) == "table" and d.was or nil
+    -- Built on the boat this game moves. One the player is moving (F) has physics without collision.
+    if d.mine then
+        if not was or not root:IsSimulatingPhysics(FName("None")) or root:GetCollisionEnabled() ~= 3 then return end
+        IX.placeBack(root, parent, was)
+        fastenWithoutWeld(root, parent)
+        log.debug("built piece %s was knocked off the boat, fastened where it stood", id)
+        return
+    end
     -- Welded into the hull right where the guest stood picking it up, a
     -- material threw the guest hundreds of metres (2026-11-15). Things next
     -- to the own player are left loose.
@@ -5253,6 +5264,12 @@ end
 -- drops.lua (P27): when a gone for this id came, if one did; a queued copy
 -- of a drop picked up since it was received is not made.
 function M.goneSince(id) return goneAt[id] end
+
+-- drops.lua: what it is fastened to was told before the copy was here.
+function M.weldWaits(id)
+    local e = early[id]
+    return e ~= nil and e.weld ~= nil and now() - e.t <= CFG.EARLY_SECONDS
+end
 
 -- drops.lua: the copy of the peer's drop is linked; what came before it is applied.
 function M.claimed(id)

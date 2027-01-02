@@ -79,7 +79,7 @@ pawn = obj({ K2_GetActorLocation = function() return { X = 0, Y = 0, Z = 0 } end
 props = { claimedPaths = {}, sentDrops = {} }
 function props.alias(theirs, ours) aliases[#aliases + 1] = theirs .. "=" .. ours end
 function props.wire(id) return "1:" .. id end
-for _, k in ipairs({ "claimed", "noteBegin", "registerOwn", "markOwn", "suppressGone", "sendProp", "watch", "canBeCarried" }) do
+for _, k in ipairs({ "claimed", "noteBegin", "registerOwn", "markOwn", "suppressGone", "sendProp", "watch", "canBeCarried", "weldWaits" }) do
     props[k] = function() end
 end
 function props.onBoat() return false end
@@ -321,6 +321,18 @@ def test_what_a_guest_dropped_falls_where_the_boat_is_moved_and_waits_elsewhere(
     assert "weld" not in calls and "fasten" not in calls and calls[-2:] == ["unfasten", "watch physics true"]
     assert game.eval("SPEED_GIVEN") == 900
     assert _errors(game) == []
+
+
+def test_a_copy_of_what_is_fastened_over_there_neither_falls_nor_waits(game):
+    """A guest's couch fell at the host, slid along the deck, and the guest's own went after it."""
+    game.run(SETUP)
+    game.run(BOAT + """
+        function props.weldWaits(id) return id == "3:77" end
+        function props.claimed(id) calls[#calls + 1] = "claimed" end
+        give("f") for _ = 1, 20 do tick() end
+    """)
+    assert _errors(game) == []
+    assert table(game.eval('calls')) == ["hold", "collision false", "collision true", "unfasten", "claimed"]
 
 
 def test_dropped_at_the_rail_it_falls_too(game):

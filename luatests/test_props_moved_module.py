@@ -2,6 +2,8 @@
 hand on it (a canister set on the deck pulled into the generator's socket,
 user 2026-12-17) goes out as a weld at its new place; one carried or streamed
 is left alone, and so is one taken off a boat another game drives."""
+import pytest
+
 from test_props_watch import OWN
 
 SETUP = OWN + '''
@@ -398,3 +400,35 @@ def test_next_to_the_player_at_rest_it_waits_for_the_grace(game):
 
 def test_one_being_picked_up_is_left_to_the_game(game):
     assert _pod(game, 'PLAYER, SPEED, P.tag = 0, 900, "Collecting"') == []
+
+
+def _couch(game, before="", tags="Fabricated"):
+    """Comes off the boat this game moves."""
+    game.run(SETUP)
+    game.run("""
+        FName = function(n) return n end
+        P = chip(7) P.builtIn = false
+        local get = P.GetComponentByClass
+        function P:GetComponentByClass(c) if c.path:find("ModuleComponent", 1, true) then return nil end return get(self, c) end
+        function P:ActorHasTag(t) return t == "%s" end
+        P.RootComponent.sim, P.RootComponent.col = true, 3
+        function P.RootComponent:IsSimulatingPhysics() return self.sim end
+        function P.RootComponent:GetCollisionEnabled() return self.col end
+        %s
+        detach(nil, { get = function() return P end }, { get = function() return hull end }) clock = clock + 0.1 props.followedTick(HAND)
+    """ % (tags, before))
+    return list(game.eval('P.RootComponent.puts').values())
+
+
+def test_a_couch_knocked_off_the_own_boat_goes_back_where_it_was_built(game):
+    """It lay on the deck here and stood in its place in the others' games."""
+    assert _couch(game) == ["1001 1002 1003 yaw 90"]
+    assert game.eval('P.RootComponent.parent == hull')
+
+
+@pytest.mark.parametrize("before, tags", [
+    ("", "Detachable"),                                  # not built: it falls, as the game has it
+    ("P.RootComponent.col = 0", "Fabricated"),           # the player is moving it
+    ("HAND = P.RootComponent", "Fabricated")])           # lifted
+def test_else_what_comes_off_the_own_boat_is_left_to_the_game(game, before, tags):
+    assert _couch(game, before, tags) == []
