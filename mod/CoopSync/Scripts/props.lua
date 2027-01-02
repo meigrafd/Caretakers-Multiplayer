@@ -4560,6 +4560,8 @@ function IX.movedTick(held)
 end
 M.movedTick = IX.movedTick
 M.followedTick = function(comp) return IX.followedTick(comp) end     -- tests
+-- jumphand.lua: what the own player has let go of and this game is still waiting out (RELEASE_WAIT).
+function M.letGoing() return releasedAt and heldId and heldNow() or nil end
 M.pollBox = function(e) return IX.pollBox(e) end     -- tests
 M.toldThere = IX.toldThere
 

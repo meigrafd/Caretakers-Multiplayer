@@ -1031,7 +1031,7 @@ local function tick()
             -- nothing of the old world carries over into the next one.
             inbox.worldLeft()
             net.worldLeft()
-            props.reset() power.reset() cableload.reset() drops.reset() doors.reset() ladders.reset() prog.reset() quests.reset() require("scans").reset() require("questlogic").reset() require("questskills").reset() require("questopen").reset() require("gameev").reset() require("uplink").reset() require("gone").reset() require("mapicons").reset() require("mapmarks").reset() require("codelocks").reset() require("portals").reset() require("worldlogic").reset() require("committee").reset() require("growth").reset() require("thrown").reset() require("seedvaults").reset() require("compbag").reset()
+            props.reset() require("jumphand").reset() power.reset() cableload.reset() drops.reset() doors.reset() ladders.reset() prog.reset() quests.reset() require("scans").reset() require("questlogic").reset() require("questskills").reset() require("questopen").reset() require("gameev").reset() require("uplink").reset() require("gone").reset() require("mapicons").reset() require("mapmarks").reset() require("codelocks").reset() require("portals").reset() require("worldlogic").reset() require("committee").reset() require("growth").reset() require("thrown").reset() require("seedvaults").reset() require("compbag").reset()
             faults.reset() drift.worldLeft() hostset.worldLeft() slots.reset()
         end
         settledAt, calmSince, lastTickAt, lastHitchAt = nil, nil, nil, nil
@@ -1221,6 +1221,7 @@ require("worldlogic").init(net, lobby, log)
 require("committee").init(net, lobby, log, localPC)
 require("growth").init(net, lobby, log, peers)
 require("thrown").init(net, log, localPC, realTime, peers, props)
+require("jumphand").init(localPC, realTime, boat, props)
 quests.init(net, log, localPC)
 props.init(net, log, localPC, realTime)
 drops.init(net, log, localPC, realTime, props)
@@ -1238,6 +1239,7 @@ local function setRole(r)
     vehicles.init(net, log, localPC, realTime, boat)
     if not npcFrameAdded then npcFrameAdded = true boat.addFrame(function() timed("net", pumpNet, true) end) boat.addFrame(function()
         if posReady and realTime() - lastPosSent >= POS_INTERVAL * posStep then timed("pos", sendOwnPosition) end
+        require("jumphand").frame()
         peers.frame()
     end) boat.addFrame(function()
         -- A part of its own in boat.lua's per-frame log (P19): the drone's

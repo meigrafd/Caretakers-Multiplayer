@@ -3014,6 +3014,8 @@ M.watchJump = function() return own.watchJump() end   -- tests
 M.carryPaused = function(pawn, mode) return own.carryPaused(pawn, mode) end   -- tests
 M.carryState = function() return carry end   -- tests
 M.offWall = function(...) return own.offWall(...) end   -- tests
+-- jumphand.lua: the key of the boat the own player stands on, or is in the air over after standing on it.
+function M.deckKey() return carry.key end
 M.flyCylinder = function(...) return own.flyCylinder(...) end   -- tests
 function M.addFrame(fn) frameCallbacks[#frameCallbacks + 1] = fn end
 
